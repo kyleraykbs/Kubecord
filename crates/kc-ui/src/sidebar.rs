@@ -25,6 +25,8 @@ struct ChannelRow {
     mentions: u32,
     muted: bool,
     voice: Vec<VoiceUser>,
+    /// When the call in this voice channel began, while anyone is in it.
+    call: Option<kc_state::CallStart>,
 }
 
 #[derive(Hash)]
@@ -51,6 +53,7 @@ fn hash_channel_row(row: &ChannelRow, hasher: &mut impl std::hash::Hasher) {
     row.channel.kind.hash(hasher);
     row.channel.nsfw.hash(hasher);
     row.unread.hash(hasher);
+    row.call.map(|call| (call.at, call.exact)).hash(hasher);
     row.mentions.hash(hasher);
     row.muted.hash(hasher);
     row.voice.hash(hasher);
@@ -430,6 +433,7 @@ impl AppState {
                                     unread: state.unread(channel.id),
                                     mentions: state.mention_count(channel.id),
                                     muted: state.is_muted(channel.id),
+                                    call: state.call_starts.get(&channel.id).copied().filter(|_| !voice.is_empty()),
                                     voice,
                                     channel,
                                 }
@@ -604,6 +608,9 @@ impl AppState {
         let name = label(&channel.display_name(), &["kc-channel-name"]);
         name.set_hexpand(true);
         content.append(&name);
+        if let Some(start) = row.call {
+            content.append(&crate::call_timer::label(start));
+        }
         content.append(&row_badge(row.mentions));
         button.set_child(Some(&content));
 

@@ -31,6 +31,27 @@ const CSS: &str = r#"
     color: @error_color;
 }
 
+/* How long a call has been going: beside a voice channel, over a call. */
+.kc-call-time {
+    font-size: 0.8em;
+}
+.kc-channel .kc-call-time {
+    color: @success_color;
+    opacity: 0.9;
+}
+.kc-call-length {
+    margin-top: 8px;
+}
+
+/* Files dragged over the chat. */
+.kc-drop-hint {
+    margin: 12px;
+    border-radius: 12px;
+    border: 2px dashed @accent_color;
+    background-color: alpha(@window_bg_color, 0.85);
+    color: @accent_color;
+}
+
 /* A file attached to the message being written. */
 .kc-upload-card {
     padding: 8px;

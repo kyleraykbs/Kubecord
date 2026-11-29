@@ -502,6 +502,22 @@ impl AppState {
             self.voice_view.append(&banner);
         }
 
+        // How long the call has been going, joined or not.
+        let start = channel_id.and_then(|channel_id| {
+            self.with_session(|session| session.store.read(|state| state.call_starts.get(&channel_id).copied()))
+                .flatten()
+        });
+        if let Some(start) = start {
+            let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+            row.add_css_class("kc-call-length");
+            row.set_halign(gtk::Align::Center);
+            let icon = gtk::Image::from_icon_name("call-start-symbolic");
+            icon.add_css_class("dim-label");
+            row.append(&icon);
+            row.append(&crate::call_timer::label(start));
+            self.voice_view.append(&row);
+        }
+
         // Streams first, then people, as Discord orders them. A stream is
         // always a tile of its own, next to its owner's.
         let tiles: Vec<(&Participant, bool)> = people

@@ -84,6 +84,9 @@ pub struct VoiceUiState {
     pub streaming: bool,
     /// Whose stream is being watched, if any.
     pub watching: Option<Snowflake>,
+    /// When the account joined this channel (moving to another restarts
+    /// it), for the call timer.
+    pub since: std::time::Instant,
 }
 
 impl VoiceUiState {
@@ -848,6 +851,7 @@ fn spawn_account(
             registry.insert(account, handle.clone());
         }
         let (control_tx, mut control_rx) = mpsc::unbounded_channel::<VoiceControl>();
+        let saved_volumes = crate::volumes::Volumes::load();
         let mut voice = VoiceRuntime {
             handle,
             self_user_id: None,
@@ -880,8 +884,10 @@ fn spawn_account(
             stream_attempt: 0,
             watch: None,
             watch_generation: 0,
-            user_volumes: HashMap::new(),
-            stream_volumes: HashMap::new(),
+            // The volumes set for people last time, applied once a call
+            // connects.
+            user_volumes: saved_volumes.users(),
+            stream_volumes: saved_volumes.streams(),
             voice_retries: 0,
             relocating: false,
             call_lost: false,
@@ -3801,6 +3807,7 @@ mod tests {
             camera: false,
             streaming: false,
             watching: None,
+            since: std::time::Instant::now(),
         };
         assert_eq!(voice.own_flags(Snowflake(12)), Some((true, true)));
         assert_eq!(voice.own_flags(Snowflake(13)), None);

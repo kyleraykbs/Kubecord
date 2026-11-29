@@ -42,7 +42,8 @@ each module below adds an `impl AppState` block for one part of the window.
 | `chat.rs` | message list: rows, grouping, scroll-back, reactions, message actions, pins, search, typing |
 | `content.rs` | message content widgets: text, media previews, embeds, stickers, image viewer |
 | `rich.rs` | Discord markdown parser → styled pieces → Pango markup (no GTK) |
-| `composer.rs` | sending, replies, edits, uploads, emoji and GIF pickers, autocomplete |
+| `composer.rs` | sending, replies, edits, uploads (pick, paste, drop), emoji and GIF pickers, autocomplete |
+| `upload_compress.rs` | the "File Too Large" prompt, Auto Compress and the Compress dialog (JPEG via GdkPixbuf) |
 | `friends.rs` | friends page, relationship actions, opening DMs |
 | `members.rs` | member list, channel header, user bar, status, profile popover |
 | `images.rs` | async image cache (memory + `$XDG_CACHE_HOME/kubecord/images`), WebP decoding, file downloads for playback |

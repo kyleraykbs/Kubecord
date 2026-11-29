@@ -566,6 +566,17 @@ impl AppState {
                 if let Some(lounge) = channel(LOUNGE) {
                     self.open_channel(lounge);
                 }
+                // KUBECORD_SIDEBAR_END: scroll the channel list to its end
+                // (the voice channels, with their call times).
+                if std::env::var_os("KUBECORD_SIDEBAR_END").is_some() {
+                    let app = self.clone();
+                    glib::timeout_add_local_once(Duration::from_millis(1500), move || {
+                        if let Some(scroll) = app.channel_box.ancestor(gtk::ScrolledWindow::static_type()).and_downcast::<gtk::ScrolledWindow>() {
+                            let adjustment = scroll.vadjustment();
+                            adjustment.set_value(adjustment.upper());
+                        }
+                    });
+                }
             }
             "forward" => {
                 // The Forward dialog for a message in #general.
@@ -749,6 +760,7 @@ impl AppState {
                         camera: false,
                         streaming: false,
                         watching: None,
+                        since: std::time::Instant::now(),
                     });
                 });
                 if let Some(lounge) = channel(LOUNGE) {
@@ -1070,6 +1082,7 @@ impl AppState {
                         camera: false,
                         streaming: false,
                         watching: None,
+                        since: std::time::Instant::now(),
                     });
                 });
                 if let Some(lounge) = channel(LOUNGE) {
@@ -1100,6 +1113,7 @@ impl AppState {
                         camera: false,
                         streaming: false,
                         watching: Some(Snowflake::new(ADA)),
+                        since: std::time::Instant::now(),
                     });
                 });
                 if let Some(lounge) = channel(LOUNGE) {
@@ -1565,6 +1579,26 @@ impl AppState {
                         Ok(bytes) => self.add_upload(name, bytes),
                         Err(error) => eprintln!("demo: could not read {}: {error}", path.display()),
                     }
+                }
+
+                // KUBECORD_UPLOAD_DROP_HINT: show what dragging files over
+                // the chat looks like.
+                if std::env::var_os("KUBECORD_UPLOAD_DROP_HINT").is_some() {
+                    self.chat_drop_hint.set_visible(true);
+                }
+                // KUBECORD_UPLOAD_RESPOND=auto|compress: answer the "File
+                // Too Large" prompt a file over the limit raised.
+                if let Ok(response) = std::env::var("KUBECORD_UPLOAD_RESPOND") {
+                    let app = self.clone();
+                    glib::timeout_add_local_once(Duration::from_millis(500), move || {
+                        use adw::prelude::{AdwApplicationWindowExt as _, AdwDialogExt};
+                        let Some(alert) = app.window.visible_dialog().and_downcast::<adw::AlertDialog>() else {
+                            eprintln!("demo: no File Too Large prompt is open");
+                            return;
+                        };
+                        alert.emit_by_name::<()>("response", &[&response]);
+                        AdwDialogExt::close(&alert);
+                    });
                 }
 
                 // KUBECORD_UPLOAD_SEND: send them with no text. Offline the

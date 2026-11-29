@@ -56,6 +56,8 @@ pub(crate) struct AppState {
     // Voice controls.
     pub voice_panel: gtk::Box,
     pub voice_channel_label: gtk::Label,
+    /// How long the call has been going, beside "Voice Connected".
+    pub voice_elapsed: gtk::Label,
     pub voice_status_label: gtk::Label,
     /// The call's signal bars and ping graph, and what they show.
     pub ping: crate::ping::PingWidgets,
@@ -144,6 +146,8 @@ pub(crate) struct AppState {
     pub stream_volumes: RefCell<HashMap<Snowflake, f32>>,
     /// The last voice channel clicked and when, to recognise double-clicks.
     pub last_channel_click: Cell<Option<(Snowflake, std::time::Instant)>>,
+    /// The once-a-second tick of the call timer, while in a call.
+    pub call_timer: RefCell<Option<glib::SourceId>>,
     pub typing_label: gtk::Label,
 
     // Composer.
@@ -156,6 +160,10 @@ pub(crate) struct AppState {
     pub context_ping: gtk::ToggleButton,
     pub context_cancel: gtk::Button,
     pub upload_tray: gtk::Box,
+    /// The chat and composer, where files can be dropped to attach them.
+    pub chat_drop: gtk::Overlay,
+    /// "Drop to upload", shown over the chat while files are dragged on it.
+    pub chat_drop_hint: gtk::Box,
     pub attach_button: gtk::Button,
     pub gif_button: gtk::MenuButton,
     /// Whether others see you typing; mirrors the setting in Features.
@@ -305,7 +313,15 @@ impl AppState {
 
         let voice_text = gtk::Box::new(gtk::Orientation::Vertical, 0);
         voice_text.set_hexpand(true);
-        voice_text.append(&voice_connected);
+        let voice_elapsed = gtk::Label::new(None);
+        voice_elapsed.add_css_class("caption");
+        voice_elapsed.add_css_class("numeric");
+        voice_elapsed.add_css_class("dim-label");
+        voice_elapsed.set_tooltip_text(Some("Time in this call"));
+        let voice_heading = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        voice_heading.append(&voice_connected);
+        voice_heading.append(&voice_elapsed);
+        voice_text.append(&voice_heading);
         voice_text.append(&voice_channel_label);
         let ping = crate::ping::PingWidgets::new();
         let voice_top = gtk::Box::new(gtk::Orientation::Horizontal, 4);
@@ -767,7 +783,32 @@ impl AppState {
         voice_scroll.set_visible(false);
         let call_split = gtk::Paned::new(gtk::Orientation::Vertical);
         call_split.set_start_child(Some(&voice_scroll));
-        call_split.set_end_child(Some(&chat_box));
+        // Files dragged over the chat show where they will go.
+        let chat_drop_hint = gtk::Box::new(gtk::Orientation::Vertical, 8);
+        chat_drop_hint.add_css_class("kc-drop-hint");
+        chat_drop_hint.set_valign(gtk::Align::Fill);
+        chat_drop_hint.set_halign(gtk::Align::Fill);
+        chat_drop_hint.set_can_target(false);
+        chat_drop_hint.set_visible(false);
+        let drop_icon = gtk::Image::from_icon_name("document-send-symbolic");
+        drop_icon.set_pixel_size(48);
+        drop_icon.set_vexpand(true);
+        drop_icon.set_valign(gtk::Align::End);
+        chat_drop_hint.append(&drop_icon);
+        let drop_label = gtk::Label::new(Some("Drop to Upload"));
+        drop_label.add_css_class("title-2");
+        drop_label.set_vexpand(true);
+        drop_label.set_valign(gtk::Align::Start);
+        chat_drop_hint.append(&drop_label);
+        let chat_drop = gtk::Overlay::new();
+        chat_drop.set_child(Some(&chat_box));
+        chat_drop.add_overlay(&chat_drop_hint);
+        // A call shown alone hides the chat: the overlay goes with it.
+        chat_box
+            .bind_property("visible", &chat_drop, "visible")
+            .sync_create()
+            .build();
+        call_split.set_end_child(Some(&chat_drop));
         call_split.set_resize_start_child(false);
         call_split.set_shrink_start_child(false);
         call_split.set_shrink_end_child(false);
@@ -872,6 +913,7 @@ impl AppState {
         window.set_size_request(720, 420);
 
         let images = ImageCache::new(runtime.clone());
+        let saved_volumes = crate::volumes::Volumes::load();
 
         Rc::new(Self {
             window,
@@ -893,6 +935,7 @@ impl AppState {
             user_status_emoji,
             voice_panel,
             voice_channel_label,
+            voice_elapsed,
             voice_status_label,
             ping,
             ping_history: RefCell::new(std::collections::VecDeque::new()),
@@ -943,11 +986,14 @@ impl AppState {
             incoming_call: RefCell::new(None),
             notifications: RefCell::new(Default::default()),
             sounds: Default::default(),
-            user_volumes: RefCell::new(HashMap::new()),
-            stream_volumes: RefCell::new(HashMap::new()),
+            user_volumes: RefCell::new(saved_volumes.users()),
+            stream_volumes: RefCell::new(saved_volumes.streams()),
             last_channel_click: Cell::new(None),
+            call_timer: RefCell::new(None),
             typing_label,
             composer_area,
+            chat_drop,
+            chat_drop_hint,
             composer_box,
             composer,
             composer_hint,

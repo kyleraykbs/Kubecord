@@ -216,6 +216,9 @@ pub enum StoreEvent {
     },
     GuildAdded(Snowflake),
     GuildUpdated(Snowflake),
+    /// Discord said when the call in this voice channel began (or that it
+    /// ended).
+    CallStartUpdated(Snowflake),
     GuildRemoved(Snowflake),
     ChannelAdded(Snowflake),
     ChannelUpdated(Snowflake),
@@ -297,10 +300,57 @@ pub struct State {
     /// The account's own status: `online`, `idle`, `dnd` or `invisible`.
     pub status: Option<String>,
     pub custom_status: Option<CustomStatus>,
+    /// When the call in each occupied voice channel (or DM) began.
+    pub call_starts: HashMap<Snowflake, CallStart>,
+}
+
+/// When a call began, as far as this client knows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CallStart {
+    /// Unix time in milliseconds.
+    pub at: u64,
+    /// False when the call was already going when this client first saw it
+    /// (a server voice channel occupied at sign-in): `at` is only a lower
+    /// bound on its length then. DM calls are always exact (their call
+    /// message's id holds the time).
+    pub exact: bool,
 }
 
 impl State {
+    /// Keeps `call_starts` in step with who is in voice, after an event
+    /// that can change it.
+    fn track_call_starts(&mut self, event: &str, data: &Value) {
+        let now = crate::time::unix_millis_now();
+        // Voice states that arrive with the session describe calls already
+        // under way; later ones are someone joining now.
+        let live = !matches!(event, "READY" | "READY_SUPPLEMENTAL" | "GUILD_CREATE");
+        let occupied: HashSet<Snowflake> = self.voice_states.values().filter_map(|voice| voice.channel_id).collect();
+        self.call_starts.retain(|channel, _| occupied.contains(channel));
+        for channel in occupied {
+            self.call_starts.entry(channel).or_insert(CallStart { at: now, exact: live });
+        }
+        // A DM call is announced by a message: its id is when it started.
+        if event == "CALL_CREATE"
+            && let (Some(channel), Some(message)) = (snowflake(data, "channel_id"), snowflake(data, "message_id"))
+        {
+            self.call_starts.insert(channel, CallStart { at: message.timestamp(), exact: true });
+        }
+    }
+
     pub fn apply(&mut self, name: &str, data: &Value) -> Vec<StoreEvent> {
+        let events = self.apply_event(name, data);
+        if matches!(
+            name,
+            "READY" | "READY_SUPPLEMENTAL" | "GUILD_CREATE" | "GUILD_DELETE" | "VOICE_STATE_UPDATE" | "CALL_CREATE" | "CALL_UPDATE" | "CALL_DELETE"
+        ) {
+            // Voice changes already report VoiceStateUpdated, which redraws
+            // whatever shows a call's length.
+            self.track_call_starts(name, data);
+        }
+        events
+    }
+
+    fn apply_event(&mut self, name: &str, data: &Value) -> Vec<StoreEvent> {
         let mut events = Vec::new();
         match name {
             "READY" => self.ready(data, &mut events),
@@ -756,6 +806,34 @@ impl State {
                     }
                 }
             }
+            // Op 43's answer (asked for when a server is opened): when each
+            // voice channel's call began, in Unix seconds. Then, while
+            // connected, VOICE_CHANNEL_START_TIME_UPDATE as calls start and
+            // end.
+            "CHANNEL_INFO" => {
+                for channel in data["channels"].as_array().into_iter().flatten() {
+                    let Some(id) = snowflake(channel, "id") else {
+                        continue;
+                    };
+                    if let Some(seconds) = channel["voice_start_time"].as_u64() {
+                        self.call_starts.insert(id, CallStart { at: seconds * 1000, exact: true });
+                        events.push(StoreEvent::CallStartUpdated(id));
+                    }
+                }
+            }
+            "VOICE_CHANNEL_START_TIME_UPDATE" => {
+                if let Some(id) = snowflake(data, "id") {
+                    match data["voice_start_time"].as_u64() {
+                        Some(seconds) => {
+                            self.call_starts.insert(id, CallStart { at: seconds * 1000, exact: true });
+                        }
+                        None => {
+                            self.call_starts.remove(&id);
+                        }
+                    }
+                    events.push(StoreEvent::CallStartUpdated(id));
+                }
+            }
             "VOICE_SERVER_UPDATE" => {
                 if let Some(guild_id) = snowflake(data, "guild_id") {
                     events.push(StoreEvent::VoiceServerUpdated {
@@ -1028,6 +1106,9 @@ impl State {
             if guild.joined_at.is_none() {
                 guild.joined_at = existing.joined_at.clone();
             }
+            if guild.premium_tier.is_none() {
+                guild.premium_tier = existing.premium_tier;
+            }
         }
         self.guilds.insert(id, guild);
 
@@ -1122,6 +1203,9 @@ impl State {
         }
         if let Some(level) = data["default_message_notifications"].as_u64() {
             guild.default_message_notifications = Some(level as u8);
+        }
+        if let Some(tier) = data["premium_tier"].as_u64() {
+            guild.premium_tier = Some(tier as u8);
         }
         if let Some(roles) = data.get("roles")
             && let Ok(roles) = serde_json::from_value::<Vec<Role>>(roles.clone())
@@ -3050,5 +3134,75 @@ mod tests {
             &json!({"guild_id": "1", "user": {"id": "9", "username": "x"}}),
         );
         assert!(state.member(Snowflake::new(1), Snowflake::new(9)).is_none());
+    }
+
+    #[test]
+    fn call_starts_follow_occupancy() {
+        let mut state = State::default();
+        state.apply("VOICE_STATE_UPDATE", &json!({"guild_id": "5", "user_id": "1", "channel_id": "50", "session_id": "a"}));
+        let start = state.call_starts[&Snowflake(50)];
+        assert!(start.exact);
+        // A second person joining keeps the start.
+        state.apply("VOICE_STATE_UPDATE", &json!({"guild_id": "5", "user_id": "2", "channel_id": "50", "session_id": "b"}));
+        assert_eq!(state.call_starts[&Snowflake(50)], start);
+        state.apply("VOICE_STATE_UPDATE", &json!({"guild_id": "5", "user_id": "1", "channel_id": null, "session_id": "a"}));
+        assert!(state.call_starts.contains_key(&Snowflake(50)));
+        // The last one out ends it.
+        state.apply("VOICE_STATE_UPDATE", &json!({"guild_id": "5", "user_id": "2", "channel_id": null, "session_id": "b"}));
+        assert!(state.call_starts.is_empty());
+    }
+
+    #[test]
+    fn a_dm_call_starts_when_its_message_was_sent() {
+        let mut state = State::default();
+        let message = Snowflake::from_unix_millis(1_700_000_000_000, 0);
+        state.apply(
+            "CALL_CREATE",
+            &json!({"channel_id": "77", "message_id": message.get().to_string(), "voice_states": [
+                {"user_id": "1", "channel_id": "77", "session_id": "a"}
+            ]}),
+        );
+        assert_eq!(state.call_starts[&Snowflake(77)], CallStart { at: 1_700_000_000_000, exact: true });
+        state.apply("CALL_DELETE", &json!({"channel_id": "77"}));
+        assert!(state.call_starts.is_empty());
+    }
+
+    #[test]
+    fn discord_says_when_a_server_call_began() {
+        let mut state = State::default();
+        // Already going at sign-in: only a lower bound...
+        state.apply(
+            "READY",
+            &json!({"guilds": [{"id": "5", "properties": {"id": "5", "name": "S"}, "channels": [],
+                "voice_states": [{"user_id": "1", "channel_id": "50", "session_id": "a"}]}]}),
+        );
+        if let Some(start) = state.call_starts.get(&Snowflake(50)) {
+            assert!(!start.exact);
+        }
+        // ...until op 43's answer gives the real start (Unix seconds).
+        state.apply(
+            "CHANNEL_INFO",
+            &json!({"guild_id": "5", "channels": [{"id": "50", "status": null, "voice_start_time": 1_700_000_000u64}]}),
+        );
+        assert_eq!(state.call_starts[&Snowflake(50)], CallStart { at: 1_700_000_000_000, exact: true });
+        // Someone else joining does not move it.
+        state.apply("VOICE_STATE_UPDATE", &json!({"guild_id": "5", "user_id": "2", "channel_id": "50", "session_id": "b"}));
+        assert_eq!(state.call_starts[&Snowflake(50)].at, 1_700_000_000_000);
+        state.apply("VOICE_CHANNEL_START_TIME_UPDATE", &json!({"id": "50", "guild_id": "5", "voice_start_time": null}));
+        assert!(!state.call_starts.contains_key(&Snowflake(50)));
+    }
+
+    #[test]
+    fn a_dm_call_ends_with_call_delete() {
+        let mut state = State::default();
+        let message = Snowflake::from_unix_millis(1_700_000_000_000, 0);
+        state.apply(
+            "CALL_CREATE",
+            &json!({"channel_id": "77", "message_id": message.get().to_string(), "voice_states": [
+                {"user_id": "1", "channel_id": "77", "session_id": "a"}
+            ]}),
+        );
+        state.apply("CALL_DELETE", &json!({"channel_id": "77"}));
+        assert!(state.call_starts.is_empty());
     }
 }

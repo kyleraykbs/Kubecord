@@ -1461,10 +1461,20 @@ impl AppState {
             let time = gtk::Label::new(Some(&gutter_time(&message.timestamp)));
             time.set_tooltip_text(Some(&format_time(&message.timestamp)));
             time.add_css_class("kc-gutter-time");
-            time.set_width_request(40);
+            time.set_halign(gtk::Align::Center);
             time.set_valign(gtk::Align::Start);
             time.set_margin_top(3);
-            row.append(&time);
+            // Exactly the avatar's width: the time floats over the slot, so
+            // a wide time (or font) cannot push this row's text right of
+            // the text under the avatar.
+            let slot = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+            slot.set_size_request(40, -1);
+            let gutter = gtk::Overlay::new();
+            gutter.set_child(Some(&slot));
+            gutter.add_overlay(&time);
+            gutter.set_clip_overlay(&time, false);
+            gutter.set_overflow(gtk::Overflow::Visible);
+            row.append(&gutter);
         }
 
         // The app is still working on its answer.

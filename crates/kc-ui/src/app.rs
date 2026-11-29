@@ -1301,6 +1301,38 @@ impl AppState {
         Some(active)
     }
 
+    /// Shows how long the active account has been in its call, ticking
+    /// once a second while the voice card is up.
+    pub(crate) fn update_call_timer(self: &Rc<Self>) {
+        let since = self
+            .with_session(|session| session.voice.as_ref().map(|voice| voice.since))
+            .flatten();
+        let Some(since) = since else {
+            self.voice_elapsed.set_label("");
+            return;
+        };
+        self.voice_elapsed.set_label(&crate::call_timer::duration(since.elapsed().as_secs()));
+        if self.call_timer.borrow().is_none() {
+            let weak = Rc::downgrade(self);
+            let id = glib::timeout_add_seconds_local(1, move || {
+                let Some(app) = weak.upgrade() else {
+                    return glib::ControlFlow::Break;
+                };
+                let in_call = app
+                    .with_session(|session| session.voice.is_some())
+                    .unwrap_or(false);
+                if !in_call {
+                    app.voice_elapsed.set_label("");
+                    app.call_timer.take();
+                    return glib::ControlFlow::Break;
+                }
+                app.update_call_timer();
+                glib::ControlFlow::Continue
+            });
+            *self.call_timer.borrow_mut() = Some(id);
+        }
+    }
+
     /// Renders the sidebar voice card, shown whenever the account holds a
     /// voice session, whichever channel is being browsed.
     pub(crate) fn render_voice_panel(self: &Rc<Self>) {
@@ -1336,6 +1368,7 @@ impl AppState {
 
         let (voice, voice_channel) = snapshot;
         let joined = voice.is_some();
+        self.update_call_timer();
 
         self.voice_panel.set_visible(joined);
         self.voice_mute.set_sensitive(joined);
@@ -1771,11 +1804,9 @@ impl AppState {
                                 (voice.muted, voice.deafened, voice.camera, voice.streaming)
                             })
                             .unwrap_or((false, false, false, false));
-                        let watching = session
-                            .voice
-                            .as_ref()
-                            .filter(|voice| voice.channel_id == channel_id)
-                            .and_then(|voice| voice.watching);
+                        let same = session.voice.as_ref().filter(|voice| voice.channel_id == channel_id);
+                        let watching = same.and_then(|voice| voice.watching);
+                        let since = same.map_or_else(std::time::Instant::now, |voice| voice.since);
                         session.voice = Some(VoiceUiState {
                             guild_id,
                             channel_id,
@@ -1784,6 +1815,7 @@ impl AppState {
                             camera,
                             streaming,
                             watching,
+                            since,
                         });
                     }
                 }
@@ -2103,6 +2135,13 @@ impl AppState {
                 self.queue_sidebar();
                 self.render_channel_header();
             }
+            StoreEvent::CallStartUpdated(channel_id) => {
+                self.queue_sidebar();
+                let shown = self.with_session(|session| session.selected_channel).flatten() == Some(channel_id);
+                if shown {
+                    self.refresh_voice_view();
+                }
+            }
             StoreEvent::ChannelAdded(_) | StoreEvent::ChannelUpdated(_) => {
                 self.queue_sidebar();
                 self.render_channel_header();
@@ -2254,6 +2293,7 @@ fn store_event_label(event: &StoreEvent) -> &'static str {
         StoreEvent::GuildRemoved(_) => "store:guild-removed",
         StoreEvent::ChannelAdded(_) => "store:channel-added",
         StoreEvent::ChannelUpdated(_) => "store:channel-updated",
+        StoreEvent::CallStartUpdated(_) => "store:call-start-updated",
         StoreEvent::ChannelRemoved(_) => "store:channel-removed",
         StoreEvent::MessageAdded { .. } => "store:message-added",
         StoreEvent::MessageUpdated { .. } => "store:message-updated",
@@ -2303,3 +2343,4 @@ mod default_account_tests {
         assert_eq!(startup_account(&accounts, None).user_id, Some(Snowflake::new(1)));
     }
 }
+

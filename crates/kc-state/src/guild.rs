@@ -213,12 +213,26 @@ pub struct Guild {
     /// 0: all messages, 1: only mentions.
     #[serde(default)]
     pub default_message_notifications: Option<u8>,
+    /// Boost level, 0-3. Levels 2 and 3 raise the upload limit for everyone.
+    #[serde(default)]
+    pub premium_tier: Option<u8>,
 }
 
 impl Guild {
     /// A Community server (which stage channels, among others, need).
     pub fn is_community(&self) -> bool {
         self.features.iter().any(|feature| feature == "COMMUNITY")
+    }
+
+    /// The largest file anyone may upload here because of the server's
+    /// boosts, in bytes (0 when boosts do not raise it).
+    pub fn boost_upload_limit(&self) -> u64 {
+        const MIB: u64 = 1024 * 1024;
+        match self.premium_tier {
+            Some(2) => 50 * MIB,
+            Some(3..) => 100 * MIB,
+            _ => 0,
+        }
     }
 
     pub fn icon_url(&self, size: u32) -> Option<String> {

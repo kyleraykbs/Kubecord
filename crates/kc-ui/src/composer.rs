@@ -230,6 +230,10 @@ thread_local! {
 
 impl AppState {
     pub(crate) fn connect_composer(self: &Rc<Self>) {
+        // Copies of pictures from sends a previous run never finished.
+        if let Some(directory) = pending_directory() {
+            let _ = std::fs::remove_dir_all(directory);
+        }
         // GTK's undo cannot follow emoji drawn as images; ours does.
         self.composer.buffer().set_enable_undo(false);
         // Right-clicking a misspelled word offers its corrections.
@@ -314,14 +318,38 @@ impl AppState {
             }
         });
 
-        // Pasting an image attaches it instead of inserting nothing.
+        // Pasting files copied in a file manager attaches them (rather
+        // than their paths), and pasting an image attaches it.
         let app = self.clone();
         self.composer.connect_paste_clipboard(move |view| {
             let clipboard = view.clipboard();
-            if !clipboard
-                .formats()
-                .contains_type(gtk::gdk::Texture::static_type())
-            {
+            let formats = clipboard.formats();
+            if formats.contains_type(gtk::gdk::FileList::static_type()) {
+                view.stop_signal_emission_by_name("paste-clipboard");
+                let app = app.clone();
+                let view = view.clone();
+                clipboard.read_value_async(
+                    gtk::gdk::FileList::static_type(),
+                    glib::Priority::DEFAULT,
+                    gtk::gio::Cancellable::NONE,
+                    move |result| {
+                        let files = result
+                            .ok()
+                            .and_then(|value| value.get::<gtk::gdk::FileList>().ok())
+                            .map(|list| list.files())
+                            .unwrap_or_default();
+                        // Links copied from a browser can arrive as a URI
+                        // list too: those paste as text.
+                        if !files.is_empty() && files.iter().all(|file| file.path().is_some()) {
+                            app.attach_files(files);
+                        } else {
+                            paste_text(&view);
+                        }
+                    },
+                );
+                return;
+            }
+            if !formats.contains_type(gtk::gdk::Texture::static_type()) {
                 return;
             }
             view.stop_signal_emission_by_name("paste-clipboard");
@@ -333,6 +361,7 @@ impl AppState {
                 }
             });
         });
+        self.connect_file_drop();
 
         let app = self.clone();
         self.context_cancel
@@ -1142,11 +1171,10 @@ impl AppState {
         let Some((_, http, store)) = self.active() else {
             return;
         };
-        // Text (even with attachments) shows optimistically; an
-        // attachments-only send would be an empty bubble, so it does not,
-        // and neither does a send while the view is on older messages (it
+        // Text and attachments show optimistically (pictures from a local
+        // copy), but not a send while the view is on older messages (it
         // jumps to the present below, where the real message lands).
-        let nonce = (!draft.content.is_empty() && !self.detached(channel))
+        let nonce = ((!draft.content.is_empty() || !draft.uploads.is_empty()) && !self.detached(channel))
             .then(|| store.read(|state| state.me.clone()))
             .flatten()
             .map(|me| {
@@ -1159,6 +1187,7 @@ impl AppState {
                     draft.content.clone(),
                     nonce.clone(),
                 );
+                message.attachments = pending_attachments(&nonce, &draft.uploads);
                 if let Some(target) = draft.reply_to {
                     message.kind = kc_state::Message::REPLY;
                     message.message_reference = Some(kc_state::MessageReference {
@@ -1224,6 +1253,9 @@ impl AppState {
                 Ok(message) => {
                     // Reconcile at once (the gateway echo, if it also comes,
                     // is idempotent); drop the retry draft.
+                    if let Some(nonce) = &nonce {
+                        remove_pending_files(nonce);
+                    }
                     if let (Some(nonce), Some((_, _, store))) = (&nonce, app.active()) {
                         app.chat.borrow_mut().pending_sends.remove(nonce);
                         if let Ok(value) = serde_json::to_value(&message) {
@@ -1293,6 +1325,7 @@ impl AppState {
     /// Discards a failed message the user chose not to resend.
     pub(crate) fn discard_send(self: &Rc<Self>, channel: Snowflake, nonce: &str) {
         self.chat.borrow_mut().pending_sends.remove(nonce);
+        remove_pending_files(nonce);
         if let Some((_, _, store)) = self.active() {
             store.drop_pending(channel, nonce);
         }
@@ -1382,24 +1415,37 @@ impl AppState {
 
     // -- uploads ---------------------------------------------------------
 
-    fn upload_limit(&self) -> usize {
-        let premium = self
-            .with_session(|session| session.user.as_ref().and_then(|user| user.premium_type))
-            .flatten();
-        match premium {
+    /// The largest file this account may upload in the open channel: its
+    /// Nitro's limit, or the server's boost limit when that is higher.
+    pub(crate) fn upload_limit(&self) -> usize {
+        let (premium, channel) = self
+            .with_session(|session| {
+                (
+                    session.user.as_ref().and_then(|user| user.premium_type),
+                    session.selected_channel,
+                )
+            })
+            .unwrap_or((None, None));
+        let own = match premium {
             Some(2) => 500 * MIB,
             Some(1 | 3) => 50 * MIB,
             _ => 10 * MIB,
-        }
+        };
+        let boosted = channel
+            .and_then(|channel| {
+                let (_, _, store) = self.active()?;
+                store.read(|state| {
+                    let guild = state.channels.get(&channel)?.guild_id?;
+                    Some(state.guilds.get(&guild)?.boost_upload_limit() as usize)
+                })
+            })
+            .unwrap_or(0);
+        own.max(boosted)
     }
 
     pub(crate) fn add_upload(self: &Rc<Self>, name: String, bytes: Vec<u8>) {
-        let limit = self.upload_limit();
-        if bytes.len() > limit {
-            self.set_status(&format!(
-                "{name} is larger than the {} MiB upload limit",
-                limit / MIB
-            ));
+        if bytes.len() > self.upload_limit() {
+            self.prompt_too_large(name, bytes);
             return;
         }
         let added = self.with_session_mut(|session| {
@@ -1429,31 +1475,80 @@ impl AppState {
                 let Ok(files) = result else {
                     return;
                 };
-                for index in 0..files.n_items() {
-                    let Some(file) = files.item(index).and_downcast::<gtk::gio::File>() else {
-                        continue;
-                    };
-                    let Some(path) = file.path() else {
-                        continue;
-                    };
-                    let name = path
-                        .file_name()
-                        .map(|name| name.to_string_lossy().into_owned())
-                        .unwrap_or_else(|| "file".to_owned());
-                    app.spawn(
-                        async move {
-                            tokio::fs::read(&path)
-                                .await
-                                .map_err(|error| error.to_string())
-                        },
-                        move |app, result| match result {
-                            Ok(bytes) => app.add_upload(name, bytes),
-                            Err(error) => app.set_status(&format!("Could not read file: {error}")),
-                        },
-                    );
-                }
+                let files = (0..files.n_items())
+                    .filter_map(|index| files.item(index).and_downcast::<gtk::gio::File>())
+                    .collect();
+                app.attach_files(files);
             },
         );
+    }
+
+    /// Reads `files` and attaches each (chosen, pasted or dropped). Files
+    /// with no local path (a picture dragged out of a browser) are read
+    /// through GIO.
+    pub(crate) fn attach_files(self: &Rc<Self>, files: Vec<gtk::gio::File>) {
+        for file in files {
+            let name = file
+                .basename()
+                .map(|name| name.to_string_lossy().into_owned())
+                .filter(|name| !name.is_empty() && name != "/")
+                .unwrap_or_else(|| "file".to_owned());
+            let Some(path) = file.path() else {
+                let app = self.clone();
+                file.load_contents_async(gtk::gio::Cancellable::NONE, move |result| match result {
+                    Ok((bytes, _)) => app.add_upload(name, bytes.to_vec()),
+                    Err(error) => app.set_status(&format!("Could not read {name}: {error}")),
+                });
+                continue;
+            };
+            if path.is_dir() {
+                self.set_status(&format!("{name} is a folder; only files can be attached"));
+                continue;
+            }
+            self.spawn(
+                async move {
+                    tokio::fs::read(&path)
+                        .await
+                        .map_err(|error| error.to_string())
+                },
+                move |app, result| match result {
+                    Ok(bytes) => app.add_upload(name, bytes),
+                    Err(error) => app.set_status(&format!("Could not read {name}: {error}")),
+                },
+            );
+        }
+    }
+
+    /// Files or a picture dragged over the chat attach to the message being
+    /// written. The drop is taken before the text box sees it, which would
+    /// otherwise insert the files' paths.
+    fn connect_file_drop(self: &Rc<Self>) {
+        let target = gtk::DropTarget::new(glib::Type::INVALID, gtk::gdk::DragAction::COPY);
+        target.set_types(&[gtk::gdk::FileList::static_type(), gtk::gdk::Texture::static_type()]);
+        target.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let hint = self.chat_drop_hint.clone();
+        target.connect_current_drop_notify(move |target| {
+            hint.set_visible(target.current_drop().is_some());
+        });
+        let app = self.clone();
+        target.connect_drop(move |_, value, _, _| {
+            app.chat_drop_hint.set_visible(false);
+            let accepting = app.composer.is_sensitive() && app.composer_box.is_visible();
+            if !accepting {
+                app.set_status("You cannot attach files here");
+                return false;
+            }
+            if let Ok(list) = value.get::<gtk::gdk::FileList>() {
+                app.attach_files(list.files());
+                return true;
+            }
+            if let Ok(texture) = value.get::<gtk::gdk::Texture>() {
+                app.add_upload("image.png".to_owned(), texture.save_to_png_bytes().to_vec());
+                return true;
+            }
+            false
+        });
+        self.chat_drop.add_controller(target);
     }
 
     fn render_upload_tray(self: &Rc<Self>) {
@@ -2957,6 +3052,107 @@ fn preview_fit(width: i32, height: i32) -> (i32, i32) {
 
 fn preview_key(upload: &Upload) -> usize {
     Arc::as_ptr(&upload.bytes) as usize
+}
+
+/// Where pictures being sent are copied so the "Sending…" row can show
+/// them.
+fn pending_directory() -> Option<std::path::PathBuf> {
+    Some(kc_core::paths::cache_dir().ok()?.join("sending"))
+}
+
+/// The attachments a message being sent shows. Pictures are written to
+/// `pending_directory` (named after the send's nonce) and shown from there;
+/// other files show as their name and size.
+fn pending_attachments(nonce: &str, uploads: &[Upload]) -> Vec<kc_state::Attachment> {
+    let directory = pending_directory().filter(|dir| std::fs::create_dir_all(dir).is_ok());
+    uploads
+        .iter()
+        .enumerate()
+        .filter_map(|(index, upload)| {
+            let content_type = kc_http::client::content_type(&upload.name);
+            let mut size = None;
+            let mut url = String::new();
+            if let Some(directory) = &directory
+                && upload_kind(&upload.name, &upload.bytes) == UploadKind::Picture
+                && let Some(dimensions) = picture_size(&upload.bytes)
+            {
+                let extension = upload.name.rsplit_once('.').map_or("png", |(_, ext)| ext);
+                let path = directory.join(format!("{nonce}-{index}.{extension}"));
+                if std::fs::write(&path, upload.bytes.as_slice()).is_ok() {
+                    url = format!("file://{}", path.display());
+                    size = Some(dimensions);
+                }
+            }
+            let content_type = if size.is_some() && content_type.is_empty() { "image/png" } else { content_type };
+            serde_json::from_value(serde_json::json!({
+                "id": index.to_string(),
+                "filename": upload.name,
+                "size": upload.bytes.len(),
+                "url": url,
+                "content_type": (!content_type.is_empty()).then_some(content_type),
+                "width": size.map(|(width, _)| width),
+                "height": size.map(|(_, height)| height),
+            }))
+            .ok()
+        })
+        .collect()
+}
+
+/// Removes the copies written for the send with this nonce.
+fn remove_pending_files(nonce: &str) {
+    let Some(entries) = pending_directory().and_then(|dir| std::fs::read_dir(dir).ok()) else {
+        return;
+    };
+    let prefix = format!("{nonce}-");
+    for entry in entries.flatten() {
+        if entry.file_name().to_string_lossy().starts_with(&prefix) {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+}
+
+/// A picture's width and height, read from its header alone.
+fn picture_size(bytes: &[u8]) -> Option<(u32, u32)> {
+    if bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        return image_webp::WebPDecoder::new(std::io::Cursor::new(bytes)).ok().map(|decoder| decoder.dimensions());
+    }
+    let loader = gtk::gdk_pixbuf::PixbufLoader::new();
+    let found = Rc::new(std::cell::Cell::new(None));
+    let seen = found.clone();
+    loader.connect_size_prepared(move |_, width, height| {
+        seen.set(Some((width.max(1) as u32, height.max(1) as u32)));
+    });
+    // The header comes first; feed it a piece at a time until the size is
+    // known, without decoding the whole picture.
+    for chunk in bytes.chunks(64 * 1024) {
+        if loader.write(chunk).is_err() || found.get().is_some() {
+            break;
+        }
+    }
+    let _ = loader.close();
+    found.get()
+}
+
+/// Whether an attached file is a picture (by its name, or its first bytes).
+pub(crate) fn is_picture(name: &str, bytes: &[u8]) -> bool {
+    upload_kind(name, bytes) == UploadKind::Picture
+}
+
+/// Pastes the clipboard's text into `view` at the cursor, over any
+/// selection, as GTK's own paste would.
+fn paste_text(view: &gtk::TextView) {
+    let view = view.clone();
+    view.clipboard().read_text_async(gtk::gio::Cancellable::NONE, move |result| {
+        let Ok(Some(text)) = result else {
+            return;
+        };
+        let buffer = view.buffer();
+        buffer.begin_user_action();
+        buffer.delete_selection(true, view.is_editable());
+        buffer.insert_at_cursor(&text);
+        buffer.end_user_action();
+        view.scroll_mark_onscreen(&buffer.get_insert());
+    });
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

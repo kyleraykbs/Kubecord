@@ -517,6 +517,7 @@ impl AppState {
         self.user_volumes
             .borrow_mut()
             .insert(user_id, volume as f32);
+        self.save_volumes_soon();
         let _ = self.cmd_tx.try_send(Command::SetUserVolume {
             account,
             user_id,
@@ -535,6 +536,7 @@ impl AppState {
         self.stream_volumes
             .borrow_mut()
             .insert(user_id, volume as f32);
+        self.save_volumes_soon();
         let _ = self.cmd_tx.try_send(Command::SetStreamVolume {
             account,
             user_id,

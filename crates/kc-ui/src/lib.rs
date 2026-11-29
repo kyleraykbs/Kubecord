@@ -2,6 +2,7 @@
 
 mod account_notice;
 mod animation;
+mod call_timer;
 pub mod app;
 mod app_forms;
 mod captcha;
@@ -20,9 +21,11 @@ mod soundboard;
 mod stage;
 mod stickers;
 mod voice_message;
+mod volumes;
 mod search;
 mod components;
 mod composer;
+mod upload_compress;
 mod content;
 mod declared;
 mod decorations;
