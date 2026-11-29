@@ -128,11 +128,13 @@
               # Arguments for the launcher wrapGAppsHook writes. (Set as an
               # attribute they are ignored; the hook's own list is added to.)
               # Go Live sound uses pw-cli, pw-dump and pw-link; the system's
-              # own come first, matching its PipeWire.
+              # own come first, matching its PipeWire. yt-dlp plays videos
+              # from websites (YouTube and others) in the chat: a newer one
+              # on the system's PATH wins, as YouTube breaks old ones.
               preFixup = ''
                 gappsWrapperArgs+=(
                   --prefix GST_PLUGIN_SYSTEM_PATH_1_0 : "${lib.makeSearchPath "lib/gstreamer-1.0" gstPlugins}"
-                  --suffix PATH : "${lib.makeBinPath [ pkgs.pipewire ]}"
+                  --suffix PATH : "${lib.makeBinPath [ pkgs.pipewire pkgs.yt-dlp ]}"
                   # GdkPixbuf needs its loaders cache to decode animated GIFs
                   # (librsvg bundles a full cache: gif, svg and the rest). Without
                   # it the GIF loader is not found and GIFs render as a still.

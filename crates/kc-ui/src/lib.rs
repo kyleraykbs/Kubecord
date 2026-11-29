@@ -44,6 +44,8 @@ mod logger;
 mod login;
 mod markdown;
 mod media_menu;
+mod media_proxy;
+mod media_stream;
 mod members;
 mod menu;
 mod moderation;

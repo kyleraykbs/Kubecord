@@ -335,7 +335,10 @@ passed. They can be turned off in Settings → Advanced, behind a big warning.
 - **Long messages**: a counter shows the length limit, and anything longer is
   sent as several messages automatically.
 - **Media**: images, videos and GIFs with a zooming viewer; right-click any of
-  them to copy the link, open it in a browser or save it.
+  them to copy the link, open it in a browser or save it. Videos play right in
+  the chat, with a pop-out button for a window of their own; YouTube and other
+  website videos play there too when [yt-dlp](https://github.com/yt-dlp/yt-dlp)
+  is installed (the Nix package brings it).
 - **Attachments**: embeds and files (with download), and previews of files
   before you send them. Remove the link previews from your own messages.
 - **GIFs**: every kind (MP4, GIF, …), with favorites and search (including

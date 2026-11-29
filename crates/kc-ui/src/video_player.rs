@@ -6,6 +6,7 @@
 
 use std::rc::Rc;
 
+use gtk::glib;
 use gtk::prelude::*;
 use libadwaita as adw;
 
@@ -105,6 +106,266 @@ impl AppState {
                 None => app.tell("Could not load that video.", 5),
             }
         });
+    }
+}
+
+/// What an inline video plays: a media file's address, or a page (YouTube
+/// and the like) that yt-dlp turns into streams.
+#[derive(Clone)]
+pub(crate) enum InlineSource {
+    Direct(String),
+    Page(String),
+}
+
+impl AppState {
+    /// Plays a video in its place in the chat, over its poster in `frame`.
+    /// `cover` (the play badge) hides while it plays. GTK's controls show on
+    /// hover, with a pop-out button that moves the playing video to a
+    /// window of its own.
+    pub(crate) fn play_inline(
+        self: &Rc<Self>,
+        frame: &gtk::Overlay,
+        cover: Vec<gtk::Widget>,
+        source: InlineSource,
+        link: String,
+    ) {
+        if frame.has_css_class("kc-inline-playing") {
+            return;
+        }
+        frame.add_css_class("kc-inline-playing");
+        for widget in &cover {
+            widget.set_visible(false);
+        }
+        let spinner = gtk::Spinner::new();
+        spinner.set_size_request(40, 40);
+        spinner.set_halign(gtk::Align::Center);
+        spinner.set_valign(gtk::Align::Center);
+        spinner.add_css_class("osd");
+        spinner.start();
+        frame.add_overlay(&spinner);
+
+        let restore = {
+            let frame = frame.downgrade();
+            let spinner = spinner.downgrade();
+            let cover: Vec<glib::WeakRef<gtk::Widget>> = cover.iter().map(|w| w.downgrade()).collect();
+            Rc::new(move || {
+                if let (Some(frame), Some(spinner)) = (frame.upgrade(), spinner.upgrade()) {
+                    frame.remove_overlay(&spinner);
+                    frame.remove_css_class("kc-inline-playing");
+                }
+                for widget in cover.iter().filter_map(|w| w.upgrade()) {
+                    widget.set_visible(true);
+                }
+            })
+        };
+
+        let start = {
+            let app = self.clone();
+            let frame = frame.downgrade();
+            let spinner = spinner.downgrade();
+            let cover = cover.clone();
+            let restore = restore.clone();
+            let link = link.clone();
+            move |uris: Vec<String>| {
+                let Some(frame) = frame.upgrade() else {
+                    return;
+                };
+                if let Some(spinner) = spinner.upgrade() {
+                    frame.remove_overlay(&spinner);
+                }
+                let Some(stream) = crate::media_stream::UriStream::new(&uris) else {
+                    restore();
+                    app.tell("This video cannot be played here.", 5);
+                    return;
+                };
+                app.show_inline_stream(&frame, cover.clone(), stream, link.clone());
+            }
+        };
+
+        match source {
+            InlineSource::Direct(uri) => start(vec![uri]),
+            InlineSource::Page(page) => {
+                // Site streams go through the local proxy, which fetches them
+                // as the site requires (closed ranges, its headers).
+                let runtime = self.runtime.clone();
+                let local = move |streams: &[crate::media_stream::SiteStream]| -> Vec<String> {
+                    streams
+                        .iter()
+                        .filter_map(|stream| crate::media_proxy::local_uri(&runtime, &stream.url, stream.headers.clone()))
+                        .collect()
+                };
+                if let Some(streams) = crate::media_stream::resolved(&page) {
+                    start(local(&streams));
+                    return;
+                }
+                let start = glib::thread_guard::ThreadGuard::new(start);
+                let restore = glib::thread_guard::ThreadGuard::new(restore);
+                let local = glib::thread_guard::ThreadGuard::new(local);
+                let key = page.clone();
+                self.spawn(crate::media_stream::resolve(page), move |app, result| {
+                    use crate::media_stream::ResolveError;
+                    match result {
+                        Ok(streams) => {
+                            crate::media_stream::remember(&key, &streams);
+                            let uris = (local.get_ref())(&streams);
+                            (start.into_inner())(uris);
+                        }
+                        Err(error) => {
+                            (restore.get_ref())();
+                            let message = match error {
+                                ResolveError::Missing => {
+                                    "Videos from websites play here with yt-dlp installed: opening it in your browser".to_owned()
+                                }
+                                ResolveError::Failed(reason) => format!("Could not play this here ({reason}): opening it in your browser"),
+                            };
+                            app.tell(&message, 6);
+                            open_uri(Some(app.window.upcast_ref()), &key);
+                        }
+                    }
+                });
+            }
+        }
+    }
+
+    /// Puts a playing stream over `frame`'s poster, with a pop-out button
+    /// revealed on hover.
+    fn show_inline_stream(
+        self: &Rc<Self>,
+        frame: &gtk::Overlay,
+        cover: Vec<gtk::Widget>,
+        stream: crate::media_stream::UriStream,
+        link: String,
+    ) {
+        let video = gtk::Video::new();
+        video.set_halign(gtk::Align::Fill);
+        video.set_valign(gtk::Align::Fill);
+        video.add_css_class("kc-inline-video");
+        video.set_media_stream(Some(&stream));
+        frame.add_overlay(&video);
+
+        let pop = icon_button("window-new-symbolic", "Pop Out");
+        pop.add_css_class("osd");
+        pop.add_css_class("circular");
+        pop.set_halign(gtk::Align::End);
+        pop.set_valign(gtk::Align::Start);
+        pop.set_margin_top(6);
+        pop.set_margin_end(6);
+        pop.set_visible(false);
+        frame.add_overlay(&pop);
+        let hover = gtk::EventControllerMotion::new();
+        let shown = pop.downgrade();
+        hover.connect_enter(move |_, _, _| {
+            if let Some(pop) = shown.upgrade() {
+                pop.set_visible(true);
+            }
+        });
+        let shown = pop.downgrade();
+        hover.connect_leave(move |_| {
+            if let Some(pop) = shown.upgrade() {
+                pop.set_visible(false);
+            }
+        });
+        frame.add_controller(hover.clone());
+
+        // Back to the poster: popped out (`keep`: the video widget moves on,
+        // still playing), or the stream failed.
+        let close = {
+            let frame = frame.downgrade();
+            let video = video.downgrade();
+            let pop = pop.downgrade();
+            let hover = hover.downgrade();
+            move |keep: bool| {
+                let Some(frame) = frame.upgrade() else {
+                    return;
+                };
+                if let Some(video) = video.upgrade()
+                    && video.parent().as_ref() == Some(frame.upcast_ref())
+                {
+                    if !keep {
+                        video.set_media_stream(gtk::MediaStream::NONE);
+                    }
+                    frame.remove_overlay(&video);
+                }
+                if let Some(pop) = pop.upgrade() {
+                    frame.remove_overlay(&pop);
+                }
+                if let Some(hover) = hover.upgrade() {
+                    frame.remove_controller(&hover);
+                }
+                frame.remove_css_class("kc-inline-playing");
+                for widget in &cover {
+                    widget.set_visible(true);
+                }
+            }
+        };
+        let close = Rc::new(close);
+
+        let app = self.clone();
+        let closer = close.clone();
+        let moving = video.clone();
+        pop.connect_clicked(move |_| {
+            // The same widget moves, controls and all: a new one would set
+            // its seek bar up afresh and seek the stream while doing it.
+            closer(true);
+            app.pop_out_chat_video(moving.clone(), &link);
+        });
+
+        let app = self.clone();
+        let closer = close.clone();
+        stream.connect_error_notify(move |stream| {
+            if let Some(error) = stream.error() {
+                closer(false);
+                app.tell(&format!("Could not play the video: {}", error.message()), 6);
+            }
+        });
+        stream.play();
+    }
+
+    /// A window for a video taken out of the chat, carrying on from where
+    /// it was.
+    fn pop_out_chat_video(self: &Rc<Self>, video: gtk::Video, link: &str) {
+        video.set_hexpand(true);
+        video.set_vexpand(true);
+        video.remove_css_class("kc-inline-video");
+        let Some(stream) = video.media_stream() else {
+            return;
+        };
+
+        let header = adw::HeaderBar::new();
+        let open = icon_button("web-browser-symbolic", "Open in Browser");
+        let target = link.to_owned();
+        let parent = self.window.clone();
+        open.connect_clicked(move |_| open_uri(Some(parent.upcast_ref()), &target));
+        header.pack_start(&open);
+        let copy = icon_button("edit-copy-symbolic", "Copy Link");
+        let target = link.to_owned();
+        let app = self.clone();
+        copy.connect_clicked(move |button| {
+            button.clipboard().set_text(&target);
+            app.tell("Link copied", 3);
+        });
+        header.pack_start(&copy);
+
+        let view = adw::ToolbarView::new();
+        view.add_top_bar(&header);
+        view.set_content(Some(&video));
+        let size = (
+            (f64::from(self.window.width()) * 0.7) as i32,
+            (f64::from(self.window.height()) * 0.7) as i32,
+        );
+        let key = format!("stream:{link}:{}", glib::monotonic_time());
+        let title = if media_extension(link) == "mp4" && !link.contains(".mp4") { "Video".to_owned() } else { file_title(link) };
+        let (window, _) = self.aux_window(&key, &title, size, &view);
+        // Closing the window ends the video.
+        let playing = stream.clone();
+        window.connect_close_request(move |_| {
+            playing.pause();
+            glib::Propagation::Proceed
+        });
+        window.present();
+        if !stream.is_playing() && !stream.is_ended() {
+            stream.play();
+        }
     }
 }
 

@@ -27,6 +27,7 @@ pkgbase = kubecord-git
 	depends = gst-plugin-pipewire
 	depends = gst-plugin-rsaudiofx
 	optdepends = gst-plugin-va: hardware video encoding for screen share and camera
+	optdepends = yt-dlp: play YouTube and other website videos in the chat
 	provides = kubecord
 	conflicts = kubecord
 	options = !lto

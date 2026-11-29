@@ -28,6 +28,7 @@ depends=(
 )
 optdepends=(
   'gst-plugin-va: hardware video encoding for screen share and camera'
+  'yt-dlp: play YouTube and other website videos in the chat'
 )
 makedepends=('cargo' 'clang' 'cmake' 'git')
 provides=("$_pkgname")

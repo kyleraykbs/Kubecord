@@ -1307,7 +1307,9 @@ impl AppState {
         let picture = gtk::Picture::new();
         picture.set_can_shrink(true);
         picture.set_content_fit(gtk::ContentFit::Cover);
-        picture.set_size_request(-1, display_height);
+        // With no poster (a bare video link), the frame keeps its size for
+        // the video played in it.
+        picture.set_size_request(if media.still.is_empty() { display_width } else { -1 }, display_height);
         picture.add_css_class("kc-media");
         picture.set_overflow(gtk::Overflow::Hidden);
         if let Some(description) = media.description.filter(|text| !text.is_empty()) {
@@ -1317,6 +1319,8 @@ impl AppState {
 
         let overlay = gtk::Overlay::new();
         overlay.set_child(Some(&picture));
+        // Hidden while the video plays in place.
+        let mut cover: Vec<gtk::Widget> = Vec::new();
         match &media.kind {
             MediaKind::Video { .. } => {
                 let play = gtk::Image::from_icon_name("media-playback-start-symbolic");
@@ -1327,6 +1331,8 @@ impl AppState {
                 play.set_valign(gtk::Align::Center);
                 play.set_can_target(false);
                 overlay.add_overlay(&play);
+                overlay.add_css_class("kc-video-frame");
+                cover.push(play.upcast());
             }
             MediaKind::Gif { .. } | MediaKind::AnimatedGif => {
                 let tag = gtk::Label::new(Some("GIF"));
@@ -1444,8 +1450,8 @@ impl AppState {
         enum OnClick {
             Nothing,
             Viewer(String),
-            External(String),
-            PlayVideo(String),
+            /// Play in place: a video file, or a page yt-dlp can read.
+            Inline(crate::video_player::InlineSource),
         }
         let action = match &media.kind {
             // A real GIF opens animated in the viewer, pointed at the original
@@ -1454,8 +1460,10 @@ impl AppState {
             MediaKind::Image => OnClick::Viewer(media.target.to_owned()),
             MediaKind::Video {
                 file_url: Some(file),
-            } => OnClick::PlayVideo(file.clone()),
-            MediaKind::Video { file_url: None } => OnClick::External(media.target.to_owned()),
+            } => OnClick::Inline(crate::video_player::InlineSource::Direct(file.clone())),
+            MediaKind::Video { file_url: None } => {
+                OnClick::Inline(crate::video_player::InlineSource::Page(media.target.to_owned()))
+            }
             MediaKind::Gif { .. } => OnClick::Nothing,
         };
         // Right-click: open, copy the link or picture, save the file.
@@ -1490,14 +1498,19 @@ impl AppState {
             let click = gtk::GestureClick::new();
             let app = self.clone();
             let preview_url = url.clone();
+            let frame = overlay.downgrade();
+            let link = media.target.to_owned();
             click.connect_released(move |_, _, _, _| {
                 if hidden.get() {
                     return;
                 }
                 match &action {
                     OnClick::Viewer(target) => app.show_image(target, &preview_url),
-                    OnClick::External(target) => open_uri(Some(app.window.upcast_ref()), target),
-                    OnClick::PlayVideo(file) => app.show_video(file, &preview_url),
+                    OnClick::Inline(source) => {
+                        if let Some(frame) = frame.upgrade() {
+                            app.play_inline(&frame, cover.clone(), source.clone(), link.clone());
+                        }
+                    }
                     OnClick::Nothing => {}
                 }
             });

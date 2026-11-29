@@ -159,6 +159,44 @@ async fn fetch_up_to(url: &str, most: usize) -> Result<Vec<u8>> {
     Ok(bytes.to_vec())
 }
 
+/// One bounded piece (`start..=end`) of a media file, read as it arrives.
+/// For hosts that refuse to send a whole file in one response (YouTube's
+/// video servers answer anything but a closed byte range with 403).
+pub struct RangePiece {
+    /// The whole file's length, from `Content-Range`.
+    pub total: Option<u64>,
+    pub content_type: Option<String>,
+    body: Body,
+}
+
+type Body = std::pin::Pin<Box<dyn futures_util::Stream<Item = wreq::Result<Vec<u8>>> + Send>>;
+
+impl RangePiece {
+    /// The next bytes of the piece, or `None` at its end.
+    pub async fn next(&mut self) -> Result<Option<Vec<u8>>> {
+        use futures_util::StreamExt as _;
+        Ok(self.body.next().await.transpose()?)
+    }
+}
+
+/// Starts fetching bytes `start..=end` of `url` with these request
+/// headers (a site's own, as yt-dlp reports them). No credentials.
+pub async fn fetch_range(url: &str, headers: &[(String, String)], start: u64, end: u64) -> Result<RangePiece> {
+    let mut request = CLIENT.get(url).header("range", format!("bytes={start}-{end}"));
+    for (name, value) in headers {
+        request = request.header(name.as_str(), value.as_str());
+    }
+    let response = request.send().await?.error_for_status()?;
+    let header = |name: &str| response.headers().get(name).and_then(|value| value.to_str().ok()).map(str::to_owned);
+    let total = header("content-range")
+        .and_then(|range| range.rsplit('/').next().and_then(|total| total.trim().parse().ok()))
+        .or_else(|| (response.status().as_u16() == 200).then(|| response.content_length()).flatten());
+    let content_type = header("content-type");
+    use futures_util::StreamExt as _;
+    let body: Body = Box::pin(response.bytes_stream().map(|piece| piece.map(|bytes| bytes.to_vec())));
+    Ok(RangePiece { total, content_type, body })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

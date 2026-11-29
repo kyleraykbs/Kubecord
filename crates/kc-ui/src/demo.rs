@@ -592,6 +592,94 @@ impl AppState {
                     }
                 });
             }
+            "video-inline" => {
+                // A video attachment (KUBECORD_DEMO_VIDEO, a path) and a
+                // YouTube embed; KUBECORD_VIDEO_PLAY=file|page plays one in
+                // place, KUBECORD_VIDEO_POPOUT then moves it to a window.
+                let file = std::env::var("KUBECORD_DEMO_VIDEO").unwrap_or_default();
+                let mut posted = message(id_at(60_000, 30), 2, "");
+                posted["attachments"] = json!([{
+                    "id": "901", "filename": "clip.mp4", "size": 300000,
+                    "url": format!("file://{file}"), "proxy_url": "",
+                    "content_type": "video/mp4", "width": 640, "height": 360
+                }]);
+                store.apply("MESSAGE_CREATE", &posted);
+                let page = std::env::var("KUBECORD_DEMO_PAGE")
+                    .unwrap_or_else(|_| "https://www.youtube.com/watch?v=aqz-KE-bpKQ".to_owned());
+                let mut linked = message(id_at(50_000, 31), 3, &page);
+                linked["embeds"] = json!([{
+                    "type": "video", "url": page, "title": "Big Buck Bunny",
+                    "provider": {"name": "YouTube"},
+                    "thumbnail": {"url": "https://i.ytimg.com/vi/aqz-KE-bpKQ/hqdefault.jpg", "width": 480, "height": 360},
+                    "video": {"url": "https://www.youtube.com/embed/aqz-KE-bpKQ", "width": 1280, "height": 720}
+                }]);
+                if std::env::var("KUBECORD_VIDEO_PLAY").as_deref() != Ok("file") {
+                    store.apply("MESSAGE_CREATE", &linked);
+                }
+                self.open_channel(general.clone());
+                if let Ok(which) = std::env::var("KUBECORD_VIDEO_PLAY") {
+                    let app = self.clone();
+                    glib::timeout_add_local_once(Duration::from_millis(1200), move || {
+                        let frames: Vec<gtk::Overlay> = descendants::<gtk::Overlay>(&app.window.clone().upcast())
+                            .into_iter()
+                            .filter(|frame| frame.has_css_class("kc-video-frame"))
+                            .collect();
+                        eprintln!("demo: {} video frames", frames.len());
+                        let (frame, source) = match which.as_str() {
+                            "page" => (frames.last().cloned(), crate::video_player::InlineSource::Page(page.clone())),
+                            _ => (frames.first().cloned(), crate::video_player::InlineSource::Direct(format!("file://{file}"))),
+                        };
+                        if let Some(frame) = frame {
+                            app.play_inline(&frame, Vec::new(), source, page.clone());
+                        }
+                    });
+                    // KUBECORD_VIDEO_SEEK=seconds: seek there after 12 s and
+                    // report where it is 6 s later.
+                    if let Some(target) = std::env::var("KUBECORD_VIDEO_SEEK").ok().and_then(|s| s.parse::<i64>().ok()) {
+                        let app = self.clone();
+                        glib::timeout_add_local_once(Duration::from_secs(12), move || {
+                            let videos = descendants::<gtk::Video>(&app.window.clone().upcast());
+                            let Some(stream) = videos.first().and_then(|video| video.media_stream()) else {
+                                eprintln!("demo: no inline video to seek");
+                                return;
+                            };
+                            eprintln!("demo: at {:.1}s, seeking to {target}s", stream.timestamp() as f64 / 1e6);
+                            stream.seek(target * 1_000_000);
+                            glib::timeout_add_local_once(Duration::from_secs(6), move || {
+                                eprintln!("demo: after seeking at {:.1}s playing={}", stream.timestamp() as f64 / 1e6, stream.is_playing());
+                            });
+                        });
+                    }
+                    // KUBECORD_VIDEO_POPOUT: press Pop Out after 20 s.
+                    if std::env::var_os("KUBECORD_VIDEO_POPOUT").is_some() {
+                        let app = self.clone();
+                        glib::timeout_add_local_once(Duration::from_secs(20), move || {
+                            let button = descendants::<gtk::Button>(&app.window.clone().upcast())
+                                .into_iter()
+                                .find(|button| button.tooltip_text().as_deref() == Some("Pop Out"));
+                            if let Some(stream) = descendants::<gtk::Video>(&app.window.clone().upcast()).first().and_then(|v| v.media_stream()) {
+                                eprintln!("demo: before pop out at {:.1}s", stream.timestamp() as f64 / 1e6);
+                            }
+                            match button {
+                                Some(button) => button.emit_clicked(),
+                                None => eprintln!("demo: no Pop Out button"),
+                            }
+                            glib::timeout_add_local_once(Duration::from_secs(4), move || {
+                                let windows = gtk::Window::list_toplevels();
+                                let playing = windows
+                                    .iter()
+                                    .filter_map(|w| w.downcast_ref::<gtk::Window>())
+                                    .flat_map(|w| descendants::<gtk::Video>(&w.clone().upcast()))
+                                    .filter_map(|video| video.media_stream())
+                                    .map(|stream| (stream.timestamp() as f64 / 1e6, stream.is_playing()))
+                                    .collect::<Vec<_>>();
+                                let inline = descendants::<gtk::Video>(&app.window.clone().upcast()).len();
+                                eprintln!("demo: windows={} videos(position, playing)={playing:?} inline videos left={inline}", windows.len());
+                            });
+                        });
+                    }
+                }
+            }
             "voice-messages" => {
                 // A voice message, and recording another (from a test tone).
                 use base64::Engine as _;
