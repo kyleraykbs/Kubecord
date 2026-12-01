@@ -30,6 +30,7 @@ pub fn build_app() -> adw::Application {
     // of) an instance that is already open.
     let flags = if std::env::var_os("KUBECORD_SCREENSHOT").is_some()
         || std::env::var_os("KUBECORD_DEMO").is_some()
+        || std::env::var_os("KUBECORD_ACTIVITY").is_some()
     {
         gtk::gio::ApplicationFlags::NON_UNIQUE
     } else {
@@ -222,6 +223,17 @@ pub fn run() -> glib::ExitCode {
                 if let Some(channel) = channel {
                     app_state.open_channel(channel);
                 }
+            });
+        }
+        // `KUBECORD_ACTIVITY=<app id>`: launches that Activity in the
+        // channel `KUBECORD_OPEN` opened (or the call), once it is open.
+        if let Some(application_id) = std::env::var("KUBECORD_ACTIVITY")
+            .ok()
+            .and_then(|id| id.parse::<Snowflake>().ok())
+        {
+            let app_state = state.clone();
+            glib::timeout_add_local_once(Duration::from_millis(8000), move || {
+                app_state.launch_activity_here(application_id);
             });
         }
         // Keeps the information panels on videos current.

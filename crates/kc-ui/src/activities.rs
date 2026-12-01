@@ -481,6 +481,20 @@ impl AppState {
         popover.popup();
     }
 
+    /// Development aid (`KUBECORD_ACTIVITY`): launches `application_id` in
+    /// the open channel, or the call when the channel cannot host it.
+    pub(crate) fn launch_activity_here(self: &Rc<Self>, application_id: Snowflake) {
+        match self.channel_place().or_else(|| self.call_place()) {
+            Some(place) => {
+                tracing::info!(app = %application_id, channel = %place.0, "launching an activity (KUBECORD_ACTIVITY)");
+                self.launch_activity(application_id, place);
+            }
+            None => tracing::warn!(
+                "KUBECORD_ACTIVITY: no channel open to launch in (set KUBECORD_OPEN)"
+            ),
+        }
+    }
+
     /// Starts `application_id` in `place`, as the official client does: by
     /// its launch (primary entry point) command. The instance, and with it
     /// the window, comes on the gateway.
@@ -864,6 +878,10 @@ mod frame {
         if let Some(settings) = WebViewExt::settings(&view) {
             settings.set_user_agent(Some(kc_core::super_properties::user_agent()));
             settings.set_enable_developer_extras(inspector);
+            // Development aid: the Activity's console on stdout.
+            settings.set_enable_write_console_messages_to_stdout(
+                std::env::var_os("KUBECORD_ACTIVITY_CONSOLE").is_some(),
+            );
             settings.set_hardware_acceleration_policy(webkit6::HardwareAccelerationPolicy::Always);
             settings.set_enable_webgl(true);
             settings.set_media_playback_requires_user_gesture(false);
@@ -1882,4 +1900,3 @@ mod tests {
         );
     }
 }
-
