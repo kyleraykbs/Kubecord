@@ -39,6 +39,19 @@ pub const BITRATES: [u32; 10] = [
 
 pub const STREAM_DELAYS: [u64; 5] = [0, 500, 1000, 2000, 3000];
 
+/// Which of Discord's dark themes its colors come from (Discord's own names).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DiscordDarkTheme {
+    /// The lighter grey.
+    Ash,
+    /// Discord's default dark theme.
+    #[default]
+    Dark,
+    /// Pure black.
+    Onyx,
+}
+
 /// When messages in the open channel stay quiet.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -206,6 +219,10 @@ pub struct CapturePreferences {
     pub follow_system_scheme: bool,
     /// Discord's dark (true) or light theme, when not following the system.
     pub dark_scheme: bool,
+    /// Which of Discord's dark themes, while `dark_scheme` is on.
+    pub discord_dark_theme: DiscordDarkTheme,
+    /// Discord's colors from before its 2025 redesign, in place of today's.
+    pub classic_discord_colors: bool,
     /// Use Discord's typeface (gg sans, downloaded on request). Off by default.
     pub discord_font: bool,
     /// Draw emoji with Twemoji, as Discord does. On by default.
@@ -362,6 +379,8 @@ impl Default for CapturePreferences {
             spellcheck: true,
             follow_system_scheme: true,
             dark_scheme: true,
+            discord_dark_theme: DiscordDarkTheme::Dark,
+            classic_discord_colors: false,
             discord_font: false,
             discord_emoji: true,
             transparent_background: false,

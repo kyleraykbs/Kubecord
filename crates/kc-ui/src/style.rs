@@ -74,6 +74,15 @@ headerbar.kc-title-bar windowcontrols button {
     min-width: 22px;
     padding: 2px;
 }
+/* 1px lines, as in Discord: under the channel list's and the chat's
+   headers (one line across the window) and down the member list's edge. */
+headerbar.kc-chat-header,
+.kc-pane-sidebar headerbar {
+    box-shadow: inset 0 -1px alpha(@window_fg_color, 0.1);
+}
+.kc-pane-members {
+    box-shadow: inset 1px 0 alpha(@window_fg_color, 0.1);
+}
 .kc-rail {
     background-color: @headerbar_shade_color;
     background-color: color-mix(in srgb, @window_bg_color 92%, black);

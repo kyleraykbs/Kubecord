@@ -185,6 +185,8 @@ Kubecord uses when neither the app nor your configuration sets a value.
 | `animate_gifs_unfocused` | `false` | Keep GIFs playing while the window is not focused. |
 | `follow_system_scheme` | `true` | Use your system's libadwaita colors and light/dark preference. `false` uses Discord's colors (see `dark_scheme`). |
 | `dark_scheme` | `true` | Discord's dark (`true`) or light (`false`) theme, when `follow_system_scheme` is `false`. |
+| `discord_dark_theme` | `"dark"` | Which of Discord's dark themes, while `dark_scheme` is `true`: `"dark"`, `"ash"` (lighter grey) or `"onyx"` (black). |
+| `classic_discord_colors` | `false` | Discord's colors from before its 2025 redesign, in dark or light per `dark_scheme`. |
 | `discord_font` | `false` | Use Discord's font, gg sans (downloaded once from discord.com). |
 | `discord_emoji` | `true` | Draw emoji with Discord's artwork instead of your emoji font. |
 | `transparent_background` | `false` | Let the desktop show through the window's background. |

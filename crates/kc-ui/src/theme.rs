@@ -15,7 +15,7 @@ use std::sync::LazyLock;
 use gtk::prelude::*;
 use libadwaita as adw;
 
-use crate::settings::CapturePreferences;
+use crate::settings::{CapturePreferences, DiscordDarkTheme};
 use crate::shell::AppState;
 
 const WEB_APP: &str = "https://discord.com/app";
@@ -50,7 +50,7 @@ thread_local! {
 pub(crate) fn apply_color_scheme(prefs: &CapturePreferences) {
     let scheme = if prefs.follow_system_scheme {
         adw::ColorScheme::Default
-    } else if prefs.dark_scheme {
+    } else if DiscordTheme::of(prefs).is_dark() {
         adw::ColorScheme::ForceDark
     } else {
         adw::ColorScheme::ForceLight
@@ -59,11 +59,11 @@ pub(crate) fn apply_color_scheme(prefs: &CapturePreferences) {
     if manager.color_scheme() != scheme {
         manager.set_color_scheme(scheme);
     }
-    let palette = (!prefs.follow_system_scheme).then(|| discord_palette(prefs.dark_scheme));
-    set_palette_css(palette.as_deref());
+    let theme = (!prefs.follow_system_scheme).then(|| DiscordTheme::of(prefs));
+    set_palette_css(theme.map(discord_palette).as_deref());
     let see_through = prefs
         .transparent_background
-        .then(|| transparency_css(prefs.background_opacity));
+        .then(|| transparency_css(prefs.background_opacity, theme));
     set_css(&TRANSPARENCY_CSS, see_through.as_deref(), 3);
 }
 
@@ -71,16 +71,18 @@ pub(crate) fn apply_color_scheme(prefs: &CapturePreferences) {
 /// showing through the rest. Each part is painted once, side by side over
 /// a clear window, never one over another (the member list inside the chat
 /// pane came out nearly solid when both were painted). The title bar, alone
-/// over the desktop, is kept more solid than the panes.
-pub(crate) fn transparency_css(opacity: u8) -> String {
+/// over the desktop, is kept more solid than the panes. With one of
+/// Discord's themes, its own rail and account bar colors are used.
+pub(crate) fn transparency_css(opacity: u8, theme: Option<DiscordTheme>) -> String {
     let opacity = opacity.clamp(1, 100);
     let title_opacity = opacity + (100 - opacity) / 2;
     let see = |color: &str| format!("color-mix(in srgb, {color} {opacity}%, transparent)");
+    let palette = theme.map(Palette::of);
     format!(
         "window.kc-main-window {{ background-color: transparent; }}
 window.kc-main-window .kc-title-bar,
 window.kc-main-window .kc-title-bar:backdrop {{
-    background-color: color-mix(in srgb, @headerbar_bg_color {title_opacity}%, transparent);
+    background-color: color-mix(in srgb, {title} {title_opacity}%, transparent);
     box-shadow: none;
 }}
 /* Unfocused, libadwaita fades header bars' contents to half and repaints
@@ -98,8 +100,8 @@ window.kc-main-window .kc-pane-chat > .top-bar,
 window.kc-main-window .kc-pane-chat > .top-bar:backdrop,
 window.kc-main-window .kc-chat-body,
 window.kc-main-window .kc-pane-friends {{ background-color: {chat}; box-shadow: none; }}
-window.kc-main-window .kc-pane-members {{ background-color: {sidebar}; }}
-window.kc-main-window .kc-pane-chat,
+window.kc-main-window .kc-pane-members {{ background-color: {members}; }}
+{user_bar}window.kc-main-window .kc-pane-chat,
 window.kc-main-window .kc-chat-header,
 window.kc-main-window .kc-chat-header:backdrop,
 window.kc-main-window .kc-pane-sidebar headerbar,
@@ -113,86 +115,262 @@ window.kc-main-window .kc-pane-chat .content-pane:backdrop,
 window.kc-main-window .kc-pane-sidebar list,
 window.kc-main-window .kc-pane-chat list,
 window.kc-main-window .kc-pane-members list {{ background-color: transparent; box-shadow: none; }}
+/* The lines under the headers, which the rule above would take away. */
+window.kc-main-window headerbar.kc-chat-header,
+window.kc-main-window headerbar.kc-chat-header:backdrop,
+window.kc-main-window .kc-pane-sidebar headerbar,
+window.kc-main-window .kc-pane-sidebar headerbar:backdrop {{ box-shadow: inset 0 -1px {line}; }}
 ",
-        rail = see("color-mix(in srgb, @window_bg_color 92%, black)"),
-        sidebar = see("@sidebar_bg_color"),
-        chat = see("@window_bg_color"),
+        rail = see(palette.as_ref().map_or(
+            "color-mix(in srgb, @window_bg_color 92%, black)",
+            |p| p.rail
+        )),
+        // Over the see-through sidebar a solid bar would stand out alone.
+        user_bar = palette.as_ref().map_or(String::new(), |p| format!(
+            "window.kc-main-window .kc-userbar {{ background-color: {}; }}\n",
+            see(p.user_bar)
+        )),
+        sidebar = see(palette.as_ref().map_or("@sidebar_bg_color", |p| p.sidebar)),
+        members = see(palette.as_ref().map_or("@sidebar_bg_color", |p| p.members)),
+        title = palette.as_ref().map_or("@headerbar_bg_color", |p| p.sidebar),
+        chat = see(palette.as_ref().map_or("@window_bg_color", |p| p.chat)),
+        line = palette
+            .as_ref()
+            .map_or("alpha(@window_fg_color, 0.1)", |p| p.border),
     )
 }
 
-/// Discord's colors, as libadwaita's palette variables (so every widget
-/// follows) plus the surfaces kubecord draws itself: the server rail and the
-/// message box.
-pub(crate) fn discord_palette(dark: bool) -> String {
-    // Discord's names: tertiary (server rail), secondary (channel list and
-    // member list), primary (chat), the message box, menus, text.
-    struct Palette {
-        tertiary: &'static str,
-        secondary: &'static str,
-        primary: &'static str,
-        input: &'static str,
-        floating: &'static str,
-        text: &'static str,
-        header: &'static str,
-        muted: &'static str,
-        accent_text: &'static str,
-        shade: &'static str,
+/// One of Discord's themes, as the settings list them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DiscordTheme {
+    Dark(DiscordDarkTheme),
+    Light,
+    ClassicDark,
+    ClassicLight,
+}
+
+/// The themes in the order the Theming page lists them.
+pub(crate) const DISCORD_THEMES: [(DiscordTheme, &str); 6] = [
+    (DiscordTheme::Dark(DiscordDarkTheme::Dark), "Dark"),
+    (DiscordTheme::Dark(DiscordDarkTheme::Ash), "Ash"),
+    (DiscordTheme::Dark(DiscordDarkTheme::Onyx), "Onyx"),
+    (DiscordTheme::Light, "Light"),
+    (DiscordTheme::ClassicDark, "Classic Dark"),
+    (DiscordTheme::ClassicLight, "Classic Light"),
+];
+
+impl DiscordTheme {
+    /// The theme the settings pick.
+    pub(crate) fn of(prefs: &CapturePreferences) -> Self {
+        match (prefs.classic_discord_colors, prefs.dark_scheme) {
+            (true, true) => Self::ClassicDark,
+            (true, false) => Self::ClassicLight,
+            (false, true) => Self::Dark(prefs.discord_dark_theme),
+            (false, false) => Self::Light,
+        }
     }
-    let p = if dark {
-        Palette {
-            tertiary: "#1e1f22",
-            secondary: "#2b2d31",
-            primary: "#313338",
-            input: "#383a40",
-            floating: "#111214",
-            text: "#dbdee1",
-            header: "#f2f3f5",
-            muted: "#949ba4",
-            accent_text: "#949cf7",
-            shade: "rgba(0, 0, 0, 0.24)",
+
+    /// Puts this theme in the settings. Picking a light one keeps the dark
+    /// theme chosen before, for when dark is picked again.
+    pub(crate) fn store(self, prefs: &mut CapturePreferences) {
+        prefs.classic_discord_colors = matches!(self, Self::ClassicDark | Self::ClassicLight);
+        prefs.dark_scheme = matches!(self, Self::Dark(_) | Self::ClassicDark);
+        if let Self::Dark(theme) = self {
+            prefs.discord_dark_theme = theme;
         }
-    } else {
-        Palette {
-            tertiary: "#e3e5e8",
-            secondary: "#f2f3f5",
-            primary: "#ffffff",
-            input: "#ebedef",
-            floating: "#ffffff",
-            text: "#313338",
-            header: "#060607",
-            muted: "#5c5e66",
-            accent_text: "#4752c4",
-            shade: "rgba(0, 0, 0, 0.08)",
+    }
+
+    pub(crate) fn is_dark(self) -> bool {
+        matches!(self, Self::Dark(_) | Self::ClassicDark)
+    }
+}
+
+/// A theme's colors, by what kubecord paints with them.
+struct Palette {
+    /// The server rail.
+    rail: &'static str,
+    /// The channel list (and the title bar across the window's top).
+    sidebar: &'static str,
+    /// The member list.
+    members: &'static str,
+    /// The chat, and the bar over it.
+    chat: &'static str,
+    /// The account's own bar under the channel list.
+    user_bar: &'static str,
+    /// The message box.
+    input: &'static str,
+    /// Menus and popovers.
+    floating: &'static str,
+    /// The lines under the headers and down the member list's edge.
+    border: &'static str,
+    dialog: &'static str,
+    card: &'static str,
+    text: &'static str,
+    header: &'static str,
+    muted: &'static str,
+    accent_text: &'static str,
+    shade: &'static str,
+}
+
+impl Palette {
+    /// Discord's values for each theme. Today's are read from the web app's
+    /// stylesheet (its `--background-base-lowest` for the rail, the channel
+    /// list and the title bar, `-base-lower` for the chat and member list,
+    /// checked against the web app on screen, `-base-low` for the
+    /// account bar, `--chat-background-default` for the message box,
+    /// `--background-surface-higher` for menus, `--modal-background`,
+    /// `--background-surface-high` for cards, `--border-subtle` for lines,
+    /// and `--text-default`,
+    /// `--text-strong`, `--text-muted`); the classic ones are its
+    /// `--background-tertiary`, `-secondary`, `-primary`,
+    /// `-secondary-alt` and `--channeltextarea-background` from before the
+    /// 2025 redesign.
+    fn of(theme: DiscordTheme) -> Self {
+        const DARK_SHADE: &str = "rgba(0, 0, 0, 0.24)";
+        const LIGHT_SHADE: &str = "rgba(0, 0, 0, 0.08)";
+        // `--border-subtle` in the dark themes; the classic themes had their
+        // header's shadow (`--elevation-low`'s first line) instead.
+        const SUBTLE_12: &str = "rgba(151, 151, 159, 0.12)";
+        match theme {
+            DiscordTheme::Dark(DiscordDarkTheme::Dark) => Self {
+                rail: "#121214",
+                sidebar: "#121214",
+                members: "#1a1a1e",
+                chat: "#1a1a1e",
+                user_bar: "#202024",
+                input: "#222327",
+                floating: "#28282d",
+                border: SUBTLE_12,
+                dialog: "#242429",
+                card: "#242429",
+                text: "#efeff1",
+                header: "#fbfbfb",
+                muted: "#96979e",
+                accent_text: "#949cf7",
+                shade: DARK_SHADE,
+            },
+            DiscordTheme::Dark(DiscordDarkTheme::Ash) => Self {
+                rail: "#2c2d32",
+                sidebar: "#2c2d32",
+                members: "#323339",
+                chat: "#323339",
+                user_bar: "#36373e",
+                input: "#393a41",
+                floating: "#3c3d45",
+                border: SUBTLE_12,
+                dialog: "#393a41",
+                card: "#393a41",
+                text: "#f3f3f4",
+                header: "#ffffff",
+                muted: "#abacb2",
+                accent_text: "#949cf7",
+                shade: DARK_SHADE,
+            },
+            DiscordTheme::Dark(DiscordDarkTheme::Onyx) => Self {
+                rail: "#000000",
+                sidebar: "#000000",
+                members: "#000000",
+                chat: "#000000",
+                user_bar: "#000000",
+                input: "#101013",
+                floating: "#121214",
+                border: "rgba(151, 151, 159, 0.2)",
+                dialog: "#0a0a0c",
+                card: "#0a0a0c",
+                text: "#d4d5d8",
+                header: "#dcdcdf",
+                muted: "#81828a",
+                accent_text: "#949cf7",
+                shade: DARK_SHADE,
+            },
+            DiscordTheme::Light => Self {
+                rail: "#f3f3f4",
+                sidebar: "#f3f3f4",
+                members: "#fbfbfb",
+                chat: "#fbfbfb",
+                user_bar: "#fbfbfb",
+                input: "#ffffff",
+                floating: "#ffffff",
+                border: "rgba(151, 151, 159, 0.28)",
+                dialog: "#ffffff",
+                card: "#ffffff",
+                text: "#2e2e34",
+                header: "#28282d",
+                muted: "#6c6d76",
+                accent_text: "#4752c4",
+                shade: LIGHT_SHADE,
+            },
+            DiscordTheme::ClassicDark => Self {
+                rail: "#1e1f22",
+                sidebar: "#2b2d31",
+                members: "#2b2d31",
+                chat: "#313338",
+                user_bar: "#232428",
+                input: "#383a40",
+                floating: "#111214",
+                border: "rgba(4, 4, 5, 0.2)",
+                dialog: "#313338",
+                card: "#2b2d31",
+                text: "#dbdee1",
+                header: "#f2f3f5",
+                muted: "#949ba4",
+                accent_text: "#949cf7",
+                shade: DARK_SHADE,
+            },
+            DiscordTheme::ClassicLight => Self {
+                rail: "#e3e5e8",
+                sidebar: "#f2f3f5",
+                members: "#f2f3f5",
+                chat: "#ffffff",
+                user_bar: "#ebedef",
+                input: "#ebedef",
+                floating: "#ffffff",
+                border: "rgba(6, 6, 7, 0.1)",
+                dialog: "#ffffff",
+                card: "#f2f3f5",
+                text: "#313338",
+                header: "#060607",
+                muted: "#5c5e66",
+                accent_text: "#4752c4",
+                shade: LIGHT_SHADE,
+            },
         }
-    };
+    }
+}
+
+/// Discord's colors, as libadwaita's palette variables (so every widget
+/// follows) plus the surfaces kubecord draws itself: the server rail, the
+/// account bar and the message box.
+pub(crate) fn discord_palette(theme: DiscordTheme) -> String {
+    let p = Palette::of(theme);
     format!(
         ":root {{
-    --window-bg-color: {primary};
+    --window-bg-color: {chat};
     --window-fg-color: {text};
-    --view-bg-color: {primary};
+    --view-bg-color: {chat};
     --view-fg-color: {text};
-    --headerbar-bg-color: {primary};
+    --headerbar-bg-color: {chat};
     --headerbar-fg-color: {header};
-    --headerbar-backdrop-color: {primary};
+    --headerbar-backdrop-color: {chat};
     --headerbar-shade-color: {shade};
     --headerbar-darker-shade-color: {shade};
-    --sidebar-bg-color: {secondary};
+    --sidebar-bg-color: {sidebar};
     --sidebar-fg-color: {text};
-    --sidebar-backdrop-color: {secondary};
+    --sidebar-backdrop-color: {sidebar};
     --sidebar-shade-color: {shade};
-    --secondary-sidebar-bg-color: {secondary};
+    --secondary-sidebar-bg-color: {members};
     --secondary-sidebar-fg-color: {text};
-    --secondary-sidebar-backdrop-color: {secondary};
+    --secondary-sidebar-backdrop-color: {members};
     --secondary-sidebar-shade-color: {shade};
-    --card-bg-color: {secondary};
+    --card-bg-color: {card};
     --card-fg-color: {text};
     --card-shade-color: {shade};
-    --dialog-bg-color: {primary};
+    --dialog-bg-color: {dialog};
     --dialog-fg-color: {text};
     --popover-bg-color: {floating};
     --popover-fg-color: {text};
     --popover-shade-color: {shade};
-    --thumbnail-bg-color: {secondary};
+    --thumbnail-bg-color: {card};
     --thumbnail-fg-color: {text};
     --shade-color: {shade};
     --accent-bg-color: #5865f2;
@@ -211,15 +389,25 @@ pub(crate) fn discord_palette(dark: bool) -> String {
     --error-fg-color: #ffffff;
     --error-color: #f23f43;
 }}
-.kc-rail {{ background-color: {tertiary}; }}
+.kc-rail {{ background-color: {rail}; }}
+headerbar.kc-title-bar, headerbar.kc-title-bar:backdrop {{ background-color: {sidebar}; }}
+.kc-pane-members, .kc-pane-chat .sidebar-pane {{ background-color: {members}; }}
+headerbar.kc-chat-header, .kc-pane-sidebar headerbar {{ box-shadow: inset 0 -1px {border}; }}
+.kc-pane-members {{ box-shadow: inset 1px 0 {border}; }}
+.kc-userbar {{ background-color: {user_bar}; }}
 .kc-composer {{ background-color: {input}; }}
 .dim-label, .kc-category {{ color: {muted}; opacity: 1; }}
 ",
-        primary = p.primary,
-        secondary = p.secondary,
-        tertiary = p.tertiary,
+        chat = p.chat,
+        sidebar = p.sidebar,
+        members = p.members,
+        rail = p.rail,
+        user_bar = p.user_bar,
         input = p.input,
         floating = p.floating,
+        border = p.border,
+        dialog = p.dialog,
+        card = p.card,
         text = p.text,
         header = p.header,
         muted = p.muted,
@@ -495,8 +683,8 @@ mod tests {
         // the palette's shape is checked.
         let display = std::env::var_os("WAYLAND_DISPLAY").is_some()
             || std::env::var_os("DISPLAY").is_some();
-        for dark in [true, false] {
-            let css = discord_palette(dark);
+        for (theme, name) in DISCORD_THEMES {
+            let css = discord_palette(theme);
             assert!(css.contains("--window-bg-color:") && css.contains(".kc-rail"));
             assert_eq!(css.matches('{').count(), css.matches('}').count());
             if !display {
@@ -516,8 +704,47 @@ mod tests {
                 provider.load_from_string(&css);
                 errors.get()
             });
-            assert_eq!(errors, 0, "palette CSS should parse (dark={dark})");
+            assert_eq!(errors, 0, "palette CSS should parse ({name})");
         }
+    }
+
+    #[test]
+    fn every_listed_theme_is_kept_by_the_settings() {
+        let mut prefs = CapturePreferences::default();
+        assert_eq!(
+            DiscordTheme::of(&prefs),
+            DiscordTheme::Dark(DiscordDarkTheme::Dark),
+            "Discord's default dark theme by default"
+        );
+        for (theme, name) in DISCORD_THEMES {
+            theme.store(&mut prefs);
+            assert_eq!(DiscordTheme::of(&prefs), theme, "{name}");
+        }
+        // Light and back to dark finds the dark theme picked before.
+        DiscordTheme::Dark(DiscordDarkTheme::Onyx).store(&mut prefs);
+        DiscordTheme::Light.store(&mut prefs);
+        prefs.dark_scheme = true;
+        assert_eq!(
+            DiscordTheme::of(&prefs),
+            DiscordTheme::Dark(DiscordDarkTheme::Onyx)
+        );
+    }
+
+    #[test]
+    fn classic_colors_are_the_old_ones_and_todays_differ() {
+        let classic = discord_palette(DiscordTheme::ClassicDark);
+        assert!(classic.contains("--window-bg-color: #313338;"));
+        assert!(classic.contains(".kc-rail { background-color: #1e1f22; }"));
+        // As the web app draws Dark: the channel list as dark as the rail,
+        // the chat a step lighter.
+        let dark = discord_palette(DiscordTheme::Dark(DiscordDarkTheme::Dark));
+        assert!(dark.contains("--window-bg-color: #1a1a1e;"));
+        assert!(dark.contains("--sidebar-bg-color: #121214;"));
+        assert!(dark.contains("box-shadow: inset 1px 0 rgba(151, 151, 159, 0.12);"));
+        assert!(dark.contains(".kc-rail { background-color: #121214; }"));
+        let see = transparency_css(80, Some(DiscordTheme::Dark(DiscordDarkTheme::Dark)));
+        assert!(see.contains("#121214 80%") && see.contains(".kc-userbar"));
+        assert!(!transparency_css(80, None).contains(".kc-userbar"));
     }
 
     #[test]

@@ -16,6 +16,7 @@ use kc_media::portal::{CameraAccess, ShareSources};
 
 use crate::settings::{CapturePreferences, SHARE_SOURCES};
 use crate::shell::AppState;
+use crate::theme;
 use crate::video_setup::{
     Apply, CameraPick, Preview, quality_controls, spawn_local, start_camera_preview,
     start_screen_preview, string_dropdown,
@@ -1095,14 +1096,30 @@ impl AppState {
         follow.set_active(self.capture.borrow().follow_system_scheme);
         let scheme = adw::ComboRow::new();
         scheme.set_title("Discord Theme");
-        mark_declared(&scheme, "dark_scheme");
-        scheme.set_subtitle("Used while not following the system's colors.");
-        scheme.set_model(Some(&gtk::StringList::new(&["Dark", "Light"])));
-        scheme.set_selected(if self.capture.borrow().dark_scheme {
-            0
-        } else {
-            1
-        });
+        mark_declared_keys(
+            &scheme,
+            &[
+                "dark_scheme",
+                "discord_dark_theme",
+                "classic_discord_colors",
+            ],
+        );
+        scheme.set_subtitle(
+            "Discord's own colors, used while not following the system's. Classic is how Discord looked before its 2025 redesign.",
+        );
+        scheme.set_subtitle_lines(0);
+        let names: Vec<&str> = theme::DISCORD_THEMES
+            .iter()
+            .map(|(_, name)| *name)
+            .collect();
+        scheme.set_model(Some(&gtk::StringList::new(&names)));
+        let current = theme::DiscordTheme::of(&self.capture.borrow());
+        scheme.set_selected(
+            theme::DISCORD_THEMES
+                .iter()
+                .position(|(choice, _)| *choice == current)
+                .unwrap_or(0) as u32,
+        );
         scheme.set_sensitive(!self.capture.borrow().follow_system_scheme);
         let app = self.clone();
         let picker = scheme.clone();
@@ -1113,8 +1130,10 @@ impl AppState {
         });
         let app = self.clone();
         scheme.connect_selected_notify(move |row| {
-            let dark = row.selected() == 0;
-            app.update_prefs(|prefs| prefs.dark_scheme = dark);
+            let Some((choice, _)) = theme::DISCORD_THEMES.get(row.selected() as usize) else {
+                return;
+            };
+            app.update_prefs(|prefs| choice.store(prefs));
         });
         colors.add(&follow);
         colors.add(&scheme);
