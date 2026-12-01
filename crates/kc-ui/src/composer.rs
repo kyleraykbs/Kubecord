@@ -730,6 +730,19 @@ impl AppState {
             self.can_send_voice_messages(),
             Box::new(|app| app.record_voice_message()),
         );
+        add(
+            crate::widgets::first_icon(&[
+                "applications-games-symbolic",
+                "input-gaming-symbolic",
+                "starred-symbolic",
+            ]),
+            "Start an Activity",
+            self.channel_place().is_some(),
+            Box::new(|app| {
+                let anchor = app.attach_button.clone().upcast::<gtk::Widget>();
+                app.show_activities_here(&anchor);
+            }),
+        );
         popover.set_child(Some(&items));
         popover.connect_closed(|popover| popover.unparent());
         popover.popup();

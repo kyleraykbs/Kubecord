@@ -181,22 +181,55 @@ fn app_name(id: Snowflake) -> Option<String> {
     })
 }
 
+/// Where an Activity runs: (channel, server).
+type Place = (Snowflake, Option<Snowflake>);
+
+/// Channels the official client starts Activities in: text and voice
+/// channels and DMs, not threads, forums or announcements.
+fn hosts_activities(kind: kc_state::ChannelType) -> bool {
+    use kc_state::ChannelType::{Dm, GroupDm, GuildText, GuildVoice};
+    matches!(kind, GuildText | GuildVoice | Dm | GroupDm)
+}
+
 impl AppState {
-    /// The call this account is in: (channel, server).
-    fn activity_place(&self) -> Option<(Snowflake, Option<Snowflake>)> {
+    /// The call this account is in.
+    fn call_place(&self) -> Option<Place> {
         self.with_session(|session| {
             let voice = session.voice.as_ref()?;
             Some((voice.channel_id, voice.guild_id))
         })?
     }
 
-    /// The Activities menu, over the voice panel's button: what is running
-    /// in the call, to join, and the shelf, to launch.
+    /// The open channel, if Activities can run in it (most need no call).
+    pub(crate) fn channel_place(&self) -> Option<Place> {
+        self.with_session(|session| {
+            let channel_id = session.selected_channel?;
+            session.store.read(|state| {
+                let channel = state.channels.get(&channel_id)?;
+                hosts_activities(channel.kind).then_some((channel_id, channel.guild_id))
+            })
+        })?
+    }
+
+    /// The Activities menu over the voice panel's button, for the call.
     pub(crate) fn show_activities(self: &Rc<Self>, anchor: &gtk::Widget) {
-        let Some((channel_id, guild_id)) = self.activity_place() else {
-            self.set_status("Join a voice channel to start an Activity");
-            return;
-        };
+        match self.call_place() {
+            Some(place) => self.show_activities_in(anchor, place),
+            None => self.set_status("Join a voice channel to start an Activity"),
+        }
+    }
+
+    /// The Activities menu from the message box, for the open channel.
+    pub(crate) fn show_activities_here(self: &Rc<Self>, anchor: &gtk::Widget) {
+        match self.channel_place() {
+            Some(place) => self.show_activities_in(anchor, place),
+            None => self.set_status("Activities cannot be started in this channel"),
+        }
+    }
+
+    /// What is running in `place`, to join, and the shelf, to launch.
+    fn show_activities_in(self: &Rc<Self>, anchor: &gtk::Widget, place: Place) {
+        let (channel_id, guild_id) = place;
         let Some((account, http, _)) = self.active() else {
             return;
         };
@@ -216,6 +249,9 @@ impl AppState {
         popover.set_position(gtk::PositionType::Top);
         popover.connect_closed(|popover| popover.unparent());
         let content = gtk::Box::new(gtk::Orientation::Vertical, 6);
+        // A scroller that never scrolls sideways takes its child's minimum
+        // width, which ellipsized names make tiny: the width is set here.
+        content.set_width_request(300);
         content.set_margin_top(6);
         content.set_margin_bottom(6);
         content.set_margin_start(6);
@@ -253,7 +289,7 @@ impl AppState {
                 if let Some(menu) = menu.upgrade() {
                     menu.popdown();
                 }
-                app.join_activity(instance.application_id);
+                app.join_activity(instance.application_id, place);
             });
             content.append(&join);
         }
@@ -271,8 +307,7 @@ impl AppState {
         let scroll = gtk::ScrolledWindow::new();
         scroll.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
         scroll.set_propagate_natural_height(true);
-        scroll.set_max_content_height(360);
-        scroll.set_min_content_width(260);
+        scroll.set_max_content_height(420);
         scroll.set_child(Some(&list));
         content.append(&scroll);
         popover.set_child(Some(&content));
@@ -303,6 +338,7 @@ impl AppState {
                     let name = gtk::Label::new(Some(&shelf_app.name));
                     name.set_xalign(0.0);
                     name.set_ellipsize(gtk::pango::EllipsizeMode::End);
+                    name.set_hexpand(true);
                     row.append(&name);
                     let launch = gtk::Button::new();
                     launch.add_css_class("flat");
@@ -315,7 +351,7 @@ impl AppState {
                         if let Some(menu) = menu.upgrade() {
                             menu.popdown();
                         }
-                        app.launch_activity(id);
+                        app.launch_activity(id, place);
                     });
                     list.append(&launch);
                 }
@@ -357,14 +393,12 @@ impl AppState {
         popover.popup();
     }
 
-    /// Starts `application_id` in the call, as the official client does: by
+    /// Starts `application_id` in `place`, as the official client does: by
     /// its launch (primary entry point) command. The instance, and with it
     /// the window, comes on the gateway.
-    pub(crate) fn launch_activity(self: &Rc<Self>, application_id: Snowflake) {
+    pub(crate) fn launch_activity(self: &Rc<Self>, application_id: Snowflake, place: Place) {
+        let (channel_id, guild_id) = place;
         let Some((account, http, _)) = self.active() else {
-            return;
-        };
-        let Some((channel_id, guild_id)) = self.activity_place() else {
             return;
         };
         let Some(session_id) = crate::session::session_id(account) else {
@@ -389,7 +423,7 @@ impl AppState {
                 let Some(launch) = launch else {
                     // Older Activities have no launch command: join (which
                     // starts one when none is running).
-                    app.join_activity(application_id);
+                    app.join_activity(application_id, place);
                     return;
                 };
                 let place = InteractionPlace {
@@ -405,12 +439,10 @@ impl AppState {
         );
     }
 
-    /// Joins `application_id` running in the call (or starts it).
-    pub(crate) fn join_activity(self: &Rc<Self>, application_id: Snowflake) {
+    /// Joins `application_id` running in `place` (or starts it).
+    pub(crate) fn join_activity(self: &Rc<Self>, application_id: Snowflake, place: Place) {
+        let (channel_id, guild_id) = place;
         let Some((account, http, _)) = self.active() else {
-            return;
-        };
-        let Some((channel_id, guild_id)) = self.activity_place() else {
             return;
         };
         let Some(session_id) = crate::session::session_id(account) else {
