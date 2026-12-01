@@ -1470,6 +1470,22 @@ impl AppState {
         self.update_connection();
     }
 
+    /// Records an account's connection coming back, and shows it if active.
+    fn set_connection(self: &Rc<Self>, account: AccountId, state: ConnState) {
+        let active = {
+            let mut model = self.model.borrow_mut();
+            if let Some(session) = model.sessions.get_mut(&account) {
+                session.connection = state;
+            }
+            model.active == Some(account)
+        };
+        if active {
+            self.update_connection();
+            // The bar said Offline while the connection was down.
+            self.render_user_bar();
+        }
+    }
+
     /// Shows a banner while the gateway is not connected.
     pub(crate) fn update_connection(&self) {
         let state = self.with_session(|session| session.connection.clone());
@@ -1669,18 +1685,12 @@ impl AppState {
                 }
             }
             UiEvent::LoginFailed { message } => self.login_failed(&message),
-            UiEvent::Connected { account } | UiEvent::Resumed { account } => {
-                let changed = {
-                    let mut model = self.model.borrow_mut();
-                    if let Some(session) = model.sessions.get_mut(&account) {
-                        session.connection = ConnState::Connected;
-                    }
-                    model.active == Some(account)
-                };
-                if changed {
-                    self.update_connection();
-                }
-            }
+            UiEvent::Connected { account } => self.set_connection(account, ConnState::Connected),
+            // A resumed session gets no READY: Discord replays what was
+            // missed into the state already held, so it is ready again as it
+            // stands. Left at Connected, the user bar would lose its status
+            // dot for good after the first dropped connection.
+            UiEvent::Resumed { account } => self.set_connection(account, ConnState::Ready),
             UiEvent::Ready { account, user } => {
                 let mut save_error = None;
                 {
