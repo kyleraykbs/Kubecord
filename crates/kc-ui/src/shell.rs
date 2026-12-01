@@ -901,10 +901,12 @@ impl AppState {
 
         // Notices drop in at the top, under the header bars, where they do
         // not cover the message box.
-        let notices = gtk::Box::new(gtk::Orientation::Vertical, 6);
+        // No spacing: each notice's margin parts them, and leaves the
+        // revealer room for the pill's shadow.
+        let notices = gtk::Box::new(gtk::Orientation::Vertical, 0);
         notices.set_halign(gtk::Align::Center);
         notices.set_valign(gtk::Align::Start);
-        notices.set_margin_top(96);
+        notices.set_margin_top(90);
         let page = gtk::Overlay::new();
         page.set_child(Some(&stack));
         page.add_overlay(&notices);
@@ -1061,6 +1063,9 @@ impl AppState {
         label.set_xalign(0.0);
         let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         row.add_css_class("kc-notice");
+        // Each pill as wide as its own text, not stretched to the widest
+        // notice showing.
+        row.set_halign(gtk::Align::Center);
         row.append(&label);
         let revealer = gtk::Revealer::new();
         revealer.set_transition_type(gtk::RevealerTransitionType::SlideDown);

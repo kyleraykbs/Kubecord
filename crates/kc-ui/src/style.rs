@@ -612,7 +612,8 @@ button.kc-link-button:hover {
     background-color: mix(@window_bg_color, @window_fg_color, 0.16);
     border-radius: 999px;
     padding: 4px 6px 4px 18px;
-    margin: 0 12px 6px 12px;
+    /* A revealer clips to its child: room for the shadow on every side. */
+    margin: 6px 12px 10px 12px;
     box-shadow: 0 2px 8px alpha(black, 0.35);
 }
 
