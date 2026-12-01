@@ -236,6 +236,10 @@ pub struct CapturePreferences {
     /// protocol), so niri draws no backdrop behind a see-through window.
     /// Off by default: KWin and sway would add a second title bar.
     pub kde_transparency_workaround: bool,
+    /// Activity mods switched on, by folder name (Settings → Activity Mods).
+    pub enabled_activity_mods: Vec<String>,
+    /// The Web Inspector in Activity windows, for writing mods.
+    pub activity_inspector: bool,
     /// What the message logger keeps, and for how long.
     pub logger: crate::logger::LoggerPrefs,
     /// The account shown when the app starts (by its user ID; the first
@@ -386,6 +390,8 @@ impl Default for CapturePreferences {
             transparent_background: false,
             background_opacity: 80,
             kde_transparency_workaround: false,
+            enabled_activity_mods: Vec::new(),
+            activity_inspector: false,
             logger: crate::logger::LoggerPrefs::default(),
             default_account: None,
             noise_suppression: 0,

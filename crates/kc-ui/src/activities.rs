@@ -188,6 +188,11 @@ fn app_name(id: Snowflake) -> Option<String> {
     APPS.with_borrow(|apps| apps.get(&id).cloned().flatten().map(|(name, _)| name))
 }
 
+/// An Activity's name, if Kubecord has seen it (on the shelf or running).
+pub(crate) fn known_app_name(id: Snowflake) -> Option<String> {
+    app_name(id)
+}
+
 /// An Activity's icon hash, if known.
 fn app_icon(id: Snowflake) -> Option<String> {
     APPS.with_borrow(|apps| apps.get(&id).cloned().flatten().and_then(|(_, icon)| icon))
@@ -770,6 +775,9 @@ mod frame {
         frame_id: String,
         window: adw::Window,
         view: webkit6::WebView,
+        manager: webkit6::UserContentManager,
+        /// The parent page, once built, to load again on Reload with Mods.
+        page: RefCell<Option<String>>,
         subscriptions: RefCell<HashSet<String>>,
         /// Gone from the instance (the gateway said so): no leave to send.
         gone: Cell<bool>,
@@ -847,9 +855,15 @@ mod frame {
         view.set_vexpand(true);
         view.set_hexpand(true);
         view.set_background_color(&gtk::gdk::RGBA::BLACK);
+        let inspector = app.capture.borrow().activity_inspector;
+        install_mods(
+            &manager,
+            &app.capture.borrow().enabled_activity_mods,
+            instance.application_id,
+        );
         if let Some(settings) = WebViewExt::settings(&view) {
             settings.set_user_agent(Some(kc_core::super_properties::user_agent()));
-            settings.set_enable_developer_extras(false);
+            settings.set_enable_developer_extras(inspector);
             settings.set_hardware_acceleration_policy(webkit6::HardwareAccelerationPolicy::Always);
             settings.set_enable_webgl(true);
             settings.set_media_playback_requires_user_gesture(false);
@@ -862,8 +876,16 @@ mod frame {
         if let Some(application) = app.window.application() {
             window.set_application(Some(&application));
         }
+        let header = adw::HeaderBar::new();
+        let reload = gtk::Button::from_icon_name("view-refresh-symbolic");
+        reload.set_tooltip_text(Some("Reload with Mods"));
+        header.pack_start(&reload);
+        let inspect = gtk::Button::from_icon_name("system-search-symbolic");
+        inspect.set_tooltip_text(Some("Web Inspector"));
+        inspect.set_visible(inspector);
+        header.pack_start(&inspect);
         let toolbar = adw::ToolbarView::new();
-        toolbar.add_top_bar(&adw::HeaderBar::new());
+        toolbar.add_top_bar(&header);
         toolbar.set_content(Some(&view));
         window.set_content(Some(&toolbar));
 
@@ -875,6 +897,8 @@ mod frame {
             frame_id: glib::uuid_string_random().to_string(),
             window: window.clone(),
             view: view.clone(),
+            manager: manager.clone(),
+            page: RefCell::new(None),
             subscriptions: RefCell::new(HashSet::new()),
             gone: Cell::new(false),
         });
@@ -886,6 +910,18 @@ mod frame {
         manager.connect_script_message_received(Some("kubecord"), move |_, value| {
             if let Some(frame) = weak.upgrade() {
                 frame.received(&value.to_str());
+            }
+        });
+        let weak = Rc::downgrade(&frame);
+        reload.connect_clicked(move |_| {
+            if let Some(frame) = weak.upgrade() {
+                frame.reload_with_mods();
+            }
+        });
+        let shown = view.downgrade();
+        inspect.connect_clicked(move |_| {
+            if let Some(inspector) = shown.upgrade().and_then(|view| view.inspector()) {
+                inspector.show();
             }
         });
         let weak = Rc::downgrade(&frame);
@@ -924,8 +960,62 @@ mod frame {
                 frame
                     .view
                     .load_html(&page, Some("https://discord.com/activities"));
+                frame.page.replace(Some(page));
             },
         );
+    }
+
+    /// Adds the switched-on mods that run in `application_id` to an
+    /// Activity's view: their scripts and styles, in the Activity's frame
+    /// only (never the parent page). Their files are read now.
+    fn install_mods(
+        manager: &webkit6::UserContentManager,
+        enabled: &[String],
+        application_id: Snowflake,
+    ) {
+        use crate::activity_mods::{RunAt, World};
+        manager.remove_all_scripts();
+        manager.remove_all_style_sheets();
+        let frame = format!("https://{application_id}.discordsays.com/*");
+        let allow = [frame.as_str()];
+        for found in crate::activity_mods::enabled_for(application_id, enabled) {
+            let (scripts, styles) = match found.sources() {
+                Ok(sources) => sources,
+                Err(error) => {
+                    tracing::warn!(activity_mod = %found.id, %error, "activity mod not loaded");
+                    continue;
+                }
+            };
+            let time = match found.run_at {
+                RunAt::Start => webkit6::UserScriptInjectionTime::Start,
+                RunAt::End => webkit6::UserScriptInjectionTime::End,
+            };
+            let frames = webkit6::UserContentInjectedFrames::AllFrames;
+            for source in &scripts {
+                let script = match found.world {
+                    World::Page => webkit6::UserScript::new(source, frames, time, &allow, &[]),
+                    World::Isolated => webkit6::UserScript::for_world(
+                        source,
+                        frames,
+                        time,
+                        &format!("kubecord-mod-{}", found.id),
+                        &allow,
+                        &[],
+                    ),
+                };
+                manager.add_script(&script);
+            }
+            for source in &styles {
+                manager.add_style_sheet(&webkit6::UserStyleSheet::new(
+                    source,
+                    frames,
+                    webkit6::UserStyleLevel::User,
+                    &allow,
+                    &[],
+                ));
+            }
+            tracing::info!(activity_mod = %found.id, app = %application_id, "activity mod loaded");
+        }
     }
 
     /// The parent page: the Activity in a frame, as the official client
@@ -1451,6 +1541,25 @@ frame.src = {src_js};
             );
         }
 
+        /// Reads the mods again (files and switches) and reloads the
+        /// Activity with them.
+        fn reload_with_mods(&self) {
+            let Some(app) = self.app() else {
+                return;
+            };
+            let application_id = self.instance.borrow().application_id;
+            install_mods(
+                &self.manager,
+                &app.capture.borrow().enabled_activity_mods,
+                application_id,
+            );
+            if let Some(page) = self.page.borrow().as_deref() {
+                self.subscriptions.borrow_mut().clear();
+                self.view
+                    .load_html(page, Some("https://discord.com/activities"));
+            }
+        }
+
         /// The instance changed (someone joined or left).
         fn participants_changed(&self, instance: Instance) {
             let changed = *self.instance.borrow() != instance;
@@ -1773,3 +1882,4 @@ mod tests {
         );
     }
 }
+

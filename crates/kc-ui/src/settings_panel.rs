@@ -36,7 +36,7 @@ const METER_BLOCKS: f64 = 40.0;
 
 /// The pages, in order: name, title, icon. Each one is a tab in the list
 /// on the left.
-const PAGES: [(&str, &str, &str); 9] = [
+const PAGES: [(&str, &str, &str); 10] = [
     ("account", "My Account", "avatar-default-symbolic"),
     ("voice", "Voice", "audio-input-microphone-symbolic"),
     ("video", "Video", "camera-web-symbolic"),
@@ -49,6 +49,7 @@ const PAGES: [(&str, &str, &str); 9] = [
     ("chat", "Chat", "chat-message-new-symbolic"),
     ("logger", "Message Logger", "document-open-recent-symbolic"),
     ("theming", "Theming", "applications-graphics-symbolic"),
+    ("mods", "Activity Mods", "applications-games-symbolic"),
     ("advanced", "Advanced", "utilities-terminal-symbolic"),
 ];
 
@@ -162,6 +163,7 @@ impl AppState {
                 "sounds" => self.sounds_page(),
                 "theming" => self.theming_page(),
                 "logger" => self.logger_page(),
+                "mods" => self.activity_mods_page(),
                 _ => self.advanced_page(),
             };
             pages.add_named(&page_scroll(&content), Some(name));
@@ -1077,6 +1079,121 @@ impl AppState {
         held.add_suffix(&clear);
         log.add(&held);
         page.append(&log);
+        page
+    }
+
+    // -- activity mods ---------------------------------------------------------
+
+    fn activity_mods_page(self: &Rc<Self>) -> gtk::Box {
+        let page = page_box();
+        page.append(&section_title("Activity Mods"));
+        let folder = crate::activity_mods::mods_dir();
+        let folder_text = folder.as_ref().map_or_else(
+            || "the mods folder".to_owned(),
+            |dir| dir.display().to_string(),
+        );
+
+        let developer = adw::PreferencesGroup::new();
+        developer.set_title("Developer");
+        developer.add(&self.pref_switch(
+            "Web Inspector",
+            "Inspect an Activity's page, console and network from its window (the Inspector button, or right-click → Inspect Element). Applies to Activities opened after.",
+            |prefs| prefs.activity_inspector,
+            |prefs, on| prefs.activity_inspector = on,
+            "activity_inspector",
+        ));
+        page.append(&developer);
+
+        let mods = adw::PreferencesGroup::new();
+        mods.set_title("Mods");
+        mods.set_description(Some(&format!(
+            "Scripts and styles from {folder_text}, run inside the Activities each mod names. A mod can do anything the Activity can, with your sign-in to it: switch on only mods you wrote or read. Applies to Activities opened after, or on Reload with Mods in an Activity's window."
+        )));
+        let open = gtk::Button::from_icon_name("folder-open-symbolic");
+        open.add_css_class("flat");
+        open.set_valign(gtk::Align::Center);
+        open.set_tooltip_text(Some("Open the Mods Folder"));
+        let app = self.clone();
+        open.connect_clicked(move |button| {
+            let Some(dir) = crate::activity_mods::mods_dir() else {
+                return;
+            };
+            if let Err(error) = std::fs::create_dir_all(&dir) {
+                app.set_status(&format!("Could not make the mods folder: {error}"));
+                return;
+            }
+            let window = button.root().and_downcast::<gtk::Window>();
+            crate::widgets::open_uri(
+                window.as_ref(),
+                &glib::filename_to_uri(&dir, None).unwrap_or_default(),
+            );
+        });
+        mods.set_header_suffix(Some(&open));
+
+        let (found, broken) = crate::activity_mods::discover();
+        if found.is_empty() && broken.is_empty() {
+            let none = adw::ActionRow::new();
+            none.set_title("No Mods Yet");
+            none.set_subtitle(
+                "Put a folder (or a symlink to one) in the mods folder with a mod.json naming the mod, the Activities it runs in, and its scripts and styles.",
+            );
+            none.set_subtitle_lines(0);
+            mods.add(&none);
+        }
+        mark_declared(&mods, "enabled_activity_mods");
+        for found in found {
+            let row = adw::SwitchRow::new();
+            row.set_title(&found.name);
+            let runs_in = if found.activities.iter().any(|activity| activity == "*") {
+                "Every Activity".to_owned()
+            } else {
+                found
+                    .activities
+                    .iter()
+                    .map(|id| {
+                        id.parse()
+                            .ok()
+                            .and_then(crate::activities::known_app_name)
+                            .unwrap_or_else(|| id.clone())
+                    })
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            };
+            let mut subtitle = format!("{runs_in} · {}", found.id);
+            if !found.description.is_empty() {
+                subtitle = format!("{}\n{subtitle}", found.description);
+            }
+            row.set_subtitle(&subtitle);
+            row.set_subtitle_lines(0);
+            row.set_active(
+                self.capture
+                    .borrow()
+                    .enabled_activity_mods
+                    .contains(&found.id),
+            );
+            let app = self.clone();
+            let id = found.id.clone();
+            row.connect_active_notify(move |row| {
+                let on = row.is_active();
+                app.update_prefs(|prefs| {
+                    prefs.enabled_activity_mods.retain(|enabled| *enabled != id);
+                    if on {
+                        prefs.enabled_activity_mods.push(id.clone());
+                        prefs.enabled_activity_mods.sort();
+                    }
+                });
+            });
+            mods.add(&row);
+        }
+        for problem in broken {
+            let row = adw::ActionRow::new();
+            row.set_title(&problem.id);
+            row.set_subtitle(&format!("Not a usable mod: {}", problem.reason));
+            row.set_subtitle_lines(0);
+            row.add_css_class("error");
+            mods.add(&row);
+        }
+        page.append(&mods);
         page
     }
 

@@ -273,6 +273,13 @@ Kubecord uses when neither the app nor your configuration sets a value.
 | `retransmit_ms` | `2000` | How long sent packets are kept to repair a dropout, in ms; `0` disables it. |
 | `send_twice` | `false` | Send every video packet a second time, 20 ms later. |
 
+### Activity mods
+
+| Setting | Default | Meaning |
+| --- | --- | --- |
+| `enabled_activity_mods` | `[]` | Activity mods switched on, by their folder's name in `~/.config/kubecord/activity-mods/`. |
+| `activity_inspector` | `false` | The Web Inspector in Activity windows, for writing mods. |
+
 ### Message logger (`logger`)
 
 Each kind of message has a keep time for its text and its media: one of `"off"`, `"day"`, `"week"`, `"month"`, `"half_year"`, `"year"`, `"forever"`.

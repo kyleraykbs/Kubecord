@@ -2,6 +2,7 @@
 
 mod account_notice;
 mod activities;
+mod activity_mods;
 mod animation;
 mod call_timer;
 pub mod app;
