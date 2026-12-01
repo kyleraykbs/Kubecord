@@ -2271,8 +2271,7 @@ impl AppState {
                 if child != toolbar.upcast_ref::<gtk::Widget>() {
                     return None;
                 }
-                let (_, natural) = child.preferred_size();
-                let (width, height) = (natural.width(), natural.height());
+                let (width, height) = toolbar_size(&toolbar);
                 let anchor = app
                     .upgrade()
                     .and_then(|app| app.hover.borrow().anchor.as_ref()?.upgrade());
@@ -2718,6 +2717,32 @@ mod typing_tests {
             "Ana, Bo, Cy, Dee and you are typing…"
         );
     }
+}
+
+/// The hover toolbar's natural size, measured from its buttons. GTK can
+/// keep the box's own cached size from before a refill (an empty gap after
+/// it loses Edit, or the last button hanging past its end after it gains
+/// it); the buttons are new on every refill, so theirs is always current.
+fn toolbar_size(toolbar: &gtk::Box) -> (i32, i32) {
+    let Some(layout) = toolbar.layout_manager() else {
+        let (_, natural) = toolbar.preferred_size();
+        return (natural.width(), natural.height());
+    };
+    let (_, width, _, _) = layout.measure(toolbar, gtk::Orientation::Horizontal, -1);
+    let (_, height, _, _) = layout.measure(toolbar, gtk::Orientation::Vertical, -1);
+    #[allow(deprecated)]
+    let style = toolbar.style_context();
+    #[allow(deprecated)]
+    let edges = [style.padding(), style.border(), style.margin()];
+    let across: i32 = edges
+        .iter()
+        .map(|edge| i32::from(edge.left()) + i32::from(edge.right()))
+        .sum();
+    let down: i32 = edges
+        .iter()
+        .map(|edge| i32::from(edge.top()) + i32::from(edge.bottom()))
+        .sum();
+    (width + across, height + down)
 }
 
 #[cfg(test)]
