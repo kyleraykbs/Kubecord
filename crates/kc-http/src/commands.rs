@@ -205,6 +205,16 @@ impl CommandScope {
     }
 }
 
+/// A server's own command (registered for one server, not globally) names
+/// that server in `data`, as the web client sends it. Without it Discord
+/// looks for a global command by that id, and refuses the interaction with
+/// "Unknown Integration" (10005).
+fn with_command_guild(body: &mut Value, command: &Command) {
+    if let Some(guild) = command.raw.get("guild_id").filter(|guild| !guild.is_null()) {
+        body["data"]["guild_id"] = guild.clone();
+    }
+}
+
 /// Where an interaction happens: the app, the place, and this client's
 /// gateway session (Discord answers on it).
 #[derive(Clone, Debug)]
@@ -254,6 +264,7 @@ impl InteractionPlace {
                 "attachments": [],
             }),
         );
+        with_command_guild(&mut body, command);
         if !autocomplete {
             body["analytics_location"] = json!("slash_ui");
         }
@@ -276,6 +287,7 @@ impl InteractionPlace {
                 "attachments": [],
             }),
         );
+        with_command_guild(&mut body, command);
         body["analytics_location"] = json!("context_menu");
         body
     }
@@ -374,5 +386,36 @@ mod tests {
         let form = place.modal(Snowflake::new(40), "form", vec![], "100");
         assert_eq!(form["type"], 5);
         assert_eq!(form["data"]["id"], "40");
+        // A global command names no server in its data.
+        assert!(run["data"].get("guild_id").is_none());
+    }
+
+    /// A server's own command carries the server in `data`, as the web
+    /// client sends it (from a capture of `/play` on a bot whose commands
+    /// are registered per server); without it Discord answers 10005.
+    #[test]
+    fn a_server_command_names_its_server_in_the_data() {
+        let place = InteractionPlace {
+            application_id: Snowflake::new(10),
+            guild_id: Some(Snowflake::new(500)),
+            channel_id: Snowflake::new(20),
+            session_id: "abc".to_owned(),
+        };
+        let raw = json!({"id": "1", "application_id": "10", "guild_id": "500", "version": "5",
+            "type": 1, "name": "play", "integration_types": [0]});
+        let mut play: Command = serde_json::from_value(raw.clone()).unwrap();
+        play.raw = raw;
+        let body = place.command(
+            &play,
+            vec![json!({"type": 3, "name": "query", "value": "x"})],
+            false,
+            "9",
+        );
+        assert_eq!(body["guild_id"], "500");
+        assert_eq!(body["data"]["guild_id"], "500");
+        assert_eq!(body["data"]["id"], "1");
+        assert_eq!(body["data"]["version"], "5");
+        let suggest = place.command(&play, vec![], true, "10");
+        assert_eq!(suggest["data"]["guild_id"], "500");
     }
 }
