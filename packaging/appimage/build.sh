@@ -15,8 +15,8 @@
 # PipeWire's plugins and the pw-* tools Go Live uses, GSettings schemas and
 # Adwaita's icons. AppRun points all of them at the bundled copies. The
 # AppImage is the official type 2 runtime followed by a squashfs of the AppDir
-# (what appimagetool does). Built without the captcha view: WebKitGTK does not
-# bundle reliably.
+# (what appimagetool does). Built without the captcha view and Activities:
+# WebKitGTK does not bundle reliably.
 set -euo pipefail
 
 ARCH=x86_64

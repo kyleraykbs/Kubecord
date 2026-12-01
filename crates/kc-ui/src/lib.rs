@@ -1,6 +1,7 @@
 //! GTK4/libadwaita interface for kubecord.
 
 mod account_notice;
+mod activities;
 mod animation;
 mod call_timer;
 pub mod app;

@@ -152,10 +152,15 @@ impl AppState {
         let nonce = data["nonce"].as_str().unwrap_or_default();
         match name {
             "INTERACTION_SUCCESS" => self.finish_interaction(nonce, Outcome::Done),
-            "INTERACTION_FAILURE" => self.finish_interaction(
-                nonce,
-                Outcome::Failed("The application did not respond".to_owned()),
-            ),
+            "INTERACTION_FAILURE" => {
+                // An Activity's launch says why it failed.
+                let reason = data["reason_code"]
+                    .as_u64()
+                    .and_then(crate::activities::launch_failure)
+                    .unwrap_or("The application did not respond");
+                self.finish_interaction(nonce, Outcome::Failed(reason.to_owned()));
+            }
+            "EMBEDDED_ACTIVITY_UPDATE_V2" => self.on_activity_update(account, data),
             "INTERACTION_MODAL_CREATE" => {
                 self.finish_interaction(nonce, Outcome::Done);
                 self.show_app_form(data);

@@ -52,3 +52,5 @@ syntect = { version = "5.3.0", default-features = false, features = ["default-fa
 [features]
 # Solve Discord's captchas in an embedded WebKitGTK view.
 captcha = ["dep:webkit6"]
+# Run Discord Activities (Wordle, Watch Together, …) in a WebKitGTK view.
+activities = ["dep:webkit6"]

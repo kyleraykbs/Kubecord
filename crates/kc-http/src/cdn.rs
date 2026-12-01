@@ -164,6 +164,20 @@ async fn fetch_up_to(url: &str, most: usize) -> Result<Vec<u8>> {
     Ok(bytes.to_vec())
 }
 
+/// Who an app's OAuth2 `access_token` belongs to (`GET /oauth2/@me`), as
+/// an Activity asks when it authenticates. Sent with that bearer token
+/// only - never the account's.
+pub async fn oauth2_me(access_token: &str) -> Result<serde_json::Value> {
+    let response = CLIENT
+        .get("https://discord.com/api/v9/oauth2/@me")
+        .header("authorization", format!("Bearer {access_token}"))
+        .send()
+        .await?
+        .error_for_status()?;
+    let bytes = response.bytes().await?;
+    serde_json::from_slice(&bytes).map_err(|error| crate::error::Error::Other(error.to_string()))
+}
+
 /// One bounded piece (`start..=end`) of a media file, read as it arrives.
 /// For hosts that refuse to send a whole file in one response (YouTube's
 /// video servers answer anything but a closed byte range with 403).

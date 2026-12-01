@@ -77,6 +77,9 @@ impl Command {
     pub const USER: u8 = 2;
     /// Listed in a message's menu.
     pub const MESSAGE: u8 = 3;
+    /// An app's main entry point: for an Activity, the command that
+    /// launches it.
+    pub const PRIMARY_ENTRY_POINT: u8 = 4;
 
     /// Whether a command of an app the user installed for themself can be
     /// used in one of `contexts`. Discord lists such commands everywhere,
@@ -193,6 +196,9 @@ pub enum CommandScope {
     Channel(Snowflake),
     /// Apps the user installed for themself (usable anywhere they allow).
     User,
+    /// One app's own commands, wherever it is (an Activity's launch
+    /// command, when the place's index lacks it).
+    Application(Snowflake),
 }
 
 impl CommandScope {
@@ -201,6 +207,7 @@ impl CommandScope {
             Self::Guild(id) => format!("/guilds/{id}/application-command-index"),
             Self::Channel(id) => format!("/channels/{id}/application-command-index"),
             Self::User => "/users/@me/application-command-index".to_owned(),
+            Self::Application(id) => format!("/applications/{id}/application-command-index"),
         }
     }
 }

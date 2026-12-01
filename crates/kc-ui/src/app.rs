@@ -641,6 +641,9 @@ impl AppState {
             let _ = app.show_soundboard(button.upcast_ref());
         });
         let app = self.clone();
+        self.voice_activities
+            .connect_clicked(move |button| app.show_activities(button.upcast_ref()));
+        let app = self.clone();
         self.share_button.connect_clicked(move |_| app.toggle_share_mode());
 
         let app = self.clone();

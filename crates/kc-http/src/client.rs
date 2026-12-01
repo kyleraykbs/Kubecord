@@ -1327,6 +1327,96 @@ impl HttpClient {
             .map(|_| ())
     }
 
+    /// The Activities this account can launch (the web client's shelf),
+    /// for a server when given: `{activities, applications, assets}`.
+    pub async fn activity_shelf(&self, guild_id: Option<Snowflake>) -> Result<Value> {
+        let path = match guild_id {
+            Some(guild) => format!("/activities/shelf?guild_id={guild}"),
+            None => "/activities/shelf".to_owned(),
+        };
+        self.request_json(Method::GET, &path, None).await
+    }
+
+    /// A ticket the Activity's proxy accepts as this user, passed to its
+    /// frame as `discord_proxy_ticket`.
+    pub async fn activity_proxy_ticket(
+        &self,
+        application_id: Snowflake,
+        channel_id: Snowflake,
+    ) -> Result<Option<String>> {
+        let body = json!({ "use_stateless_ticket": true, "channel_id": channel_id });
+        let answer = self
+            .request_json(
+                Method::POST,
+                &format!("/applications/{application_id}/proxy-tickets"),
+                Some(&body),
+            )
+            .await?;
+        Ok(answer["ticket"].as_str().map(str::to_owned))
+    }
+
+    /// Joins the Activity `application_id` running in `channel_id` (or
+    /// starts one when none is). The instance arrives on the gateway.
+    pub async fn join_activity(
+        &self,
+        channel_id: Snowflake,
+        application_id: Snowflake,
+        session_id: &str,
+        guild_id: Option<Snowflake>,
+    ) -> Result<()> {
+        let mut body = json!({ "session_id": session_id });
+        if let Some(guild) = guild_id {
+            body["guild_id"] = json!(guild);
+        }
+        self.request_json(
+            Method::POST,
+            &format!("/activities/{channel_id}/{application_id}"),
+            Some(&body),
+        )
+        .await
+        .map(|_| ())
+    }
+
+    /// Leaves an Activity instance: `location_id` as `gc-…`/`pc-…`, and the
+    /// instance's launch id.
+    pub async fn leave_activity(
+        &self,
+        application_id: Snowflake,
+        location_id: &str,
+        launch_id: &str,
+        session_id: &str,
+    ) -> Result<()> {
+        self.request_json(
+            Method::POST,
+            &format!(
+                "/applications/{application_id}/activities/{}/instances/{}/leave",
+                percent_encode(location_id),
+                percent_encode(launch_id)
+            ),
+            Some(&json!({ "session_id": session_id })),
+        )
+        .await
+        .map(|_| ())
+    }
+
+    /// What an app asks for in an OAuth2 authorization, and whether this
+    /// account already granted it. `query` is the URL-encoded request.
+    pub async fn oauth2_authorize_preview(&self, query: &str) -> Result<Value> {
+        self.request_json(Method::GET, &format!("/oauth2/authorize?{query}"), None)
+            .await
+    }
+
+    /// Grants an OAuth2 authorization; the answer's `location` holds the
+    /// code (or an error) in its query.
+    pub async fn oauth2_authorize(&self, query: &str, body: &Value) -> Result<Value> {
+        self.request_json(
+            Method::POST,
+            &format!("/oauth2/authorize?{query}"),
+            Some(body),
+        )
+        .await
+    }
+
     /// A fresh nonce, to match an interaction with its answer.
     pub fn new_nonce() -> String {
         nonce().to_string()

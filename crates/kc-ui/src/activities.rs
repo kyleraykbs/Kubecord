@@ -1,0 +1,1474 @@
+//! Discord Activities: listing, launching and joining them in a call, and
+//! running one in a window that answers its Embedded App SDK the way the
+//! official client does.
+//!
+//! An Activity is a web page at `https://{app}.discordsays.com`, framed by
+//! the client. The page talks to its parent with `postMessage`
+//! (`[opcode, payload]`: 0 handshake, 1 frame, 2 close, 3 hello) and asks
+//! for things by RPC command (AUTHORIZE, AUTHENTICATE, GET_CHANNEL, …). Here
+//! the parent is a small page WebKit loads as `https://discord.com/` - the
+//! origin the SDK accepts - which forwards the frame's messages to us and
+//! delivers our answers.
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+use gtk::prelude::*;
+use kc_core::Snowflake;
+use kc_http::{Command, CommandScope, InteractionPlace, cdn};
+use serde_json::Value;
+
+use crate::interactions::Waiting;
+use crate::session::AccountId;
+use crate::shell::AppState;
+use crate::widgets::clear_box;
+
+/// How long a fetched shelf is shown before it is fetched again.
+const SHELF_AGE: Duration = Duration::from_secs(10 * 60);
+
+/// A running Activity, as `EMBEDDED_ACTIVITY_UPDATE_V2` describes it.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Instance {
+    pub application_id: Snowflake,
+    pub launch_id: String,
+    /// `i-<launch>-gc-<guild>-<channel>`: what the frame calls its instance.
+    pub composite_id: String,
+    /// `gc-<guild>-<channel>` or `pc-<channel>`.
+    pub location_id: String,
+    pub channel_id: Snowflake,
+    pub guild_id: Option<Snowflake>,
+    /// Everyone in it: (user, gateway session).
+    pub participants: Vec<(Snowflake, String)>,
+}
+
+fn snowflake(value: &Value) -> Option<Snowflake> {
+    value.as_str()?.parse().ok()
+}
+
+impl Instance {
+    pub(crate) fn from_update(data: &Value) -> Option<Self> {
+        let location = &data["location"];
+        Some(Self {
+            application_id: snowflake(&data["application_id"])?,
+            launch_id: data["launch_id"].as_str()?.to_owned(),
+            composite_id: data["composite_instance_id"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned(),
+            location_id: location["id"].as_str()?.to_owned(),
+            channel_id: snowflake(&location["channel_id"])?,
+            guild_id: snowflake(&location["guild_id"]).or_else(|| snowflake(&data["guild_id"])),
+            participants: data["participants"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|person| {
+                    Some((
+                        snowflake(&person["user_id"])?,
+                        person["session_id"].as_str().unwrap_or_default().to_owned(),
+                    ))
+                })
+                .collect(),
+        })
+    }
+
+    /// Whether this account's gateway session is in it.
+    fn has(&self, user: Option<Snowflake>, session: Option<&str>) -> bool {
+        self.participants
+            .iter()
+            .any(|(id, at)| Some(*id) == user && Some(at.as_str()) == session)
+    }
+
+    /// The people in it, each once.
+    fn people(&self) -> Vec<Snowflake> {
+        let mut people: Vec<Snowflake> = self.participants.iter().map(|(id, _)| *id).collect();
+        people.sort();
+        people.dedup();
+        people
+    }
+}
+
+/// An Activity on the shelf.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct ShelfApp {
+    pub id: Snowflake,
+    pub name: String,
+    pub icon: Option<String>,
+}
+
+/// The Activities a desktop client can launch, in the shelf's order.
+pub(crate) fn shelf_apps(shelf: &Value) -> Vec<ShelfApp> {
+    let named: HashMap<Snowflake, (String, Option<String>)> = shelf["applications"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|app| {
+            Some((
+                snowflake(&app["id"])?,
+                (
+                    app["name"].as_str()?.to_owned(),
+                    app["icon"].as_str().map(str::to_owned),
+                ),
+            ))
+        })
+        .collect();
+    let mut ranked: Vec<(i64, ShelfApp)> = shelf["activities"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|activity| {
+            // The desktop client reads the web entry.
+            let web = &activity["client_platform_config"]["web"];
+            let on_web = !web.is_null()
+                || activity["supported_platforms"]
+                    .as_array()
+                    .is_some_and(|platforms| platforms.iter().any(|platform| platform == "web"));
+            if !on_web || web["release_phase"] == "in_development" {
+                return None;
+            }
+            let id = snowflake(&activity["application_id"])?;
+            let (name, icon) = named.get(&id)?.clone();
+            let rank = activity["shelf_rank"].as_i64().unwrap_or(i64::MAX);
+            Some((rank, ShelfApp { id, name, icon }))
+        })
+        .collect();
+    ranked.sort_by_key(|(rank, app)| (*rank, app.name.to_lowercase()));
+    ranked.into_iter().map(|(_, app)| app).collect()
+}
+
+/// What a failed launch's `reason_code` means (INTERACTION_FAILURE).
+pub(crate) fn launch_failure(code: u64) -> Option<&'static str> {
+    Some(match code {
+        3 => "This Activity could not be launched",
+        4 => "This Activity is not available here",
+        5 => "You need to be in the voice channel to start this Activity",
+        6 => "This channel cannot host Activities",
+        7 => "This Activity is not available to your account yet",
+        8 => "This Activity is not available in this server",
+        9 => "You do not have permission to start Activities here",
+        10 => "This Activity is already running here",
+        11 => "This Activity is age-restricted",
+        12 => "This server's verification level blocks this Activity",
+        13 => "This Activity is not available in DMs",
+        14 => "This Activity is full",
+        15 | 16 => "This Activity is not available on desktop",
+        17 | 18 => "This Activity is not available right now",
+        19 => "This Activity needs an update to the app",
+        20 => "This Activity is not available in your region",
+        _ => return None,
+    })
+}
+
+/// The shelf per server (None: outside servers), and when it came.
+type Shelves = HashMap<Option<Snowflake>, (Instant, Vec<ShelfApp>)>;
+
+thread_local! {
+    /// Running Activities the gateway told us about, by launch id.
+    static INSTANCES: RefCell<HashMap<String, Instance>> = RefCell::new(HashMap::new());
+    static SHELF: RefCell<Shelves> = RefCell::new(HashMap::new());
+}
+
+/// An Activity's name, if the shelf named it.
+fn app_name(id: Snowflake) -> Option<String> {
+    SHELF.with_borrow(|shelves| {
+        shelves
+            .values()
+            .flat_map(|(_, apps)| apps.iter())
+            .find(|app| app.id == id)
+            .map(|app| app.name.clone())
+    })
+}
+
+impl AppState {
+    /// The call this account is in: (channel, server).
+    fn activity_place(&self) -> Option<(Snowflake, Option<Snowflake>)> {
+        self.with_session(|session| {
+            let voice = session.voice.as_ref()?;
+            Some((voice.channel_id, voice.guild_id))
+        })?
+    }
+
+    /// The Activities menu, over the voice panel's button: what is running
+    /// in the call, to join, and the shelf, to launch.
+    pub(crate) fn show_activities(self: &Rc<Self>, anchor: &gtk::Widget) {
+        let Some((channel_id, guild_id)) = self.activity_place() else {
+            self.set_status("Join a voice channel to start an Activity");
+            return;
+        };
+        let Some((account, http, _)) = self.active() else {
+            return;
+        };
+        let allowed = guild_id.is_none()
+            || self
+                .with_session(|session| {
+                    session.store.read(|state| {
+                        state.permissions_in(channel_id)
+                            & kc_state::permissions::USE_EMBEDDED_ACTIVITIES
+                            != 0
+                    })
+                })
+                .unwrap_or(false);
+
+        let popover = gtk::Popover::new();
+        popover.set_parent(anchor);
+        popover.set_position(gtk::PositionType::Top);
+        popover.connect_closed(|popover| popover.unparent());
+        let content = gtk::Box::new(gtk::Orientation::Vertical, 6);
+        content.set_margin_top(6);
+        content.set_margin_bottom(6);
+        content.set_margin_start(6);
+        content.set_margin_end(6);
+        let heading = gtk::Label::new(Some("Activities"));
+        heading.add_css_class("heading");
+        heading.set_xalign(0.0);
+        content.append(&heading);
+
+        // Running here, and this session not in it: join.
+        let me = self
+            .with_session(|session| session.user.as_ref().map(|user| user.id))
+            .flatten();
+        let session_id = crate::session::session_id(account);
+        let running: Vec<Instance> = INSTANCES.with_borrow(|instances| {
+            instances
+                .values()
+                .filter(|instance| instance.channel_id == channel_id)
+                .filter(|instance| !instance.has(me, session_id.as_deref()))
+                .cloned()
+                .collect()
+        });
+        for instance in running {
+            let name =
+                app_name(instance.application_id).unwrap_or_else(|| "an Activity".to_owned());
+            let count = instance.people().len();
+            let join = gtk::Button::with_label(&format!(
+                "Join {name} ({count} {})",
+                if count == 1 { "person" } else { "people" }
+            ));
+            join.add_css_class("suggested-action");
+            let app = self.clone();
+            let menu = popover.downgrade();
+            join.connect_clicked(move |_| {
+                if let Some(menu) = menu.upgrade() {
+                    menu.popdown();
+                }
+                app.join_activity(instance.application_id);
+            });
+            content.append(&join);
+        }
+
+        if !allowed {
+            let note =
+                gtk::Label::new(Some("You do not have permission to start Activities here."));
+            note.add_css_class("dim-label");
+            note.set_wrap(true);
+            note.set_xalign(0.0);
+            content.append(&note);
+        }
+
+        let list = gtk::Box::new(gtk::Orientation::Vertical, 2);
+        let scroll = gtk::ScrolledWindow::new();
+        scroll.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
+        scroll.set_propagate_natural_height(true);
+        scroll.set_max_content_height(360);
+        scroll.set_min_content_width(260);
+        scroll.set_child(Some(&list));
+        content.append(&scroll);
+        popover.set_child(Some(&content));
+
+        let fill = {
+            let app = self.clone();
+            let list = list.downgrade();
+            let menu = popover.downgrade();
+            move |apps: &[ShelfApp]| {
+                let (Some(list), Some(menu)) = (list.upgrade(), menu.upgrade()) else {
+                    return;
+                };
+                clear_box(&list);
+                if apps.is_empty() {
+                    let none = gtk::Label::new(Some("No Activities are available here."));
+                    none.add_css_class("dim-label");
+                    list.append(&none);
+                }
+                for shelf_app in apps {
+                    let row = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+                    let icon = gtk::Image::new();
+                    icon.set_pixel_size(28);
+                    if let Some(hash) = &shelf_app.icon {
+                        app.images
+                            .set_image(&icon, &cdn::app_icon(shelf_app.id, hash, 64));
+                    }
+                    row.append(&icon);
+                    let name = gtk::Label::new(Some(&shelf_app.name));
+                    name.set_xalign(0.0);
+                    name.set_ellipsize(gtk::pango::EllipsizeMode::End);
+                    row.append(&name);
+                    let launch = gtk::Button::new();
+                    launch.add_css_class("flat");
+                    launch.set_child(Some(&row));
+                    launch.set_sensitive(allowed);
+                    let id = shelf_app.id;
+                    let app = app.clone();
+                    let menu = menu.downgrade();
+                    launch.connect_clicked(move |_| {
+                        if let Some(menu) = menu.upgrade() {
+                            menu.popdown();
+                        }
+                        app.launch_activity(id);
+                    });
+                    list.append(&launch);
+                }
+            }
+        };
+
+        let cached = SHELF.with_borrow(|shelves| {
+            shelves
+                .get(&guild_id)
+                .filter(|(when, _)| when.elapsed() < SHELF_AGE)
+                .map(|(_, apps)| apps.clone())
+        });
+        match cached {
+            Some(apps) => fill(&apps),
+            None => {
+                let spinner = gtk::Spinner::new();
+                spinner.start();
+                list.append(&spinner);
+                crate::video_setup::spawn_local(
+                    self,
+                    async move { http.activity_shelf(guild_id).await },
+                    move |app, result| match result {
+                        Ok(shelf) => {
+                            let apps = shelf_apps(&shelf);
+                            SHELF.with_borrow_mut(|shelves| {
+                                shelves.insert(guild_id, (Instant::now(), apps.clone()));
+                            });
+                            fill(&apps);
+                        }
+                        Err(error) => {
+                            tracing::warn!(%error, "activity shelf");
+                            app.set_status(&format!("Could not list Activities: {error}"));
+                            fill(&[]);
+                        }
+                    },
+                );
+            }
+        }
+        popover.popup();
+    }
+
+    /// Starts `application_id` in the call, as the official client does: by
+    /// its launch (primary entry point) command. The instance, and with it
+    /// the window, comes on the gateway.
+    pub(crate) fn launch_activity(self: &Rc<Self>, application_id: Snowflake) {
+        let Some((account, http, _)) = self.active() else {
+            return;
+        };
+        let Some((channel_id, guild_id)) = self.activity_place() else {
+            return;
+        };
+        let Some(session_id) = crate::session::session_id(account) else {
+            self.set_status("Not connected to Discord yet");
+            return;
+        };
+        let lookup = http.clone();
+        crate::video_setup::spawn_local(
+            self,
+            async move {
+                lookup
+                    .command_index(CommandScope::Application(application_id))
+                    .await
+            },
+            move |app, result| {
+                let launch = result.ok().and_then(|index| {
+                    index.commands.into_iter().find(|command| {
+                        command.kind == Command::PRIMARY_ENTRY_POINT
+                            && command.application_id == application_id
+                    })
+                });
+                let Some(launch) = launch else {
+                    // Older Activities have no launch command: join (which
+                    // starts one when none is running).
+                    app.join_activity(application_id);
+                    return;
+                };
+                let place = InteractionPlace {
+                    application_id,
+                    guild_id,
+                    channel_id,
+                    session_id,
+                };
+                let nonce = kc_http::HttpClient::new_nonce();
+                let body = place.command(&launch, Vec::new(), false, &nonce);
+                app.send_interaction(http, body, nonce, Waiting::Outcome(Box::new(|_| {})));
+            },
+        );
+    }
+
+    /// Joins `application_id` running in the call (or starts it).
+    pub(crate) fn join_activity(self: &Rc<Self>, application_id: Snowflake) {
+        let Some((account, http, _)) = self.active() else {
+            return;
+        };
+        let Some((channel_id, guild_id)) = self.activity_place() else {
+            return;
+        };
+        let Some(session_id) = crate::session::session_id(account) else {
+            return;
+        };
+        crate::video_setup::spawn_local(
+            self,
+            async move {
+                http.join_activity(channel_id, application_id, &session_id, guild_id)
+                    .await
+            },
+            |app, result| {
+                if let Err(error) = result {
+                    app.set_status(&format!("Could not join the Activity: {error}"));
+                }
+            },
+        );
+    }
+
+    /// `EMBEDDED_ACTIVITY_UPDATE_V2`: an Activity started, changed hands or
+    /// ended. One this session is in gets a window; one it left loses it.
+    pub(crate) fn on_activity_update(self: &Rc<Self>, account: AccountId, data: &Value) {
+        let Some(instance) = Instance::from_update(data) else {
+            return;
+        };
+        let me = self
+            .with_session(|session| session.user.as_ref().map(|user| user.id))
+            .flatten();
+        let session_id = crate::session::session_id(account);
+        let mine = instance.has(me, session_id.as_deref());
+        INSTANCES.with_borrow_mut(|instances| {
+            if instance.participants.is_empty() {
+                instances.remove(&instance.launch_id);
+            } else {
+                instances.insert(instance.launch_id.clone(), instance.clone());
+            }
+        });
+        #[cfg(feature = "activities")]
+        frame::update(self, account, instance, mine);
+        #[cfg(not(feature = "activities"))]
+        if mine {
+            self.set_status("This build of Kubecord has no web view, so it cannot show Activities");
+        }
+    }
+}
+
+#[cfg(feature = "activities")]
+mod frame {
+    //! The window an Activity runs in, and the SDK's RPC.
+
+    use std::cell::{Cell, RefCell};
+    use std::collections::{HashMap, HashSet};
+    use std::rc::{Rc, Weak};
+
+    use gtk::glib;
+    use gtk::prelude::*;
+    use kc_core::Snowflake;
+    use libadwaita as adw;
+    use libadwaita::prelude::*;
+    use serde_json::{Value, json};
+    use webkit6::prelude::*;
+
+    use super::{Instance, app_name};
+    use crate::session::AccountId;
+    use crate::shell::AppState;
+
+    /// RPC error codes the SDK knows.
+    const INVALID_COMMAND: u64 = 4002;
+    const INVALID_CHANNEL: u64 = 4005;
+    const OAUTH2_ERROR: u64 = 5000;
+    /// The page is told to go: a normal close.
+    const CLOSE_NORMAL: u64 = 1000;
+
+    pub(super) struct Frame {
+        app: Weak<AppState>,
+        account: AccountId,
+        instance: RefCell<Instance>,
+        name: String,
+        frame_id: String,
+        window: adw::Window,
+        view: webkit6::WebView,
+        subscriptions: RefCell<HashSet<String>>,
+        /// Gone from the instance (the gateway said so): no leave to send.
+        gone: Cell<bool>,
+    }
+
+    thread_local! {
+        /// Open windows, by launch id.
+        static FRAMES: RefCell<HashMap<String, Rc<Frame>>> = RefCell::new(HashMap::new());
+        /// One browsing session for every Activity: their sign-ins and
+        /// saved games outlive a window.
+        static SESSION: webkit6::NetworkSession = network_session();
+    }
+
+    fn network_session() -> webkit6::NetworkSession {
+        let session = kc_core::paths::data_dir()
+            .ok()
+            .map(|dir| dir.join("activities"))
+            .and_then(|dir| {
+                std::fs::create_dir_all(&dir).ok()?;
+                let cache = glib::user_cache_dir().join("kubecord").join("activities");
+                let session = webkit6::NetworkSession::new(dir.to_str(), cache.to_str());
+                if let Some(cookies) = session.cookie_manager() {
+                    cookies.set_persistent_storage(
+                        dir.join("cookies.sqlite").to_str()?,
+                        webkit6::CookiePersistentStorage::Sqlite,
+                    );
+                }
+                Some(session)
+            })
+            .unwrap_or_else(webkit6::NetworkSession::new_ephemeral);
+        // The Activity is a frame inside our page: its own cookies are
+        // third-party ones.
+        if let Some(cookies) = session.cookie_manager() {
+            cookies.set_accept_policy(webkit6::CookieAcceptPolicy::Always);
+        }
+        session
+    }
+
+    /// Opens, refreshes or closes `instance`'s window as this session joins
+    /// or leaves it.
+    pub(super) fn update(app: &Rc<AppState>, account: AccountId, instance: Instance, mine: bool) {
+        let open = FRAMES.with_borrow(|frames| frames.get(&instance.launch_id).cloned());
+        match (open, mine) {
+            (Some(frame), true) => frame.participants_changed(instance),
+            (Some(frame), false) => {
+                frame.gone.set(true);
+                frame.window.close();
+            }
+            (None, true) => open_frame(app, account, instance),
+            (None, false) => {}
+        }
+    }
+
+    fn open_frame(app: &Rc<AppState>, account: AccountId, instance: Instance) {
+        let name = app_name(instance.application_id).unwrap_or_else(|| "Activity".to_owned());
+        let manager = webkit6::UserContentManager::new();
+        manager.register_script_message_handler("kubecord", None);
+        let view = SESSION.with(|session| {
+            webkit6::WebView::builder()
+                .user_content_manager(&manager)
+                .network_session(session)
+                .build()
+        });
+        view.set_vexpand(true);
+        view.set_hexpand(true);
+        view.set_background_color(&gtk::gdk::RGBA::BLACK);
+        if let Some(settings) = WebViewExt::settings(&view) {
+            settings.set_user_agent(Some(kc_core::super_properties::user_agent()));
+            settings.set_enable_developer_extras(false);
+            settings.set_hardware_acceleration_policy(webkit6::HardwareAccelerationPolicy::Always);
+            settings.set_enable_webgl(true);
+            settings.set_media_playback_requires_user_gesture(false);
+            settings.set_enable_fullscreen(true);
+        }
+
+        let window = adw::Window::new();
+        window.set_title(Some(&name));
+        window.set_default_size(1100, 720);
+        if let Some(application) = app.window.application() {
+            window.set_application(Some(&application));
+        }
+        let toolbar = adw::ToolbarView::new();
+        toolbar.add_top_bar(&adw::HeaderBar::new());
+        toolbar.set_content(Some(&view));
+        window.set_content(Some(&toolbar));
+
+        let frame = Rc::new(Frame {
+            app: Rc::downgrade(app),
+            account,
+            instance: RefCell::new(instance.clone()),
+            name,
+            frame_id: glib::uuid_string_random().to_string(),
+            window: window.clone(),
+            view: view.clone(),
+            subscriptions: RefCell::new(HashSet::new()),
+            gone: Cell::new(false),
+        });
+        FRAMES.with_borrow_mut(|frames| {
+            frames.insert(instance.launch_id.clone(), frame.clone());
+        });
+
+        let weak = Rc::downgrade(&frame);
+        manager.connect_script_message_received(Some("kubecord"), move |_, value| {
+            if let Some(frame) = weak.upgrade() {
+                frame.received(&value.to_str());
+            }
+        });
+        let weak = Rc::downgrade(&frame);
+        window.connect_close_request(move |_| {
+            if let Some(frame) = weak.upgrade() {
+                frame.closed();
+            }
+            glib::Propagation::Proceed
+        });
+        window.present();
+
+        // The proxy ticket lets the Activity's servers know who is asking.
+        let Some((_, http, _)) = app.active() else {
+            return;
+        };
+        let (application_id, channel_id) = (instance.application_id, instance.channel_id);
+        let weak = Rc::downgrade(&frame);
+        crate::video_setup::spawn_local(
+            app,
+            async move { http.activity_proxy_ticket(application_id, channel_id).await },
+            move |_, ticket| {
+                let Some(frame) = weak.upgrade() else {
+                    return;
+                };
+                let ticket = ticket
+                    .inspect_err(|error| tracing::warn!(%error, "activity proxy ticket"))
+                    .ok()
+                    .flatten();
+                let dark = adw::StyleManager::default().is_dark();
+                let page = host_page(
+                    &frame.instance.borrow(),
+                    ticket.as_deref(),
+                    &frame.frame_id,
+                    dark,
+                );
+                frame
+                    .view
+                    .load_html(&page, Some("https://discord.com/activities"));
+            },
+        );
+    }
+
+    /// The parent page: the Activity in a frame, as the official client
+    /// frames it, and the bridge for its messages.
+    pub(super) fn host_page(
+        instance: &Instance,
+        ticket: Option<&str>,
+        frame_id: &str,
+        dark: bool,
+    ) -> String {
+        let id = instance.application_id.to_string();
+        let origin = format!("https://{id}.discordsays.com");
+        let mut params: Vec<(&str, String)> = vec![
+            (
+                "instance_id",
+                if instance.composite_id.is_empty() {
+                    instance.launch_id.clone()
+                } else {
+                    instance.composite_id.clone()
+                },
+            ),
+            ("location_id", instance.location_id.clone()),
+            ("launch_id", instance.launch_id.clone()),
+        ];
+        if let Some(ticket) = ticket {
+            params.push(("discord_proxy_ticket", ticket.to_owned()));
+        }
+        if let Some(guild) = instance.guild_id {
+            params.push(("guild_id", guild.to_string()));
+        }
+        params.push(("channel_id", instance.channel_id.to_string()));
+        params.push(("frame_id", frame_id.to_owned()));
+        params.push(("platform", "desktop".to_owned()));
+        params.push(("theme", if dark { "dark" } else { "light" }.to_owned()));
+        let query = params
+            .iter()
+            .map(|(name, value)| format!("{name}={}", glib::Uri::escape_string(value, None, false)))
+            .collect::<Vec<_>>()
+            .join("&");
+        let hello: serde_json::Map<String, Value> = params
+            .iter()
+            .map(|(name, value)| ((*name).to_owned(), Value::String(value.clone())))
+            .collect();
+        // JSON for the script, with `<` escaped so nothing can close the tag.
+        let js = |value: Value| value.to_string().replace('<', "\\u003c");
+        let origin_js = js(json!(origin));
+        let id_js = js(json!(id));
+        let src_js = js(json!(format!("{origin}/?{query}")));
+        let hello_js = js(Value::Object(hello));
+        format!(
+            r#"<!doctype html>
+<html><head><meta charset="utf-8">
+<style>
+html, body {{ margin: 0; height: 100%; overflow: hidden; background: #000; }}
+iframe {{ border: 0; width: 100%; height: 100%; display: block; }}
+</style></head>
+<body>
+<iframe id="frame" sandbox="allow-pointer-lock allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox"
+  allow="autoplay; encrypted-media; fullscreen" referrerpolicy="origin"></iframe>
+<script>
+const ORIGIN = {origin_js};
+const ID = {id_js};
+const frame = document.getElementById("frame");
+let peer = ORIGIN;
+function allowed(origin) {{
+  try {{
+    const host = new URL(origin).hostname;
+    return host === ID + ".discordsays.com"
+      || (host.startsWith(ID + "--") && host.endsWith(".discordsays.com"));
+  }} catch (_) {{ return false; }}
+}}
+window.addEventListener("message", (event) => {{
+  if (event.source !== frame.contentWindow || !allowed(event.origin)) return;
+  peer = event.origin;
+  window.webkit.messageHandlers.kubecord.postMessage(JSON.stringify(event.data));
+}});
+window.kcDeliver = (message) => frame.contentWindow.postMessage(message, peer);
+frame.addEventListener("load", () => frame.contentWindow.postMessage([3, {hello_js}], ORIGIN));
+frame.src = {src_js};
+</script>
+</body></html>"#
+        )
+    }
+
+    impl Frame {
+        fn app(&self) -> Option<Rc<AppState>> {
+            self.app.upgrade()
+        }
+
+        /// Posts `[opcode, payload]` to the Activity.
+        fn post(&self, opcode: u64, payload: Value) {
+            let message = json!([opcode, payload]).to_string();
+            self.view.evaluate_javascript(
+                &format!("window.kcDeliver && window.kcDeliver({message});"),
+                None,
+                None,
+                gtk::gio::Cancellable::NONE,
+                |_| {},
+            );
+        }
+
+        fn reply(&self, cmd: &str, nonce: &Value, data: Value) {
+            self.post(
+                1,
+                json!({ "cmd": cmd, "data": data, "evt": null, "nonce": nonce }),
+            );
+        }
+
+        fn error(&self, cmd: &str, nonce: &Value, code: u64, message: &str) {
+            self.post(
+                1,
+                json!({ "cmd": cmd, "evt": "ERROR", "data": { "code": code, "message": message }, "nonce": nonce }),
+            );
+        }
+
+        fn dispatch(&self, evt: &str, data: Value) {
+            if self.subscriptions.borrow().contains(evt) {
+                self.post(
+                    1,
+                    json!({ "cmd": "DISPATCH", "evt": evt, "data": data, "nonce": null }),
+                );
+            }
+        }
+
+        /// A message from the Activity, as the page forwarded it.
+        fn received(self: &Rc<Self>, text: &str) {
+            let Ok(Value::Array(message)) = serde_json::from_str::<Value>(text) else {
+                return;
+            };
+            let payload = message.get(1).cloned().unwrap_or(Value::Null);
+            match message.first().and_then(Value::as_u64) {
+                Some(0) => self.handshake(&payload),
+                Some(1) => {
+                    let cmd = payload["cmd"].as_str().unwrap_or_default().to_owned();
+                    let nonce = payload["nonce"].clone();
+                    self.command(
+                        &cmd,
+                        payload["args"].clone(),
+                        payload["evt"].as_str(),
+                        nonce,
+                    );
+                }
+                Some(2) => {
+                    let code = payload["code"].as_u64().unwrap_or(CLOSE_NORMAL);
+                    if code != CLOSE_NORMAL
+                        && let (Some(app), Some(why)) = (self.app(), payload["message"].as_str())
+                    {
+                        app.set_status(&format!("{} closed: {why}", self.name));
+                    }
+                    self.window.close();
+                }
+                _ => {}
+            }
+        }
+
+        fn handshake(&self, payload: &Value) {
+            let app_id = self.instance.borrow().application_id.to_string();
+            if payload["frame_id"].as_str() != Some(self.frame_id.as_str()) {
+                self.post(
+                    2,
+                    json!({ "code": 1003, "message": "Unrecognized iframe ID" }),
+                );
+                return;
+            }
+            if payload["client_id"].as_str() != Some(app_id.as_str()) {
+                self.post(2, json!({ "code": 4001, "message": "Invalid Origin" }));
+                return;
+            }
+            let user = self.app().and_then(|app| {
+                app.with_session(|session| session.user.as_ref().map(user_json))
+                    .flatten()
+            });
+            let mut data = json!({
+                "v": 1,
+                "config": {
+                    "cdn_host": "cdn.discordapp.com",
+                    "api_endpoint": "//discord.com/api",
+                    "environment": "production",
+                },
+            });
+            if let Some(user) = user {
+                data["user"] = user;
+            }
+            self.post(
+                1,
+                json!({ "cmd": "DISPATCH", "evt": "READY", "data": data, "nonce": null }),
+            );
+        }
+
+        fn command(self: &Rc<Self>, cmd: &str, args: Value, evt: Option<&str>, nonce: Value) {
+            let Some(app) = self.app() else {
+                return;
+            };
+            match cmd {
+                "AUTHORIZE" => self.authorize(&app, args, nonce),
+                "AUTHENTICATE" => self.authenticate(&app, args, nonce),
+                "GET_CHANNEL" => {
+                    let channel = args["channel_id"]
+                        .as_str()
+                        .and_then(|id| id.parse::<Snowflake>().ok())
+                        .unwrap_or(self.instance.borrow().channel_id);
+                    match channel_json(&app, channel) {
+                        Some(data) => self.reply(cmd, &nonce, data),
+                        None => self.error(cmd, &nonce, INVALID_CHANNEL, "Unknown channel"),
+                    }
+                }
+                "GET_ACTIVITY_INSTANCE_CONNECTED_PARTICIPANTS" => {
+                    let people = participants_json(&app, &self.instance.borrow());
+                    self.reply(cmd, &nonce, json!({ "participants": people }));
+                }
+                "GET_CHANNEL_PERMISSIONS" => {
+                    let channel = self.instance.borrow().channel_id;
+                    let granted = app
+                        .with_session(|session| {
+                            session.store.read(|state| state.permissions_in(channel))
+                        })
+                        .unwrap_or(0);
+                    self.reply(cmd, &nonce, json!({ "permissions": granted.to_string() }));
+                }
+                "SUBSCRIBE" | "UNSUBSCRIBE" => {
+                    let event = evt.unwrap_or_default().to_owned();
+                    if cmd == "SUBSCRIBE" {
+                        self.subscriptions.borrow_mut().insert(event.clone());
+                    } else {
+                        self.subscriptions.borrow_mut().remove(&event);
+                    }
+                    self.reply(cmd, &nonce, json!({ "evt": event }));
+                }
+                "SET_ACTIVITY" => self.reply(cmd, &nonce, args["activity"].clone()),
+                "SET_CONFIG" => self.reply(cmd, &nonce, args),
+                "CAPTURE_LOG" => {
+                    tracing::debug!(activity = %self.name, level = %args["level"], message = %args["message"], "activity log");
+                    self.reply(cmd, &nonce, Value::Null);
+                }
+                "ENCOURAGE_HW_ACCELERATION" => self.reply(cmd, &nonce, json!({ "enabled": true })),
+                "GET_PLATFORM_BEHAVIORS" => self.reply(cmd, &nonce, json!({})),
+                "USER_SETTINGS_GET_LOCALE" => {
+                    self.reply(cmd, &nonce, json!({ "locale": locale() }))
+                }
+                "SET_ORIENTATION_LOCK_STATE" | "OPEN_INVITE_DIALOG" | "SEND_ANALYTICS_EVENT" => {
+                    self.reply(cmd, &nonce, Value::Null)
+                }
+                "OPEN_EXTERNAL_LINK" => {
+                    let url = args["url"].as_str().unwrap_or_default();
+                    let opened = url.starts_with("https://") || url.starts_with("http://");
+                    if opened {
+                        crate::widgets::open_uri(Some(self.window.upcast_ref()), url);
+                    }
+                    self.reply(cmd, &nonce, json!({ "opened": opened }));
+                }
+                "GET_SKUS" | "GET_SKUS_EMBEDDED" => self.reply(cmd, &nonce, json!({ "skus": [] })),
+                "GET_ENTITLEMENTS" | "GET_ENTITLEMENTS_EMBEDDED" => {
+                    self.reply(cmd, &nonce, json!({ "entitlements": [] }));
+                }
+                "REQUEST_PROXY_TICKET_REFRESH" => {
+                    let Some((_, http, _)) = app.active() else {
+                        return;
+                    };
+                    let (application_id, channel_id) = {
+                        let instance = self.instance.borrow();
+                        (instance.application_id, instance.channel_id)
+                    };
+                    let frame = Rc::downgrade(self);
+                    crate::video_setup::spawn_local(
+                        &app,
+                        async move { http.activity_proxy_ticket(application_id, channel_id).await },
+                        move |_, result| {
+                            let Some(frame) = frame.upgrade() else {
+                                return;
+                            };
+                            match result {
+                                Ok(Some(ticket)) => frame.reply(
+                                    "REQUEST_PROXY_TICKET_REFRESH",
+                                    &nonce,
+                                    json!({ "ticket": ticket }),
+                                ),
+                                _ => frame.error(
+                                    "REQUEST_PROXY_TICKET_REFRESH",
+                                    &nonce,
+                                    OAUTH2_ERROR,
+                                    "No ticket",
+                                ),
+                            }
+                        },
+                    );
+                }
+                _ => {
+                    tracing::debug!(activity = %self.name, cmd, "unsupported activity command");
+                    self.error(cmd, &nonce, INVALID_COMMAND, "Unsupported command");
+                }
+            }
+        }
+
+        /// AUTHORIZE: an OAuth2 code for the Activity, granted silently when
+        /// it asks so (`prompt: none`) and the account already agreed, and
+        /// otherwise after asking.
+        fn authorize(self: &Rc<Self>, app: &Rc<AppState>, args: Value, nonce: Value) {
+            const CMD: &str = "AUTHORIZE";
+            let (application_id, guild_id, channel_id) = {
+                let instance = self.instance.borrow();
+                (
+                    instance.application_id,
+                    instance.guild_id,
+                    instance.channel_id,
+                )
+            };
+            if args["client_id"].as_str() != Some(application_id.to_string().as_str()) {
+                self.error(
+                    CMD,
+                    &nonce,
+                    OAUTH2_ERROR,
+                    "client_id does not match this Activity",
+                );
+                return;
+            }
+            if args["response_type"] == "token" || !args["redirect_uri"].is_null() {
+                self.error(
+                    CMD,
+                    &nonce,
+                    OAUTH2_ERROR,
+                    "Unsupported authorization request",
+                );
+                return;
+            }
+            let scopes: Vec<String> = match (&args["scope"], &args["scopes"]) {
+                (Value::Array(list), _) | (_, Value::Array(list)) => list
+                    .iter()
+                    .filter_map(|scope| scope.as_str().map(str::to_owned))
+                    .collect(),
+                (Value::String(text), _) | (_, Value::String(text)) => {
+                    text.split_whitespace().map(str::to_owned).collect()
+                }
+                _ => Vec::new(),
+            };
+            let mut query = vec![
+                ("client_id".to_owned(), application_id.to_string()),
+                ("response_type".to_owned(), "code".to_owned()),
+                ("scope".to_owned(), scopes.join(" ")),
+            ];
+            for name in ["state", "code_challenge", "code_challenge_method", "nonce"] {
+                if let Some(value) = args[name].as_str() {
+                    query.push((name.to_owned(), value.to_owned()));
+                }
+            }
+            let silent = args["prompt"] == "none";
+            let asked_type = args["integration_type"].as_u64();
+            let Some((_, http, _)) = app.active() else {
+                return;
+            };
+            let preview_query = encode(&query);
+            let preview_http = http.clone();
+            let frame = Rc::downgrade(self);
+            crate::video_setup::spawn_local(
+                app,
+                async move { preview_http.oauth2_authorize_preview(&preview_query).await },
+                move |app, preview| {
+                    let Some(frame) = frame.upgrade() else {
+                        return;
+                    };
+                    let preview = match preview {
+                        Ok(preview) => preview,
+                        Err(error) => {
+                            frame.error(CMD, &nonce, OAUTH2_ERROR, &error.to_string());
+                            return;
+                        }
+                    };
+                    // A user install when the app offers one, as the
+                    // official client chooses.
+                    let integration_type = asked_type.unwrap_or_else(|| {
+                        u64::from(
+                            !preview["application"]["integration_types_config"]["1"].is_null(),
+                        )
+                    });
+                    let channel_type = app
+                        .with_session(|session| {
+                            session.store.read(|state| {
+                                state
+                                    .channels
+                                    .get(&channel_id)
+                                    .map(|channel| channel.kind.as_u8())
+                            })
+                        })
+                        .flatten()
+                        .unwrap_or(2);
+                    let body = json!({
+                        "authorize": true,
+                        "integration_type": integration_type,
+                        "location_context": {
+                            "guild_id": guild_id.map_or_else(|| "10000".to_owned(), |guild| guild.to_string()),
+                            "channel_id": channel_id.to_string(),
+                            "channel_type": channel_type,
+                        },
+                    });
+                    let mut query = query;
+                    query.push(("integration_type".to_owned(), integration_type.to_string()));
+                    let grant = {
+                        let frame = Rc::downgrade(&frame);
+                        let app = app.clone();
+                        let nonce = nonce.clone();
+                        move || {
+                            let query = encode(&query);
+                            let frame = frame.clone();
+                            let nonce = nonce.clone();
+                            crate::video_setup::spawn_local(
+                                &app,
+                                async move { http.oauth2_authorize(&query, &body).await },
+                                move |_, answer| {
+                                    let Some(frame) = frame.upgrade() else {
+                                        return;
+                                    };
+                                    let location = answer
+                                        .as_ref()
+                                        .ok()
+                                        .and_then(|answer| {
+                                            answer["location"].as_str().or(answer["url"].as_str())
+                                        })
+                                        .unwrap_or_default()
+                                        .to_owned();
+                                    match (answer, query_param(&location, "code")) {
+                                        (Ok(_), Some(code)) => {
+                                            frame.reply(CMD, &nonce, json!({ "code": code }))
+                                        }
+                                        (Ok(_), None) => {
+                                            let why = query_param(&location, "error_description")
+                                                .or_else(|| query_param(&location, "error"))
+                                                .unwrap_or_else(|| "No code was given".to_owned());
+                                            frame.error(CMD, &nonce, OAUTH2_ERROR, &why);
+                                        }
+                                        (Err(error), _) => frame.error(
+                                            CMD,
+                                            &nonce,
+                                            OAUTH2_ERROR,
+                                            &error.to_string(),
+                                        ),
+                                    }
+                                },
+                            );
+                        }
+                    };
+                    if silent && preview["authorized"] == true {
+                        grant();
+                        return;
+                    }
+                    let app_name = preview["application"]["name"]
+                        .as_str()
+                        .map_or_else(|| frame.name.clone(), str::to_owned);
+                    let dialog = adw::AlertDialog::new(
+                        Some(&format!("Authorize {app_name}?")),
+                        Some(&consent_text(&scopes)),
+                    );
+                    dialog.add_response("cancel", "Cancel");
+                    dialog.add_response("authorize", "Authorize");
+                    dialog.set_response_appearance("authorize", adw::ResponseAppearance::Suggested);
+                    dialog.set_default_response(Some("authorize"));
+                    dialog.set_close_response("cancel");
+                    let declined = Rc::downgrade(&frame);
+                    let grant = RefCell::new(Some(grant));
+                    dialog.connect_response(None, move |_, response| {
+                        if response == "authorize" {
+                            if let Some(grant) = grant.borrow_mut().take() {
+                                grant();
+                            }
+                        } else if let Some(frame) = declined.upgrade() {
+                            frame.error(CMD, &nonce, OAUTH2_ERROR, "User declined authorization");
+                        }
+                    });
+                    dialog.present(Some(&frame.window));
+                },
+            );
+        }
+
+        /// AUTHENTICATE: checks the Activity's token is for this account and
+        /// app, and tells it who that is.
+        fn authenticate(self: &Rc<Self>, app: &Rc<AppState>, args: Value, nonce: Value) {
+            const CMD: &str = "AUTHENTICATE";
+            let Some(token) = args["access_token"].as_str().map(str::to_owned) else {
+                self.error(CMD, &nonce, OAUTH2_ERROR, "No access token");
+                return;
+            };
+            let application_id = self.instance.borrow().application_id.to_string();
+            let me = app
+                .with_session(|session| session.user.as_ref().map(|user| user.id.to_string()))
+                .flatten();
+            let frame = Rc::downgrade(self);
+            let checked = token.clone();
+            crate::video_setup::spawn_local(
+                app,
+                async move { kc_http::cdn::oauth2_me(&checked).await },
+                move |_, answer| {
+                    let Some(frame) = frame.upgrade() else {
+                        return;
+                    };
+                    let answer = match answer {
+                        Ok(answer) => answer,
+                        Err(error) => {
+                            frame.error(CMD, &nonce, OAUTH2_ERROR, &error.to_string());
+                            return;
+                        }
+                    };
+                    if answer["application"]["id"].as_str() != Some(application_id.as_str())
+                        || answer["user"]["id"].as_str() != me.as_deref()
+                    {
+                        frame.error(
+                            CMD,
+                            &nonce,
+                            OAUTH2_ERROR,
+                            "The token is not for this Activity and account",
+                        );
+                        return;
+                    }
+                    frame.reply(
+                        CMD,
+                        &nonce,
+                        json!({
+                            "access_token": token,
+                            "user": without_nulls(&answer["user"]),
+                            "scopes": answer["scopes"],
+                            "expires": answer["expires"],
+                            "application": without_nulls(&answer["application"]),
+                        }),
+                    );
+                },
+            );
+        }
+
+        /// The instance changed (someone joined or left).
+        fn participants_changed(&self, instance: Instance) {
+            let changed = *self.instance.borrow() != instance;
+            *self.instance.borrow_mut() = instance;
+            if changed && let Some(app) = self.app() {
+                let people = participants_json(&app, &self.instance.borrow());
+                self.dispatch(
+                    "ACTIVITY_INSTANCE_PARTICIPANTS_UPDATE",
+                    json!({ "participants": people }),
+                );
+            }
+        }
+
+        /// The window is going: leave the instance (unless it already let
+        /// us go) and forget the frame.
+        fn closed(&self) {
+            let instance = self.instance.borrow().clone();
+            FRAMES.with_borrow_mut(|frames| {
+                frames.remove(&instance.launch_id);
+            });
+            if self.gone.get() {
+                return;
+            }
+            let Some(app) = self.app() else {
+                return;
+            };
+            let Some((account, http, _)) = app
+                .active()
+                .filter(|(account, ..)| *account == self.account)
+            else {
+                return;
+            };
+            let Some(session_id) = crate::session::session_id(account) else {
+                return;
+            };
+            crate::video_setup::spawn_local(
+                &app,
+                async move {
+                    http.leave_activity(
+                        instance.application_id,
+                        &instance.location_id,
+                        &instance.launch_id,
+                        &session_id,
+                    )
+                    .await
+                },
+                |_, result| {
+                    if let Err(error) = result {
+                        tracing::warn!(%error, "leaving an activity");
+                    }
+                },
+            );
+        }
+    }
+
+    /// A user as the SDK reads one: no null fields (its schema allows a
+    /// missing avatar, not a null one, and READY never resolves on null).
+    fn user_json(user: &kc_state::User) -> Value {
+        let mut out = json!({
+            "id": user.id.to_string(),
+            "username": user.username,
+            "discriminator": user.discriminator.clone().unwrap_or_else(|| "0".to_owned()),
+            "bot": user.bot.unwrap_or(false),
+            "flags": 0,
+            "premium_type": user.premium_type.unwrap_or(0),
+        });
+        if let Some(name) = &user.global_name {
+            out["global_name"] = json!(name);
+        }
+        if let Some(avatar) = &user.avatar {
+            out["avatar"] = json!(avatar);
+        }
+        out
+    }
+
+    fn without_nulls(value: &Value) -> Value {
+        match value {
+            Value::Object(map) => Value::Object(
+                map.iter()
+                    .filter(|(_, value)| !value.is_null())
+                    .map(|(key, value)| (key.clone(), value.clone()))
+                    .collect(),
+            ),
+            other => other.clone(),
+        }
+    }
+
+    fn participants_json(app: &Rc<AppState>, instance: &Instance) -> Vec<Value> {
+        let guild = instance.guild_id;
+        app.with_session(|session| {
+            session.store.read(|state| {
+                instance
+                    .people()
+                    .into_iter()
+                    .filter_map(|id| {
+                        let user = state.users.get(&id)?;
+                        let mut person = user_json(user);
+                        person["public_flags"] = json!(0);
+                        if let Some(nick) =
+                            guild.and_then(|guild| state.member(guild, id)?.nick.clone())
+                        {
+                            person["nickname"] = json!(nick);
+                        }
+                        Some(person)
+                    })
+                    .collect()
+            })
+        })
+        .unwrap_or_default()
+    }
+
+    fn channel_json(app: &Rc<AppState>, channel_id: Snowflake) -> Option<Value> {
+        app.with_session(|session| {
+            session.store.read(|state| {
+                let channel = state.channels.get(&channel_id)?;
+                let guild = channel.guild_id;
+                let voice_states: Vec<Value> = state
+                    .voice_states
+                    .values()
+                    .filter(|voice| voice.channel_id == Some(channel_id))
+                    .filter_map(|voice| {
+                        let user = state.users.get(&voice.user_id)?;
+                        Some(json!({
+                            "mute": voice.mute,
+                            "nick": state.display_name(guild, user),
+                            "user": user_json(user),
+                            "voice_state": {
+                                "mute": voice.mute,
+                                "deaf": voice.deaf,
+                                "self_mute": voice.self_mute,
+                                "self_deaf": voice.self_deaf,
+                                "suppress": false,
+                            },
+                            "volume": 100,
+                        }))
+                    })
+                    .collect();
+                let mut out = json!({
+                    "id": channel_id.to_string(),
+                    "type": channel.kind.as_u8(),
+                    "voice_states": voice_states,
+                    "messages": [],
+                });
+                if let Some(guild) = guild {
+                    out["guild_id"] = json!(guild.to_string());
+                }
+                if let Some(name) = &channel.name {
+                    out["name"] = json!(name);
+                }
+                if let Some(topic) = &channel.topic {
+                    out["topic"] = json!(topic);
+                }
+                if let Some(position) = channel.position {
+                    out["position"] = json!(position);
+                }
+                Some(out)
+            })
+        })
+        .flatten()
+    }
+
+    /// The language Kubecord runs in, as a Discord locale (`en-US`).
+    fn locale() -> String {
+        glib::language_names()
+            .iter()
+            .map(|name| {
+                name.split(['.', '@'])
+                    .next()
+                    .unwrap_or_default()
+                    .replace('_', "-")
+            })
+            .find(|name| name.contains('-'))
+            .unwrap_or_else(|| "en-US".to_owned())
+    }
+
+    fn encode(pairs: &[(String, String)]) -> String {
+        pairs
+            .iter()
+            .map(|(name, value)| format!("{name}={}", glib::Uri::escape_string(value, None, false)))
+            .collect::<Vec<_>>()
+            .join("&")
+    }
+
+    /// A query parameter of `url`, decoded.
+    pub(super) fn query_param(url: &str, name: &str) -> Option<String> {
+        let query = url.split_once('?')?.1.split('#').next()?;
+        query.split('&').find_map(|pair| {
+            let (key, value) = pair.split_once('=')?;
+            (key == name).then(|| {
+                glib::Uri::unescape_string(&value.replace('+', " "), None::<&str>)
+                    .map_or_else(|| value.to_owned(), |value| value.to_string())
+            })
+        })
+    }
+
+    /// What the Activity will be allowed to do, for the consent prompt.
+    fn consent_text(scopes: &[String]) -> String {
+        let lines: Vec<String> = scopes
+            .iter()
+            .map(|scope| {
+                match scope.as_str() {
+                    "identify" => "Know your username, avatar and banner",
+                    "email" => "Know your email address",
+                    "guilds" => "Know which servers you are in",
+                    "guilds.members.read" => "Read your nickname, avatar and roles in servers",
+                    "rpc.activities.write" => "Show what you are doing in it on your profile",
+                    "rpc.voice.read" => "Know who is talking in the call",
+                    "applications.commands" => "Use its commands",
+                    "relationships.read" => "Know who your friends are",
+                    other => other,
+                }
+                .to_owned()
+            })
+            .map(|line| format!("• {line}"))
+            .collect();
+        if lines.is_empty() {
+            "It asks to know who you are.".to_owned()
+        } else {
+            format!("It will be able to:\n{}", lines.join("\n"))
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn an_update_reads_the_instance() {
+        let data = json!({
+            "application_id": "1211781489931452447",
+            "launch_id": "1577",
+            "composite_instance_id": "i-1577-gc-10-20",
+            "location": {"id": "gc-10-20", "kind": "gc", "channel_id": "20", "guild_id": "10"},
+            "participants": [
+                {"user_id": "5", "session_id": "abc", "nonce": "1"},
+                {"user_id": "5", "session_id": "def", "nonce": "2"},
+                {"user_id": "6", "session_id": "ghi", "nonce": "3"},
+            ],
+        });
+        let instance = Instance::from_update(&data).unwrap();
+        assert_eq!(instance.application_id, Snowflake::new(1211781489931452447));
+        assert_eq!(instance.channel_id, Snowflake::new(20));
+        assert_eq!(instance.guild_id, Some(Snowflake::new(10)));
+        assert_eq!(instance.location_id, "gc-10-20");
+        assert!(instance.has(Some(Snowflake::new(5)), Some("def")));
+        // Another session of the same account is not this one.
+        assert!(!instance.has(Some(Snowflake::new(5)), Some("zzz")));
+        assert_eq!(instance.people().len(), 2);
+    }
+
+    #[test]
+    fn the_shelf_keeps_desktop_activities_in_order() {
+        let shelf = json!({
+            "activities": [
+                {"application_id": "2", "shelf_rank": 5, "client_platform_config": {"web": {"release_phase": "global_launch"}}},
+                {"application_id": "1", "shelf_rank": 1, "supported_platforms": ["web", "ios"]},
+                {"application_id": "3", "shelf_rank": 0, "client_platform_config": {"ios": {"release_phase": "global_launch"}}},
+                {"application_id": "4", "shelf_rank": 2, "client_platform_config": {"web": {"release_phase": "in_development"}}},
+            ],
+            "applications": [
+                {"id": "1", "name": "Wordle", "icon": "abc"},
+                {"id": "2", "name": "Putt Party"},
+                {"id": "3", "name": "Phone Only"},
+                {"id": "4", "name": "Unfinished"},
+            ],
+        });
+        let apps = shelf_apps(&shelf);
+        let names: Vec<&str> = apps.iter().map(|app| app.name.as_str()).collect();
+        assert_eq!(names, ["Wordle", "Putt Party"]);
+        assert_eq!(apps[0].icon.as_deref(), Some("abc"));
+    }
+
+    #[test]
+    fn launch_failures_read_as_reasons() {
+        assert!(launch_failure(20).unwrap().contains("region"));
+        assert_eq!(launch_failure(1), None);
+    }
+
+    #[cfg(feature = "activities")]
+    #[test]
+    fn the_host_page_frames_the_activity_as_discord_does() {
+        let instance = Instance {
+            application_id: Snowflake::new(1211781489931452447),
+            launch_id: "1577".to_owned(),
+            composite_id: "i-1577-gc-10-20".to_owned(),
+            location_id: "gc-10-20".to_owned(),
+            channel_id: Snowflake::new(20),
+            guild_id: Some(Snowflake::new(10)),
+            participants: Vec::new(),
+        };
+        let page = frame::host_page(&instance, Some("t</script>"), "f-1", true);
+        assert!(
+            page.contains(
+                "https://1211781489931452447.discordsays.com/?instance_id=i-1577-gc-10-20"
+            )
+        );
+        assert!(page.contains("frame_id=f-1"));
+        assert!(page.contains("platform=desktop"));
+        assert!(page.contains("referrerpolicy=\"origin\""));
+        // A value cannot close the script.
+        assert_eq!(page.matches("</script>").count(), 1);
+        assert_eq!(
+            frame::query_param("https://x.example/cb?code=abc%20d&state=1", "code").as_deref(),
+            Some("abc d")
+        );
+    }
+}

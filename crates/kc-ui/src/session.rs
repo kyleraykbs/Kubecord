@@ -914,7 +914,8 @@ fn spawn_account(
                                 | "INTERACTION_FAILURE"
                                 | "INTERACTION_MODAL_CREATE"
                                 | "INTERACTION_IFRAME_MODAL_CREATE"
-                                | "APPLICATION_COMMAND_AUTOCOMPLETE_RESPONSE" => {
+                                | "APPLICATION_COMMAND_AUTOCOMPLETE_RESPONSE"
+                                | "EMBEDDED_ACTIVITY_UPDATE_V2" => {
                                     let _ = ui
                                         .send(UiEvent::Interaction {
                                             account,

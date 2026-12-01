@@ -68,6 +68,7 @@ pub(crate) struct AppState {
     pub voice_camera: gtk::ToggleButton,
     pub voice_screen: gtk::ToggleButton,
     pub voice_soundboard: gtk::Button,
+    pub voice_activities: gtk::Button,
     /// The settings gear in the user bar, always visible.
     pub capture_button: gtk::Button,
     /// Splits the channel sidebar from the content; dragging resizes it.
@@ -335,8 +336,17 @@ impl AppState {
             first_icon(&["soundboard-symbolic", "audio-x-generic-symbolic", "audio-volume-high-symbolic"]),
             "Soundboard",
         );
+        let voice_activities = icon_button(
+            first_icon(&[
+                "applications-games-symbolic",
+                "input-gaming-symbolic",
+                "starred-symbolic",
+            ]),
+            "Activities",
+        );
         voice_buttons.append(&voice_camera);
         voice_buttons.append(&voice_screen);
+        voice_buttons.append(&voice_activities);
         voice_buttons.append(&voice_soundboard);
 
         let voice_content = gtk::Box::new(gtk::Orientation::Vertical, 4);
@@ -947,6 +957,7 @@ impl AppState {
             voice_camera,
             voice_screen,
             voice_soundboard,
+            voice_activities,
             capture_button,
             sidebar_paned,
             banner,
