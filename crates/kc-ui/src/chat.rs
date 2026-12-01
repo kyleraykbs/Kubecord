@@ -2341,12 +2341,18 @@ impl AppState {
         let Some((_, _, store)) = self.active() else {
             return;
         };
+        // Shown before it is refilled: buttons changed while it is hidden
+        // leave GTK measuring it at its old width, so moving from your own
+        // message (with Edit) to someone else's left an empty gap.
+        let was_visible = self.toolbar.is_visible();
+        self.toolbar.set_visible(true);
         let filled = store.read(|state| {
             let message = state.messages.get(&channel_id)?.get(message_id)?;
             self.fill_toolbar(message, state);
             Some(())
         });
         if filled.is_none() {
+            self.toolbar.set_visible(was_visible);
             return;
         }
         let previous = {
@@ -2358,7 +2364,6 @@ impl AppState {
             previous.remove_css_class("kc-hovered");
         }
         anchor.add_css_class("kc-hovered");
-        self.toolbar.set_visible(true);
         self.message_overlay.queue_allocate();
     }
 
