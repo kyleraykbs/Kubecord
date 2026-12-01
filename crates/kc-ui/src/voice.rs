@@ -518,6 +518,18 @@ impl AppState {
             self.voice_view.append(&row);
         }
 
+        let guild_of_call = channel_id.and_then(|channel_id| {
+            self.with_session(|session| {
+                session.store.read(|state| {
+                    state
+                        .channels
+                        .get(&channel_id)
+                        .and_then(|channel| channel.guild_id)
+                })
+            })
+            .flatten()
+        });
+
         // Streams first, then people, as Discord orders them. A stream is
         // always a tile of its own, next to its owner's.
         let tiles: Vec<(&Participant, bool)> = people
@@ -560,11 +572,19 @@ impl AppState {
                         self.call_tile(&call, person, *stream, Role::Stage(!others.is_empty()));
                     self.voice_view.append(&stage);
                 }
-                if !others.is_empty() && !self.members_hidden.get() {
+                let activities = channel_id
+                    .map(|channel| {
+                        self.activity_tiles(channel, guild_of_call, joined, Some(MINI_TILE))
+                    })
+                    .unwrap_or_default();
+                if (!others.is_empty() || !activities.is_empty()) && !self.members_hidden.get() {
                     let strip = gtk::Box::new(gtk::Orientation::Horizontal, tile_grid::SPACING);
                     strip.set_halign(gtk::Align::Center);
                     for (person, stream) in others {
                         strip.append(&self.call_tile(&call, person, *stream, Role::Mini));
+                    }
+                    for tile in &activities {
+                        strip.append(tile);
                     }
                     let scroll = gtk::ScrolledWindow::new();
                     scroll.set_policy(gtk::PolicyType::Automatic, gtk::PolicyType::Never);
@@ -576,6 +596,12 @@ impl AppState {
                 let grid = TileGrid::new();
                 grid.set_hexpand(true);
                 grid.set_vexpand(true);
+                // Activities first, as streams are: something to join.
+                if let Some(channel) = channel_id {
+                    for tile in self.activity_tiles(channel, guild_of_call, joined, None) {
+                        grid.append(&tile);
+                    }
+                }
                 for (person, stream) in &tiles {
                     grid.append(&self.call_tile(&call, person, *stream, Role::Grid));
                 }

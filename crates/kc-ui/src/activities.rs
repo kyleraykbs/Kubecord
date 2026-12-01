@@ -164,21 +164,77 @@ pub(crate) fn launch_failure(code: u64) -> Option<&'static str> {
 /// The shelf per server (None: outside servers), and when it came.
 type Shelves = HashMap<Option<Snowflake>, (Instant, Vec<ShelfApp>)>;
 
+/// Activities' names and icons by app; None while a lookup is on its way.
+type KnownApps = HashMap<Snowflake, Option<(String, Option<String>)>>;
+
+/// How long a window this session closed stays closed while the gateway
+/// still lists us in its instance (the leave is on its way).
+const LEFT_GRACE: Duration = Duration::from_secs(20);
+
 thread_local! {
     /// Running Activities the gateway told us about, by launch id.
     static INSTANCES: RefCell<HashMap<String, Instance>> = RefCell::new(HashMap::new());
     static SHELF: RefCell<Shelves> = RefCell::new(HashMap::new());
+    /// Activities' names and icons, from the shelf or looked up when one
+    /// is seen running; None while a lookup is on its way.
+    static APPS: RefCell<KnownApps> = RefCell::new(HashMap::new());
+    /// Instances whose window this session closed, by launch id: (app,
+    /// when).
+    static LEFT: RefCell<HashMap<String, (Snowflake, Instant)>> = RefCell::new(HashMap::new());
 }
 
-/// An Activity's name, if the shelf named it.
+/// An Activity's name, if known.
 fn app_name(id: Snowflake) -> Option<String> {
-    SHELF.with_borrow(|shelves| {
-        shelves
+    APPS.with_borrow(|apps| apps.get(&id).cloned().flatten().map(|(name, _)| name))
+}
+
+/// An Activity's icon hash, if known.
+fn app_icon(id: Snowflake) -> Option<String> {
+    APPS.with_borrow(|apps| apps.get(&id).cloned().flatten().and_then(|(_, icon)| icon))
+}
+
+fn remember_apps(apps: &[ShelfApp]) {
+    APPS.with_borrow_mut(|known| {
+        for app in apps {
+            known.insert(app.id, Some((app.name.clone(), app.icon.clone())));
+        }
+    });
+}
+
+/// Whether `user` is in an Activity running in `channel`.
+pub(crate) fn in_activity(user: Snowflake, channel: Snowflake) -> bool {
+    INSTANCES.with_borrow(|instances| {
+        instances
             .values()
-            .flat_map(|(_, apps)| apps.iter())
-            .find(|app| app.id == id)
-            .map(|app| app.name.clone())
+            .any(|instance| instance.channel_id == channel && instance.people().contains(&user))
     })
+}
+
+/// The Activities running in `channel`.
+fn running_in(channel: Snowflake) -> Vec<Instance> {
+    let mut running: Vec<Instance> = INSTANCES.with_borrow(|instances| {
+        instances
+            .values()
+            .filter(|instance| instance.channel_id == channel)
+            .cloned()
+            .collect()
+    });
+    running.sort_by(|a, b| a.launch_id.cmp(&b.launch_id));
+    running
+}
+
+/// Whether this session just closed `launch_id`'s window.
+#[cfg_attr(not(feature = "activities"), allow(dead_code))]
+fn just_left(launch_id: &str) -> bool {
+    LEFT.with_borrow_mut(|left| {
+        left.retain(|_, (_, when)| when.elapsed() < LEFT_GRACE);
+        left.contains_key(launch_id)
+    })
+}
+
+/// Joining or launching `application_id` again: its windows may open.
+fn forget_left(application_id: Snowflake) {
+    LEFT.with_borrow_mut(|left| left.retain(|_, (app, _)| *app != application_id));
 }
 
 /// Where an Activity runs: (channel, server).
@@ -303,7 +359,25 @@ impl AppState {
             content.append(&note);
         }
 
+        let search = gtk::SearchEntry::new();
+        search.set_placeholder_text(Some("Search Activities"));
+        content.append(&search);
+
         let list = gtk::Box::new(gtk::Orientation::Vertical, 2);
+        // Typing narrows the list to the names that contain the text.
+        let shown = list.downgrade();
+        search.connect_search_changed(move |search| {
+            let Some(list) = shown.upgrade() else {
+                return;
+            };
+            let wanted = search.text().to_lowercase();
+            let mut child = list.first_child();
+            while let Some(row) = child {
+                child = row.next_sibling();
+                let name = row.widget_name().to_lowercase();
+                row.set_visible(wanted.is_empty() || name.contains(wanted.trim()));
+            }
+        });
         let scroll = gtk::ScrolledWindow::new();
         scroll.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
         scroll.set_propagate_natural_height(true);
@@ -342,6 +416,8 @@ impl AppState {
                     row.append(&name);
                     let launch = gtk::Button::new();
                     launch.add_css_class("flat");
+                    // What the search matches against.
+                    launch.set_widget_name(&shelf_app.name);
                     launch.set_child(Some(&row));
                     launch.set_sensitive(allowed);
                     let id = shelf_app.id;
@@ -364,6 +440,12 @@ impl AppState {
                 .filter(|(when, _)| when.elapsed() < SHELF_AGE)
                 .map(|(_, apps)| apps.clone())
         });
+        let typing = search.downgrade();
+        popover.connect_map(move |_| {
+            if let Some(search) = typing.upgrade() {
+                search.grab_focus();
+            }
+        });
         match cached {
             Some(apps) => fill(&apps),
             None => {
@@ -376,6 +458,7 @@ impl AppState {
                     move |app, result| match result {
                         Ok(shelf) => {
                             let apps = shelf_apps(&shelf);
+                            remember_apps(&apps);
                             SHELF.with_borrow_mut(|shelves| {
                                 shelves.insert(guild_id, (Instant::now(), apps.clone()));
                             });
@@ -398,6 +481,7 @@ impl AppState {
     /// the window, comes on the gateway.
     pub(crate) fn launch_activity(self: &Rc<Self>, application_id: Snowflake, place: Place) {
         let (channel_id, guild_id) = place;
+        forget_left(application_id);
         let Some((account, http, _)) = self.active() else {
             return;
         };
@@ -442,6 +526,7 @@ impl AppState {
     /// Joins `application_id` running in `place` (or starts it).
     pub(crate) fn join_activity(self: &Rc<Self>, application_id: Snowflake, place: Place) {
         let (channel_id, guild_id) = place;
+        forget_left(application_id);
         let Some((account, http, _)) = self.active() else {
             return;
         };
@@ -462,6 +547,146 @@ impl AppState {
         );
     }
 
+    /// Looks up an Activity's name and icon the first time it is seen
+    /// running, as the web client does, and redraws what shows it.
+    fn ensure_app_info(self: &Rc<Self>, application_id: Snowflake) {
+        let unknown = APPS.with_borrow_mut(|apps| {
+            if apps.contains_key(&application_id) {
+                return false;
+            }
+            apps.insert(application_id, None);
+            true
+        });
+        let Some((_, http, _)) = self.active().filter(|_| unknown) else {
+            return;
+        };
+        crate::video_setup::spawn_local(
+            self,
+            async move { http.public_applications(&[application_id]).await },
+            move |app, result| {
+                let found = result.ok().and_then(|apps| {
+                    apps.as_array()?.iter().find_map(|found| {
+                        (snowflake(&found["id"]) == Some(application_id)).then(|| {
+                            (
+                                found["name"].as_str().unwrap_or("Activity").to_owned(),
+                                found["icon"].as_str().map(str::to_owned),
+                            )
+                        })
+                    })
+                });
+                match found {
+                    Some(info) => {
+                        APPS.with_borrow_mut(|apps| apps.insert(application_id, Some(info)));
+                        app.queue_sidebar();
+                        app.refresh_voice_view();
+                    }
+                    // Looked up again next time it is seen.
+                    None => {
+                        APPS.with_borrow_mut(|apps| apps.remove(&application_id));
+                    }
+                }
+            },
+        );
+    }
+
+    /// Tiles for the Activities running in a voice channel's call, beside
+    /// the people and streams: what it is, who plays, and a way in.
+    pub(crate) fn activity_tiles(
+        self: &Rc<Self>,
+        channel_id: Snowflake,
+        guild_id: Option<Snowflake>,
+        joined: bool,
+        mini: Option<(i32, i32)>,
+    ) -> Vec<gtk::Widget> {
+        let Some(account) = self.active().map(|(account, ..)| account) else {
+            return Vec::new();
+        };
+        let me = self
+            .with_session(|session| session.user.as_ref().map(|user| user.id))
+            .flatten();
+        let session_id = crate::session::session_id(account);
+        running_in(channel_id)
+            .into_iter()
+            .map(|instance| {
+                let name =
+                    app_name(instance.application_id).unwrap_or_else(|| "Activity".to_owned());
+                let tile = gtk::Overlay::new();
+                tile.add_css_class("kc-tile");
+                tile.add_css_class("kc-tile-dark");
+                tile.set_overflow(gtk::Overflow::Hidden);
+                if let Some((width, height)) = mini {
+                    tile.set_size_request(width, height);
+                }
+                let column = gtk::Box::new(gtk::Orientation::Vertical, 8);
+                column.set_halign(gtk::Align::Center);
+                column.set_valign(gtk::Align::Center);
+                let icon = gtk::Image::new();
+                icon.set_pixel_size(if mini.is_some() { 36 } else { 72 });
+                match app_icon(instance.application_id) {
+                    Some(hash) => self
+                        .images
+                        .set_image(&icon, &cdn::app_icon(instance.application_id, &hash, 128)),
+                    None => icon.set_icon_name(Some(crate::widgets::first_icon(&[
+                        "applications-games-symbolic",
+                        "input-gaming-symbolic",
+                    ]))),
+                }
+                column.append(&icon);
+                let title = gtk::Label::new(Some(&name));
+                title.add_css_class("kc-tile-caption");
+                title.add_css_class("heading");
+                title.set_ellipsize(gtk::pango::EllipsizeMode::End);
+                column.append(&title);
+                if mini.is_none() {
+                    let count = instance.people().len();
+                    let playing = gtk::Label::new(Some(&format!(
+                        "{count} {} playing",
+                        if count == 1 { "person" } else { "people" }
+                    )));
+                    playing.add_css_class("kc-tile-caption");
+                    column.append(&playing);
+                }
+                let mine = instance.has(me, session_id.as_deref());
+                let action: gtk::Widget = if mine {
+                    let open = gtk::Button::with_label("Open");
+                    open.add_css_class("kc-watch");
+                    let launch = instance.launch_id.clone();
+                    #[cfg(feature = "activities")]
+                    open.connect_clicked(move |_| {
+                        frame::present(&launch);
+                    });
+                    #[cfg(not(feature = "activities"))]
+                    let _ = launch;
+                    open.upcast()
+                } else if joined {
+                    let join = gtk::Button::with_label(if mini.is_some() {
+                        "Join"
+                    } else {
+                        "Join Activity"
+                    });
+                    join.add_css_class("kc-watch");
+                    join.add_css_class("suggested-action");
+                    let app = self.clone();
+                    let application_id = instance.application_id;
+                    join.connect_clicked(move |button| {
+                        button.set_sensitive(false);
+                        app.join_activity(application_id, (channel_id, guild_id));
+                    });
+                    join.upcast()
+                } else {
+                    let note = gtk::Label::new(Some("Join to play"));
+                    note.add_css_class("kc-tile-caption");
+                    note.upcast()
+                };
+                action.set_halign(gtk::Align::Center);
+                column.append(&action);
+                tile.set_child(Some(&column));
+                tile.set_tooltip_text(Some(&name));
+                tile.upcast()
+            })
+            .collect()
+    }
+
     /// `EMBEDDED_ACTIVITY_UPDATE_V2`: an Activity started, changed hands or
     /// ended. One this session is in gets a window; one it left loses it.
     pub(crate) fn on_activity_update(self: &Rc<Self>, account: AccountId, data: &Value) {
@@ -473,13 +698,34 @@ impl AppState {
             .flatten();
         let session_id = crate::session::session_id(account);
         let mine = instance.has(me, session_id.as_deref());
-        INSTANCES.with_borrow_mut(|instances| {
+        let changed = INSTANCES.with_borrow_mut(|instances| {
             if instance.participants.is_empty() {
-                instances.remove(&instance.launch_id);
+                instances.remove(&instance.launch_id).is_some()
             } else {
-                instances.insert(instance.launch_id.clone(), instance.clone());
+                instances
+                    .insert(instance.launch_id.clone(), instance.clone())
+                    .as_ref()
+                    != Some(&instance)
             }
         });
+        if changed {
+            tracing::info!(
+                app = %instance.application_id,
+                launch = %instance.launch_id,
+                people = instance.people().len(),
+                mine,
+                "activity instance changed"
+            );
+            self.ensure_app_info(instance.application_id);
+            // The call's tiles and the sidebar's icons show who plays what.
+            self.queue_sidebar();
+            let open = self
+                .with_session(|session| session.selected_channel)
+                .flatten();
+            if open == Some(instance.channel_id) {
+                self.refresh_voice_view();
+            }
+        }
         #[cfg(feature = "activities")]
         frame::update(self, account, instance, mine);
         #[cfg(not(feature = "activities"))]
@@ -572,13 +818,24 @@ mod frame {
                 frame.gone.set(true);
                 frame.window.close();
             }
+            (None, true) if super::just_left(&instance.launch_id) => {
+                tracing::info!(launch = %instance.launch_id, "activity still lists us after we left; not reopening");
+            }
             (None, true) => open_frame(app, account, instance),
             (None, false) => {}
         }
     }
 
+    /// Brings `launch_id`'s window to the front.
+    pub(super) fn present(launch_id: &str) {
+        if let Some(frame) = FRAMES.with_borrow(|frames| frames.get(launch_id).cloned()) {
+            frame.window.present();
+        }
+    }
+
     fn open_frame(app: &Rc<AppState>, account: AccountId, instance: Instance) {
         let name = app_name(instance.application_id).unwrap_or_else(|| "Activity".to_owned());
+        tracing::info!(app = %instance.application_id, launch = %instance.launch_id, %name, "opening an activity");
         let manager = webkit6::UserContentManager::new();
         manager.register_script_message_handler("kubecord", None);
         let view = SESSION.with(|session| {
@@ -1215,8 +1472,17 @@ frame.src = {src_js};
                 frames.remove(&instance.launch_id);
             });
             if self.gone.get() {
+                tracing::info!(launch = %instance.launch_id, "activity window closed: the instance let us go");
                 return;
             }
+            // Until the leave lands, updates may still list us: the window
+            // must not come back.
+            super::LEFT.with_borrow_mut(|left| {
+                left.insert(
+                    instance.launch_id.clone(),
+                    (instance.application_id, std::time::Instant::now()),
+                );
+            });
             let Some(app) = self.app() else {
                 return;
             };
@@ -1229,6 +1495,7 @@ frame.src = {src_js};
             let Some(session_id) = crate::session::session_id(account) else {
                 return;
             };
+            let launch = instance.launch_id.clone();
             crate::video_setup::spawn_local(
                 &app,
                 async move {
@@ -1240,9 +1507,11 @@ frame.src = {src_js};
                     )
                     .await
                 },
-                |_, result| {
-                    if let Err(error) = result {
-                        tracing::warn!(%error, "leaving an activity");
+                move |app, result| match result {
+                    Ok(()) => tracing::info!(%launch, "left the activity"),
+                    Err(error) => {
+                        tracing::warn!(%error, %launch, "leaving an activity");
+                        app.set_status(&format!("Could not leave the Activity: {error}"));
                     }
                 },
             );

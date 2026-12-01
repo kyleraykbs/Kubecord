@@ -280,6 +280,33 @@ pub static GATEWAYS: LazyLock<Mutex<HashMap<AccountId, kc_gateway::session::Gate
 
 /// Each account's gateway session id (from READY), which interactions
 /// name so Discord answers on this connection.
+/// The Activities a server's data lists as running (`activity_instances`
+/// on GUILD_CREATE, and on each server of READY_SUPPLEMENTAL), each shaped
+/// like an `EMBEDDED_ACTIVITY_UPDATE_V2`.
+fn running_activities(name: &str, data: &serde_json::Value) -> Vec<serde_json::Value> {
+    let guilds: Vec<&serde_json::Value> = match name {
+        "GUILD_CREATE" => vec![data],
+        "READY_SUPPLEMENTAL" => data["guilds"].as_array().into_iter().flatten().collect(),
+        _ => return Vec::new(),
+    };
+    guilds
+        .into_iter()
+        .flat_map(|guild| {
+            guild["activity_instances"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(move |instance| {
+                    let mut instance = instance.clone();
+                    if instance["guild_id"].is_null() && !guild["id"].is_null() {
+                        instance["guild_id"] = guild["id"].clone();
+                    }
+                    instance
+                })
+        })
+        .collect()
+}
+
 pub static SESSION_IDS: LazyLock<Mutex<HashMap<AccountId, String>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
@@ -908,6 +935,16 @@ fn spawn_account(
                             // drops a deleted message.
                             crate::logger::observe(account, &name, &data, &store);
                             store.apply(&name, &data);
+                            // Activities already running when we connect.
+                            for instance in running_activities(&name, &data) {
+                                let _ = ui
+                                    .send(UiEvent::Interaction {
+                                        account,
+                                        name: "EMBEDDED_ACTIVITY_UPDATE_V2".to_owned(),
+                                        data: instance,
+                                    })
+                                    .await;
+                            }
                             match name.as_str() {
                                 "INTERACTION_CREATE"
                                 | "INTERACTION_SUCCESS"
@@ -3551,6 +3588,19 @@ async fn send_http_error(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn running_activities_come_from_a_servers_data() {
+        let instance = serde_json::json!({"application_id": "1", "launch_id": "2",
+            "location": {"id": "gc-10-20", "channel_id": "20"}, "participants": []});
+        let created = serde_json::json!({"id": "10", "activity_instances": [instance]});
+        let found = running_activities("GUILD_CREATE", &created);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0]["guild_id"], "10");
+        let ready = serde_json::json!({"guilds": [created, {"id": "11"}]});
+        assert_eq!(running_activities("READY_SUPPLEMENTAL", &ready).len(), 1);
+        assert!(running_activities("MESSAGE_CREATE", &ready).is_empty());
+    }
     use serde_json::json;
 
     #[test]

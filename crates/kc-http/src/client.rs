@@ -1337,6 +1337,18 @@ impl HttpClient {
         self.request_json(Method::GET, &path, None).await
     }
 
+    /// Public details (name, icon) of apps, as the web client looks up an
+    /// Activity it sees running: `GET /applications/public`.
+    pub async fn public_applications(&self, ids: &[Snowflake]) -> Result<Value> {
+        let query = ids
+            .iter()
+            .map(|id| format!("application_ids={id}"))
+            .collect::<Vec<_>>()
+            .join("&");
+        self.request_json(Method::GET, &format!("/applications/public?{query}"), None)
+            .await
+    }
+
     /// A ticket the Activity's proxy accepts as this user, passed to its
     /// frame as `discord_proxy_ticket`.
     pub async fn activity_proxy_ticket(

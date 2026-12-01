@@ -40,6 +40,8 @@ struct VoiceUser {
     server_deafened: bool,
     streaming: bool,
     video: bool,
+    /// In an Activity running in this channel.
+    activity: bool,
 }
 
 /// Feeds the display-relevant fields of a channel row into `hasher`, so a
@@ -421,6 +423,9 @@ impl AppState {
                                                 server_deafened: voice.deaf,
                                                 streaming: voice.self_stream,
                                                 video: voice.self_video,
+                                                activity: crate::activities::in_activity(
+                                                    user.id, channel.id,
+                                                ),
                                             })
                                         })
                                         .collect();
@@ -823,6 +828,15 @@ impl AppState {
             row.append(&live);
         }
         for (shown, server, icon, tooltip) in [
+            (
+                user.activity,
+                false,
+                crate::widgets::first_icon(&[
+                    "applications-games-symbolic",
+                    "input-gaming-symbolic",
+                ]),
+                "In an Activity",
+            ),
             (user.video, false, "camera-video-symbolic", "Camera"),
             (
                 user.muted,
