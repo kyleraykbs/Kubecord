@@ -26,6 +26,15 @@ pub mod option {
     pub const ATTACHMENT: u8 = 11;
 }
 
+/// Where a command can be used (`contexts` on a command).
+pub mod context {
+    pub const GUILD: u8 = 0;
+    /// A DM with the app's own bot.
+    pub const BOT_DM: u8 = 1;
+    /// Any other DM or group DM.
+    pub const PRIVATE_CHANNEL: u8 = 2;
+}
+
 /// An app that offers commands.
 #[derive(Clone, Debug, Default, Deserialize)]
 pub struct CommandApp {
@@ -68,6 +77,26 @@ impl Command {
     pub const USER: u8 = 2;
     /// Listed in a message's menu.
     pub const MESSAGE: u8 = 3;
+
+    /// Whether a command of an app the user installed for themself can be
+    /// used in one of `contexts`. Discord lists such commands everywhere,
+    /// but refuses one used where the app does not allow it ("Unknown
+    /// Integration" in a server it is not in). No `contexts` means anywhere.
+    pub fn user_installed_usable_in(&self, contexts: &[u8]) -> bool {
+        let installed_for_users = match self.raw["integration_types"].as_array() {
+            Some(types) => types.iter().any(|kind| kind.as_u64() == Some(1)),
+            None => true,
+        };
+        let allowed_here = match self.raw["contexts"].as_array() {
+            Some(allowed) => allowed.iter().any(|context| {
+                context
+                    .as_u64()
+                    .is_some_and(|context| contexts.contains(&(context as u8)))
+            }),
+            None => true,
+        };
+        installed_for_users && allowed_here
+    }
 }
 
 /// An option (or subcommand) of a command.
@@ -303,6 +332,24 @@ mod tests {
         assert_eq!(play.options[0].kind, option::STRING);
         assert!(play.options[0].required && play.options[0].autocomplete);
         assert_eq!(play.raw["name"], "play");
+    }
+
+    #[test]
+    fn user_installed_commands_only_where_the_app_allows() {
+        let command = |raw: Value| {
+            let mut command: Command = serde_json::from_value(raw.clone()).unwrap();
+            command.raw = raw;
+            command
+        };
+        let dm_only = command(json!({"id": "1", "application_id": "10", "name": "play",
+            "integration_types": [1], "contexts": [1, 2]}));
+        assert!(!dm_only.user_installed_usable_in(&[context::GUILD]));
+        assert!(dm_only.user_installed_usable_in(&[context::BOT_DM, context::PRIVATE_CHANNEL]));
+        let server_install = command(json!({"id": "2", "application_id": "10", "name": "play",
+            "integration_types": [0], "contexts": [0, 1, 2]}));
+        assert!(!server_install.user_installed_usable_in(&[context::GUILD]));
+        let anywhere = command(json!({"id": "3", "application_id": "10", "name": "play"}));
+        assert!(anywhere.user_installed_usable_in(&[context::GUILD]));
     }
 
     #[test]

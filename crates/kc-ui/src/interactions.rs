@@ -93,12 +93,18 @@ impl AppState {
         });
         let autocomplete = body["type"] == 4;
         let failed_nonce = nonce.clone();
+        let what = format!(
+            "app {} command {} ({})",
+            body["application_id"].as_str().unwrap_or("?"),
+            body["data"]["name"].as_str().unwrap_or("-"),
+            body["data"]["id"].as_str().unwrap_or("-"),
+        );
         crate::video_setup::spawn_local(
             self,
             async move { http.interact(&body).await },
             move |app, result| {
                 if let Err(error) = result {
-                    tracing::warn!(%error, "an interaction was refused");
+                    tracing::warn!(%error, %what, "an interaction was refused");
                     app.finish_interaction(&failed_nonce, Outcome::Failed(error.to_string()));
                 }
             },

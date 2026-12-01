@@ -11,7 +11,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gtk::prelude::*;
-use kc_http::commands::option;
+use kc_http::commands::{context, option};
 use kc_http::{Command, CommandIndex, CommandOption, CommandScope, cdn};
 use serde_json::{Value, json};
 
@@ -391,6 +391,22 @@ impl AppState {
         Some((account, scope))
     }
 
+    /// Marks the commands here as old, so they are looked up again; the
+    /// old list is still used until the new one comes.
+    fn forget_commands_here(self: &Rc<Self>) {
+        let Some(key) = self.command_scope() else {
+            return;
+        };
+        INDEXES.with_borrow_mut(|indexes| {
+            if let Some(cached) = indexes.get_mut(&key)
+                && let Some(old) = Instant::now().checked_sub(INDEX_MAX_AGE * 2)
+            {
+                cached.fetched = old;
+            }
+        });
+        self.commands_here();
+    }
+
     /// The commands usable here, if known; looks them up (again) when not,
     /// or when old, and refreshes the suggestions once they come.
     pub(crate) fn commands_here(self: &Rc<Self>) -> Option<Rc<CommandIndex>> {
@@ -421,7 +437,13 @@ impl AppState {
                         }
                     };
                     // The user's own installed apps, where they allow it.
-                    if let Ok(mine) = http.command_index(CommandScope::User).await {
+                    if let Ok(mut mine) = http.command_index(CommandScope::User).await {
+                        let here: &[u8] = match scope {
+                            CommandScope::Guild(_) => &[context::GUILD],
+                            _ => &[context::BOT_DM, context::PRIVATE_CHANNEL],
+                        };
+                        mine.commands
+                            .retain(|command| command.user_installed_usable_in(here));
                         index.merge(mine);
                     }
                     Ok::<_, kc_http::Error>(index)
@@ -917,6 +939,9 @@ impl AppState {
             // Put a refused command back, to fix and try again.
             if let Outcome::Failed(_) = outcome {
                 app.restore_command(&typed);
+                // The list may be out of date (an app left, or changed
+                // its commands): look it up again before the next try.
+                app.forget_commands_here();
             }
         }));
         if files.is_empty() {

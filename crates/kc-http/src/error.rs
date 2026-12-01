@@ -13,7 +13,7 @@ pub enum Error {
     #[error("request failed: {0}")]
     Request(#[from] wreq::Error),
 
-    #[error("discord returned {status}: {message} (code {code:?})")]
+    #[error("discord returned {status}: {message}{}", .code.map(|code| format!(" (code {code})")).unwrap_or_default())]
     Api {
         status: wreq::StatusCode,
         code: Option<i64>,
