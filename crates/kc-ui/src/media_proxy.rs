@@ -156,6 +156,7 @@ async fn serve(mut socket: TcpStream, targets: Arc<Mutex<HashMap<String, Target>
         }
     }
     let Some(total) = total else {
+        tracing::warn!("media proxy: the site did not say how long the video is");
         socket.write_all(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await?;
         return Ok(());
     };

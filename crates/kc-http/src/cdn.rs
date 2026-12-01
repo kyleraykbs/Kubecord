@@ -18,6 +18,11 @@ const MAX_DOWNLOAD_BYTES: usize = 32 * 1024 * 1024;
 static CLIENT: LazyLock<wreq::Client> = LazyLock::new(|| {
     crate::browser::client_builder()
         .https_only(true)
+        // wreq follows no redirects unless told to (reqwest followed ten).
+        // Media hosts redirect often: YouTube's video servers hand a request
+        // to another server, embed images move. Nothing here carries
+        // credentials, so following them is safe.
+        .redirect(wreq::redirect::Policy::limited(10))
         .timeout(std::time::Duration::from_secs(30))
         .build()
         .expect("cdn client")
@@ -187,6 +192,11 @@ pub async fn fetch_range(url: &str, headers: &[(String, String)], start: u64, en
         request = request.header(name.as_str(), value.as_str());
     }
     let response = request.send().await?.error_for_status()?;
+    // Anything else (a redirect not followed, say) has no bytes of the file.
+    let status = response.status().as_u16();
+    if status != 200 && status != 206 {
+        return Err(crate::error::Error::Other(format!("the site answered {} instead of the video", response.status())));
+    }
     let header = |name: &str| response.headers().get(name).and_then(|value| value.to_str().ok()).map(str::to_owned);
     let total = header("content-range")
         .and_then(|range| range.rsplit('/').next().and_then(|total| total.trim().parse().ok()))
