@@ -607,6 +607,21 @@ button.kc-link-button:hover {
     color: @accent_color;
 }
 
+/* The note on someone's profile: a paragraph box. */
+textview.kc-note {
+    border-radius: 6px;
+    background-color: alpha(currentColor, 0.08);
+}
+
+textview.kc-note > text {
+    background-color: transparent;
+}
+
+textview.kc-note:focus-within {
+    outline: 2px solid alpha(@accent_color, 0.5);
+    outline-offset: -2px;
+}
+
 /* Notices at the top of the window. */
 .kc-notice {
     background-color: mix(@window_bg_color, @window_fg_color, 0.16);

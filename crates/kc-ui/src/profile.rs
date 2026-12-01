@@ -656,21 +656,66 @@ impl Profile {
 
         if !model.is_me {
             body.append(&heading("Note (only visible to you)"));
-            let note = gtk::Entry::new();
-            note.set_placeholder_text(Some("Click to add a note"));
+            // A paragraph box: Enter starts a new line. Saved when it loses
+            // focus or goes away (the profile closes or is redrawn), as the
+            // official client does.
+            let note = gtk::TextView::new();
             note.add_css_class("kc-note");
-            note.set_text(&model.note);
+            note.set_wrap_mode(gtk::WrapMode::WordChar);
+            note.set_accepts_tab(false);
+            note.set_top_margin(6);
+            note.set_bottom_margin(6);
+            note.set_left_margin(8);
+            note.set_right_margin(8);
+            let buffer = note.buffer();
+            buffer.set_text(&model.note);
+            let hint = gtk::Label::new(Some("Click to add a note"));
+            hint.add_css_class("dim-label");
+            hint.set_halign(gtk::Align::Start);
+            hint.set_valign(gtk::Align::Start);
+            hint.set_margin_top(6);
+            hint.set_margin_start(8);
+            hint.set_can_target(false);
+            let show_hint = {
+                let (note, hint) = (note.downgrade(), hint.downgrade());
+                move || {
+                    if let (Some(note), Some(hint)) = (note.upgrade(), hint.upgrade()) {
+                        hint.set_visible(note.buffer().char_count() == 0 && !note.has_focus());
+                    }
+                }
+            };
+            show_hint();
+            let weak = Rc::downgrade(self);
+            let hint_update = show_hint.clone();
+            buffer.connect_changed(move |buffer| {
+                hint_update();
+                // Kept as a draft, so a redraw shows what was typed.
+                if let Some(profile) = weak.upgrade()
+                    && let Ok(mut model) = profile.model.try_borrow_mut()
+                {
+                    model.note = buffer
+                        .text(&buffer.start_iter(), &buffer.end_iter(), false)
+                        .to_string();
+                }
+            });
+            let saved = Rc::new(RefCell::new(model.note.clone()));
             let weak = Rc::downgrade(self);
             let user_id = model.user_id;
-            note.connect_activate(move |note| {
+            let save = move |note: &gtk::TextView| {
+                let buffer = note.buffer();
+                let text = buffer
+                    .text(&buffer.start_iter(), &buffer.end_iter(), false)
+                    .to_string();
+                if *saved.borrow() == text {
+                    return;
+                }
                 let Some(profile) = weak.upgrade() else {
                     return;
                 };
-                let text = note.text().to_string();
-                profile.model.borrow_mut().note = text.clone();
                 let Some((_, http, _)) = profile.app.active() else {
                     return;
                 };
+                saved.replace(text.clone());
                 profile.app.spawn(
                     async move { http.set_note(user_id, &text).await },
                     |app, result| match result {
@@ -678,8 +723,23 @@ impl Profile {
                         Err(error) => app.set_status(&format!("Could not save note: {error}")),
                     },
                 );
+            };
+            let focus = gtk::EventControllerFocus::new();
+            let hint_update = show_hint.clone();
+            focus.connect_enter(move |_| hint_update());
+            let on_leave = save.clone();
+            focus.connect_leave(move |focus| {
+                show_hint();
+                if let Some(note) = focus.widget().and_downcast::<gtk::TextView>() {
+                    on_leave(&note);
+                }
             });
-            body.append(&note);
+            note.add_controller(focus);
+            note.connect_unmap(move |note| save(note));
+            let holder = gtk::Overlay::new();
+            holder.set_child(Some(&note));
+            holder.add_overlay(&hint);
+            body.append(&holder);
         }
         body
     }
