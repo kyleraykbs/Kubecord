@@ -20,13 +20,32 @@ const GUILD_SUBSCRIPTIONS_BULK: i64 = 37;
 const QOS_HEARTBEAT: i64 = 40;
 /// The version of the heartbeat's QoS payload the web client sends.
 const QOS_VERSION: u64 = 31;
-/// The time-spent message the web client sends on connecting and every 30
-/// minutes while the user is there.
+/// The time-spent message. The web client sends it right after READY
+/// (together with a heartbeat) and otherwise only when its analytics session
+/// rotates; it never resends it on a timer (Chrome captures, 2026-11-23).
 const UPDATE_TIME_SPENT_SESSION_ID: i64 = 41;
-const TIME_SPENT_EVERY: Duration = Duration::from_secs(30 * 60);
 /// After READY the web client first sets its voice state and presence, then
 /// (about half a second later) sends the time-spent message and a heartbeat.
 const AFTER_READY: Duration = Duration::from_millis(600);
+/// The member-list range the web client asks for first: the top hundred
+/// rows, and only those until the list is scrolled (Chrome captures,
+/// 2026-11-23).
+const FIRST_MEMBER_RANGE: [[u32; 2]; 1] = [[0, 99]];
+
+/// The `client_launch_id` of the fast-connect identify. The web client's
+/// gateway socket makes its own random id per page load, separate from the
+/// one its REST requests and the time-spent message carry (in all seven
+/// Chrome identifies, 2026-11-23, the two differ).
+static IDENTIFY_LAUNCH_ID: std::sync::LazyLock<String> =
+    std::sync::LazyLock::new(|| uuid::Uuid::new_v4().to_string());
+
+/// A random number in `[0, 1)`, for timing jitter.
+fn random_fraction() -> f64 {
+    // The low 53 bits of a v4 UUID are all random (its version and variant
+    // bits sit higher up).
+    const BITS: u64 = (1 << 53) - 1;
+    (uuid::Uuid::new_v4().as_u128() as u64 & BITS) as f64 / (BITS + 1) as f64
+}
 
 /// Discord closes a connection that sends more than this many messages in
 /// [`SEND_WINDOW`] (close code 4008).
@@ -68,7 +87,10 @@ impl SendBudget {
 
 /// Queues a command, folding it into one already waiting where only the
 /// newest matters: one presence update, one voice state per server (or for
-/// DMs), and one member-list subscription per server with the channels merged.
+/// DMs), and guild subscriptions of the same shape folded into one message
+/// with the channels merged. Subscriptions of different shapes (a server's
+/// typing and activities, its member list) stay apart, as the web client
+/// sends them apart.
 fn enqueue(pending: &mut VecDeque<Value>, payload: Value) {
     let op = payload["op"].as_i64();
     let guild = payload["d"]["guild_id"].clone();
@@ -82,10 +104,10 @@ fn enqueue(pending: &mut VecDeque<Value>, payload: Value) {
             });
         }
         Some(GUILD_SUBSCRIPTIONS_BULK) => {
-            if let Some(queued) = pending
-                .iter_mut()
-                .find(|queued| queued["op"].as_i64() == Some(GUILD_SUBSCRIPTIONS_BULK))
-            {
+            if let Some(queued) = pending.iter_mut().find(|queued| {
+                queued["op"].as_i64() == Some(GUILD_SUBSCRIPTIONS_BULK)
+                    && same_shape(&queued["d"]["subscriptions"], &payload["d"]["subscriptions"])
+            }) {
                 merge_subscriptions(&mut queued["d"]["subscriptions"], &payload["d"]["subscriptions"]);
                 return;
             }
@@ -93,6 +115,24 @@ fn enqueue(pending: &mut VecDeque<Value>, payload: Value) {
         _ => {}
     }
     pending.push_back(payload);
+}
+
+/// Whether two guild subscription messages can fold into one: every guild
+/// both name subscribes to the same fields, and they share a field shape.
+fn same_shape(into: &Value, from: &Value) -> bool {
+    let keys = |entry: &Value| -> Vec<String> {
+        entry.as_object().map(|entry| entry.keys().cloned().collect()).unwrap_or_default()
+    };
+    let (Some(into), Some(from)) = (into.as_object(), from.as_object()) else {
+        return false;
+    };
+    let shape = |subscriptions: &serde_json::Map<String, Value>| {
+        subscriptions.values().next().map(keys)
+    };
+    shape(into) == shape(from)
+        && from
+            .iter()
+            .all(|(guild, entry)| into.get(guild).is_none_or(|queued| keys(queued) == keys(entry)))
 }
 
 /// Folds guild subscriptions into ones already waiting: per guild, the
@@ -129,6 +169,8 @@ fn merge_subscriptions(into: &mut Value, from: &Value) {
 struct Activity {
     focused: AtomicBool,
     rtc_connected: AtomicBool,
+    /// What the last heartbeat sent (or queued) said about `active`.
+    reported_active: AtomicBool,
 }
 
 impl Activity {
@@ -228,9 +270,14 @@ impl GatewayHandle {
         self.set_activity(&self.activity.rtc_connected, connected);
     }
 
+    /// Becoming active sends a heartbeat at once only when the last one sent
+    /// said `active: false`; the web client stays quiet when Discord already
+    /// knows (Chrome captures, 2026-11-23).
     fn set_activity(&self, flag: &AtomicBool, value: bool) {
-        let was_active = self.activity.active();
-        if flag.swap(value, Ordering::Relaxed) != value && !was_active && self.activity.active() {
+        if flag.swap(value, Ordering::Relaxed) != value
+            && self.activity.active()
+            && !self.activity.reported_active.swap(true, Ordering::Relaxed)
+        {
             self.send(json!({"op": QOS_HEARTBEAT}));
         }
     }
@@ -424,20 +471,39 @@ impl GatewayHandle {
         }));
     }
 
-    /// Subscribes to a guild channel's member list. Discord user clients use
-    /// lazy guild subscriptions; without this, existing members (and their
-    /// voice states) in a channel are not delivered.
-    pub fn subscribe_channel(&self, guild_id: Snowflake, channel_id: Snowflake) {
-        let subscription = json!({
-            "typing": true,
-            "threads": true,
-            "activities": true,
-            "channels": { channel_id.to_string(): [[0, 99], [100, 199]] },
-        });
+    /// Subscribes to a server's typing, activities and threads, as the web
+    /// client does once per server the first time it is opened in a session
+    /// (and again when the user comes back from idle). Its message has no
+    /// channels, and its keys come in this order (Chrome captures,
+    /// 2026-11-23).
+    pub fn subscribe_guild(&self, guild_id: Snowflake) {
         self.send(json!({
             "op": GUILD_SUBSCRIPTIONS_BULK,
-            "d": { "subscriptions": { guild_id.to_string(): subscription } }
+            "d": { "subscriptions": { guild_id.to_string(): {
+                "typing": true,
+                "activities": true,
+                "threads": true,
+            } } }
         }));
+    }
+
+    /// Subscribes to a channel's member list (GUILD_MEMBER_LIST_UPDATE), its
+    /// first hundred rows. The web client sends this on its own, apart from
+    /// the server's subscription, and only while the member list shows.
+    pub fn subscribe_member_list(&self, guild_id: Snowflake, channel_id: Snowflake) {
+        self.send(json!({
+            "op": GUILD_SUBSCRIPTIONS_BULK,
+            "d": { "subscriptions": { guild_id.to_string(): {
+                "channels": { channel_id.to_string(): FIRST_MEMBER_RANGE },
+            } } }
+        }));
+    }
+
+    /// Subscribes to a server and one channel's member list:
+    /// [`Self::subscribe_guild`] then [`Self::subscribe_member_list`].
+    pub fn subscribe_channel(&self, guild_id: Snowflake, channel_id: Snowflake) {
+        self.subscribe_guild(guild_id);
+        self.subscribe_member_list(guild_id, channel_id);
     }
 }
 
@@ -546,7 +612,38 @@ impl Gateway {
         let (mut write, mut read) = stream.split();
         let mut inflate = ZlibStream::new();
 
-        // HELLO must arrive first; wait for it before starting the heartbeat.
+        // The web client identifies (or resumes) the moment the socket opens,
+        // without waiting for HELLO, which then arrives 0-58 ms later (all
+        // seven Chrome connections, 2026-11-23).
+        if let Some(_session_id) = &session.id {
+            info!(seq = ?session.seq, "gateway resuming the session");
+            let payload = json!({
+                "op": 6,
+                "d": {
+                    "token": self.token.expose(),
+                    "session_id": session.id,
+                    "seq": session.seq,
+                }
+            });
+            if let Err(error) = write.send(Message::Text(payload.to_string().into())).await {
+                warn!(%error, "gateway resume send failed");
+                return Outcome::Reconnect { resumable: true };
+            }
+        } else {
+            info!("gateway identifying (new session)");
+            // Built now, so it carries the current build number and focus.
+            let payload = identify_payload(&self.token, &SuperProperties::new(), &self.activity, session);
+            session.identifies += 1;
+            if let Err(error) = write.send(Message::Text(payload.into())).await {
+                warn!(%error, "gateway identify send failed");
+                return Outcome::Reconnect { resumable: true };
+            }
+        }
+        // Discord's send limit, per connection: the identify/resume counts.
+        let mut budget = SendBudget::default();
+        budget.record(Instant::now());
+
+        // HELLO says how often to beat.
         let hello = loop {
             match read.next().await {
                 Some(Ok(Message::Binary(bytes))) => {
@@ -581,48 +678,30 @@ impl Gateway {
             heartbeat_interval: hello,
         });
 
-        if let Some(_session_id) = &session.id {
-            info!(seq = ?session.seq, "gateway resuming the session");
-            let payload = json!({
-                "op": 6,
-                "d": {
-                    "token": self.token.expose(),
-                    "session_id": session.id,
-                    "seq": session.seq,
-                }
-            });
-            if let Err(error) = write.send(Message::Text(payload.to_string().into())).await {
-                warn!(%error, "gateway resume send failed");
-                return Outcome::Reconnect { resumable: true };
-            }
-        } else {
-            info!("gateway identifying (new session)");
-            // Built now, so it carries the current build number and focus.
-            let payload = identify_payload(&self.token, &SuperProperties::new(), &self.activity, session);
-            session.identifies += 1;
-            if let Err(error) = write.send(Message::Text(payload.into())).await {
-                warn!(%error, "gateway identify send failed");
-                return Outcome::Reconnect { resumable: true };
-            }
-        }
-
-        let mut heartbeat = tokio::time::interval(Duration::from_millis(hello));
-        // Discord wants a jittered first heartbeat; skipping the immediate tick
-        // is the simplest way to stay inside the allowed window.
-        heartbeat.tick().await;
-        let mut awaiting_ack = false;
-        // Discord's send limit, per connection: the identify/resume counts.
-        let mut budget = SendBudget::default();
-        budget.record(Instant::now());
-        // Commands over the budget wait here instead of risking a 4008 close.
+        // The web client's first beat comes a random part of the interval
+        // after HELLO (34.2, 17.3, 3.28 and 2.46 s of 41.25 s in the Chrome
+        // captures, 2026-11-23), then exactly every interval, whatever extra
+        // beats go out in between.
+        let interval = Duration::from_millis(hello);
+        let mut heartbeat = tokio::time::interval_at(
+            tokio::time::Instant::now() + interval.mul_f64(random_fraction()),
+            interval,
+        );
+        heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        // Since when a heartbeat has gone unacknowledged. Extra beats (after
+        // READY, on coming back) can be in flight when a tick is due, so only
+        // one left unanswered for a whole interval means a dead connection.
+        let mut unacked_since: Option<Instant> = None;
+        // Commands over the budget, or sent before READY, wait here.
         let mut pending: VecDeque<Value> = VecDeque::new();
         // When to send the time-spent message and a heartbeat after READY.
         let mut after_ready: Option<tokio::time::Instant> = None;
-        let mut time_spent_sent: Option<Instant> = None;
 
         loop {
             // Send what the budget allows; a timer wakes for the rest.
-            while !pending.is_empty() && budget.command_wait(Instant::now()).is_none() {
+            // Nothing goes before READY (or RESUMED): the web client sends
+            // no command before then.
+            while *established && !pending.is_empty() && budget.command_wait(Instant::now()).is_none() {
                 let Some(payload) = pending.pop_front() else {
                     break;
                 };
@@ -653,21 +732,12 @@ impl Gateway {
                         if !*established {
                             continue;
                         }
-                        // Back after a long while: the time-spent message
-                        // too, then the heartbeat.
-                        if time_spent_sent.is_some_and(|sent| sent.elapsed() >= TIME_SPENT_EVERY) {
-                            budget.record(Instant::now());
-                            if write.send(Message::Text(time_spent_payload().to_string().into())).await.is_err() {
-                                return Outcome::Reconnect { resumable: true };
-                            }
-                            time_spent_sent = Some(Instant::now());
-                        }
                         let payload = heartbeat_payload(session.seq, &self.activity);
                         budget.record(Instant::now());
                         if write.send(Message::Text(payload.to_string().into())).await.is_err() {
                             return Outcome::Reconnect { resumable: true };
                         }
-                        awaiting_ack = true;
+                        unacked_since.get_or_insert_with(Instant::now);
                         continue;
                     }
                     enqueue(&mut pending, payload);
@@ -681,24 +751,12 @@ impl Gateway {
                             return Outcome::Reconnect { resumable: true };
                         }
                     }
-                    time_spent_sent = Some(Instant::now());
-                    awaiting_ack = true;
+                    unacked_since.get_or_insert_with(Instant::now);
                 }
                 _ = heartbeat.tick() => {
-                    if awaiting_ack {
+                    if unacked_since.is_some_and(|since| since.elapsed() >= interval) {
                         warn!("gateway heartbeat not acknowledged; reconnecting");
                         return Outcome::Reconnect { resumable: true };
-                    }
-                    // Every 30 minutes while the user is there, the time-spent
-                    // message goes first.
-                    if self.activity.active()
-                        && time_spent_sent.is_some_and(|sent| sent.elapsed() >= TIME_SPENT_EVERY)
-                    {
-                        budget.record(Instant::now());
-                        if write.send(Message::Text(time_spent_payload().to_string().into())).await.is_err() {
-                            return Outcome::Reconnect { resumable: true };
-                        }
-                        time_spent_sent = Some(Instant::now());
                     }
                     let payload = heartbeat_payload(session.seq, &self.activity);
                     budget.record(Instant::now());
@@ -706,7 +764,7 @@ impl Gateway {
                         warn!(%error, "gateway heartbeat send failed");
                         return Outcome::Reconnect { resumable: true };
                     }
-                    awaiting_ack = true;
+                    unacked_since.get_or_insert_with(Instant::now);
                 }
                 message = read.next() => {
                     let Some(message) = message else {
@@ -775,7 +833,7 @@ impl Gateway {
                                     if write.send(Message::Text(payload.to_string().into())).await.is_err() {
                                         return Outcome::Reconnect { resumable: true };
                                     }
-                                    awaiting_ack = true;
+                                    unacked_since.get_or_insert_with(Instant::now);
                                 }
                                 7 => {
                                     info!("gateway asked us to reconnect");
@@ -790,7 +848,7 @@ impl Gateway {
                                 }
                                 10 => {}
                                 11 => {
-                                    awaiting_ack = false;
+                                    unacked_since = None;
                                 }
                                 _ => {}
                             }
@@ -858,13 +916,99 @@ fn time_spent_payload() -> Value {
 /// A heartbeat as the web client sends it: op 40, with whether the user is
 /// at the app.
 fn heartbeat_payload(seq: Option<u64>, activity: &Activity) -> Value {
-    json!({"op": QOS_HEARTBEAT, "d": {"seq": seq, "qos": activity.qos()}})
+    let qos = activity.qos();
+    activity
+        .reported_active
+        .store(qos["active"] == true, Ordering::Relaxed);
+    json!({"op": QOS_HEARTBEAT, "d": {"seq": seq, "qos": qos}})
 }
 
-/// The identify the web client sends, field for field and in its order: its
-/// capabilities (which shape READY and some events), its properties plus the
-/// connection's, and no cached client state.
+/// The identify. The first of a launch is the web client's "fast connect"
+/// identify, which every page load sends (all seven Chrome identifies,
+/// 2026-11-23, page reloads included); a new session later in the same
+/// launch sends the app's full identify.
 fn identify_payload(
+    token: &Token,
+    properties: &SuperProperties,
+    activity: &Activity,
+    session: &Session,
+) -> String {
+    if session.identifies == 0 {
+        fast_connect_identify(token, properties)
+    } else {
+        app_identify(token, properties, activity, session)
+    }
+}
+
+/// The fast-connect identify, field for field and in its order: only the
+/// token, capabilities, properties and an empty client state. No presence
+/// (the status follows READY in an op 3), no `compress` and no `qos_token`.
+/// Its properties are the browser's identity without the session fields
+/// (`launch_signature`, `client_heartbeat_session_id`, `client_app_state`,
+/// `gateway_connect_reasons`), with a `client_launch_id` of the socket's own
+/// and `is_fast_connect: true`.
+fn fast_connect_identify(token: &Token, properties: &SuperProperties) -> String {
+    #[derive(serde::Serialize)]
+    struct Properties<'a> {
+        os: &'a str,
+        browser: &'a str,
+        device: &'a str,
+        device_model_name: &'a str,
+        system_locale: &'a str,
+        has_client_mods: bool,
+        browser_user_agent: &'a str,
+        browser_version: &'a str,
+        os_version: &'a str,
+        referrer: &'a str,
+        referring_domain: &'a str,
+        referrer_current: &'a str,
+        referring_domain_current: &'a str,
+        release_channel: &'a str,
+        client_build_number: u64,
+        client_event_source: Option<()>,
+        client_launch_id: &'a str,
+        is_fast_connect: bool,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        installation_id: Option<String>,
+    }
+    let properties = Properties {
+        os: properties.os,
+        browser: properties.browser,
+        device: properties.device,
+        device_model_name: properties.device_model_name,
+        system_locale: properties.system_locale,
+        has_client_mods: properties.has_client_mods,
+        browser_user_agent: properties.browser_user_agent,
+        browser_version: properties.browser_version,
+        os_version: properties.os_version,
+        referrer: properties.referrer,
+        referring_domain: properties.referring_domain,
+        referrer_current: properties.referrer_current,
+        referring_domain_current: properties.referring_domain_current,
+        release_channel: properties.release_channel,
+        client_build_number: properties.client_build_number,
+        client_event_source: properties.client_event_source,
+        client_launch_id: &IDENTIFY_LAUNCH_ID,
+        is_fast_connect: true,
+        installation_id: kc_core::super_properties::installation_id(),
+    };
+    json!({
+        "op": 2,
+        "d": {
+            "token": token.expose(),
+            "capabilities": kc_core::super_properties::CAPABILITIES,
+            "properties": properties,
+            "client_state": { "guild_versions": {} },
+        }
+    })
+    .to_string()
+}
+
+/// The app's full identify, as the web client sends it for a new session
+/// within a page load: its capabilities (which shape READY and some
+/// events), its properties plus the connection's, its presence and no
+/// cached client state.
+fn app_identify(
     token: &Token,
     properties: &SuperProperties,
     activity: &Activity,
@@ -882,11 +1026,8 @@ fn identify_payload(
     let properties = Properties {
         base: properties,
         is_fast_connect: false,
-        gateway_connect_reasons: if session.identifies == 0 {
-            "COLD_START"
-        } else {
-            "NO_REASONS"
-        },
+        // Never the launch's first identify (that one is fast connect).
+        gateway_connect_reasons: "NO_REASONS",
         installation_id: kc_core::super_properties::installation_id(),
     };
     let payload = json!({
@@ -989,7 +1130,7 @@ mod tests {
         enqueue(&mut pending, subscribe("1", "10"));
         enqueue(&mut pending, subscribe("1", "11"));
         enqueue(&mut pending, subscribe("2", "20"));
-        enqueue(&mut pending, json!({"op": 37, "d": {"subscriptions": {"1": {"typing": false}}}}));
+        enqueue(&mut pending, json!({"op": 37, "d": {"subscriptions": {"1": {"typing": false, "channels": {}}}}}));
         enqueue(&mut pending, json!({"op": 3, "d": {"status": "idle"}}));
         enqueue(&mut pending, json!({"op": 3, "d": {"status": "online"}}));
         enqueue(&mut pending, json!({"op": 4, "d": {"guild_id": "1", "channel_id": "5"}}));
@@ -1005,6 +1146,39 @@ mod tests {
         assert!(pending.iter().find(|p| p["op"] == 4).unwrap()["d"]["channel_id"].is_null());
     }
 
+    #[test]
+    fn server_and_member_list_subscriptions_stay_apart_as_the_web_client_sends_them() {
+        let (handle, mut sent) = GatewayHandle::detached();
+        handle.subscribe_channel(Snowflake::new(1), Snowflake::new(10));
+        let guild = sent.try_recv().unwrap();
+        let members = sent.try_recv().unwrap();
+        assert_eq!(
+            guild.to_string(),
+            r#"{"op":37,"d":{"subscriptions":{"1":{"typing":true,"activities":true,"threads":true}}}}"#
+        );
+        assert_eq!(
+            members.to_string(),
+            r#"{"op":37,"d":{"subscriptions":{"1":{"channels":{"10":[[0,99]]}}}}}"#
+        );
+        // Held back together, they still go as two messages; another
+        // server's subscription folds into the first.
+        let mut pending = VecDeque::new();
+        enqueue(&mut pending, guild);
+        enqueue(&mut pending, members);
+        handle.subscribe_guild(Snowflake::new(2));
+        enqueue(&mut pending, sent.try_recv().unwrap());
+        assert_eq!(pending.len(), 2, "{pending:?}");
+        let keys: Vec<_> = pending[0]["d"]["subscriptions"].as_object().unwrap().keys().cloned().collect();
+        assert_eq!(keys, ["1", "2"]);
+    }
+
+    #[test]
+    fn heartbeat_jitter_spans_the_interval() {
+        let draws: Vec<f64> = (0..200).map(|_| random_fraction()).collect();
+        assert!(draws.iter().all(|draw| (0.0..1.0).contains(draw)));
+        assert!(draws.iter().any(|draw| *draw < 0.25) && draws.iter().any(|draw| *draw > 0.75));
+    }
+
     fn session() -> Session {
         Session {
             id: None,
@@ -1017,11 +1191,54 @@ mod tests {
     }
 
     #[test]
-    fn identify_matches_the_web_client() {
+    fn the_first_identify_is_the_web_clients_fast_connect() {
         let token = Token::new("abc");
         let activity = Activity::default();
         activity.focused.store(true, Ordering::Relaxed);
         let text = identify_payload(&token, &SuperProperties::new(), &activity, &session());
+        assert!(text.starts_with(r#"{"op":2,"d":{"token":"abc""#), "{text}");
+        let payload: Value = serde_json::from_str(&text).unwrap();
+        let d = &payload["d"];
+        // Exactly these fields, in this order (Chrome captures, 2026-11-23).
+        let keys: Vec<_> = d.as_object().unwrap().keys().cloned().collect();
+        assert_eq!(keys, ["token", "capabilities", "properties", "client_state"]);
+        assert_eq!(d["capabilities"], 1_767_421);
+        assert_eq!(d["client_state"], json!({"guild_versions": {}}));
+        let properties = d["properties"].as_object().unwrap();
+        let mut keys: Vec<_> = properties.keys().cloned().collect();
+        if kc_core::super_properties::installation_id().is_some() {
+            assert_eq!(keys.pop().as_deref(), Some("installation_id"));
+        }
+        assert_eq!(
+            keys,
+            [
+                "os", "browser", "device", "device_model_name", "system_locale", "has_client_mods",
+                "browser_user_agent", "browser_version", "os_version", "referrer", "referring_domain",
+                "referrer_current", "referring_domain_current", "release_channel", "client_build_number",
+                "client_event_source", "client_launch_id", "is_fast_connect",
+            ]
+        );
+        assert_eq!(properties["browser"], "Chrome");
+        assert_eq!(properties["is_fast_connect"], true);
+        assert!(properties["client_event_source"].is_null());
+        // The socket's own launch id: a UUID, fixed for the launch, and not
+        // the one REST requests carry.
+        let launch_id = properties["client_launch_id"].as_str().unwrap();
+        assert_eq!(uuid::Uuid::parse_str(launch_id).unwrap().get_version_num(), 4);
+        assert_ne!(launch_id, kc_core::super_properties::launch_id());
+        let again: Value =
+            serde_json::from_str(&identify_payload(&token, &SuperProperties::new(), &activity, &session())).unwrap();
+        assert_eq!(again["d"]["properties"]["client_launch_id"], launch_id);
+    }
+
+    #[test]
+    fn a_new_session_later_in_the_launch_sends_the_app_identify() {
+        let token = Token::new("abc");
+        let activity = Activity::default();
+        activity.focused.store(true, Ordering::Relaxed);
+        let mut second = session();
+        second.identifies = 1;
+        let text = identify_payload(&token, &SuperProperties::new(), &activity, &second);
         // Field order follows the web client's.
         let order: Vec<_> = ["\"token\"", "\"capabilities\"", "\"properties\"", "\"presence\"", "\"compress\"", "\"client_state\"", "\"qos_token\""]
             .iter()
@@ -1036,8 +1253,9 @@ mod tests {
         assert!(d.get("intents").is_none());
         assert_eq!(d["properties"]["browser"], "Chrome");
         assert_eq!(d["properties"]["client_app_state"], "focused");
+        assert_eq!(d["properties"]["client_launch_id"], kc_core::super_properties::launch_id());
         assert_eq!(d["properties"]["is_fast_connect"], false);
-        assert_eq!(d["properties"]["gateway_connect_reasons"], "COLD_START");
+        assert_eq!(d["properties"]["gateway_connect_reasons"], "NO_REASONS");
         assert_eq!(d["client_state"], json!({"guild_versions": {}}));
         assert_eq!(d["qos_token"], "CgIIAQ==");
         assert_eq!(d["presence"]["status"], "unknown");
@@ -1101,6 +1319,16 @@ mod tests {
         handle.set_rtc_connected(true);
         handle.set_focused(false);
         assert!(sent.try_recv().is_err(), "still active: nothing to say");
+        // Away and back before a heartbeat said so: Discord never heard the
+        // user was gone, so nothing goes at once.
+        handle.set_rtc_connected(false);
+        handle.set_focused(true);
+        assert!(sent.try_recv().is_err(), "the last heartbeat said active");
+        // Once a heartbeat has said `active: false`, coming back sends one.
+        handle.set_focused(false);
+        assert_eq!(heartbeat_payload(Some(1), &handle.activity)["d"]["qos"]["active"], false);
+        handle.set_focused(true);
+        assert_eq!(sent.try_recv().unwrap()["op"], 40);
     }
 
     #[test]

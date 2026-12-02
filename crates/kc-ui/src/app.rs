@@ -31,6 +31,7 @@ pub fn build_app() -> adw::Application {
     let flags = if std::env::var_os("KUBECORD_SCREENSHOT").is_some()
         || std::env::var_os("KUBECORD_DEMO").is_some()
         || std::env::var_os("KUBECORD_ACTIVITY").is_some()
+        || std::env::var_os("KUBECORD_ACTIVITY_JOIN").is_some()
     {
         gtk::gio::ApplicationFlags::NON_UNIQUE
     } else {
@@ -225,6 +226,17 @@ pub fn run() -> glib::ExitCode {
                 }
             });
         }
+        // `KUBECORD_ACTIVITY_DM=<user id>`: opens the DM with that user (for
+        // `KUBECORD_ACTIVITY` to launch in).
+        if let Some(user_id) = std::env::var("KUBECORD_ACTIVITY_DM")
+            .ok()
+            .and_then(|id| id.parse::<Snowflake>().ok())
+        {
+            let app_state = state.clone();
+            glib::timeout_add_local_once(Duration::from_millis(4000), move || {
+                app_state.open_dm_with(user_id);
+            });
+        }
         // `KUBECORD_ACTIVITY=<app id>`: launches that Activity in the
         // channel `KUBECORD_OPEN` opened (or the call), once it is open.
         if let Some(application_id) = std::env::var("KUBECORD_ACTIVITY")
@@ -234,6 +246,17 @@ pub fn run() -> glib::ExitCode {
             let app_state = state.clone();
             glib::timeout_add_local_once(Duration::from_millis(8000), move || {
                 app_state.launch_activity_here(application_id);
+            });
+        }
+        // `KUBECORD_ACTIVITY_JOIN=<app id>`: joins a running instance of
+        // that Activity this account can see (the one with the most people).
+        if let Some(application_id) = std::env::var("KUBECORD_ACTIVITY_JOIN")
+            .ok()
+            .and_then(|id| id.parse::<Snowflake>().ok())
+        {
+            let app_state = state.clone();
+            glib::timeout_add_local_once(Duration::from_millis(8000), move || {
+                app_state.join_running_activity(application_id);
             });
         }
         // Keeps the information panels on videos current.
@@ -688,6 +711,7 @@ impl AppState {
                 return;
             }
             app.show_members.set(button.is_active());
+            app.subscribe_member_list();
             app.render_members();
         });
 
@@ -745,6 +769,7 @@ impl AppState {
             .connect_clicked(move |_| app.show_settings());
 
         self.connect_ping();
+        self.connect_call_bar();
         self.render_typing_toggle();
         let app = self.clone();
         self.typing_toggle.connect_clicked(move |_| {
@@ -1549,7 +1574,7 @@ impl AppState {
                 .with_session(|session| session.store.read(|state| state.my_id()))
                 .flatten();
             if let Some(me) = me {
-                app.show_profile(me, button.upcast_ref());
+                app.show_own_profile(me, button.upcast_ref());
             }
         });
         self.account_popover_box.append(&profile);
@@ -1734,6 +1759,7 @@ impl AppState {
                         }
                     }
                 }
+                self.resubscribe_after_ready(account);
                 if self.model.borrow().active == Some(account) {
                     self.render_all();
                     // Warm the favourite-GIF cache so the star on chat GIFs
@@ -2122,6 +2148,10 @@ impl AppState {
         {
             self.message_notification(account, *channel_id, *message_id);
         }
+        // Every account's command lists, so switching to one is not stale.
+        if let StoreEvent::CommandsChanged(guild) = &event {
+            self.forget_commands(account, *guild);
+        }
         if self.model.borrow().active != Some(account) {
             return;
         }
@@ -2258,7 +2288,9 @@ impl AppState {
                 self.render_user_bar();
             }
             StoreEvent::StreamUpdated(key) => self.sounds_stream_changed(&key),
-            StoreEvent::VoiceServerUpdated { .. } | StoreEvent::BansUpdated(_) => {}
+            StoreEvent::VoiceServerUpdated { .. }
+            | StoreEvent::BansUpdated(_)
+            | StoreEvent::CommandsChanged(_) => {}
         }
     }
 
@@ -2337,6 +2369,7 @@ fn store_event_label(event: &StoreEvent) -> &'static str {
         StoreEvent::SettingsUpdated => "store:settings",
         StoreEvent::MemberListUpdated(_) => "store:member-list",
         StoreEvent::BansUpdated(_) => "store:bans",
+        StoreEvent::CommandsChanged(_) => "store:commands",
     }
 }
 

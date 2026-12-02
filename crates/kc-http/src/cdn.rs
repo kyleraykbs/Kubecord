@@ -164,18 +164,29 @@ async fn fetch_up_to(url: &str, most: usize) -> Result<Vec<u8>> {
     Ok(bytes.to_vec())
 }
 
-/// Who an app's OAuth2 `access_token` belongs to (`GET /oauth2/@me`), as
-/// an Activity asks when it authenticates. Sent with that bearer token
-/// only - never the account's.
-pub async fn oauth2_me(access_token: &str) -> Result<serde_json::Value> {
-    let response = CLIENT
-        .get("https://discord.com/api/v9/oauth2/@me")
-        .header("authorization", format!("Bearer {access_token}"))
+/// Warms up an Activity's host before it launches, as the web client does
+/// alongside the proxy ticket (capture `14-activities`): a `no-cors` fetch of
+/// `https://{app}.discordsays.com/.discord/prewarm` from the discord.com
+/// page, so `referer: https://discord.com/`, cross-site, no credentials.
+/// The answer is not needed.
+pub async fn activity_prewarm(application_id: Snowflake) -> Result<()> {
+    use kc_core::super_properties as identity;
+    CLIENT
+        .get(format!("https://{application_id}.discordsays.com/.discord/prewarm"))
+        .orig_headers(crate::browser::fetch_order())
+        .header("accept", "*/*")
+        .header("accept-language", crate::browser::ACCEPT_LANGUAGE)
+        .header("priority", "u=1, i")
+        .header("referer", "https://discord.com/")
+        .header("sec-ch-ua", identity::sec_ch_ua())
+        .header("sec-ch-ua-mobile", "?0")
+        .header("sec-ch-ua-platform", "\"Windows\"")
+        .header("sec-fetch-dest", "empty")
+        .header("sec-fetch-mode", "no-cors")
+        .header("sec-fetch-site", "cross-site")
         .send()
-        .await?
-        .error_for_status()?;
-    let bytes = response.bytes().await?;
-    serde_json::from_slice(&bytes).map_err(|error| crate::error::Error::Other(error.to_string()))
+        .await?;
+    Ok(())
 }
 
 /// One bounded piece (`start..=end`) of a media file, read as it arrives.

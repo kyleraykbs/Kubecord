@@ -86,6 +86,20 @@ pub fn save_chrome_major(major: u32) {
 /// A new id each time the app starts, as the web client makes one per page
 /// load (`client_launch_id`).
 static LAUNCH_ID: LazyLock<String> = LazyLock::new(|| uuid::Uuid::new_v4().to_string());
+/// The web client's `launch_signature`: a random UUID, one per launch, with
+/// the bits cleared that Discord uses to flag client mods (each set bit
+/// would claim a mod such as Vencord was detected). All 22 signatures in
+/// the web client captures of 2026-12-02 have these bits clear.
+static LAUNCH_SIGNATURE: LazyLock<String> = LazyLock::new(|| launch_signature(uuid::Uuid::new_v4()));
+
+/// The bits a launch signature without client mods has clear.
+const CLIENT_MOD_BITS: u128 =
+    0b00000000100000000001000000010000000010000001000000001000000000000010000010000001000000000100000000000001000000000000100000000000;
+
+fn launch_signature(random: uuid::Uuid) -> String {
+    uuid::Uuid::from_u128(random.as_u128() & !CLIENT_MOD_BITS).to_string()
+}
+
 /// The analytics session the web client names in every request
 /// (`client_heartbeat_session_id`); one per launch here.
 static HEARTBEAT_SESSION_ID: LazyLock<String> = LazyLock::new(|| uuid::Uuid::new_v4().to_string());
@@ -273,6 +287,7 @@ pub struct SuperProperties {
     pub os: &'static str,
     pub browser: &'static str,
     pub device: &'static str,
+    pub device_model_name: &'static str,
     pub system_locale: &'static str,
     pub has_client_mods: bool,
     pub browser_user_agent: &'static str,
@@ -286,6 +301,7 @@ pub struct SuperProperties {
     pub client_build_number: u64,
     pub client_event_source: Option<()>,
     pub client_launch_id: &'static str,
+    pub launch_signature: &'static str,
     pub client_heartbeat_session_id: &'static str,
     pub client_app_state: &'static str,
 }
@@ -296,6 +312,7 @@ impl SuperProperties {
             os: "Windows",
             browser: "Chrome",
             device: "",
+            device_model_name: "",
             system_locale: "en-US",
             has_client_mods: false,
             browser_user_agent: user_agent(),
@@ -309,6 +326,7 @@ impl SuperProperties {
             client_build_number: build_number(),
             client_event_source: None,
             client_launch_id: &LAUNCH_ID,
+            launch_signature: &LAUNCH_SIGNATURE,
             client_heartbeat_session_id: &HEARTBEAT_SESSION_ID,
             client_app_state: app_state(),
         }
@@ -351,12 +369,35 @@ mod tests {
         assert!(value.get("client_version").is_none());
         // The session fields come last, as the web client adds them.
         let keys: Vec<_> = value.as_object().unwrap().keys().cloned().collect();
+        // The web client's order (captures of 2026-12-02, build 683143).
         assert_eq!(
-            &keys[keys.len() - 4..],
-            ["client_event_source", "client_launch_id", "client_heartbeat_session_id", "client_app_state"]
+            keys,
+            [
+                "os", "browser", "device", "device_model_name", "system_locale", "has_client_mods",
+                "browser_user_agent", "browser_version", "os_version", "referrer", "referring_domain",
+                "referrer_current", "referring_domain_current", "release_channel", "client_build_number",
+                "client_event_source", "client_launch_id", "launch_signature", "client_heartbeat_session_id",
+                "client_app_state",
+            ]
         );
         assert_eq!(value["client_launch_id"].as_str().unwrap().len(), 36);
         assert_eq!(value["client_launch_id"], SuperProperties::new().client_launch_id);
+    }
+
+    #[test]
+    fn launch_signature_claims_no_client_mods() {
+        // One the web client sent (2026-12-02), unchanged by the mask.
+        let real = uuid::Uuid::parse_str("dc61040e-5322-41b6-8b70-2fba0ab0f663").unwrap();
+        assert_eq!(launch_signature(real), real.to_string());
+        let all_set = uuid::Uuid::from_u128(u128::MAX);
+        let signature = uuid::Uuid::parse_str(&launch_signature(all_set)).unwrap();
+        assert_eq!(signature.as_u128() & CLIENT_MOD_BITS, 0);
+        assert_eq!(signature.as_u128().count_zeros(), CLIENT_MOD_BITS.count_ones());
+        // A fresh one is a v4 UUID with the bits clear, fixed for the launch.
+        let fresh = uuid::Uuid::parse_str(SuperProperties::new().launch_signature).unwrap();
+        assert_eq!(fresh.get_version_num(), 4);
+        assert_eq!(fresh.as_u128() & CLIENT_MOD_BITS, 0);
+        assert_eq!(SuperProperties::new().launch_signature, SuperProperties::new().launch_signature);
     }
 
     #[test]

@@ -24,6 +24,27 @@ pub struct Role {
     /// cannot be assigned or removed by hand.
     #[serde(default)]
     pub managed: bool,
+    /// The role's colours (a gradient has a second and third); kept so an
+    /// edit can send the whole role back, as the web client does.
+    #[serde(default)]
+    pub colors: Option<RoleColors>,
+    /// The role's icon hash, if it has an image icon.
+    #[serde(default)]
+    pub icon: Option<String>,
+    /// The role's icon when it is a standard emoji.
+    #[serde(default)]
+    pub unicode_emoji: Option<String>,
+}
+
+/// A role's `colors`: the primary colour, and for a gradient the others.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoleColors {
+    #[serde(default)]
+    pub primary_color: u32,
+    #[serde(default)]
+    pub secondary_color: Option<u32>,
+    #[serde(default)]
+    pub tertiary_color: Option<u32>,
 }
 
 /// A custom guild emoji.

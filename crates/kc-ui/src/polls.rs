@@ -503,8 +503,11 @@ impl AppState {
         let Some((_, http, _)) = self.active() else {
             return;
         };
+        // The web client posts a poll from its poll form, which it reports
+        // as `poll_creation` (captures of 2026-12-02).
         let message = kc_http::Outgoing {
             poll: Some(poll.body()),
+            location: "poll_creation",
             ..kc_http::Outgoing::default()
         };
         self.spawn(

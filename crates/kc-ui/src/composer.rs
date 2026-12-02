@@ -42,14 +42,6 @@ pub(crate) struct OutgoingDraft {
     pub uploads: Vec<Upload>,
 }
 
-/// Low bits for an optimistic message's id, so two sent in the same
-/// millisecond still sort in send order and never collide.
-fn next_low() -> u32 {
-    use std::sync::atomic::{AtomicU32, Ordering};
-    static COUNTER: AtomicU32 = AtomicU32::new(0);
-    COUNTER.fetch_add(1, Ordering::Relaxed) & 0x3F_FFFF
-}
-
 /// One autocomplete suggestion.
 pub(crate) struct Completion {
     /// Shown in the list.
@@ -848,7 +840,10 @@ impl AppState {
         self.queue_composer_emoji();
         self.update_completion();
         self.recheck_spelling();
-        if text.trim().is_empty() {
+        // Nothing typed, or a command being typed: the web client sends no
+        // typing notice while the text starts with `/` (captures of
+        // 2026-12-02).
+        if text.trim().is_empty() || text.starts_with('/') {
             return;
         }
 
@@ -1129,8 +1124,25 @@ impl AppState {
         self.render_composer();
 
         if let Some(message_id) = editing {
+            // A reply that did not ping its author: the web client says so
+            // again with the edit (captures of 2026-12-02).
+            let reply_ping_off = self
+                .with_session(|session| {
+                    session.store.read(|state| {
+                        let me = state.my_id();
+                        let message = state.messages.get(&channel)?.get(message_id)?;
+                        let replied = message.referenced_message.as_ref()?;
+                        Some(
+                            message.kind == kc_state::Message::REPLY
+                                && Some(replied.author.id) != me
+                                && !message.mentions.iter().any(|user| user.id == replied.author.id),
+                        )
+                    })
+                })
+                .flatten()
+                .unwrap_or(false);
             self.spawn(
-                async move { http.edit_message(channel, message_id, &content).await },
+                async move { http.edit_message(channel, message_id, &content, reply_ping_off).await },
                 move |app, result| {
                     if let Err(error) = result {
                         app.restore_draft(&typed);
@@ -1191,8 +1203,12 @@ impl AppState {
             .then(|| store.read(|state| state.me.clone()))
             .flatten()
             .map(|me| {
-                let id = Snowflake::from_unix_millis(kc_state::time::unix_millis_now(), next_low());
-                let nonce = id.get().to_string();
+                // The nonce is the web client's: a snowflake for now with its
+                // low 22 bits zero, moved on a millisecond when two would
+                // clash (captures of 2026-12-02). The optimistic row takes
+                // it as its id, so rows still sort in send order.
+                let nonce = kc_http::HttpClient::new_nonce();
+                let id = Snowflake(nonce.parse().unwrap_or_default());
                 let mut message = kc_state::Message::pending(
                     id,
                     channel,
@@ -1233,6 +1249,8 @@ impl AppState {
             mention_reply,
             uploads,
         } = draft;
+        // A reply's reference names the server, as the web client's does.
+        let guild_id = store.read(|state| state.channels.get(&channel).and_then(|known| known.guild_id));
         let send_nonce = nonce.clone();
         self.spawn(
             async move {
@@ -1257,6 +1275,7 @@ impl AppState {
                         mention_reply,
                         attachments,
                         nonce: send_nonce,
+                        guild_id,
                         ..Outgoing::default()
                     },
                 )
@@ -1794,6 +1813,7 @@ impl AppState {
                 .unwrap_or(true);
             server_page.set_visible(!in_dm);
             tabs.set_visible(!in_dm);
+            app.ask_top_emojis();
             // Opens on Standard; server emoji are a tab away.
             stack.set_visible_child_name("standard");
             if !in_dm {
@@ -2087,6 +2107,7 @@ impl AppState {
             // Refetch favourites each opening (they may have changed).
             crate::gif_favorites::clear();
             app.load_gifs(String::new());
+            app.ask_gif_categories();
         });
         let app = self.clone();
         search.connect_search_changed(move |entry| {
@@ -2094,6 +2115,38 @@ impl AppState {
         });
         self.gif_button.set_popover(Some(&popover));
         GIF_SECTIONS.with_borrow_mut(|slot| *slot = Some(flow));
+    }
+
+    /// Asks for the GIF categories once a session, as the web client does
+    /// when its picker opens (captures of 2026-12-02). Kubecord's picker
+    /// does not show them; the answer is dropped.
+    fn ask_gif_categories(self: &Rc<Self>) {
+        if GIF_CATEGORIES_ASKED.with(|asked| asked.replace(true)) {
+            return;
+        }
+        let Some((_, http, _)) = self.active() else {
+            return;
+        };
+        self.spawn(async move { http.gif_categories().await.map(|_| ()) }, |_, _| {});
+    }
+
+    /// Asks for a server's most used emoji once a session, as the web
+    /// client does when its emoji or reaction picker opens in a server
+    /// (captures of 2026-12-02). The answer is not used.
+    pub(crate) fn ask_top_emojis(self: &Rc<Self>) {
+        let Some(guild) = self
+            .with_session(|session| session.selected_guild.filter(|_| !session.dm_mode))
+            .flatten()
+        else {
+            return;
+        };
+        if !TOP_EMOJIS_ASKED.with_borrow_mut(|asked| asked.insert(guild)) {
+            return;
+        }
+        let Some((_, http, _)) = self.active() else {
+            return;
+        };
+        self.spawn(async move { http.top_emojis(guild).await.map(|_| ()) }, |_, _| {});
     }
 
     fn load_gifs(self: &Rc<Self>, query: String) {
@@ -2278,7 +2331,18 @@ impl AppState {
         button.set_child(Some(&picture));
         let app = self.clone();
         let url = gif.url.clone();
+        let id = gif.id.clone();
         button.connect_clicked(move |_| {
+            // A trending or searched GIF (not a favourite) is reported as
+            // picked, with what was searched, just before it is sent, as the
+            // web client does (captures of 2026-12-02).
+            if !GIF_TAB.with(std::cell::Cell::get)
+                && !id.is_empty()
+                && let Some((_, http, _)) = app.active()
+            {
+                let (id, query) = (id.clone(), GIF_QUERY.with_borrow(Clone::clone));
+                app.spawn(async move { http.select_gif(&id, &query).await }, |_, _| {});
+            }
             app.gif_button.popdown();
             app.send_text(url.clone());
         });
@@ -2781,6 +2845,12 @@ thread_local! {
     static GIF_QUERY: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
     /// Which tab is showing: true = Favorited, false = Search.
     static GIF_TAB: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
+    /// Whether the GIF categories were asked for this session (the web
+    /// client asks once, when its picker first opens).
+    static GIF_CATEGORIES_ASKED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Servers whose top emoji were asked for this session.
+    static TOP_EMOJIS_ASKED: std::cell::RefCell<std::collections::HashSet<Snowflake>> =
+        std::cell::RefCell::new(std::collections::HashSet::new());
     /// The full current result set; rendered into the flow a page at a time as
     /// the user scrolls to the bottom.
     static GIF_BUFFER: std::cell::RefCell<Vec<kc_http::Gif>> = const { std::cell::RefCell::new(Vec::new()) };

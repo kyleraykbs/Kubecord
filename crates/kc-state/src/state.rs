@@ -265,6 +265,10 @@ pub enum StoreEvent {
     /// Someone was banned from or unbanned in a guild (bans are not
     /// cached; a bans list should fetch again).
     BansUpdated(Snowflake),
+    /// The apps (and so the slash commands) in a server changed: one was
+    /// added or removed, or changed its commands. `None`: the account's own
+    /// installed apps changed, which are offered everywhere.
+    CommandsChanged(Option<Snowflake>),
 }
 
 #[derive(Default)]
@@ -300,6 +304,10 @@ pub struct State {
     /// The account's own status: `online`, `idle`, `dnd` or `invisible`.
     pub status: Option<String>,
     pub custom_status: Option<CustomStatus>,
+    /// The settings proto's whole `StatusSettings`, as Discord last sent it
+    /// (READY, USER_SETTINGS_PROTO_UPDATE): a status change sends it back
+    /// whole, echoing what did not change.
+    pub status_settings: crate::settings_proto::StatusSettings,
     /// When the call in each occupied voice channel (or DM) began.
     pub call_starts: HashMap<Snowflake, CallStart>,
 }
@@ -599,6 +607,21 @@ impl State {
                 if let Some(guild_id) = snowflake(data, "guild_id") {
                     events.push(StoreEvent::BansUpdated(guild_id));
                 }
+            }
+            // Every member gets the index update when a server's commands
+            // change; the integration events reach only those who manage
+            // the server, sometimes ahead of it.
+            "GUILD_APPLICATION_COMMAND_INDEX_UPDATE"
+            | "GUILD_INTEGRATIONS_UPDATE"
+            | "INTEGRATION_CREATE"
+            | "INTEGRATION_UPDATE"
+            | "INTEGRATION_DELETE" => {
+                if let Some(guild_id) = snowflake(data, "guild_id") {
+                    events.push(StoreEvent::CommandsChanged(Some(guild_id)));
+                }
+            }
+            "USER_APPLICATION_UPDATE" | "USER_APPLICATION_REMOVE" => {
+                events.push(StoreEvent::CommandsChanged(None));
             }
             "GUILD_ROLE_CREATE" | "GUILD_ROLE_UPDATE" => {
                 if let (Some(guild_id), Ok(role)) = (
@@ -1053,6 +1076,13 @@ impl State {
         }
         if let Some(custom) = settings.custom_status {
             self.custom_status = custom;
+        }
+        if let Some(status) = settings.status_settings {
+            if partial {
+                self.status_settings.merge(status);
+            } else {
+                self.status_settings = status;
+            }
         }
     }
 
@@ -3129,6 +3159,17 @@ mod tests {
             &json!({"guild_id": "1", "user": {"id": "9", "username": "x"}}),
         );
         assert!(matches!(events[..], [StoreEvent::BansUpdated(id)] if id == Snowflake::new(1)));
+
+        // A bot added to the server: its commands are there now.
+        let events = state.apply("GUILD_APPLICATION_COMMAND_INDEX_UPDATE", &json!({"guild_id": "1"}));
+        assert!(matches!(events[..], [StoreEvent::CommandsChanged(Some(id))] if id == Snowflake::new(1)));
+        let events = state.apply(
+            "INTEGRATION_CREATE",
+            &json!({"id": "5", "guild_id": "1", "type": "discord", "application": {"id": "6"}}),
+        );
+        assert!(matches!(events[..], [StoreEvent::CommandsChanged(Some(id))] if id == Snowflake::new(1)));
+        let events = state.apply("USER_APPLICATION_UPDATE", &json!({"id": "6"}));
+        assert!(matches!(events[..], [StoreEvent::CommandsChanged(None)]));
         state.apply(
             "GUILD_MEMBER_REMOVE",
             &json!({"guild_id": "1", "user": {"id": "9", "username": "x"}}),

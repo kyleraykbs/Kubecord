@@ -104,6 +104,8 @@ pub(crate) struct AppState {
     /// The call (tiles) above the chat; the divider resizes it.
     pub call_split: gtk::Paned,
     pub call_area: gtk::ScrolledWindow,
+    /// The call controls over the call.
+    pub call_bar: Rc<crate::call_bar::CallBar>,
     /// Messages and the composer, under the call.
     pub chat_box: gtk::Box,
     pub message_overlay: gtk::Overlay,
@@ -792,7 +794,8 @@ impl AppState {
         voice_scroll.set_size_request(-1, crate::settings::CALL_HEIGHT_MIN);
         voice_scroll.set_visible(false);
         let call_split = gtk::Paned::new(gtk::Orientation::Vertical);
-        call_split.set_start_child(Some(&voice_scroll));
+        let call_bar = crate::call_bar::CallBar::new(&voice_scroll);
+        call_split.set_start_child(Some(&call_bar.overlay));
         // Files dragged over the chat show where they will go.
         let chat_drop_hint = gtk::Box::new(gtk::Orientation::Vertical, 8);
         chat_drop_hint.add_css_class("kc-drop-hint");
@@ -980,6 +983,7 @@ impl AppState {
             message_stack: message_stack.clone(),
             call_split,
             call_area: voice_scroll,
+            call_bar,
             chat_box,
             message_overlay,
             toolbar,

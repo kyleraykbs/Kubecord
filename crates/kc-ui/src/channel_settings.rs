@@ -279,13 +279,15 @@ impl AppState {
                 }
                 let popover = popover.clone();
                 let app = self.clone();
+                // The web client sends only what changed: the mute, or the
+                // level (capture `08-profile-settings`).
+                let payload = match check {
+                    None => kc_http::client::channel_mute_payload(id, muted),
+                    Some(_) => kc_http::client::channel_level_payload(id, chosen),
+                };
                 item.connect_clicked(move |_| {
                     popover.popdown();
-                    app.change_notification_settings(
-                        Some(guild),
-                        kc_http::client::channel_notification_payload(id, muted, chosen),
-                        done,
-                    );
+                    app.change_notification_settings(Some(guild), payload.clone(), done);
                 });
                 menu.append(&item);
             };

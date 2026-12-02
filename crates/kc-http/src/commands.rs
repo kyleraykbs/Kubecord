@@ -212,16 +212,6 @@ impl CommandScope {
     }
 }
 
-/// A server's own command (registered for one server, not globally) names
-/// that server in `data`, as the web client sends it. Without it Discord
-/// looks for a global command by that id, and refuses the interaction with
-/// "Unknown Integration" (10005).
-fn with_command_guild(body: &mut Value, command: &Command) {
-    if let Some(guild) = command.raw.get("guild_id").filter(|guild| !guild.is_null()) {
-        body["data"]["guild_id"] = guild.clone();
-    }
-}
-
 /// Where an interaction happens: the app, the place, and this client's
 /// gateway session (Discord answers on it).
 #[derive(Clone, Debug)]
@@ -233,24 +223,52 @@ pub struct InteractionPlace {
 }
 
 impl InteractionPlace {
+    /// An interaction's body in the web client's order (captures of
+    /// 2026-12-02): `type, application_id, [guild_id], channel_id,
+    /// session_id, data, nonce`.
     fn body(&self, kind: u8, nonce: &str, data: Value) -> Value {
         let mut body = json!({
             "type": kind,
             "application_id": self.application_id,
-            "channel_id": self.channel_id,
-            "session_id": self.session_id,
-            "nonce": nonce,
-            "data": data,
         });
         if let Some(guild) = self.guild_id {
             body["guild_id"] = json!(guild);
         }
+        body["channel_id"] = json!(self.channel_id);
+        body["session_id"] = json!(self.session_id);
+        body["data"] = data;
+        body["nonce"] = json!(nonce);
         body
+    }
+
+    /// A command's `data` in the web client's order: `version, id,
+    /// [guild_id], name, type, options, application_command, [target_id],
+    /// attachments`. A server's own command (registered for one server, not
+    /// globally) names that server; without it Discord looks for a global
+    /// command by that id and refuses with "Unknown Integration" (10005).
+    fn command_data(command: &Command, options: Vec<Value>, target_id: Option<Snowflake>) -> Value {
+        let mut data = json!({
+            "version": command.version,
+            "id": command.id,
+        });
+        if let Some(guild) = command.raw.get("guild_id").filter(|guild| !guild.is_null()) {
+            data["guild_id"] = guild.clone();
+        }
+        data["name"] = json!(command.name);
+        data["type"] = json!(command.kind);
+        data["options"] = json!(options);
+        data["application_command"] = command.raw.clone();
+        if let Some(target) = target_id {
+            data["target_id"] = json!(target);
+        }
+        data["attachments"] = json!([]);
+        data
     }
 
     /// Runs `command` with `options` (already nested under any
     /// subcommands). With `autocomplete`, asks for suggestions for the
-    /// option marked `"focused": true` instead.
+    /// option marked `"focused": true` instead. Files for attachment
+    /// options go in `data.attachments` (see [`attachment_entry`]).
     pub fn command(
         &self,
         command: &Command,
@@ -261,41 +279,20 @@ impl InteractionPlace {
         let mut body = self.body(
             if autocomplete { 4 } else { 2 },
             nonce,
-            json!({
-                "version": command.version,
-                "id": command.id,
-                "name": command.name,
-                "type": command.kind,
-                "options": options,
-                "application_command": command.raw,
-                "attachments": [],
-            }),
+            Self::command_data(command, options, None),
         );
-        with_command_guild(&mut body, command);
         if !autocomplete {
             body["analytics_location"] = json!("slash_ui");
         }
         body
     }
 
-    /// Runs a user or message command on `target_id`.
+    /// Runs a user or message command on `target_id`. The web client
+    /// reports a message command run from a message's Apps menu as
+    /// `slash_ui` too (a capture of 2026-11).
     pub fn context_command(&self, command: &Command, target_id: Snowflake, nonce: &str) -> Value {
-        let mut body = self.body(
-            2,
-            nonce,
-            json!({
-                "version": command.version,
-                "id": command.id,
-                "name": command.name,
-                "type": command.kind,
-                "target_id": target_id,
-                "options": [],
-                "application_command": command.raw,
-                "attachments": [],
-            }),
-        );
-        with_command_guild(&mut body, command);
-        body["analytics_location"] = json!("context_menu");
+        let mut body = self.body(2, nonce, Self::command_data(command, Vec::new(), Some(target_id)));
+        body["analytics_location"] = json!("slash_ui");
         body
     }
 
@@ -327,6 +324,18 @@ impl InteractionPlace {
             json!({ "id": modal_id, "custom_id": custom_id, "components": components }),
         )
     }
+}
+
+/// One file in an interaction's `data.attachments`, as the web client sends
+/// it (captures of 2026-12-02): `id` is its place in that list counted from
+/// 0, which is also the `value` (a number) of the option it fills.
+pub fn attachment_entry(index: usize, filename: &str, uploaded_filename: &Value, content_type: &str) -> Value {
+    json!({
+        "id": index.to_string(),
+        "filename": filename,
+        "uploaded_filename": uploaded_filename,
+        "original_content_type": content_type,
+    })
 }
 
 #[cfg(test)]
@@ -424,5 +433,53 @@ mod tests {
         assert_eq!(body["data"]["version"], "5");
         let suggest = place.command(&play, vec![], true, "10");
         assert_eq!(suggest["data"]["guild_id"], "500");
+    }
+
+    fn keys(value: &Value) -> Vec<&str> {
+        value.as_object().unwrap().keys().map(String::as_str).collect()
+    }
+
+    /// The body and its `data` in the web client's key order, from a
+    /// capture of `/play` (a server's own command) on 2026-12-02.
+    #[test]
+    fn command_bodies_are_in_the_web_clients_order() {
+        let place = InteractionPlace {
+            application_id: Snowflake::new(10),
+            guild_id: Some(Snowflake::new(500)),
+            channel_id: Snowflake::new(20),
+            session_id: "abc".to_owned(),
+        };
+        let raw = json!({"id": "1", "application_id": "10", "guild_id": "500", "version": "5",
+            "type": 1, "name": "play"});
+        let mut play: Command = serde_json::from_value(raw.clone()).unwrap();
+        play.raw = raw;
+        let body = place.command(&play, vec![], false, "9");
+        assert_eq!(
+            keys(&body),
+            ["type", "application_id", "guild_id", "channel_id", "session_id", "data", "nonce", "analytics_location"]
+        );
+        assert_eq!(
+            keys(&body["data"]),
+            ["version", "id", "guild_id", "name", "type", "options", "application_command", "attachments"]
+        );
+        let raw = json!({"id": "2", "application_id": "10", "version": "6", "type": 3, "name": "Select Image"});
+        let mut select: Command = serde_json::from_value(raw.clone()).unwrap();
+        select.raw = raw;
+        let in_dm = InteractionPlace { guild_id: None, ..place };
+        let run = in_dm.context_command(&select, Snowflake::new(55), "7");
+        assert_eq!(
+            keys(&run),
+            ["type", "application_id", "channel_id", "session_id", "data", "nonce", "analytics_location"]
+        );
+        assert_eq!(
+            keys(&run["data"]),
+            ["version", "id", "name", "type", "options", "application_command", "target_id", "attachments"]
+        );
+        assert_eq!(run["analytics_location"], "slash_ui");
+        assert_eq!(
+            attachment_entry(0, "water.png", &json!("abc/water.png"), "image/png"),
+            json!({"id": "0", "filename": "water.png", "uploaded_filename": "abc/water.png",
+                "original_content_type": "image/png"})
+        );
     }
 }

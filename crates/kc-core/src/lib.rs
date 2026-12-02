@@ -3,6 +3,7 @@
 pub mod account;
 pub mod error;
 pub mod id;
+pub mod page;
 pub mod paths;
 pub mod super_properties;
 pub mod token;

@@ -1,12 +1,14 @@
 //! Going idle when away (the `auto_idle` setting, off by default).
 //!
 //! Discord's own clients show the account as Idle after ten minutes away,
-//! and come back to Online when the user does. From a capture of the web
-//! client: it sends its presence as idle twice (`afk` false, then true, with
-//! `since` the time it went idle), and stops its server subscriptions
-//! (typing, activities, member lists) until they are needed again. Only an
-//! Online account goes idle; Do Not Disturb and Invisible stay as they are,
-//! and the saved status is never changed.
+//! and come back to Online when the user does. As the web client does it
+//! (Chrome captures, 2026-11-23): in the same moment it first stops its
+//! server subscriptions (typing, activities, member lists), then sends its
+//! presence as idle twice (`afk` false, then true), with `since` the time
+//! the user went away (the window lost focus), not the time it went idle.
+//! Coming back subscribes the open server again. Only an Online account
+//! goes idle; Do Not Disturb and Invisible stay as they are, and the saved
+//! status is never changed.
 
 use std::cell::RefCell;
 use std::collections::HashSet;
@@ -25,6 +27,8 @@ const AWAY_AFTER: Duration = Duration::from_secs(10 * 60);
 thread_local! {
     /// The countdown to going idle, while away.
     static AWAY_TIMER: RefCell<Option<glib::SourceId>> = const { RefCell::new(None) };
+    /// When the user went away (Unix ms), while the countdown runs.
+    static AWAY_SINCE: RefCell<Option<u64>> = const { RefCell::new(None) };
     /// The accounts this made idle, to bring back.
     static IDLED: RefCell<HashSet<AccountId>> = RefCell::new(HashSet::new());
 }
@@ -54,6 +58,7 @@ impl AppState {
             if let Some(timer) = AWAY_TIMER.with_borrow_mut(Option::take) {
                 timer.remove();
             }
+            AWAY_SINCE.with_borrow_mut(Option::take);
             self.come_back();
             return;
         }
@@ -62,6 +67,7 @@ impl AppState {
         if counting || idle {
             return;
         }
+        AWAY_SINCE.with_borrow_mut(|since| *since = Some(now_ms()));
         let app = Rc::downgrade(self);
         let timer = glib::timeout_add_local_once(AWAY_AFTER, move || {
             AWAY_TIMER.with_borrow_mut(Option::take);
@@ -73,7 +79,9 @@ impl AppState {
     }
 
     fn go_idle(&self) {
-        let since = now_ms();
+        let since = AWAY_SINCE
+            .with_borrow_mut(Option::take)
+            .unwrap_or_else(|| now_ms().saturating_sub(AWAY_AFTER.as_millis() as u64));
         let accounts: Vec<AccountId> = self.model.borrow().sessions.keys().copied().collect();
         for account in accounts {
             let Some(gateway) = crate::session::gateway(account) else {
@@ -85,18 +93,24 @@ impl AppState {
                 if status.as_deref() != Some("online") {
                     return false;
                 }
-                let custom = custom(&custom_status);
-                gateway.update_presence_since("idle", custom, since, false);
-                gateway.update_presence_since("idle", custom, since, true);
-                let guilds: HashSet<Snowflake> = session.store.read(|state| {
+                let mut guilds: Vec<Snowflake> = session.subscribed_guilds.drain().collect();
+                let member_lists: Vec<Snowflake> = session.store.read(|state| {
                     session
                         .subscribed
                         .iter()
                         .filter_map(|channel| state.channels.get(channel)?.guild_id)
                         .collect()
                 });
-                gateway.unsubscribe_guilds(&guilds.into_iter().collect::<Vec<_>>());
-                // Opening a channel subscribes it again.
+                for guild in member_lists {
+                    if !guilds.contains(&guild) {
+                        guilds.push(guild);
+                    }
+                }
+                gateway.unsubscribe_guilds(&guilds);
+                let custom = custom(&custom_status);
+                gateway.update_presence_since("idle", custom, since, false);
+                gateway.update_presence_since("idle", custom, since, true);
+                // Opening a server or channel subscribes it again.
                 session.subscribed.clear();
                 true
             });
@@ -117,13 +131,17 @@ impl AppState {
                     session.store.read(|state| (state.status.clone(), state.custom_status.clone()));
                 let status = status.unwrap_or_else(|| "online".to_owned());
                 gateway.update_presence(&status, custom(&custom_status), false);
-                // The open channel's subscription comes back now; others
-                // when they are opened.
+                // The open server's subscription comes back now, others
+                // when they are opened; the member list too while it shows.
                 if let Some(channel) = session.selected_channel
                     && let Some(guild) = session.store.read(|state| state.channels.get(&channel)?.guild_id)
                 {
-                    gateway.subscribe_channel(guild, channel);
-                    session.subscribed.insert(channel);
+                    gateway.subscribe_guild(guild);
+                    session.subscribed_guilds.insert(guild);
+                    if self.show_members.get() {
+                        gateway.subscribe_member_list(guild, channel);
+                        session.subscribed.insert(channel);
+                    }
                 }
             });
         }

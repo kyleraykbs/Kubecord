@@ -1585,7 +1585,15 @@ impl AppState {
             }
             // Invite links resolve into their own card (Discord does not embed
             // them server-side for user clients).
-            for card in self.invite_cards(&message.content) {
+            let place = state.channels.get(&message.channel_id).map(|channel| {
+                kc_http::client::InviteFrom::Embed {
+                    guild_id: channel.guild_id,
+                    channel_id: message.channel_id,
+                    channel_type: channel.kind.as_u8(),
+                    message_id: message.id,
+                }
+            });
+            for card in self.invite_cards(&message.content, place) {
                 card.set_margin_top(2);
                 column.append(&card);
             }
@@ -2049,7 +2057,7 @@ impl AppState {
         let (channel_id, message_id) = (message.channel_id, message.id);
         let was_mine = reaction.me;
         chip.connect_clicked(move |_| {
-            app.toggle_reaction(channel_id, message_id, key.clone(), !was_mine, "Message");
+            app.toggle_reaction(channel_id, message_id, key.clone(), !was_mine, "Message Inline Button");
         });
         chip
     }
@@ -2070,7 +2078,7 @@ impl AppState {
                 if add {
                     http.add_reaction(channel_id, message_id, &emoji, location).await
                 } else {
-                    http.remove_reaction(channel_id, message_id, &emoji).await
+                    http.remove_reaction(channel_id, message_id, &emoji, location).await
                 }
             },
             move |app, result| {
@@ -2110,6 +2118,7 @@ impl AppState {
                     target.schedule_toolbar_hide();
                 });
                 app.hover.borrow_mut().menu_open = true;
+                app.ask_top_emojis();
                 chooser.popup();
             });
             toolbar.append(&react);
@@ -2595,8 +2604,10 @@ impl AppState {
         let Some((_, http, store)) = self.active() else {
             return;
         };
+        // The web client asks for 30 around a message it jumps to (captures
+        // of 2026-12-02).
         self.spawn(
-            async move { http.messages_around(channel_id, PAGE, message_id).await },
+            async move { http.messages_around(channel_id, 30, message_id).await },
             move |app, result| match result {
                 Ok(messages) => {
                     // Replace the window with the page around the target, so

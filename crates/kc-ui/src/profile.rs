@@ -76,6 +76,8 @@ struct Model {
     global: Look,
     server: Look,
     note: String,
+    /// How a bot's app can be added, once the profile has said.
+    install: Option<crate::add_app::Install>,
 }
 
 impl Model {
@@ -119,12 +121,36 @@ struct Profile {
 }
 
 impl AppState {
-    pub(crate) fn show_profile(self: &Rc<Self>, user_id: Snowflake, _anchor: &gtk::Widget) {
+    pub(crate) fn show_profile(self: &Rc<Self>, user_id: Snowflake, anchor: &gtk::Widget) {
+        self.show_profile_from(user_id, anchor, false);
+    }
+
+    /// The account's own profile from the user bar's menu, which the web
+    /// client asks for as `type=account_popout` (capture `08-profile-settings`).
+    pub(crate) fn show_own_profile(self: &Rc<Self>, user_id: Snowflake, anchor: &gtk::Widget) {
+        self.show_profile_from(user_id, anchor, true);
+    }
+
+    fn show_profile_from(
+        self: &Rc<Self>,
+        user_id: Snowflake,
+        _anchor: &gtk::Widget,
+        user_bar: bool,
+    ) {
         let Some(model) = self.profile_model(user_id) else {
             return;
         };
         let guild = model.guild;
         let is_me = model.is_me;
+        // How the web client asks for the profile from where it was opened.
+        let kind = match (is_me, user_bar) {
+            (true, true) => kc_http::client::ProfileKind::AccountPopout,
+            (true, false) => kc_http::client::ProfileKind::SelfPopout { guild },
+            (false, _) => kc_http::client::ProfileKind::Popout {
+                guild,
+                bot: model.bot,
+            },
+        };
         let activities = self.profile_activities(user_id);
 
         let dialog = adw::Dialog::new();
@@ -243,13 +269,17 @@ impl AppState {
             friends.append(&placeholder(message));
         });
         // The note comes separately (as the web client fetches it, each time
-        // a profile opens).
+        // a profile opens), and with it the badges (the account's own as
+        // `/users/%40me/badges`).
         if !is_me {
             let weak = Rc::downgrade(&profile);
             let http = http.clone();
             spawn_local(
                 self,
-                async move { http.note(user_id).await },
+                async move {
+                    let (note, _) = tokio::join!(http.note(user_id), http.badges(Some(user_id)));
+                    note
+                },
                 move |_, result| {
                     if let (Some(profile), Ok(note)) = (weak.upgrade(), result) {
                         profile.model.borrow_mut().note = note.unwrap_or_default();
@@ -257,6 +287,9 @@ impl AppState {
                     }
                 },
             );
+        } else {
+            let http = http.clone();
+            spawn_local(self, async move { http.badges(None).await }, |_, _| {});
         }
         // Shown in the last few minutes: no need to ask Discord again.
         if let Some(data) = http.cached_profile(user_id, guild) {
@@ -268,7 +301,7 @@ impl AppState {
             move |app: &Rc<Self>| {
                 spawn_local(
                     app,
-                    async move { http.user_profile(user_id, guild).await },
+                    async move { http.open_profile(user_id, kind).await },
                     move |_, result| match result {
                         Ok(data) => show(&data),
                         Err(_) => not_loaded("Could not load the profile"),
@@ -407,6 +440,7 @@ impl AppState {
                     ..Look::default()
                 },
                 note: String::new(),
+                install: None,
             })
         })
     }
@@ -818,6 +852,24 @@ impl Profile {
             self.dialog.set_focus(Some(&message));
         }
 
+        // A bot's app, to a server or to your apps.
+        if let Some(install) = model.install.clone() {
+            let add = gtk::Button::new();
+            let content = adw::ButtonContent::new();
+            content.set_icon_name("list-add-symbolic");
+            content.set_label("Add App");
+            add.set_child(Some(&content));
+            let weak = Rc::downgrade(self);
+            add.connect_clicked(move |_| {
+                if let Some(profile) = weak.upgrade() {
+                    let name = profile.model.borrow().global_name.clone();
+                    profile.dialog.close();
+                    profile.app.add_app(install.clone(), name);
+                }
+            });
+            row.append(&add);
+        }
+
         // Add, accept or cancel a friend request.
         if !model.is_me && !model.bot {
             let friend = match model.relationship {
@@ -843,7 +895,7 @@ impl Profile {
                         return;
                     };
                     if current == Some(Relationship::OUTGOING_REQUEST) {
-                        profile.app.remove_relationship(user_id);
+                        profile.app.remove_relationship(user_id, "ContextMenu");
                         profile.model.borrow_mut().relationship = None;
                         profile.rerender();
                         return;
@@ -912,7 +964,7 @@ impl Profile {
                 "Remove Friend",
                 true,
                 Box::new(move |profile| {
-                    profile.app.remove_relationship(user_id);
+                    profile.app.remove_relationship(user_id, "ContextMenu");
                     profile.model.borrow_mut().relationship = None;
                     profile.rerender();
                 }),
@@ -924,7 +976,7 @@ impl Profile {
                     "Unblock",
                     false,
                     Box::new(move |profile| {
-                        profile.app.remove_relationship(user_id);
+                        profile.app.remove_relationship(user_id, "ContextMenu");
                         profile.model.borrow_mut().relationship = None;
                         profile.rerender();
                     }),
@@ -934,7 +986,7 @@ impl Profile {
                     "Block",
                     true,
                     Box::new(move |profile| {
-                        profile.app.block_user(user_id);
+                        profile.app.block_user(user_id, "ContextMenu");
                         profile.model.borrow_mut().relationship = Some(Relationship::BLOCKED);
                         profile.rerender();
                     }),
@@ -1161,6 +1213,11 @@ impl Profile {
                 model.server = global.clone();
             }
             model.global = global;
+            if model.bot {
+                model.install = data
+                    .get("application")
+                    .and_then(crate::add_app::Install::from_profile);
+            }
             if let Some(note) = text_at(data, "/notes/note").or_else(|| text_at(data, "/note/note"))
             {
                 model.note = note.to_owned();

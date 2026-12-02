@@ -288,6 +288,13 @@ passed. They can be turned off in Settings → Advanced, behind a big warning.
   install, so Discord can tell they're on the same machine (just like
   several accounts in one browser). If one gets banned, the others may be
   looked at too.
+- Chrome talks to discord.com over HTTP/3 when the network allows it;
+  Kubecord only uses HTTP/2. Plenty of networks block HTTP/3, so Chrome on
+  HTTP/2 is common, but it is a difference.
+- Kubecord has no `cf_clearance` cookie. A browser gets it by running
+  Cloudflare's JavaScript check on discord.com, which Kubecord can't do.
+- Voice and video use Discord's UDP protocol, as the desktop app does; the
+  website uses WebRTC.
 
 </details>
 

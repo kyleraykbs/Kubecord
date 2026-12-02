@@ -561,6 +561,10 @@ impl AppState {
             row.set_title("No roles you can assign");
             list.append(&row);
         }
+        // The member's whole role list as it now stands: the web client
+        // gives or takes a role by sending the whole list (captures of
+        // 2026-12-02), so each toggle changes this and sends it.
+        let current: Rc<std::cell::RefCell<Vec<Snowflake>>> = Rc::new(std::cell::RefCell::new(held.clone()));
         for role in roles {
             let row = adw::ActionRow::new();
             row.set_title(&glib::markup_escape_text(&role.name));
@@ -574,6 +578,7 @@ impl AppState {
             let reverting = Rc::new(Cell::new(false));
             let role_id = role.id;
             let role_name = role.name.clone();
+            let current = current.clone();
             check.connect_toggled(move |check| {
                 if reverting.get() {
                     return;
@@ -582,23 +587,37 @@ impl AppState {
                     return;
                 };
                 let add = check.is_active();
+                let roles = {
+                    let mut roles = current.borrow_mut();
+                    roles.retain(|held| *held != role_id);
+                    if add {
+                        roles.push(role_id);
+                    }
+                    roles.clone()
+                };
                 let check = check.downgrade();
                 let toasts = toasts.clone();
                 let reverting = reverting.clone();
                 let role_name = role_name.clone();
+                let current = current.clone();
                 crate::video_setup::spawn_local(
                     &app,
                     async move {
-                        if add {
-                            http.add_member_role(guild, user_id, role_id, None).await
-                        } else {
-                            http.remove_member_role(guild, user_id, role_id, None).await
-                        }
+                        http.edit_member(guild, user_id, &kc_http::MemberEdit::Roles(roles), None)
+                            .await
                     },
                     move |app, result| {
                         let Err(error) = result else {
                             return;
                         };
+                        // Put the role back the way Discord has it.
+                        {
+                            let mut roles = current.borrow_mut();
+                            roles.retain(|held| *held != role_id);
+                            if !add {
+                                roles.push(role_id);
+                            }
+                        }
                         let what = if add {
                             format!("Could not give {role_name}")
                         } else {

@@ -3,8 +3,10 @@
 pub mod auth;
 pub mod browser;
 pub mod cdn;
+pub mod chrome_order;
 pub mod client;
 pub mod commands;
+pub mod cookies;
 pub mod error;
 mod favorites;
 mod rate_limit;

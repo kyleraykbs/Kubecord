@@ -135,8 +135,11 @@ pub struct Session {
     /// Who is typing in each channel, and when they were last seen typing.
     pub typing: HashMap<Snowflake, Vec<(Snowflake, Instant)>>,
     pub friends_tab: FriendsTab,
-    /// Channels whose member list has been requested this run.
+    /// Channels whose member list has been subscribed to this session.
     pub subscribed: HashSet<Snowflake>,
+    /// Servers whose typing, activities and threads have been subscribed to
+    /// this session (the web client does it once per server).
+    pub subscribed_guilds: HashSet<Snowflake>,
 }
 
 /// A file waiting in the composer's upload tray.
@@ -192,6 +195,7 @@ impl Session {
             typing: HashMap::new(),
             friends_tab: FriendsTab::default(),
             subscribed: HashSet::new(),
+            subscribed_guilds: HashSet::new(),
             account,
         }
     }
@@ -262,10 +266,6 @@ pub enum VoiceCommand {
         user_id: Snowflake,
     },
     StopWatching,
-    Subscribe {
-        guild_id: Snowflake,
-        channel_id: Snowflake,
-    },
 }
 
 /// Voice command senders for running accounts, filled by [`spawn_account`].
@@ -318,6 +318,50 @@ pub fn session_id(account: AccountId) -> Option<String> {
 /// The gateway handle of an account, when it is connected.
 pub fn gateway(account: AccountId) -> Option<kc_gateway::session::GatewayHandle> {
     GATEWAYS.lock().ok()?.get(&account).cloned()
+}
+
+/// Server members already asked for by id (account, guild, user), so each
+/// is asked for once.
+static REQUESTED_MEMBERS: LazyLock<Mutex<HashSet<(AccountId, Snowflake, Snowflake)>>> =
+    LazyLock::new(|| Mutex::new(HashSet::new()));
+
+/// After a server channel's messages load, the web client asks the gateway
+/// (op 8, by user id) for the members among their authors it does not
+/// know yet, at most 100 (Chrome captures, 2026-11-23). Webhook authors are
+/// no members. `None` outside servers or when every author is known.
+fn unknown_authors(
+    account: AccountId,
+    store: &Store,
+    channel: Snowflake,
+    messages: &[kc_state::Message],
+) -> Option<(Snowflake, Vec<Snowflake>)> {
+    let guild_id = store.read(|state| state.channels.get(&channel)?.guild_id)?;
+    let mut requested = REQUESTED_MEMBERS.lock().ok()?;
+    let mut unknown: Vec<Snowflake> = Vec::new();
+    store.read(|state| {
+        for message in messages {
+            let author = message.author.id;
+            if message.webhook_id.is_none()
+                && !unknown.contains(&author)
+                && !state.members.contains_key(&(guild_id, author))
+                && !requested.contains(&(account, guild_id, author))
+            {
+                unknown.push(author);
+            }
+        }
+    });
+    unknown.truncate(100);
+    for author in &unknown {
+        requested.insert((account, guild_id, *author));
+    }
+    (!unknown.is_empty()).then_some((guild_id, unknown))
+}
+
+/// A cheap source of timing jitter.
+fn jitter_nanos() -> u32 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.subsec_nanos())
 }
 
 /// GTK-thread work queue.
@@ -425,11 +469,6 @@ pub enum Command {
     },
     StopWatching {
         account: AccountId,
-    },
-    SubscribeChannel {
-        account: AccountId,
-        guild_id: Snowflake,
-        channel_id: Snowflake,
     },
 }
 
@@ -630,7 +669,19 @@ async fn run_command(command: Command, ui: async_channel::Sender<UiEvent>) {
             channel,
             limit,
         } => match http.messages(channel, limit, None).await {
-            Ok(messages) => store.load_history(channel, messages),
+            Ok(messages) => {
+                let unknown = unknown_authors(account, &store, channel, &messages);
+                store.load_history(channel, messages);
+                if let Some((guild_id, user_ids)) = unknown {
+                    // The web client asks 0.3-1.2 s after the page arrives
+                    // (every Chrome capture, 2026-11-23).
+                    let delay = Duration::from_millis(300 + u64::from(jitter_nanos() % 700));
+                    tokio::time::sleep(delay).await;
+                    if let Some(gateway) = gateway(account) {
+                        gateway.request_members(guild_id, &user_ids);
+                    }
+                }
+            }
             Err(error) => send_http_error(&ui, Some(account), &error).await,
         },
         Command::SendTyping {
@@ -777,21 +828,6 @@ async fn run_command(command: Command, ui: async_channel::Sender<UiEvent>) {
         Command::StopWatching { account } => {
             forward_voice(account, VoiceCommand::StopWatching, ui).await;
         }
-        Command::SubscribeChannel {
-            account,
-            guild_id,
-            channel_id,
-        } => {
-            forward_voice(
-                account,
-                VoiceCommand::Subscribe {
-                    guild_id,
-                    channel_id,
-                },
-                ui,
-            )
-            .await;
-        }
     }
 }
 
@@ -872,6 +908,9 @@ fn spawn_account(
             )
             .await;
         }
+        // The calls the web client makes on every start, once READY is in.
+        let startup_http = kc_http::HttpClient::new(token.clone());
+        let mut startup_sent = false;
         let (handle, mut gateway_rx, gateway_task) = Gateway::new(token).start();
         handle.set_focused(crate::animation::window_focused());
         if let Ok(mut registry) = GATEWAYS.lock() {
@@ -971,35 +1010,36 @@ fn spawn_account(
                                         serde_json::from_value(data["user"]["id"].clone()).ok();
                                     // As the web client does once connected:
                                     // its voice state (in no channel, unless
-                                    // in a call being rejoined), then the
-                                    // status and custom status saved in the
-                                    // account's settings (the identify said
-                                    // "unknown").
+                                    // in a call being rejoined), then always
+                                    // the status and custom status saved in
+                                    // the account's settings, since the
+                                    // fast-connect identify carries no
+                                    // presence (Chrome captures, 2026-11-23).
                                     if voice.connection.is_none() {
+                                        let (self_mute, self_deaf) =
+                                            self_flags(voice.muted, voice.deafened);
                                         voice.handle.update_voice_state(
                                             None,
                                             None,
-                                            voice.muted,
-                                            voice.deafened,
+                                            self_mute,
+                                            self_deaf,
                                             false,
                                         );
                                     }
                                     let (status, custom) = store.read(|state| {
                                         (state.status.clone(), state.custom_status.clone())
                                     });
-                                    if let Some(status) = status {
-                                        voice.handle.update_presence(
-                                            &status,
-                                            custom.as_ref().map(|custom| {
-                                                (
-                                                    custom.text.as_deref().unwrap_or(""),
-                                                    custom.emoji_name.as_deref(),
-                                                    custom.emoji_id,
-                                                )
-                                            }),
-                                            false,
-                                        );
-                                    }
+                                    voice.handle.update_presence(
+                                        status.as_deref().unwrap_or("online"),
+                                        custom.as_ref().map(|custom| {
+                                            (
+                                                custom.text.as_deref().unwrap_or(""),
+                                                custom.emoji_name.as_deref(),
+                                                custom.emoji_id,
+                                            )
+                                        }),
+                                        false,
+                                    );
                                     if voice.connection.is_some() {
                                         rejoin_after_new_session(
                                             &mut voice,
@@ -1111,6 +1151,11 @@ fn spawn_account(
                                 let user =
                                     serde_json::from_value::<User>(data["user"].clone()).ok();
                                 let _ = ui.send(UiEvent::Ready { account, user }).await;
+                                if !startup_sent {
+                                    startup_sent = true;
+                                    let http = startup_http.clone();
+                                    tokio::spawn(async move { http.startup_calls(false).await });
+                                }
                             }
                             // READY names a pending requirement; the
                             // update also reports it being lifted.
@@ -3259,12 +3304,6 @@ async fn apply_voice_command(
         VoiceCommand::StopWatching => {
             stop_watching(voice, account, ui, true).await;
         }
-        VoiceCommand::Subscribe {
-            guild_id,
-            channel_id,
-        } => {
-            voice.handle.subscribe_channel(guild_id, channel_id);
-        }
     }
 }
 
@@ -3588,6 +3627,37 @@ async fn send_http_error(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn members_are_asked_for_once_for_the_authors_not_known() {
+        let store = Store::new();
+        store.apply(
+            "CHANNEL_CREATE",
+            &serde_json::json!({"id": "10", "type": 0, "guild_id": "5", "name": "general", "position": 1}),
+        );
+        store.apply("CHANNEL_CREATE", &serde_json::json!({"id": "11", "type": 1, "recipients": []}));
+        store.apply(
+            "GUILD_MEMBERS_CHUNK",
+            &serde_json::json!({"guild_id": "5", "members": [{"user": {"id": "1", "username": "known"}, "roles": []}]}),
+        );
+        let message = |id: u64, author: u64, webhook: bool| -> kc_state::Message {
+            serde_json::from_value(serde_json::json!({
+                "id": id.to_string(), "channel_id": "10",
+                "author": {"id": author.to_string(), "username": "someone"},
+                "webhook_id": webhook.then_some("77"),
+            }))
+            .unwrap()
+        };
+        let page = [message(100, 1, false), message(101, 2, false), message(102, 2, false), message(103, 3, true)];
+        let account = 0xfeed;
+        assert_eq!(
+            unknown_authors(account, &store, Snowflake::new(10), &page),
+            Some((Snowflake::new(5), vec![Snowflake::new(2)]))
+        );
+        // Asked once: the next page does not ask again; DMs never ask.
+        assert_eq!(unknown_authors(account, &store, Snowflake::new(10), &page), None);
+        assert_eq!(unknown_authors(account, &store, Snowflake::new(11), &page), None);
+    }
 
     #[test]
     fn running_activities_come_from_a_servers_data() {

@@ -327,18 +327,26 @@ pub(crate) fn build_options(
 }
 
 /// The values of the file options in `options` (nested under subcommands).
-fn attachment_values(options: &[Value]) -> Vec<String> {
-    let mut found = Vec::new();
-    for option in options {
-        if option["type"] == option::ATTACHMENT
-            && let Some(value) = option["value"].as_str()
-        {
-            found.push(value.to_owned());
-        }
-        if let Some(nested) = option["options"].as_array() {
-            found.extend(attachment_values(nested));
+/// Numbers the files chosen for attachment options as the web client does
+/// (captures of 2026-12-02): each option's `value` becomes a number, the
+/// file's place in this interaction's `data.attachments` counted from 0.
+/// Returns the chosen files (their `FILES` index) in that order.
+fn number_attachments(options: &mut [Value]) -> Vec<usize> {
+    fn walk(options: &mut [Value], found: &mut Vec<usize>) {
+        for option in options {
+            if option["type"] == option::ATTACHMENT
+                && let Some(file) = option["value"].as_str().and_then(|value| value.parse::<usize>().ok())
+            {
+                option["value"] = json!(found.len());
+                found.push(file);
+            }
+            if let Some(nested) = option.get_mut("options").and_then(Value::as_array_mut) {
+                walk(nested, found);
+            }
         }
     }
+    let mut found = Vec::new();
+    walk(options, &mut found);
     found
 }
 
@@ -407,6 +415,32 @@ impl AppState {
         self.commands_here();
     }
 
+    /// Marks an account's command lists for a server as old (`None`: all of
+    /// them, since the account's own apps are in every list), after Discord
+    /// said its apps changed; a bot added to a server offers its commands at
+    /// the next `/`, not after a restart. The old list is used until the new
+    /// one comes.
+    pub(crate) fn forget_commands(self: &Rc<Self>, account: AccountId, guild: Option<kc_core::Snowflake>) {
+        let Some(old) = Instant::now().checked_sub(INDEX_MAX_AGE * 2) else {
+            return;
+        };
+        INDEXES.with_borrow_mut(|indexes| {
+            for ((owner, scope), cached) in indexes.iter_mut() {
+                let affected = match guild {
+                    Some(guild) => *scope == CommandScope::Guild(guild),
+                    None => true,
+                };
+                if *owner == account && affected {
+                    cached.fetched = old;
+                }
+            }
+        });
+        // Someone typing a command now sees the new ones as they come.
+        if self.composer_text().starts_with('/') {
+            self.commands_here();
+        }
+    }
+
     /// The commands usable here, if known; looks them up (again) when not,
     /// or when old, and refreshes the suggestions once they come.
     pub(crate) fn commands_here(self: &Rc<Self>) -> Option<Rc<CommandIndex>> {
@@ -425,19 +459,31 @@ impl AppState {
             crate::video_setup::spawn_local(
                 self,
                 async move {
-                    // A place Discord has no index for (it answers some DMs
-                    // with "Unknown Channel") has no commands of its own; it
-                    // is remembered like any other answer, not asked again
-                    // every few seconds.
-                    let mut index = match http.command_index(scope).await {
-                        Ok(index) => index,
-                        Err(error) => {
+                    // As the web client asks (captures of 2026-12-02): in a
+                    // server its index and the user's own apps together; in
+                    // a DM or group DM only the user's own apps. A failed
+                    // answer means no commands here, remembered like any
+                    // other, not asked again every few seconds.
+                    let (place, mine) = match scope {
+                        CommandScope::Guild(_) => {
+                            let (place, mine) = tokio::join!(
+                                http.command_index(scope),
+                                http.command_index(CommandScope::User)
+                            );
+                            (Some(place), mine)
+                        }
+                        _ => (None, http.command_index(CommandScope::User).await),
+                    };
+                    let mut index = match place {
+                        Some(Ok(index)) => index,
+                        Some(Err(error)) => {
                             tracing::debug!(%error, "no commands here");
                             CommandIndex::default()
                         }
+                        None => CommandIndex::default(),
                     };
                     // The user's own installed apps, where they allow it.
-                    if let Ok(mut mine) = http.command_index(CommandScope::User).await {
+                    if let Ok(mut mine) = mine {
                         let here: &[u8] = match scope {
                             CommandScope::Guild(_) => &[context::GUILD],
                             _ => &[context::BOT_DM, context::PRIVATE_CHANNEL],
@@ -911,7 +957,7 @@ impl AppState {
             return Sent::NotCommand;
         };
         let line = split_line(text, command, name_chars);
-        let options = match build_options(&line, &chosen_value, None) {
+        let mut options = match build_options(&line, &chosen_value, None) {
             Ok(options) => options,
             Err(error) => {
                 self.set_status(&format!("/{}: {error}", command.name));
@@ -924,12 +970,9 @@ impl AppState {
         };
         // Files given for file options: uploaded first, then named in the
         // interaction by their place in the list.
-        let files: Vec<(String, String, glib::Bytes)> = attachment_values(&options)
+        let files: Vec<(String, glib::Bytes)> = number_attachments(&mut options)
             .into_iter()
-            .filter_map(|index| {
-                let (name, bytes) = FILES.with_borrow(|files| files.get(index.parse::<usize>().ok()?).cloned())?;
-                Some((index, name, bytes))
-            })
+            .filter_map(|file| FILES.with_borrow(|files| files.get(file).cloned()))
             .collect();
         let nonce = kc_http::HttpClient::new_nonce();
         let mut request = place.command(command, options, false, &nonce);
@@ -954,13 +997,14 @@ impl AppState {
                 self,
                 async move {
                     let mut uploaded = Vec::new();
-                    for (index, name, bytes) in files {
+                    for (index, (name, bytes)) in files.into_iter().enumerate() {
                         let upload = uploader.upload_attachment(channel, &name, bytes.to_vec()).await?;
-                        uploaded.push(json!({
-                            "id": index,
-                            "filename": name,
-                            "uploaded_filename": upload["upload_filename"],
-                        }));
+                        uploaded.push(kc_http::commands::attachment_entry(
+                            index,
+                            &name,
+                            &upload["upload_filename"],
+                            kc_http::client::content_type(&name),
+                        ));
                     }
                     Ok::<_, kc_http::Error>(uploaded)
                 },
@@ -1061,13 +1105,20 @@ mod tests {
         assert_eq!(options[0]["options"][0], json!({"type": 3, "name": "song", "value": "nev", "focused": true}));
     }
 
+    /// File options are numbered from 0 per interaction, as numbers, as the
+    /// web client sends them (captures of 2026-12-02), however many files
+    /// were picked before this session.
     #[test]
-    fn file_options_are_found_under_subcommands() {
-        let options = vec![json!({"type": 1, "name": "post", "options": [
-            {"type": 11, "name": "image", "value": "0"},
-            {"type": 3, "name": "caption", "value": "hi"}
+    fn file_options_are_numbered_under_subcommands() {
+        let mut options = vec![json!({"type": 1, "name": "post", "options": [
+            {"type": 11, "name": "image", "value": "4"},
+            {"type": 3, "name": "caption", "value": "hi"},
+            {"type": 11, "name": "second", "value": "2"}
         ]})];
-        assert_eq!(attachment_values(&options), vec!["0".to_owned()]);
+        assert_eq!(number_attachments(&mut options), vec![4, 2]);
+        assert_eq!(options[0]["options"][0]["value"], json!(0));
+        assert_eq!(options[0]["options"][1]["value"], "hi");
+        assert_eq!(options[0]["options"][2]["value"], json!(1));
     }
 
     #[test]

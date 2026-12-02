@@ -1,22 +1,53 @@
 //! The channel sidebar: a guild's channel tree or the direct-message list,
 //! plus navigation between guilds, channels and the home view.
 
-use std::collections::HashSet;
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
+use std::time::Duration;
 
+use gtk::glib;
 use gtk::prelude::*;
 
 use kc_core::Snowflake;
 use kc_http::cdn;
 use kc_state::{Channel, ChannelType};
 
-use crate::session::Command;
+use crate::session::{AccountId, Command};
 use crate::shell::AppState;
 use crate::voice::is_voice_only;
 use crate::widgets::{avatar_with_status, badge, clear_box, first_icon, label};
 
 /// What a dragged voice participant carries, before their user id.
 const VOICE_DRAG: &str = "kc-voice-user:";
+
+/// How long a channel shows before it is marked read. The web client acks
+/// a channel about 3 s after asking for its messages (2.8-3.3 s in all 23
+/// cases), and a bot's reply about 3 s after the command (Chrome captures,
+/// 2026-11-23).
+const ACK_DELAY: Duration = Duration::from_secs(3);
+
+thread_local! {
+    /// Acks waiting out [`ACK_DELAY`], per account and channel.
+    static PENDING_ACKS: RefCell<HashMap<(AccountId, Snowflake), glib::SourceId>> =
+        RefCell::new(HashMap::new());
+}
+
+/// Drops the waiting acks of every channel but `keep`: one the user left
+/// before its delay ran out is not marked read.
+fn cancel_acks_except(keep: Option<Snowflake>) {
+    let cancelled: Vec<glib::SourceId> = PENDING_ACKS.with_borrow_mut(|pending| {
+        let gone: Vec<_> = pending
+            .keys()
+            .filter(|(_, channel)| Some(*channel) != keep)
+            .copied()
+            .collect();
+        gone.iter().filter_map(|key| pending.remove(key)).collect()
+    });
+    for timer in cancelled {
+        timer.remove();
+    }
+}
 
 /// One sidebar row of a guild channel.
 struct ChannelRow {
@@ -363,7 +394,7 @@ impl AppState {
             button.connect_clicked(move |_| app.open_channel(channel.clone()));
             // Right-click a one-to-one DM for the usual user menu.
             if let Some(recipient) = row.channel.dm_recipient().map(|user| user.id) {
-                self.attach_user_menu(&button, recipient);
+                self.attach_dm_user_menu(&button, recipient);
             } else if row.channel.kind == ChannelType::GroupDm {
                 self.attach_group_menu(&button, row.channel.id);
             }
@@ -713,7 +744,7 @@ impl AppState {
                 let id = target.id;
                 item.connect_clicked(move |_| {
                     inner.popdown();
-                    app.ack_channel(id);
+                    app.ack_channel_now(id);
                 });
                 item
             };
@@ -900,6 +931,8 @@ impl AppState {
 
     /// Shows the friends page and the direct-message list.
     pub(crate) fn open_home(self: &Rc<Self>) {
+        kc_core::page::show_home();
+        cancel_acks_except(None);
         self.with_session_mut(|session| {
             session.dm_mode = true;
             session.selected_guild = None;
@@ -952,18 +985,26 @@ impl AppState {
             return;
         };
         self.withdraw_channel_notification(active, channel.id);
+        kc_core::page::show_channel(channel.guild_id, channel.id);
+        cancel_acks_except(Some(channel.id));
         // Opening a DM, the web client asks whether a call is going on in it.
         if channel.is_private()
             && self.with_session(|session| session.selected_channel != Some(channel.id)).unwrap_or(true)
             && let Some(gateway) = crate::session::gateway(active)
         {
             gateway.call_connect(channel.id);
+            // ...and, for a one-to-one DM, the other person's profile (twice:
+            // plain, then for the DM's side panel), badges and note.
+            if let Some(recipient) = channel.dm_recipient().map(|user| user.id) {
+                let http = http.clone();
+                self.spawn(async move { http.open_dm_profiles(recipient).await.ok() }, |_, _| {});
+            }
         }
         // A voice channel's chat counts as open while it shows beside the
         // call.
         let is_voice_only =
             channel.kind.is_voice() && !channel.kind.is_text() && !self.side_chat.get();
-        let (fetch, subscribe) = self
+        let (fetch, subscribe_guild, subscribe_members) = self
             .with_session_mut(|session| {
                 let already_selected = session.selected_channel == Some(channel.id);
                 session.selected_channel = Some(channel.id);
@@ -983,18 +1024,20 @@ impl AppState {
                     }
                 }
                 let fetch = !is_voice_only && session.fetched.insert(channel.id);
-                let subscribe = channel.guild_id.is_some() && session.subscribed.insert(channel.id);
-                (fetch, subscribe)
+                // A server's typing, activities and threads once per session,
+                // not again for each of its channels; a member list only
+                // while it shows.
+                let subscribe_guild = channel
+                    .guild_id
+                    .is_some_and(|guild| session.subscribed_guilds.insert(guild));
+                let subscribe_members = channel.guild_id.is_some()
+                    && !is_voice_only
+                    && self.show_members.get()
+                    && session.subscribed.insert(channel.id);
+                (fetch, subscribe_guild, subscribe_members)
             })
-            .unwrap_or((false, false));
+            .unwrap_or((false, false, false));
 
-        if let (true, Some(guild_id)) = (subscribe, channel.guild_id) {
-            let _ = self.cmd_tx.try_send(Command::SubscribeChannel {
-                account: active,
-                guild_id,
-                channel_id: channel.id,
-            });
-        }
         if fetch {
             self.with_session_mut(|session| {
                 session.history.entry(channel.id).or_default().loading = true;
@@ -1007,6 +1050,17 @@ impl AppState {
                 limit: crate::chat::initial_page(self.window.height()),
             });
         }
+        // After the messages are asked for, as the web client orders them.
+        if let Some(guild_id) = channel.guild_id
+            && let Some(gateway) = crate::session::gateway(active)
+        {
+            if subscribe_guild {
+                gateway.subscribe_guild(guild_id);
+            }
+            if subscribe_members {
+                gateway.subscribe_member_list(guild_id, channel.id);
+            }
+        }
         self.render_all();
         if !is_voice_only {
             self.ack_channel(channel.id);
@@ -1014,22 +1068,96 @@ impl AppState {
         }
     }
 
-    /// Marks a channel read up to its newest message, locally and on Discord.
+    /// Subscribes to the open server channel's member list, once the list
+    /// shows (it was hidden when the channel opened).
+    pub(crate) fn subscribe_member_list(self: &Rc<Self>) {
+        if !self.show_members.get() {
+            return;
+        }
+        let Some((account, _, _)) = self.active() else {
+            return;
+        };
+        let target = self
+            .with_session_mut(|session| {
+                let channel = session.selected_channel?;
+                let guild = session.store.read(|state| state.channels.get(&channel)?.guild_id)?;
+                session.subscribed.insert(channel).then_some((guild, channel))
+            })
+            .flatten();
+        if let Some((guild, channel)) = target
+            && let Some(gateway) = crate::session::gateway(account)
+        {
+            gateway.subscribe_member_list(guild, channel);
+        }
+    }
+
+    /// A new gateway session (READY, not a resume) starts with no
+    /// subscriptions: the open server's comes back at once (with its member
+    /// list while that shows), the others when they are opened again. The
+    /// launch's first READY finds none to restore.
+    pub(crate) fn resubscribe_after_ready(self: &Rc<Self>, account: AccountId) {
+        let Some(gateway) = crate::session::gateway(account) else {
+            return;
+        };
+        let members_shown = self.show_members.get()
+            && self.active().is_some_and(|(active, _, _)| active == account);
+        self.with_account_session_mut(account, |session| {
+            let had_any = !session.subscribed_guilds.is_empty() || !session.subscribed.is_empty();
+            session.subscribed_guilds.clear();
+            session.subscribed.clear();
+            if !had_any || session.dm_mode {
+                return;
+            }
+            let Some(channel) = session.selected_channel else {
+                return;
+            };
+            let Some(guild) = session.store.read(|state| state.channels.get(&channel)?.guild_id) else {
+                return;
+            };
+            gateway.subscribe_guild(guild);
+            session.subscribed_guilds.insert(guild);
+            if members_shown {
+                gateway.subscribe_member_list(guild, channel);
+                session.subscribed.insert(channel);
+            }
+        });
+    }
+
+    /// Marks the open channel read after [`ACK_DELAY`], as the web client
+    /// does; repeats while one waits fold into it, and leaving the channel
+    /// first cancels it.
     pub(crate) fn ack_channel(self: &Rc<Self>, channel: Snowflake) {
+        let Some((account, _, store)) = self.active() else {
+            return;
+        };
+        if !store.read(|state| unread(state, channel))
+            || PENDING_ACKS.with_borrow(|pending| pending.contains_key(&(account, channel)))
+        {
+            return;
+        }
+        let app = Rc::downgrade(self);
+        let timer = glib::timeout_add_local_once(ACK_DELAY, move || {
+            PENDING_ACKS.with_borrow_mut(|pending| pending.remove(&(account, channel)));
+            let Some(app) = app.upgrade() else {
+                return;
+            };
+            let shown = app.active().is_some_and(|(active, _, _)| active == account)
+                && app.with_session(|session| session.selected_channel == Some(channel)) == Some(true);
+            if shown {
+                app.ack_channel_now(channel);
+            }
+        });
+        PENDING_ACKS.with_borrow_mut(|pending| pending.insert((account, channel), timer));
+    }
+
+    /// Marks a channel read up to its newest message, locally and on
+    /// Discord, at once (the user asked to).
+    pub(crate) fn ack_channel_now(self: &Rc<Self>, channel: Snowflake) {
         let Some((_, http, store)) = self.active() else {
             return;
         };
-        let (newest, needed) = store.read(|state| {
-            let newest = state.last_message_id(channel);
-            let read = state
-                .read_states
-                .get(&channel)
-                .and_then(|read| read.last_message_id);
-            (
-                newest,
-                newest.is_some() && (read < newest || state.mention_count(channel) > 0),
-            )
-        });
+        let (newest, needed) =
+            store.read(|state| (state.last_message_id(channel), unread(state, channel)));
         let (Some(message_id), true) = (newest, needed) else {
             return;
         };
@@ -1071,6 +1199,16 @@ impl AppState {
         })
         .unwrap_or_default()
     }
+}
+
+/// Whether a channel has messages or mentions the account has not read.
+fn unread(state: &kc_state::State, channel: Snowflake) -> bool {
+    let newest = state.last_message_id(channel);
+    let read = state
+        .read_states
+        .get(&channel)
+        .and_then(|read| read.last_message_id);
+    newest.is_some() && (read < newest || state.mention_count(channel) > 0)
 }
 
 /// The small symbol in front of a channel name.

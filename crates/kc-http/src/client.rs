@@ -34,6 +34,13 @@ pub struct Outgoing {
     pub forward: Option<(Option<Snowflake>, Snowflake, Snowflake)>,
     /// A voice message: the one attachment is its recording.
     pub voice: bool,
+    /// The server the message's channel is in (`None` in a DM): a reply's
+    /// `message_reference` names it, as the web client's does.
+    pub guild_id: Option<Snowflake>,
+    /// Where the message was written, for `X-Context-Properties`: the
+    /// message box is `chat_input`, the poll form `poll_creation` (captures
+    /// of 2026-12-02).
+    pub location: &'static str,
 }
 
 /// A poll to create: a question, two to ten answers, how long it runs and
@@ -86,6 +93,8 @@ impl Default for Outgoing {
             poll: None,
             forward: None,
             voice: false,
+            guild_id: None,
+            location: "chat_input",
         }
     }
 }
@@ -125,11 +134,23 @@ pub struct Gif {
     pub width: u32,
     #[serde(default)]
     pub height: u32,
-    /// Set for a favourite GIF whose saved format is a video (an MP4 gifv),
-    /// so the picker plays it like a `gifv` rather than animating it as a GIF.
-    /// Trending/search results leave this `false`.
+    /// Set when `src` is a video rather than a GIF: a favourite saved as a
+    /// video (an MP4 gifv), or a trending/search result (asked for as WebM,
+    /// as the web client does), so the picker plays it like a `gifv` and a
+    /// favourite of it is saved as a video.
     #[serde(default)]
     pub video: bool,
+}
+
+/// Trending or search results, each marked as video unless its media is a
+/// `.gif`.
+fn picker_gifs(value: Value) -> Vec<Gif> {
+    let mut gifs: Vec<Gif> = serde_json::from_value(value).unwrap_or_default();
+    for gif in &mut gifs {
+        let path = gif.src.split(['?', '#']).next().unwrap_or_default();
+        gif.video = !gif.src.is_empty() && !path.to_ascii_lowercase().ends_with(".gif");
+    }
+    gifs
 }
 
 #[derive(Clone, Debug, Default, serde::Deserialize)]
@@ -147,12 +168,14 @@ pub struct HttpClient {
     token: Token,
     base: String,
     locale: String,
-    timezone: String,
     limiter: RateLimiter,
     profiles: ProfileCache,
     /// The token the last ack's answer carried; the next ack sends it back,
     /// as the web client does (`null` until there is one).
     ack_token: std::sync::Arc<std::sync::Mutex<Option<String>>>,
+    /// The account's cookies, shared with its other clients and kept on
+    /// disk (see [`crate::cookies`]).
+    cookies: crate::cookies::CookieJar,
 }
 
 /// `path` with its snowflakes replaced by `{id}`, for logs.
@@ -194,16 +217,37 @@ type ProfileCache =
 pub const PROFILE_KEEP: std::time::Duration = std::time::Duration::from_secs(5 * 60);
 
 impl HttpClient {
+    /// A client for the account `token` belongs to, sending that account's
+    /// cookies: every client made for it shares one jar, kept on disk, as
+    /// a browser keeps discord.com's cookies (see [`crate::cookies`]).
     pub fn new(token: Token) -> Self {
-        Self::with_base(token, API_BASE)
+        let cookies = crate::cookies::CookieJar::for_token(&token);
+        Self::with_cookies(token, cookies)
     }
 
+    /// A client for the account, with the account's cookie jar given
+    /// explicitly ([`CookieJar::for_account`](crate::cookies::CookieJar::for_account)).
+    pub fn with_cookies(token: Token, cookies: crate::cookies::CookieJar) -> Self {
+        Self::with_base_and_cookies(token, API_BASE, cookies)
+    }
+
+    /// A client for another API base (tests, the demo), with a jar of its
+    /// own that is never written to disk.
     pub fn with_base(token: Token, base: impl Into<String>) -> Self {
+        Self::with_base_and_cookies(token, base, crate::cookies::CookieJar::in_memory())
+    }
+
+    fn with_base_and_cookies(
+        token: Token,
+        base: impl Into<String>,
+        cookies: crate::cookies::CookieJar,
+    ) -> Self {
         let http = crate::browser::client_builder()
             .https_only(true)
             // A browser keeps the cookies discord.com sets (`__dcfduid`,
-            // `__sdcfduid`, `__cfruid`) and sends them back.
-            .cookie_store(true)
+            // `__sdcfduid`, `_cfuvid`, `__Secure-recent_mfa`) and sends them
+            // back on every API call.
+            .cookie_provider(cookies.store())
             .build()
             .expect("wreq client");
 
@@ -212,11 +256,16 @@ impl HttpClient {
             token,
             base: base.into().trim_end_matches('/').to_owned(),
             locale: "en-US".to_owned(),
-            timezone: std::env::var("TZ").unwrap_or_else(|_| "UTC".to_owned()),
             limiter: RateLimiter::default(),
             profiles: ProfileCache::default(),
             ack_token: Default::default(),
+            cookies,
         }
+    }
+
+    /// The account's cookie jar.
+    pub fn cookies(&self) -> &crate::cookies::CookieJar {
+        &self.cookies
     }
 
     fn request(&self, method: Method, path: &str) -> wreq::RequestBuilder {
@@ -226,19 +275,22 @@ impl HttpClient {
         if method != Method::GET
             && (path == "/users/@me"
                 || path.starts_with("/users/@me/profile")
+                || path.starts_with("/users/%40me/profile")
                 || path.contains("/members/@me")
                 || path.contains("/profile/@me"))
             && let Ok(mut cache) = self.profiles.lock()
         {
             cache.clear();
         }
-        browser_headers(
-            self.http.request(method, format!("{}{}", self.base, path)),
-            "https://discord.com/channels/@me",
-            &self.locale,
-            &self.timezone,
-        )
-        .header("authorization", self.token.expose())
+        let referer = kc_core::page::referer();
+        let mut request = self.http.request(method.clone(), format!("{}{}", self.base, path));
+        // Chrome sends `content-length: 0` with a POST, PUT or PATCH that
+        // has no body; a body set later replaces this empty one.
+        if method == Method::POST || method == Method::PUT || method == Method::PATCH {
+            request = request.body(Vec::<u8>::new());
+        }
+        browser_headers(request, &method, &referer, &self.locale)
+            .header("authorization", self.token.expose())
     }
 
     async fn request_json(
@@ -273,7 +325,8 @@ impl HttpClient {
         body: Option<&Value>,
         reason: Option<&str>,
     ) -> Result<Value> {
-        self.send_with_retries(method, path, body, None, None, reason)
+        let reason = reason.and_then(audit_log_reason);
+        self.send_with_retries(method, path, body, None, None, reason.as_deref())
             .await
     }
 
@@ -298,10 +351,11 @@ impl HttpClient {
         body: Option<&Value>,
         context: Option<&Value>,
         captcha: Option<&CaptchaAnswer>,
+        // The `X-Audit-Log-Reason` value as sent (already encoded, see
+        // [`audit_log_reason`]); `Some("")` sends the header empty.
         reason: Option<&str>,
     ) -> Result<Value> {
         let route = normalise_route(method.as_str(), path);
-        let reason = reason.and_then(audit_log_reason);
 
         for attempt in 0..MAX_ATTEMPTS {
             self.limiter.acquire(&route).await;
@@ -313,7 +367,7 @@ impl HttpClient {
             if let Some(context) = context {
                 request = request.header("x-context-properties", base64_json(context));
             }
-            if let Some(reason) = &reason {
+            if let Some(reason) = reason {
                 request = request.header("x-audit-log-reason", reason);
             }
             if let Some(captcha) = captcha {
@@ -323,7 +377,7 @@ impl HttpClient {
                 }
             }
 
-            let response = request.send().await?;
+            let response = crate::browser::send(request).await?;
             let status = response.status();
             let headers = response.headers().clone();
             self.limiter.update(&route, &headers);
@@ -465,11 +519,12 @@ impl HttpClient {
     }
 
     /// Looks up an invite without accepting it, with member/online counts, so
-    /// the client can render an invite card.
+    /// the client can render an invite card; the query is the web client's
+    /// (captures of 2026-12-02).
     pub async fn resolve_invite(&self, code: &str) -> Result<Invite> {
         let value = self
             .get(&format!(
-                "/invites/{}?with_counts=true&with_expiration=true",
+                "/invites/{}?with_counts=true&with_expiration=true&with_permissions=true",
                 percent_encode(code)
             ))
             .await?;
@@ -478,34 +533,16 @@ impl HttpClient {
 
     /// Joins the guild an invite points to by accepting it, as the website
     /// does: with the gateway session's ID, and where it was accepted from
-    /// (the invite, looked up first). Returns the guild's id when the
-    /// response carries one (so the client can navigate to it).
+    /// (see [`InviteFrom`]). Returns the guild's id when the response
+    /// carries one (so the client can navigate to it).
     pub async fn accept_invite(
         &self,
         code: &str,
         session_id: Option<&str>,
-        invite: Option<&Invite>,
+        from: InviteFrom<'_>,
         captcha: Option<&CaptchaAnswer>,
     ) -> Result<Option<Snowflake>> {
-        // The web client's body: its session, and the invite's instance id
-        // when the resolved invite has one (JSON drops it otherwise).
-        let mut body = match session_id {
-            Some(session_id) => json!({ "session_id": session_id }),
-            None => json!({}),
-        };
-        if let Some(instance) = invite.and_then(|invite| invite.invite_instance_id.as_deref()) {
-            body["invite_instance_id"] = json!(instance);
-        }
-        let mut context = json!({ "location": "Join Guild" });
-        if let Some(invite) = invite {
-            if let Some(guild) = &invite.guild {
-                context["location_guild_id"] = json!(guild.id.to_string());
-            }
-            if let Some(channel) = &invite.channel {
-                context["location_channel_id"] = json!(channel.id.to_string());
-                context["location_channel_type"] = json!(channel.kind);
-            }
-        }
+        let (body, context) = accept_invite_body(code, session_id, from);
         let value = self
             .request_json_full(
                 Method::POST,
@@ -537,14 +574,11 @@ impl HttpClient {
 
     /// Opens (or reopens) the DM with a user. Discord limits how many new
     /// DMs an account may start, so callers should prefer an existing channel.
+    /// The web client sends no `x-context-properties` with it (capture
+    /// `10-guild-membership-part1`).
     pub async fn create_dm(&self, recipient: Snowflake) -> Result<Channel> {
         let value = self
-            .request_json_in(
-                Method::POST,
-                "/users/@me/channels",
-                Some(&recipients_body(&[recipient])),
-                Some(&json!({})),
-            )
+            .post("/users/@me/channels", recipients_body(&[recipient]))
             .await?;
         Self::parse(value, StatusCode::OK)
     }
@@ -553,24 +587,45 @@ impl HttpClient {
     /// Discord allows ten people in a group, the account included.
     pub async fn create_group_dm(&self, recipients: &[Snowflake]) -> Result<Channel> {
         let value = self
-            .request_json_in(
-                Method::POST,
-                "/users/@me/channels",
-                Some(&recipients_body(recipients)),
-                Some(&json!({})),
-            )
+            .post("/users/@me/channels", recipients_body(recipients))
             .await?;
         Self::parse(value, StatusCode::OK)
     }
 
-    /// Adds a friend to a group DM.
+    /// Adds a friend to a group DM. See [`Self::add_group_recipient_to`],
+    /// which also gives the new group when the channel was a 1:1 DM.
     pub async fn add_group_recipient(
         &self,
         channel_id: Snowflake,
         user_id: Snowflake,
     ) -> Result<()> {
-        self.put_empty(&format!("/channels/{channel_id}/recipients/{user_id}"))
-            .await
+        self.add_group_recipient_to(channel_id, user_id).await?;
+        Ok(())
+    }
+
+    /// Adds a friend to a group DM, or to a 1:1 DM, which makes a new group
+    /// of the three. As the web client's "Add Friends to DM" does it: a PUT
+    /// with no body (`content-length: 0`, no `content-type`) and
+    /// `{"location":"Add Friends to DM"}` (capture `12-group-dm`). Discord
+    /// answers 204 for a group, and 201 with the new group channel for a
+    /// 1:1 DM (`Some`).
+    pub async fn add_group_recipient_to(
+        &self,
+        channel_id: Snowflake,
+        user_id: Snowflake,
+    ) -> Result<Option<Channel>> {
+        let value = self
+            .request_json_in(
+                Method::PUT,
+                &format!("/channels/{channel_id}/recipients/{user_id}"),
+                None,
+                Some(&json!({ "location": "Add Friends to DM" })),
+            )
+            .await?;
+        if value.is_null() {
+            return Ok(None);
+        }
+        Self::parse(value, StatusCode::CREATED).map(Some)
     }
 
     /// Removes someone from a group DM; only its owner may.
@@ -602,8 +657,10 @@ impl HttpClient {
     // -- calls -----------------------------------------------------------
 
     /// Rings a DM or group DM so its other members get an incoming call.
+    /// `recipients: null` rings everyone, as the web client sends it
+    /// (captures of 2026-12-02).
     pub async fn ring_call(&self, channel_id: Snowflake) -> Result<()> {
-        self.post(&format!("/channels/{channel_id}/call/ring"), json!({}))
+        self.post(&format!("/channels/{channel_id}/call/ring"), json!({ "recipients": null }))
             .await?;
         Ok(())
     }
@@ -652,6 +709,8 @@ impl HttpClient {
     // -- guild management ------------------------------------------------
 
     /// Creates a channel, or a category when `kind` is `GuildCategory` (4).
+    /// The body is the web client's, in its order, with no context header
+    /// (captures of 2026-12-02).
     pub async fn create_channel(
         &self,
         guild_id: Snowflake,
@@ -659,31 +718,37 @@ impl HttpClient {
         kind: u8,
         parent_id: Option<Snowflake>,
     ) -> Result<Channel> {
-        let mut body = json!({ "name": name, "type": kind });
-        if let Some(parent) = parent_id {
-            body["parent_id"] = json!(parent.to_string());
-        }
         let value = self
-            .request_json_in(
-                Method::POST,
+            .post(
                 &format!("/guilds/{guild_id}/channels"),
-                Some(&body),
-                Some(&json!({})),
+                create_channel_body(name, kind, parent_id),
             )
             .await?;
         Self::parse(value, StatusCode::CREATED)
     }
 
-    /// Creates a one-day invite to a channel and returns its code.
+    /// Creates a one-day invite to a group DM and returns its code, as the
+    /// web client's group DM invite dialog does (captures of 2026-12-02).
     pub async fn create_invite(&self, channel_id: Snowflake) -> Result<String> {
-        self.create_invite_with(channel_id, 86_400, 0).await
+        let value = self
+            .request_json_in(
+                Method::POST,
+                &format!("/channels/{channel_id}/invites"),
+                Some(&json!({ "max_age": 86_400 })),
+                Some(&json!({ "location": "Group DM Invite Create" })),
+            )
+            .await?;
+        Ok(value["code"].as_str().unwrap_or_default().to_owned())
     }
 
-    /// Creates an invite with a chosen lifetime (seconds, 0 = never) and
-    /// use limit (0 = unlimited) and returns its code.
+    /// Creates a server invite with a chosen lifetime (seconds, 0 = never)
+    /// and use limit (0 = unlimited) and returns its code. `validate` is the
+    /// code made last time for this channel, which Discord hands back while
+    /// it is still good, as from the web client's invite dialog.
     pub async fn create_invite_with(
         &self,
         channel_id: Snowflake,
+        validate: Option<&str>,
         max_age: u32,
         max_uses: u32,
     ) -> Result<String> {
@@ -691,8 +756,8 @@ impl HttpClient {
             .request_json_in(
                 Method::POST,
                 &format!("/channels/{channel_id}/invites"),
-                Some(&invite_body(max_age, max_uses)),
-                Some(&json!({})),
+                Some(&invite_body(validate, max_age, max_uses)),
+                Some(&json!({ "location": "Guild Header" })),
             )
             .await?;
         Ok(value["code"].as_str().unwrap_or_default().to_owned())
@@ -718,18 +783,19 @@ impl HttpClient {
 
     // -- moderation ------------------------------------------------------
 
-    /// Removes a member from a guild (they may join again).
+    /// Removes a member from a guild (they may join again). The web client
+    /// puts the reason in the query, empty when none is given, and sends no
+    /// audit-log header (captures of 2026-12-02).
     pub async fn kick_member(
         &self,
         guild_id: Snowflake,
         user_id: Snowflake,
         reason: Option<&str>,
     ) -> Result<()> {
-        self.request_json_reason(
+        self.request_json(
             Method::DELETE,
-            &format!("/guilds/{guild_id}/members/{user_id}"),
+            &kick_path(guild_id, user_id, reason),
             None,
-            reason,
         )
         .await?;
         Ok(())
@@ -744,11 +810,16 @@ impl HttpClient {
         delete_message_seconds: u32,
         reason: Option<&str>,
     ) -> Result<()> {
-        self.request_json_reason(
+        // The web client always sends the audit-log header with a ban, empty
+        // when no reason is given (captures of 2026-12-02).
+        let reason = reason.and_then(audit_log_reason).unwrap_or_default();
+        self.send_with_retries(
             Method::PUT,
             &format!("/guilds/{guild_id}/bans/{user_id}"),
             Some(&ban_body(delete_message_seconds)),
-            reason,
+            None,
+            None,
+            Some(&reason),
         )
         .await?;
         Ok(())
@@ -852,24 +923,25 @@ impl HttpClient {
             .request_json_reason(
                 Method::POST,
                 &format!("/guilds/{guild_id}/roles"),
-                Some(&edit.body()),
+                Some(&edit.create_body()),
                 None,
             )
             .await?;
         Self::parse(value, StatusCode::OK)
     }
 
+    /// Saves `role` as it now is (see [`RoleEdit::apply`]): the web client
+    /// sends the whole role, not just what changed.
     pub async fn edit_role(
         &self,
         guild_id: Snowflake,
-        role_id: Snowflake,
-        edit: &RoleEdit,
+        role: &kc_state::Role,
     ) -> Result<kc_state::Role> {
         let value = self
             .request_json_reason(
                 Method::PATCH,
-                &format!("/guilds/{guild_id}/roles/{role_id}"),
-                Some(&edit.body()),
+                &format!("/guilds/{guild_id}/roles/{}", role.id),
+                Some(&role_body(role)),
                 None,
             )
             .await?;
@@ -941,7 +1013,7 @@ impl HttpClient {
         self.request_json_reason(
             Method::PUT,
             &format!("/channels/{channel_id}/permissions/{target}"),
-            Some(&overwrite_body(kind, allow, deny)),
+            Some(&overwrite_body(target, kind, allow, deny)),
             None,
         )
         .await?;
@@ -959,10 +1031,14 @@ impl HttpClient {
         Ok(())
     }
 
-    /// Leaves a guild.
+    /// Leaves a guild, with the web client's body (captures of 2026-12-02).
     pub async fn leave_guild(&self, guild_id: Snowflake) -> Result<()> {
-        self.delete(&format!("/users/@me/guilds/{guild_id}"))
-            .await?;
+        self.request_json(
+            Method::DELETE,
+            &format!("/users/@me/guilds/{guild_id}"),
+            Some(&json!({ "lurking": false })),
+        )
+        .await?;
         Ok(())
     }
 
@@ -981,7 +1057,7 @@ impl HttpClient {
         if let Some(token) = mfa {
             request = request.header("x-discord-mfa-authorization", token);
         }
-        let response = request.send().await?;
+        let response = crate::browser::send(request).await?;
         let status = response.status();
         self.limiter.update(&route, response.headers());
         let bytes = response.bytes().await.unwrap_or_default();
@@ -1046,19 +1122,74 @@ impl HttpClient {
         Self::parse(value, StatusCode::OK)
     }
 
+    /// What the web client reads as Server Settings pages open (captures of
+    /// 2026-12-02): the settings themselves (`new-member-welcome`,
+    /// `templates`), the Roles page (`integrations…`, `roles/member-counts`),
+    /// and the Emoji and Stickers pages (`emojis`, `stickers`).
+    pub async fn server_settings_read(&self, guild_id: Snowflake, what: SettingsRead) -> Result<Value> {
+        let tail = match what {
+            SettingsRead::NewMemberWelcome => "new-member-welcome",
+            SettingsRead::Templates => "templates",
+            SettingsRead::Integrations => {
+                "integrations?include_applications=true&include_role_connections_metadata=true"
+            }
+            SettingsRead::RoleMemberCounts => "roles/member-counts",
+            SettingsRead::Emojis => "emojis",
+            SettingsRead::Stickers => "stickers",
+        };
+        self.get(&format!("/guilds/{guild_id}/{tail}")).await
+    }
+
+    /// A server's profile (name, description, traits and the like), which
+    /// the web client reads before renaming the server.
+    pub async fn guild_profile(&self, guild_id: Snowflake) -> Result<Value> {
+        self.get(&format!("/guilds/{guild_id}/profile")).await
+    }
+
+    /// Renames a server and sets its description the way the web client
+    /// does: through its profile, sending back the rest of `profile` (from
+    /// [`guild_profile`](Self::guild_profile)) as it was (captures of
+    /// 2026-12-02).
+    pub async fn edit_guild_profile(
+        &self,
+        guild_id: Snowflake,
+        profile: &Value,
+        name: &str,
+        description: &str,
+    ) -> Result<Value> {
+        self.patch(
+            &format!("/guilds/{guild_id}/profile"),
+            guild_profile_body(profile, name, description),
+        )
+        .await
+    }
+
     /// Changes the account's notification settings for a guild (`None`:
-    /// the DM settings), e.g. `{"muted": true}` or the payloads from
-    /// [`guild_mute_payload`] / [`channel_notification_payload`]. Discord
-    /// answers with the guild's whole settings object (and a
-    /// `USER_GUILD_SETTINGS_UPDATE`). Endpoint as documented by
-    /// discord-userdoccers and used by Abaddon.
+    /// the DM settings), e.g. the payloads from [`guild_mute_payload`],
+    /// [`channel_level_payload`] or [`channel_mute_payload`]. Answers with
+    /// the guild's whole settings object (and Discord sends a
+    /// `USER_GUILD_SETTINGS_UPDATE`).
+    ///
+    /// The web client's `saveUserGuildSettings` sends a guild's change
+    /// through the bulk route, `PATCH /users/@me/guilds/settings
+    /// {"guilds":{"<id>":payload}}`, which answers with a list (capture
+    /// `08-profile-settings`), and only the DM settings through
+    /// `/users/@me/guilds/@me/settings`.
     pub async fn patch_guild_settings(
         &self,
         guild_id: Option<Snowflake>,
         payload: Value,
     ) -> Result<Value> {
-        self.patch(&user_guild_settings_path(guild_id), payload)
-            .await
+        let Some(guild_id) = guild_id else {
+            return self.patch(&user_guild_settings_path(None), payload).await;
+        };
+        let answer = self
+            .patch(
+                &user_guild_settings_path(Some(guild_id)),
+                bulk_guild_settings_body(guild_id, payload),
+            )
+            .await?;
+        Ok(guild_settings_from_bulk(answer, guild_id))
     }
 
     // -- relationships ---------------------------------------------------
@@ -1088,7 +1219,7 @@ impl HttpClient {
         self.request_json_full(
             Method::PUT,
             &format!("/users/@me/relationships/{user_id}"),
-            Some(&json!({})),
+            Some(&accept_friend_body(location)),
             Some(&json!({ "location": location })),
             captcha,
         )
@@ -1096,12 +1227,15 @@ impl HttpClient {
         Ok(())
     }
 
-    pub async fn block_user(&self, user_id: Snowflake) -> Result<()> {
+    /// Blocks a user; `location` as for [`Self::accept_friend`]
+    /// (`ContextMenu`, or `DMUserContextMenu` from a DM's row, capture
+    /// `09-relationships`).
+    pub async fn block_user(&self, user_id: Snowflake, location: &str) -> Result<()> {
         self.request_json_in(
             Method::PUT,
             &format!("/users/@me/relationships/{user_id}"),
             Some(&json!({ "type": 2 })),
-            Some(&json!({ "location": "ContextMenu" })),
+            Some(&json!({ "location": location })),
         )
         .await?;
         Ok(())
@@ -1118,13 +1252,15 @@ impl HttpClient {
         Ok(())
     }
 
-    /// Removes a friend, declines or cancels a request, or unblocks.
-    pub async fn remove_relationship(&self, user_id: Snowflake) -> Result<()> {
+    /// Removes a friend, declines or cancels a request, or unblocks;
+    /// `location` as for [`Self::block_user`] (`Friends` from the Friends
+    /// tab's buttons).
+    pub async fn remove_relationship(&self, user_id: Snowflake, location: &str) -> Result<()> {
         self.request_json_in(
             Method::DELETE,
             &format!("/users/@me/relationships/{user_id}"),
             None,
-            Some(&json!({ "location": "Friends" })),
+            Some(&json!({ "location": location })),
         )
         .await?;
         Ok(())
@@ -1132,25 +1268,132 @@ impl HttpClient {
 
     // -- users -----------------------------------------------------------
 
-    /// A user's profile: bio, pronouns, badges, mutual guilds and friends,
-    /// as the web client's full profile (`type=modal`) asks for it.
-    pub async fn user_profile(
-        &self,
-        user_id: Snowflake,
-        guild_id: Option<Snowflake>,
-    ) -> Result<Value> {
-        let mut path = format!(
-            "/users/{user_id}/profile?type=modal&with_mutual_guilds=true&with_mutual_friends=true&with_mutual_friends_count=false"
-        );
-        if let Some(guild_id) = guild_id {
-            path.push_str(&format!("&guild_id={guild_id}"));
-        }
-        let profile = self.get(&path).await?;
-        if let Ok(mut cache) = self.profiles.lock() {
+    /// A user's profile (bio, pronouns, badges and, as `kind` asks, mutual
+    /// guilds and friends), asked for the way the web client asks from that
+    /// place (see [`ProfileKind`]). Profiles with their mutuals are kept for
+    /// a few minutes ([`Self::cached_profile`]).
+    pub async fn user_profile(&self, user_id: Snowflake, kind: ProfileKind) -> Result<Value> {
+        let profile = self
+            .get(&format!("/users/{user_id}/profile?{}", kind.query()))
+            .await?;
+        if kind.kept()
+            && let Ok(mut cache) = self.profiles.lock()
+        {
             cache.retain(|_, (fetched, _)| fetched.elapsed() < PROFILE_KEEP);
-            cache.insert((user_id, guild_id), (std::time::Instant::now(), profile.clone()));
+            cache.insert((user_id, kind.guild()), (std::time::Instant::now(), profile.clone()));
         }
         Ok(profile)
+    }
+
+    /// What opening a profile popout asks for at once: the profile and the
+    /// user's application identities, side by side (captures `03-navigation`,
+    /// `08-profile-settings`, `12-group-dm`). The note and the badges follow
+    /// when the popout is drawn ([`Self::note`], [`Self::badges`]).
+    pub async fn open_profile(&self, user_id: Snowflake, kind: ProfileKind) -> Result<Value> {
+        let (profile, _) = tokio::join!(
+            self.user_profile(user_id, kind),
+            self.application_identities(user_id),
+        );
+        profile
+    }
+
+    /// `GET /users/{id}/application-identities?with_profiles=true`, which the
+    /// web client asks for with every profile popout. Only asked, for the
+    /// look of it: Kubecord shows nothing from it yet.
+    pub async fn application_identities(&self, user_id: Snowflake) -> Result<Value> {
+        self.get(&format!(
+            "/users/{user_id}/application-identities?with_profiles=true"
+        ))
+        .await
+    }
+
+    /// A user's badges, `GET /users/{id}/badges`, asked for with each
+    /// profile (and the account's own, `/users/%40me/badges` with the `@`
+    /// escaped, at startup: capture `01-login-cold`). `None`: the account.
+    pub async fn badges(&self, user_id: Option<Snowflake>) -> Result<Value> {
+        match user_id {
+            Some(user_id) => self.get(&format!("/users/{user_id}/badges")).await,
+            None => self.get("/users/%40me/badges").await,
+        }
+    }
+
+    // -- startup ---------------------------------------------------------
+
+    /// The account's security keys, `GET /users/@me/mfa/webauthn/credentials`,
+    /// which the web client asks for a few seconds into every start
+    /// (captures `01-login-cold`, `02-startup-warm`).
+    pub async fn webauthn_credentials(&self) -> Result<Value> {
+        self.get("/users/@me/mfa/webauthn/credentials").await
+    }
+
+    /// `GET /users/@me/saved-messages?bookmark_ids=true`, asked for with the
+    /// security keys at every start. Discord answers 404 for accounts
+    /// without saved messages (all of them, in the captures), which is not
+    /// an error here: `None`.
+    pub async fn saved_messages(&self) -> Result<Option<Value>> {
+        match self.get("/users/@me/saved-messages?bookmark_ids=true").await {
+            Ok(value) => Ok(Some(value)),
+            Err(Error::Api { status, .. }) if status == StatusCode::NOT_FOUND => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// `GET /users/@me/affinities/guilds`, asked for right after a fresh
+    /// sign-in (capture `01-login-cold`), not on a warm start.
+    pub async fn guild_affinities(&self) -> Result<Value> {
+        self.get("/users/@me/affinities/guilds").await
+    }
+
+    /// `GET /users/@me/affinities/v2/users`, with [`Self::guild_affinities`]
+    /// after a fresh sign-in.
+    pub async fn user_affinities(&self) -> Result<Value> {
+        self.get("/users/@me/affinities/v2/users").await
+    }
+
+    /// The account-level calls the web client makes as it starts, at about
+    /// its times after the app connects (captures `01-login-cold`,
+    /// `02-startup-warm`): after a fresh sign-in the affinities at once;
+    /// the account's badges (`/users/%40me/badges`) at about half a second;
+    /// the security keys and saved messages together at about four seconds.
+    /// Answers are not used and failures only logged. Spawn it once per
+    /// start, when the gateway is ready.
+    pub async fn startup_calls(&self, fresh_login: bool) {
+        use std::time::Duration;
+        let started = tokio::time::Instant::now();
+        let affinities = async {
+            if fresh_login {
+                let _ = self.guild_affinities().await;
+                tokio::time::sleep_until(started + Duration::from_millis(300)).await;
+                let _ = self.user_affinities().await;
+            }
+        };
+        let badges = async {
+            tokio::time::sleep_until(started + Duration::from_millis(500)).await;
+            let _ = self.badges(None).await;
+        };
+        let later = async {
+            tokio::time::sleep_until(started + Duration::from_millis(3800)).await;
+            let (keys, saved) = tokio::join!(self.webauthn_credentials(), self.saved_messages());
+            if let Err(error) = keys.and(saved) {
+                debug!(%error, "a startup call failed");
+            }
+        };
+        tokio::join!(affinities, badges, later);
+    }
+
+    /// What opening a one-to-one DM asks for about the other person: the
+    /// profile without a `type` (no mutuals), then together the note, the
+    /// badges and the profile for the DM's side panel (`type=sidebar`, with
+    /// mutuals) (captures `03-navigation`, `07-search`, `09-relationships`).
+    /// Gives the side panel's profile.
+    pub async fn open_dm_profiles(&self, user_id: Snowflake) -> Result<Value> {
+        self.user_profile(user_id, ProfileKind::DmOpen).await?;
+        let (_, _, sidebar) = tokio::join!(
+            self.note(user_id),
+            self.badges(Some(user_id)),
+            self.user_profile(user_id, ProfileKind::Sidebar),
+        );
+        sidebar
     }
 
     /// The profile fetched for `user_id` (in `guild_id`) in the last few
@@ -1196,13 +1439,15 @@ impl HttpClient {
         Ok(())
     }
 
-    /// Sets the account's bio and pronouns (the user profile).
-    pub async fn set_profile(&self, bio: &str, pronouns: &str) -> Result<()> {
-        self.patch(
-            "/users/@me/profile",
-            json!({ "bio": bio, "pronouns": pronouns }),
-        )
-        .await?;
+    /// Changes the account's bio and/or pronouns (the user profile); `None`
+    /// leaves one alone, and nothing is sent when both are. The web client
+    /// sends only what changed, to `/users/%40me/profile` with the `@`
+    /// escaped (capture `08-profile-settings`).
+    pub async fn set_profile(&self, bio: Option<&str>, pronouns: Option<&str>) -> Result<()> {
+        let Some(body) = profile_body(bio, pronouns) else {
+            return Ok(());
+        };
+        self.patch("/users/%40me/profile", body).await?;
         Ok(())
     }
 
@@ -1228,34 +1473,22 @@ impl HttpClient {
         Ok(())
     }
 
-    /// Persists the account's status (`online`, `idle`, `dnd`, `invisible`)
-    /// so other sessions and the next login use it.
-    pub async fn set_status(&self, status: &str) -> Result<()> {
-        self.patch("/users/@me/settings", json!({ "status": status }))
-            .await?;
-        Ok(())
-    }
-
-    /// Sets or clears (all `None`) the custom status. The emoji is a Unicode
-    /// emoji (`emoji_name` alone) or a server emoji (its id, and its name).
-    pub async fn set_custom_status(
+    /// Saves the account's status and custom status, so other sessions and
+    /// the next login use them. The web client sends the whole
+    /// `StatusSettings` (and nothing else) as a settings proto:
+    /// `PATCH /users/@me/settings-proto/1 {"settings": "<base64>"}`
+    /// (capture `08-profile-settings`); the legacy
+    /// `PATCH /users/@me/settings` is not something it sends any more.
+    /// Build `settings` from the kept copy with
+    /// [`StatusSettings::with_status`](kc_state::settings_proto::StatusSettings::with_status)
+    /// or [`with_custom_status`](kc_state::settings_proto::StatusSettings::with_custom_status).
+    pub async fn set_status_settings(
         &self,
-        text: Option<&str>,
-        emoji_name: Option<&str>,
-        emoji_id: Option<Snowflake>,
+        settings: &kc_state::settings_proto::StatusSettings,
     ) -> Result<()> {
-        let custom_status = match (text, emoji_name, emoji_id) {
-            (None, None, None) => Value::Null,
-            _ => json!({
-                "text": text,
-                "emoji_name": emoji_name,
-                "emoji_id": emoji_id.map(|id| id.to_string()),
-                "expires_at": null,
-            }),
-        };
         self.patch(
-            "/users/@me/settings",
-            json!({ "custom_status": custom_status }),
+            "/users/@me/settings-proto/1",
+            status_settings_body(settings),
         )
         .await?;
         Ok(())
@@ -1269,12 +1502,7 @@ impl HttpClient {
         limit: u8,
         before: Option<Snowflake>,
     ) -> Result<Vec<Message>> {
-        let limit = limit.clamp(1, 100);
-        let mut path = format!("/channels/{channel_id}/messages?limit={limit}");
-        if let Some(before) = before {
-            path.push_str(&format!("&before={before}"));
-        }
-        let value = self.get(&path).await?;
+        let value = self.get(&history_path(channel_id, limit, before)).await?;
         Self::parse(value, StatusCode::OK)
     }
 
@@ -1429,6 +1657,78 @@ impl HttpClient {
         .await
     }
 
+    /// Who an app's OAuth2 `access_token` belongs to (`GET /oauth2/@me`), as
+    /// an Activity asks when it authenticates. Sent like every other call
+    /// from the page (browser headers, super properties, the current page as
+    /// `referer`, the account's cookies: capture `14-activities`), but with
+    /// that bearer token as the `authorization`, never the account's.
+    pub async fn oauth2_me(&self, access_token: &str) -> Result<Value> {
+        let method = Method::GET;
+        let request = browser_headers(
+            self.http
+                .request(method.clone(), format!("{}/oauth2/@me", self.base)),
+            &method,
+            &kc_core::page::referer(),
+            &self.locale,
+        )
+        .header("authorization", format!("Bearer {access_token}"));
+        let response = crate::browser::send(request).await?;
+        let status = response.status();
+        let bytes = response.bytes().await?;
+        if !status.is_success() {
+            return Err(error_from_body(status, &bytes));
+        }
+        serde_json::from_slice(&bytes).map_err(|source| Error::Decode { status, source })
+    }
+
+    /// An app's public page, `GET /applications/{id}/public?with_guild=false`,
+    /// which the web client asks for when Add App is clicked (capture
+    /// `15-oauth`).
+    pub async fn application_public(&self, application_id: Snowflake) -> Result<Value> {
+        self.get(&format!(
+            "/applications/{application_id}/public?with_guild=false"
+        ))
+        .await
+    }
+
+    /// The disclosures an app's authorization shows, asked for with it
+    /// (`GET /applications/{id}/disclosures`, capture `15-oauth`).
+    pub async fn application_disclosures(&self, application_id: Snowflake) -> Result<Value> {
+        self.get(&format!("/applications/{application_id}/disclosures"))
+            .await
+    }
+
+    /// Says the app's disclosures were seen, after a bot was added:
+    /// `POST /applications/{id}/disclosures {"disclosures": []}` (capture
+    /// `15-oauth`).
+    pub async fn ack_application_disclosures(&self, application_id: Snowflake) -> Result<()> {
+        self.post(
+            &format!("/applications/{application_id}/disclosures"),
+            json!({ "disclosures": [] }),
+        )
+        .await?;
+        Ok(())
+    }
+
+    /// Installs an app, to a server or to this account: an OAuth2
+    /// authorization with no redirect. Adding a bot can come back asking for
+    /// a captcha, which `captcha` answers on the retry.
+    pub async fn install_application(
+        &self,
+        query: &str,
+        body: &Value,
+        captcha: Option<&CaptchaAnswer>,
+    ) -> Result<Value> {
+        self.request_json_full(
+            Method::POST,
+            &format!("/oauth2/authorize?{query}"),
+            Some(body),
+            None,
+            captcha,
+        )
+        .await
+    }
+
     /// A fresh nonce, to match an interaction with its answer.
     pub fn new_nonce() -> String {
         nonce().to_string()
@@ -1454,49 +1754,12 @@ impl HttpClient {
     /// Sends a message with every option the composer supports.
     pub async fn send(&self, channel_id: Snowflake, message: &Outgoing) -> Result<Message> {
         let nonce = message.nonce.clone().unwrap_or_else(|| nonce().to_string());
-        // The web client's body, in its order.
-        let mut body = json!({
-            "mobile_network_type": "unknown",
-            "content": message.content,
-            "nonce": nonce,
-            "tts": false,
-            "flags": if message.silent { 1 << 12 } else { 0 } | if message.voice { 1 << 13 } else { 0 },
-        });
-        if let Some(reply_to) = message.reply_to {
-            body["message_reference"] = json!({
-                "message_id": reply_to,
-                "channel_id": channel_id,
-            });
-            body["allowed_mentions"] = json!({
-                "parse": ["users", "roles", "everyone"],
-                "replied_user": message.mention_reply,
-            });
-        }
-        if let Some((guild_id, source_channel, message_id)) = message.forward {
-            let mut reference = json!({});
-            if let Some(guild_id) = guild_id {
-                reference["guild_id"] = json!(guild_id);
-            }
-            reference["channel_id"] = json!(source_channel);
-            reference["message_id"] = json!(message_id);
-            reference["type"] = json!(1);
-            body["message_reference"] = reference;
-        }
-        if !message.attachments.is_empty() {
-            body["attachments"] = Value::Array(message.attachments.clone());
-        }
-        if !message.sticker_ids.is_empty() {
-            body["sticker_ids"] = json!(message.sticker_ids);
-        }
-        if let Some(poll) = &message.poll {
-            body["poll"] = poll.clone();
-        }
         let value = self
             .request_json_in(
                 Method::POST,
                 &format!("/channels/{channel_id}/messages"),
-                Some(&body),
-                Some(&json!({ "location": "chat_input" })),
+                Some(&message_body(channel_id, message, &nonce)),
+                Some(&json!({ "location": message.location })),
             )
             .await?;
         Self::parse(value, StatusCode::OK)
@@ -1504,10 +1767,11 @@ impl HttpClient {
 
     // -- soundboard ------------------------------------------------------
 
-    /// Discord's own soundboard sounds.
+    /// Discord's own soundboard sounds, from the catalog the web client
+    /// reads (`{default_sounds, premium_sounds}`, captures of 2026-12-02).
     pub async fn default_soundboard_sounds(&self) -> Result<Vec<kc_state::SoundboardSound>> {
-        let body = self.get("/soundboard-default-sounds").await?;
-        Ok(serde_json::from_value(body).unwrap_or_default())
+        let body = self.get("/soundboard-sounds/catalog").await?;
+        Ok(serde_json::from_value(body["default_sounds"].clone()).unwrap_or_default())
     }
 
     /// Plays a sound to the voice channel we are in (its emoji shows as
@@ -1540,7 +1804,7 @@ impl HttpClient {
         );
         self.post(
             &format!("/guilds/{guild_id}/soundboard-sounds"),
-            json!({ "name": name, "sound": sound, "volume": volume, "emoji_id": null, "emoji_name": emoji_name }),
+            soundboard_sound_body(name, &sound, volume, emoji_name),
         )
         .await?;
         Ok(())
@@ -1741,16 +2005,35 @@ impl HttpClient {
     }
 
     /// Adds a server emoji from an image (PNG, JPEG, GIF or WebP; Discord
-    /// takes up to 256 KiB).
-    pub async fn create_emoji(&self, guild_id: Snowflake, name: &str, bytes: &[u8], filename: &str) -> Result<Value> {
+    /// takes up to 256 KiB). `bytes` is the image as sent (the web client's
+    /// Emoji Studio sends a still image as a 128x128 PNG), `original` the
+    /// file as picked: its MD5 goes in `x-discord-original-md5`, with the
+    /// Emoji Studio context, as the web client sends them (captures of
+    /// 2026-12-02).
+    pub async fn create_emoji(
+        &self,
+        guild_id: Snowflake,
+        name: &str,
+        bytes: &[u8],
+        filename: &str,
+        original: &[u8],
+    ) -> Result<Value> {
         use base64::Engine as _;
         let image = format!(
             "data:{};base64,{}",
             content_type(filename),
             base64::engine::general_purpose::STANDARD.encode(bytes)
         );
-        self.post(&format!("/guilds/{guild_id}/emojis"), json!({ "image": image, "name": name, "roles": [] }))
-            .await
+        let path = format!("/guilds/{guild_id}/emojis");
+        let request = self
+            .request(Method::POST, &path)
+            .json(&json!({ "image": image, "name": name }))
+            .header("x-discord-original-md5", md5_hex(original))
+            .header(
+                "x-context-properties",
+                base64_json(&json!({ "client_event_source": "Emoji Studio" })),
+            );
+        self.send_built(&path, request).await
     }
 
     pub async fn rename_emoji(&self, guild_id: Snowflake, emoji_id: Snowflake, name: &str) -> Result<()> {
@@ -1780,6 +2063,7 @@ impl HttpClient {
         let path = format!("/guilds/{guild_id}/stickers");
         let route = normalise_route("POST", &path);
         self.limiter.acquire(&route).await;
+        let original_md5 = md5_hex(&bytes);
         let file = wreq::multipart::Part::bytes(bytes)
             .file_name(filename.to_owned())
             .mime_str(content_type(filename))
@@ -1794,12 +2078,36 @@ impl HttpClient {
             .text("tags", tags.to_owned())
             .text("description", description.to_owned())
             .part("file", file);
-        let response = self.request(Method::POST, &path).multipart(form).send().await?;
+        // The web client names the file's MD5 (captures of 2026-12-02).
+        let response = crate::browser::send(
+            self.request(Method::POST, &path)
+                .multipart(form)
+                .header("x-discord-original-md5", original_md5),
+        )
+        .await?;
         let status = response.status();
         self.limiter.update(&route, response.headers());
         let bytes = response.bytes().await.unwrap_or_default();
         if !status.is_success() {
             return Err(error_from_body(status, &bytes));
+        }
+        serde_json::from_slice(&bytes).map_err(|source| Error::Decode { status, source })
+    }
+
+    /// Sends a request built by hand (for headers the shared path does not
+    /// set), once, within the route's rate limit.
+    async fn send_built(&self, path: &str, request: wreq::RequestBuilder) -> Result<Value> {
+        let route = normalise_route("POST", path);
+        self.limiter.acquire(&route).await;
+        let response = crate::browser::send(request).await?;
+        let status = response.status();
+        self.limiter.update(&route, response.headers());
+        let bytes = response.bytes().await.unwrap_or_default();
+        if !status.is_success() {
+            return Err(error_from_body(status, &bytes));
+        }
+        if bytes.is_empty() {
+            return Ok(Value::Null);
         }
         serde_json::from_slice(&bytes).map_err(|source| Error::Decode { status, source })
     }
@@ -1836,26 +2144,36 @@ impl HttpClient {
     }
 
     /// Ends a poll now (its author only).
+    /// Sent with no body, as the web client does (captures of 2026-12-02).
     pub async fn end_poll(&self, channel_id: Snowflake, message_id: Snowflake) -> Result<()> {
-        self.post(&format!("/channels/{channel_id}/polls/{message_id}/expire"), json!({}))
+        self.request_json(Method::POST, &format!("/channels/{channel_id}/polls/{message_id}/expire"), None)
             .await?;
         Ok(())
     }
 
     // -- pins and search -------------------------------------------------
 
+    /// A channel's pinned messages (the first 25), from the routes the web
+    /// client uses (captures of 2026-12-02). Discord answers
+    /// `{items: [{pinned_at, message}], has_more}`.
     pub async fn pins(&self, channel_id: Snowflake) -> Result<Vec<Message>> {
-        let value = self.get(&format!("/channels/{channel_id}/pins")).await?;
-        Self::parse(value, StatusCode::OK)
+        let value = self
+            .get(&format!("/channels/{channel_id}/messages/pins?limit=25"))
+            .await?;
+        let messages = value["items"]
+            .as_array()
+            .map(|items| items.iter().map(|item| item["message"].clone()).collect())
+            .unwrap_or_default();
+        Self::parse(Value::Array(messages), StatusCode::OK)
     }
 
     pub async fn pin_message(&self, channel_id: Snowflake, message_id: Snowflake) -> Result<()> {
-        self.put_empty(&format!("/channels/{channel_id}/pins/{message_id}"))
+        self.put_empty(&format!("/channels/{channel_id}/messages/pins/{message_id}"))
             .await
     }
 
     pub async fn unpin_message(&self, channel_id: Snowflake, message_id: Snowflake) -> Result<()> {
-        self.delete(&format!("/channels/{channel_id}/pins/{message_id}"))
+        self.delete(&format!("/channels/{channel_id}/messages/pins/{message_id}"))
             .await?;
         Ok(())
     }
@@ -1919,29 +2237,49 @@ impl HttpClient {
 
     // -- gifs ------------------------------------------------------------
 
-    /// GIF categories shown when the picker opens.
+    /// GIF categories, which the web client asks for when its picker opens
+    /// (captures of 2026-12-02: no provider, WebM media).
     pub async fn gif_categories(&self) -> Result<Vec<GifCategory>> {
         let value = self
-            .get("/gifs/trending?provider=tenor&locale=en-US&media_format=tinygif")
+            .get("/gifs/trending?locale=en-US&media_format=webm")
             .await?;
         Ok(serde_json::from_value(value["categories"].clone()).unwrap_or_default())
     }
 
+    /// Trending GIFs, as the web client asks when its Trending tile is
+    /// clicked (captures of 2026-12-02). Their media is WebM video.
     pub async fn gif_trending(&self) -> Result<Vec<Gif>> {
         let value = self
-            .get("/gifs/trending-gifs?provider=tenor&locale=en-US&media_format=tinygif")
+            .get("/gifs/trending-gifs?media_format=webm&locale=en-US")
             .await?;
-        Ok(serde_json::from_value(value).unwrap_or_default())
+        Ok(picker_gifs(value))
     }
 
+    /// GIFs matching `query`, as the web client searches (captures of
+    /// 2026-12-02: no provider or limit). Their media is WebM video.
     pub async fn gif_search(&self, query: &str) -> Result<Vec<Gif>> {
         let value = self
             .get(&format!(
-                "/gifs/search?q={}&provider=tenor&locale=en-US&media_format=tinygif&limit=50",
+                "/gifs/search?q={}&media_format=webm&locale=en-US",
                 percent_encode(query)
             ))
             .await?;
-        Ok(serde_json::from_value(value).unwrap_or_default())
+        Ok(picker_gifs(value))
+    }
+
+    /// Tells Discord which trending or searched GIF was picked (`query` is
+    /// empty for a trending one), as the web client does just before
+    /// sending it; not for a favourite (captures of 2026-12-02).
+    pub async fn select_gif(&self, id: &str, query: &str) -> Result<()> {
+        self.post("/gifs/select", json!({ "id": id, "q": query }))
+            .await?;
+        Ok(())
+    }
+
+    /// The emoji most used in a server, which the web client reads when its
+    /// emoji or reaction picker opens there (captures of 2026-12-02).
+    pub async fn top_emojis(&self, guild_id: Snowflake) -> Result<Value> {
+        self.get(&format!("/guilds/{guild_id}/top-emojis")).await
     }
 
     /// The GIFs the user has favourited (on any client). Read-only: fetches
@@ -2086,17 +2424,22 @@ impl HttpClient {
         Self::parse(value, StatusCode::OK)
     }
 
+    /// Edits a message's text. `reply_ping_off` is for a reply that did not
+    /// ping its author: the web client then sends `allowed_mentions` again,
+    /// so the edit does not ping them either (captures of 2026-12-02).
     pub async fn edit_message(
         &self,
         channel_id: Snowflake,
         message_id: Snowflake,
         content: &str,
+        reply_ping_off: bool,
     ) -> Result<Message> {
+        let mut body = json!({ "content": content });
+        if reply_ping_off {
+            body["allowed_mentions"] = self::reply_ping_off();
+        }
         let value = self
-            .patch(
-                &format!("/channels/{channel_id}/messages/{message_id}"),
-                json!({ "content": content }),
-            )
+            .patch(&format!("/channels/{channel_id}/messages/{message_id}"), body)
             .await?;
         Self::parse(value, StatusCode::OK)
     }
@@ -2118,8 +2461,9 @@ impl HttpClient {
         Ok(())
     }
 
+    /// Sent with no body, as the web client does (captures of 2026-12-02).
     pub async fn send_typing(&self, channel_id: Snowflake) -> Result<()> {
-        self.post(&format!("/channels/{channel_id}/typing"), json!({}))
+        self.request_json(Method::POST, &format!("/channels/{channel_id}/typing"), None)
             .await?;
         Ok(())
     }
@@ -2146,8 +2490,8 @@ impl HttpClient {
     // -- reactions -------------------------------------------------------
 
     /// Adds a reaction. `location` is where it was picked, as the web client
-    /// reports it: "Message" (an existing reaction clicked) or "Message
-    /// Reaction Picker".
+    /// reports it: "Message Inline Button" (an existing reaction clicked) or
+    /// "Message Reaction Picker" (captures of 2026-12-02).
     pub async fn add_reaction(
         &self,
         channel_id: Snowflake,
@@ -2155,32 +2499,29 @@ impl HttpClient {
         emoji: &str,
         location: &str,
     ) -> Result<()> {
-        self.put_empty(&format!(
-            "/channels/{channel_id}/messages/{message_id}/reactions/{}/@me?location={}&type=0",
-            encode_emoji(emoji),
-            location.replace(' ', "%20"),
-        ))
-        .await
+        self.put_empty(&add_reaction_path(channel_id, message_id, emoji, location))
+            .await
     }
 
+    /// Takes the account's (normal, not burst) reaction off, as the web
+    /// client does: through the type-0 route, saying where (captures of
+    /// 2026-12-02).
     pub async fn remove_reaction(
         &self,
         channel_id: Snowflake,
         message_id: Snowflake,
         emoji: &str,
+        location: &str,
     ) -> Result<()> {
-        self.delete(&format!(
-            "/channels/{channel_id}/messages/{message_id}/reactions/{}/@me",
-            encode_emoji(emoji)
-        ))
-        .await?;
+        self.delete(&remove_reaction_path(channel_id, message_id, emoji, location))
+            .await?;
         Ok(())
     }
 
     async fn put_empty(&self, path: &str) -> Result<()> {
         let route = normalise_route("PUT", path);
         self.limiter.acquire(&route).await;
-        let response = self.request(Method::PUT, path).send().await?;
+        let response = crate::browser::send(self.request(Method::PUT, path)).await?;
         self.limiter.update(&route, response.headers());
         let status = response.status();
         if response.status().is_success() {
@@ -2333,30 +2674,34 @@ impl HttpClient {
 /// but `authorization`). `referer` is the page the request comes from.
 pub(crate) fn browser_headers(
     request: wreq::RequestBuilder,
+    method: &Method,
     referer: &str,
     locale: &str,
-    timezone: &str,
 ) -> wreq::RequestBuilder {
     use kc_core::super_properties as identity;
     // Built for each request: the build number and the window's focus change.
     let super_properties = identity::SuperProperties::new().as_header();
-    let request = request
-        .header("user-agent", kc_core::super_properties::user_agent())
+    let mut request = request
+        .orig_headers(crate::browser::fetch_order())
+        .header("user-agent", identity::user_agent())
         .header("accept", "*/*")
-        .header("accept-language", "en-US")
+        .header("accept-language", crate::browser::ACCEPT_LANGUAGE)
         .header("priority", "u=1, i")
         .header("referer", referer)
-        .header("sec-ch-ua", kc_core::super_properties::sec_ch_ua())
+        .header("sec-ch-ua", identity::sec_ch_ua())
         .header("sec-ch-ua-mobile", "?0")
         .header("sec-ch-ua-platform", "\"Windows\"")
         .header("sec-fetch-dest", "empty")
         .header("sec-fetch-mode", "cors")
         .header("sec-fetch-site", "same-origin")
         .header("x-discord-locale", locale)
-        .header("x-discord-timezone", timezone)
+        .header("x-discord-timezone", kc_core::page::timezone())
         .header("x-super-properties", super_properties)
-        .header("origin", "https://discord.com")
         .header("x-debug-options", "bugReporterEnabled");
+    // Chrome sends `origin` with every same-origin request but a GET or HEAD.
+    if *method != Method::GET && *method != Method::HEAD {
+        request = request.header("origin", "https://discord.com");
+    }
     match identity::installation_id() {
         Some(id) => request.header("x-installation-id", id),
         None => request,
@@ -2364,6 +2709,33 @@ pub(crate) fn browser_headers(
 }
 
 impl HttpClient {
+    /// Sends one request of each shape Kubecord makes (to a path that
+    /// doesn't exist, so nothing happens), for comparing the headers on the
+    /// wire with Chrome's (`kc-probe wire-probe`, `tools/wirecheck`).
+    #[doc(hidden)]
+    pub async fn wire_probe(&self) {
+        let ctx = json!({"location": "Add Friend"});
+        let base = "/kubecord-probe";
+        let cases: [(&str, Method, Option<Value>, Option<&Value>, Option<&str>); 9] = [
+            ("get-std", Method::GET, None, None, None),
+            ("post-json", Method::POST, Some(json!({})), None, None),
+            ("post-json-ctx", Method::POST, Some(json!({})), Some(&ctx), None),
+            ("patch-json", Method::PATCH, Some(json!({})), None, None),
+            ("put-nobody", Method::PUT, None, None, None),
+            ("put-json", Method::PUT, Some(json!({})), None, None),
+            ("delete", Method::DELETE, None, None, None),
+            ("post-nobody", Method::POST, None, None, None),
+            ("audit", Method::PUT, Some(json!({})), None, Some("test")),
+        ];
+        for (name, method, body, context, reason) in cases {
+            let path = format!("{base}/{name}");
+            let result = self
+                .send_with_retries(method, &path, body.as_ref(), context, None, reason)
+                .await;
+            println!("{name}: {}", if result.is_ok() { "ok".into() } else { format!("{:?}", result.err().map(|e| e.to_string())) });
+        }
+    }
+
     /// Asks for the account's experiment assignments, as the web client does
     /// on load, and keeps the installation id Discord hands out with them.
     pub async fn fetch_installation_id(&self) {
@@ -2472,25 +2844,31 @@ pub fn content_type(filename: &str) -> &'static str {
     }
 }
 
-/// `name:id` for custom emoji, percent-encoded UTF-8 for unicode emoji.
+/// An emoji in a reaction path, percent-encoded as the web client sends it:
+/// `name%3Aid` for a custom emoji, encoded UTF-8 for a standard one
+/// (captures of 2026-12-02).
 fn encode_emoji(emoji: &str) -> String {
-    let is_custom = emoji
-        .rsplit_once(':')
-        .map(|(_, id)| id.chars().all(|ch| ch.is_ascii_digit()))
-        .unwrap_or(false);
-    if is_custom {
-        return emoji.to_owned();
-    }
-    let mut out = String::with_capacity(emoji.len() * 3);
-    for byte in emoji.as_bytes() {
-        match byte {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
-                out.push(*byte as char)
-            }
-            _ => out.push_str(&format!("%{byte:02X}")),
-        }
-    }
-    out
+    percent_encode(emoji)
+}
+
+/// Adding a reaction: `@me` encoded, where it was picked, `type=0` (a
+/// normal reaction), as the web client sends it (captures of 2026-12-02).
+fn add_reaction_path(channel_id: Snowflake, message_id: Snowflake, emoji: &str, location: &str) -> String {
+    format!(
+        "/channels/{channel_id}/messages/{message_id}/reactions/{}/%40me?location={}&type=0",
+        encode_emoji(emoji),
+        percent_encode(location),
+    )
+}
+
+/// Removing one: the type (0) in the path, then `@me` encoded, where it was
+/// clicked and `burst=false` (captures of 2026-12-02).
+fn remove_reaction_path(channel_id: Snowflake, message_id: Snowflake, emoji: &str, location: &str) -> String {
+    format!(
+        "/channels/{channel_id}/messages/{message_id}/reactions/{}/0/%40me?location={}&burst=false",
+        encode_emoji(emoji),
+        percent_encode(location),
+    )
 }
 
 /// One change to a guild member (`PATCH /guilds/{guild}/members/{user}`).
@@ -2544,6 +2922,64 @@ impl AvatarEdit {
             Self::Remove => Some(Value::Null),
             Self::Set(bytes) => Some(json!(image_data_uri(bytes))),
         }
+    }
+}
+
+/// Where a profile is opened from, which decides how the web client asks
+/// for it (`GET /users/{id}/profile?...`, captures `01-login-cold`,
+/// `03-navigation`, `05-commands`, `08-profile-settings`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProfileKind {
+    /// Someone's popout from the member list or chat: `type=popout` with
+    /// their mutual servers and friends (a bot has no mutual friends), in
+    /// the server it was opened in.
+    Popout { guild: Option<Snowflake>, bot: bool },
+    /// The account's own popout from the member list or chat: no mutuals.
+    SelfPopout { guild: Option<Snowflake> },
+    /// The account's own profile from the user bar (`type=account_popout`).
+    AccountPopout,
+    /// A one-to-one DM's side panel (`type=sidebar`, with mutuals).
+    Sidebar,
+    /// Opening a one-to-one DM: no `type`, no mutuals.
+    DmOpen,
+}
+
+impl ProfileKind {
+    /// The query string, in the web client's order.
+    pub fn query(self) -> String {
+        let flags = |guilds: bool, friends: bool| {
+            format!(
+                "with_mutual_guilds={guilds}&with_mutual_friends={friends}&with_mutual_friends_count=false"
+            )
+        };
+        let in_guild = |guild: Option<Snowflake>| {
+            guild.map(|guild| format!("&guild_id={guild}")).unwrap_or_default()
+        };
+        match self {
+            Self::Popout { guild, bot } => {
+                format!("type=popout&{}{}", flags(true, !bot), in_guild(guild))
+            }
+            Self::SelfPopout { guild } => {
+                format!("type=popout&{}{}", flags(false, false), in_guild(guild))
+            }
+            Self::AccountPopout => format!("type=account_popout&{}", flags(false, false)),
+            Self::Sidebar => format!("type=sidebar&{}", flags(true, true)),
+            Self::DmOpen => flags(false, false),
+        }
+    }
+
+    /// The server the profile is asked for in.
+    pub fn guild(self) -> Option<Snowflake> {
+        match self {
+            Self::Popout { guild, .. } | Self::SelfPopout { guild } => guild,
+            _ => None,
+        }
+    }
+
+    /// Whether the answer is what a profile popout shows again: not the
+    /// bare one asked for when a DM opens.
+    fn kept(self) -> bool {
+        self != Self::DmOpen
     }
 }
 
@@ -2654,26 +3090,70 @@ pub struct RoleEdit {
 }
 
 impl RoleEdit {
-    pub fn body(&self) -> Value {
-        let mut body = serde_json::Map::new();
+    /// A new role's body as the web client's "Create Role" sends it
+    /// (captures of 2026-12-02): "new role", no colour, no permissions,
+    /// unless this edit says otherwise.
+    pub fn create_body(&self) -> Value {
+        let color = self.color.unwrap_or(0);
+        json!({
+            "name": self.name.as_deref().unwrap_or("new role"),
+            "color": color,
+            "colors": { "primary_color": color, "secondary_color": null, "tertiary_color": null },
+            // A bit field wider than JSON numbers: Discord takes a string.
+            "permissions": self.permissions.unwrap_or(0).to_string(),
+        })
+    }
+
+    /// `role` with this edit's changes made. A new colour is a solid one:
+    /// it replaces any gradient.
+    pub fn apply(&self, role: &kc_state::Role) -> kc_state::Role {
+        let mut role = role.clone();
         if let Some(name) = &self.name {
-            body.insert("name".into(), json!(name));
+            role.name = name.clone();
         }
         if let Some(color) = self.color {
-            body.insert("color".into(), json!(color));
+            role.color = color;
+            role.colors = Some(kc_state::guild::RoleColors {
+                primary_color: color,
+                secondary_color: None,
+                tertiary_color: None,
+            });
         }
         if let Some(hoist) = self.hoist {
-            body.insert("hoist".into(), json!(hoist));
+            role.hoist = hoist;
         }
         if let Some(mentionable) = self.mentionable {
-            body.insert("mentionable".into(), json!(mentionable));
+            role.mentionable = mentionable;
         }
         if let Some(permissions) = self.permissions {
-            // A bit field wider than JSON numbers: Discord takes a string.
-            body.insert("permissions".into(), json!(permissions.to_string()));
+            role.permissions = permissions;
         }
-        Value::Object(body)
+        role
     }
+}
+
+/// A role edit's body: the web client sends the whole role on save, in this
+/// order (captures of 2026-12-02).
+pub fn role_body(role: &kc_state::Role) -> Value {
+    let colors = role.colors.clone().unwrap_or(kc_state::guild::RoleColors {
+        primary_color: role.color,
+        secondary_color: None,
+        tertiary_color: None,
+    });
+    json!({
+        "name": role.name,
+        "permissions": role.permissions.to_string(),
+        "color": role.color,
+        "colors": {
+            "primary_color": colors.primary_color,
+            "secondary_color": colors.secondary_color,
+            "tertiary_color": colors.tertiary_color,
+        },
+        "hoist": role.hoist,
+        "mentionable": role.mentionable,
+        "icon": role.icon,
+        "unicode_emoji": role.unicode_emoji,
+    })
 }
 
 /// Fields to set on a guild channel; `None` leaves a field alone.
@@ -2721,6 +3201,77 @@ pub struct Ban {
     pub user: User,
     #[serde(default)]
     pub reason: Option<String>,
+}
+
+/// A server's settings read as a Server Settings page opens (see
+/// [`HttpClient::server_settings_read`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SettingsRead {
+    NewMemberWelcome,
+    Templates,
+    Integrations,
+    RoleMemberCounts,
+    Emojis,
+    Stickers,
+}
+
+/// Where an invite is accepted from, which the web client reports with it.
+#[derive(Clone, Copy, Debug)]
+pub enum InviteFrom<'a> {
+    /// The "Join a Server" dialog (a pasted code), with the invite as looked
+    /// up first.
+    Dialog(Option<&'a Invite>),
+    /// The Join button on an invite card under a message: the chat it is in
+    /// (`guild_id` is `None` in a DM) and the message.
+    Embed {
+        guild_id: Option<Snowflake>,
+        channel_id: Snowflake,
+        channel_type: u8,
+        message_id: Snowflake,
+    },
+}
+
+/// The body and `X-Context-Properties` of accepting an invite. From an
+/// invite card the web client names the card's instance
+/// (`"<message id>:<code>"`) in both, and sends the chat's guild as null in
+/// a DM rather than leaving it out (captures of 2026-12-02).
+fn accept_invite_body(code: &str, session_id: Option<&str>, from: InviteFrom<'_>) -> (Value, Value) {
+    let mut body = match session_id {
+        Some(session_id) => json!({ "session_id": session_id }),
+        None => json!({}),
+    };
+    match from {
+        InviteFrom::Dialog(invite) => {
+            // The invite's instance id when the resolved invite has one.
+            if let Some(instance) = invite.and_then(|invite| invite.invite_instance_id.as_deref()) {
+                body["invite_instance_id"] = json!(instance);
+            }
+            let mut context = json!({ "location": "Join Guild" });
+            if let Some(invite) = invite {
+                if let Some(guild) = &invite.guild {
+                    context["location_guild_id"] = json!(guild.id.to_string());
+                }
+                if let Some(channel) = &invite.channel {
+                    context["location_channel_id"] = json!(channel.id.to_string());
+                    context["location_channel_type"] = json!(channel.kind);
+                }
+            }
+            (body, context)
+        }
+        InviteFrom::Embed { guild_id, channel_id, channel_type, message_id } => {
+            let instance = format!("{message_id}:{code}");
+            body["invite_instance_id"] = json!(instance);
+            let context = json!({
+                "location": "Invite Button Embed",
+                "location_guild_id": guild_id.map(|guild| guild.to_string()),
+                "location_channel_id": channel_id.to_string(),
+                "location_channel_type": channel_type,
+                "location_message_id": message_id.to_string(),
+                "invite_instance_id": instance,
+            });
+            (body, context)
+        }
+    }
 }
 
 /// An invite of a guild, as `GET /guilds/{guild}/invites` lists it.
@@ -2776,6 +3327,38 @@ pub struct InviteGuild {
 }
 
 /// The body that opens a DM (one recipient) or a group DM (several).
+/// The body of a profile change: only the fields given, or `None` when
+/// there are none.
+fn profile_body(bio: Option<&str>, pronouns: Option<&str>) -> Option<Value> {
+    let mut body = serde_json::Map::new();
+    if let Some(bio) = bio {
+        body.insert("bio".into(), json!(bio));
+    }
+    if let Some(pronouns) = pronouns {
+        body.insert("pronouns".into(), json!(pronouns));
+    }
+    (!body.is_empty()).then_some(Value::Object(body))
+}
+
+/// The body of a friend request or an acceptance. The web client's
+/// `addRelationship` sends `{type, from_friend_suggestion,
+/// confirm_stranger_request, ...}` with the unset ones left out: accepting
+/// from the Friends tab sends `{"confirm_stranger_request": false}`, a
+/// request from a context menu `{}` (capture `09-relationships`).
+fn accept_friend_body(location: &str) -> Value {
+    if location == "Friends" {
+        json!({ "confirm_stranger_request": false })
+    } else {
+        json!({})
+    }
+}
+
+/// The body of a status change: the `StatusSettings` alone, as a settings
+/// proto.
+fn status_settings_body(settings: &kc_state::settings_proto::StatusSettings) -> Value {
+    json!({ "settings": settings.to_settings_base64() })
+}
+
 fn recipients_body(recipients: &[Snowflake]) -> Value {
     let ids: Vec<String> = recipients.iter().map(ToString::to_string).collect();
     json!({ "recipients": ids })
@@ -2786,8 +3369,189 @@ fn group_name_body(name: &str) -> Value {
     json!({ "name": (!name.is_empty()).then_some(name) })
 }
 
-fn invite_body(max_age: u32, max_uses: u32) -> Value {
-    json!({ "max_age": max_age, "max_uses": max_uses, "temporary": false, "unique": true })
+/// The `allowed_mentions` of a reply that does not ping its author: everyone
+/// else mentioned still is. The web client sends it only with the ping off
+/// (captures of 2026-12-02).
+fn reply_ping_off() -> Value {
+    json!({ "parse": ["users", "roles", "everyone"], "replied_user": false })
+}
+
+/// A message's body as the web client sends it (captures of 2026-12-02):
+/// `mobile_network_type, content, nonce, tts`, then a reply's reference
+/// (`guild_id` only in a server) and, when the reply does not ping,
+/// `allowed_mentions`, then `flags`; attachments, stickers and a poll come
+/// after `flags`.
+fn message_body(channel_id: Snowflake, message: &Outgoing, nonce: &str) -> Value {
+    let mut body = json!({
+        "mobile_network_type": "unknown",
+        "content": message.content,
+        "nonce": nonce,
+        "tts": false,
+    });
+    if let Some((guild_id, source_channel, message_id)) = message.forward {
+        let mut reference = json!({});
+        if let Some(guild_id) = guild_id {
+            reference["guild_id"] = json!(guild_id);
+        }
+        reference["channel_id"] = json!(source_channel);
+        reference["message_id"] = json!(message_id);
+        reference["type"] = json!(1);
+        body["message_reference"] = reference;
+    } else if let Some(reply_to) = message.reply_to {
+        let mut reference = json!({});
+        if let Some(guild_id) = message.guild_id {
+            reference["guild_id"] = json!(guild_id);
+        }
+        reference["channel_id"] = json!(channel_id);
+        reference["message_id"] = json!(reply_to);
+        body["message_reference"] = reference;
+        if !message.mention_reply {
+            body["allowed_mentions"] = reply_ping_off();
+        }
+    }
+    body["flags"] =
+        json!(if message.silent { 1 << 12 } else { 0 } | if message.voice { 1 << 13 } else { 0 });
+    if !message.attachments.is_empty() {
+        body["attachments"] = Value::Array(message.attachments.clone());
+    }
+    if !message.sticker_ids.is_empty() {
+        body["sticker_ids"] = json!(message.sticker_ids);
+    }
+    if let Some(poll) = &message.poll {
+        body["poll"] = poll.clone();
+    }
+    body
+}
+
+/// A new soundboard sound's body. The web client leaves out an emoji it
+/// does not have (no `emoji_id` for a standard emoji; captures of
+/// 2026-12-02).
+fn soundboard_sound_body(name: &str, sound: &str, volume: f64, emoji_name: Option<&str>) -> Value {
+    let mut body = json!({ "name": name, "sound": sound, "volume": volume });
+    if let Some(emoji) = emoji_name {
+        body["emoji_name"] = json!(emoji);
+    }
+    body
+}
+
+/// The MD5 of `data` in lowercase hex, for `x-discord-original-md5` (a
+/// checksum Discord asks for, not a security measure, so a small local
+/// implementation of RFC 1321 rather than another dependency).
+fn md5_hex(data: &[u8]) -> String {
+    const S: [u32; 64] = [
+        7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 5, 9, 14, 20, 5, 9, 14, 20, 5,
+        9, 14, 20, 5, 9, 14, 20, 4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23, 6, 10,
+        15, 21, 6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21,
+    ];
+    let k: Vec<u32> = (0..64)
+        .map(|i| ((i as f64 + 1.0).sin().abs() * 4_294_967_296.0) as u32)
+        .collect();
+    let mut message = data.to_vec();
+    let bit_len = (data.len() as u64).wrapping_mul(8);
+    message.push(0x80);
+    while message.len() % 64 != 56 {
+        message.push(0);
+    }
+    message.extend_from_slice(&bit_len.to_le_bytes());
+    let mut state: [u32; 4] = [0x6745_2301, 0xefcd_ab89, 0x98ba_dcfe, 0x1032_5476];
+    for chunk in message.chunks_exact(64) {
+        let words: Vec<u32> = chunk
+            .chunks_exact(4)
+            .map(|word| u32::from_le_bytes([word[0], word[1], word[2], word[3]]))
+            .collect();
+        let [mut a, mut b, mut c, mut d] = state;
+        for i in 0..64 {
+            let (f, g) = match i / 16 {
+                0 => ((b & c) | (!b & d), i),
+                1 => ((d & b) | (!d & c), (5 * i + 1) % 16),
+                2 => (b ^ c ^ d, (3 * i + 5) % 16),
+                _ => (c ^ (b | !d), (7 * i) % 16),
+            };
+            let rotated = a
+                .wrapping_add(f)
+                .wrapping_add(k[i])
+                .wrapping_add(words[g])
+                .rotate_left(S[i]);
+            a = d;
+            d = c;
+            c = b;
+            b = b.wrapping_add(rotated);
+        }
+        state[0] = state[0].wrapping_add(a);
+        state[1] = state[1].wrapping_add(b);
+        state[2] = state[2].wrapping_add(c);
+        state[3] = state[3].wrapping_add(d);
+    }
+    state
+        .iter()
+        .flat_map(|word| word.to_le_bytes())
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+/// The body that renames a server through its profile, in the web client's
+/// order (captures of 2026-12-02), the rest filled from the profile as read.
+/// The web client sent `icon` and `custom_banner` as null for a server that
+/// had neither; whether null would clear a set one is not known, so for a
+/// server that has one they are left out (unchanged) instead.
+fn guild_profile_body(profile: &Value, name: &str, description: &str) -> Value {
+    let or = |value: &Value, fallback: Value| if value.is_null() { fallback } else { value.clone() };
+    let mut body = json!({ "name": name, "description": description });
+    if profile["icon_hash"].is_null() {
+        body["icon"] = Value::Null;
+    }
+    if profile["custom_banner_hash"].is_null() {
+        body["custom_banner"] = Value::Null;
+    }
+    body["visibility"] = or(&profile["visibility"], json!(2));
+    body["brand_color_primary"] = profile["brand_color_primary"].clone();
+    body["traits"] = or(&profile["traits"], json!([]));
+    body["game_application_ids"] = or(&profile["game_application_ids"], json!([]));
+    body
+}
+
+/// A page of a channel's history: `?limit=N` for the newest, and
+/// `?before=X&limit=N` (in that order) for older ones, as the web client
+/// asks (captures of 2026-12-02).
+fn history_path(channel_id: Snowflake, limit: u8, before: Option<Snowflake>) -> String {
+    let limit = limit.clamp(1, 100);
+    match before {
+        Some(before) => format!("/channels/{channel_id}/messages?before={before}&limit={limit}"),
+        None => format!("/channels/{channel_id}/messages?limit={limit}"),
+    }
+}
+
+/// A kick's path: the reason (trimmed, at most 512 characters) rides in
+/// the query, `reason=` when there is none (captures of 2026-12-02).
+fn kick_path(guild_id: Snowflake, user_id: Snowflake, reason: Option<&str>) -> String {
+    let reason: String = reason.unwrap_or_default().trim().chars().take(512).collect();
+    format!("/guilds/{guild_id}/members/{user_id}?reason={}", percent_encode(&reason))
+}
+
+/// A new channel's body as the web client sends it (captures of
+/// 2026-12-02); `parent_id` is null for one outside any category.
+fn create_channel_body(name: &str, kind: u8, parent_id: Option<Snowflake>) -> Value {
+    json!({
+        "type": kind,
+        "name": name,
+        "permission_overwrites": [],
+        "parent_id": parent_id.map(|parent| parent.to_string()),
+    })
+}
+
+/// A server invite's body as the web client's invite dialog sends it
+/// (captures of 2026-12-02): `validate` is the code it made last time for
+/// this channel (Discord hands that one back while it is still good), or
+/// null the first time.
+fn invite_body(validate: Option<&str>, max_age: u32, max_uses: u32) -> Value {
+    json!({
+        "validate": validate,
+        "max_age": max_age,
+        "max_uses": max_uses,
+        "target_type": null,
+        "temporary": false,
+        "flags": 0,
+    })
 }
 
 fn ban_body(delete_message_seconds: u32) -> Value {
@@ -2803,8 +3567,15 @@ fn positions_body(positions: &[(Snowflake, i32)]) -> Value {
     )
 }
 
-fn overwrite_body(kind: u8, allow: u64, deny: u64) -> Value {
-    json!({ "type": kind, "allow": allow.to_string(), "deny": deny.to_string() })
+/// A permission overwrite as the web client sends it, naming its target
+/// first (captures of 2026-12-02).
+fn overwrite_body(target: Snowflake, kind: u8, allow: u64, deny: u64) -> Value {
+    json!({
+        "id": target.to_string(),
+        "type": kind,
+        "allow": allow.to_string(),
+        "deny": deny.to_string(),
+    })
 }
 
 /// The `X-Audit-Log-Reason` value: percent-encoded UTF-8, at most 512
@@ -2942,8 +3713,34 @@ fn first_form_error(errors: &Value, path: &str) -> Option<String> {
 /// `/users/@me/guilds/{guild}/settings`, with `@me` for DMs.
 pub fn user_guild_settings_path(guild_id: Option<Snowflake>) -> String {
     match guild_id {
-        Some(guild_id) => format!("/users/@me/guilds/{guild_id}/settings"),
+        Some(_) => "/users/@me/guilds/settings".to_owned(),
         None => "/users/@me/guilds/@me/settings".to_owned(),
+    }
+}
+
+/// The bulk route's body for one guild's change.
+fn bulk_guild_settings_body(guild_id: Snowflake, payload: Value) -> Value {
+    let mut guilds = serde_json::Map::new();
+    guilds.insert(guild_id.to_string(), payload);
+    json!({ "guilds": guilds })
+}
+
+/// The guild's settings out of the bulk route's list.
+fn guild_settings_from_bulk(answer: Value, guild_id: Snowflake) -> Value {
+    match answer {
+        Value::Array(list) => {
+            let wanted = guild_id.to_string();
+            let mut list = list.into_iter();
+            let mut first = None;
+            for settings in list.by_ref() {
+                if settings["guild_id"].as_str() == Some(wanted.as_str()) {
+                    return settings;
+                }
+                first.get_or_insert(settings);
+            }
+            first.unwrap_or(Value::Null)
+        }
+        other => other,
     }
 }
 
@@ -2956,14 +3753,23 @@ pub fn guild_mute_payload(muted: bool) -> Value {
     }
 }
 
-/// One channel's override: muted (until turned back on) or not, and its
-/// notification level (0 all, 1 mentions, 2 nothing, 3 the server's).
-pub fn channel_notification_payload(channel_id: Snowflake, muted: bool, level: u8) -> Value {
-    let mut entry = json!({"muted": muted, "message_notifications": level});
-    if muted {
-        entry["mute_config"] = json!({"selected_time_window": -1, "end_time": null});
-    }
-    json!({"channel_overrides": {channel_id.to_string(): entry}})
+/// A channel's notification level (0 all, 1 mentions, 2 nothing, 3 the
+/// server's): the web client sends the level alone in the channel's
+/// override (capture `08-profile-settings`).
+pub fn channel_level_payload(channel_id: Snowflake, level: u8) -> Value {
+    channel_override(channel_id, json!({"message_notifications": level}))
+}
+
+/// Mutes a channel until it is turned back on, or unmutes it: the same
+/// shape as a guild's mute, inside the channel's override.
+pub fn channel_mute_payload(channel_id: Snowflake, muted: bool) -> Value {
+    channel_override(channel_id, guild_mute_payload(muted))
+}
+
+fn channel_override(channel_id: Snowflake, entry: Value) -> Value {
+    let mut overrides = serde_json::Map::new();
+    overrides.insert(channel_id.to_string(), entry);
+    json!({"channel_overrides": overrides})
 }
 
 #[cfg(test)]
@@ -3039,10 +3845,92 @@ mod tests {
     }
 
     #[test]
+    fn relationship_and_profile_bodies_are_the_web_clients() {
+        // `09-relationships`: accepting from the Friends tab, and a request
+        // from a context menu.
+        assert_eq!(
+            accept_friend_body("Friends").to_string(),
+            r#"{"confirm_stranger_request":false}"#
+        );
+        assert_eq!(accept_friend_body("ContextMenu"), json!({}));
+        // `08-profile-settings`: only what changed.
+        assert_eq!(
+            profile_body(None, Some("He/Him")).unwrap().to_string(),
+            r#"{"pronouns":"He/Him"}"#
+        );
+        assert_eq!(profile_body(Some(""), None).unwrap(), json!({"bio": ""}));
+        assert_eq!(profile_body(None, None), None);
+        // `08-profile-settings`: clearing the custom status.
+        let mut status = kc_state::settings_proto::StatusSettings::default();
+        status.status = Some("online".into());
+        status.show_current_game = Some(false);
+        status.status_created_at_ms = Some(1794968486010);
+        assert_eq!(
+            status_settings_body(&status).to_string(),
+            r#"{"settings":"WhUKCAoGb25saW5lGgAqBwj6gNbjnjQ="}"#
+        );
+    }
+
+    #[test]
+    fn profiles_are_asked_for_as_the_web_client_does() {
+        let guild = Some(Snowflake(1573530897859223742));
+        // Someone's popout in a server (`08-profile-settings`), a bot's
+        // (`05-commands`), your own (`08-profile-settings`).
+        assert_eq!(
+            ProfileKind::Popout { guild, bot: false }.query(),
+            "type=popout&with_mutual_guilds=true&with_mutual_friends=true&with_mutual_friends_count=false&guild_id=1573530897859223742"
+        );
+        assert_eq!(
+            ProfileKind::Popout { guild, bot: true }.query(),
+            "type=popout&with_mutual_guilds=true&with_mutual_friends=false&with_mutual_friends_count=false&guild_id=1573530897859223742"
+        );
+        assert_eq!(
+            ProfileKind::SelfPopout { guild }.query(),
+            "type=popout&with_mutual_guilds=false&with_mutual_friends=false&with_mutual_friends_count=false&guild_id=1573530897859223742"
+        );
+        // A group DM's member (`12-group-dm`): no server.
+        assert_eq!(
+            ProfileKind::Popout { guild: None, bot: false }.query(),
+            "type=popout&with_mutual_guilds=true&with_mutual_friends=true&with_mutual_friends_count=false"
+        );
+        // The user bar (`01-login-cold`), a DM's side panel and opening a
+        // DM (`03-navigation`).
+        assert_eq!(
+            ProfileKind::AccountPopout.query(),
+            "type=account_popout&with_mutual_guilds=false&with_mutual_friends=false&with_mutual_friends_count=false"
+        );
+        assert_eq!(
+            ProfileKind::Sidebar.query(),
+            "type=sidebar&with_mutual_guilds=true&with_mutual_friends=true&with_mutual_friends_count=false"
+        );
+        assert_eq!(
+            ProfileKind::DmOpen.query(),
+            "with_mutual_guilds=false&with_mutual_friends=false&with_mutual_friends_count=false"
+        );
+    }
+
+    #[test]
     fn notification_settings_payloads() {
         assert_eq!(
             user_guild_settings_path(Some(Snowflake(5))),
-            "/users/@me/guilds/5/settings"
+            "/users/@me/guilds/settings"
+        );
+        // As `08-profile-settings` sends them.
+        assert_eq!(
+            bulk_guild_settings_body(Snowflake(5), channel_level_payload(Snowflake(9), 1))
+                .to_string(),
+            r#"{"guilds":{"5":{"channel_overrides":{"9":{"message_notifications":1}}}}}"#
+        );
+        assert_eq!(
+            bulk_guild_settings_body(Snowflake(5), guild_mute_payload(true)).to_string(),
+            r#"{"guilds":{"5":{"muted":true,"mute_config":{"selected_time_window":-1,"end_time":null}}}}"#
+        );
+        assert_eq!(
+            guild_settings_from_bulk(
+                json!([{"guild_id": "4", "muted": true}, {"guild_id": "5", "muted": false}]),
+                Snowflake(5)
+            ),
+            json!({"guild_id": "5", "muted": false})
         );
         assert_eq!(
             user_guild_settings_path(None),
@@ -3054,13 +3942,12 @@ mod tests {
         );
         assert_eq!(guild_mute_payload(false), json!({"muted": false}));
         assert_eq!(
-            channel_notification_payload(Snowflake(9), false, 1),
-            json!({"channel_overrides": {"9": {"muted": false, "message_notifications": 1}}})
+            channel_mute_payload(Snowflake(9), true).to_string(),
+            r#"{"channel_overrides":{"9":{"muted":true,"mute_config":{"selected_time_window":-1,"end_time":null}}}}"#
         );
         assert_eq!(
-            channel_notification_payload(Snowflake(9), true, 3),
-            json!({"channel_overrides": {"9": {"muted": true, "message_notifications": 3,
-                "mute_config": {"selected_time_window": -1, "end_time": null}}}})
+            channel_mute_payload(Snowflake(9), false),
+            json!({"channel_overrides": {"9": {"muted": false}}})
         );
     }
 
@@ -3103,7 +3990,10 @@ mod tests {
         assert_eq!(headers["authorization"], "test-token");
         assert!(headers.contains_key("x-super-properties"));
         assert_eq!(headers["x-discord-locale"], "en-US");
-        assert_eq!(headers["origin"], "https://discord.com");
+        // Chrome sends `origin` with a same-origin request but not a GET.
+        assert!(!headers.contains_key("origin"));
+        let post = client.build_request(Method::POST, "/users/@me/channels");
+        assert_eq!(post.headers()["origin"], "https://discord.com");
         assert!(headers["user-agent"].to_str().unwrap().contains("Chrome/"));
     }
 
@@ -3111,9 +4001,160 @@ mod tests {
     fn emoji_encoding() {
         assert_eq!(encode_emoji("👍"), "%F0%9F%91%8D");
         assert_eq!(
-            encode_emoji("name:123456789012345678"),
-            "name:123456789012345678"
+            encode_emoji("HUH:1464839301748621312"),
+            "HUH%3A1464839301748621312"
         );
+    }
+
+    /// Reaction paths as the web client sends them (captures of 2026-12-02).
+    #[test]
+    fn reaction_paths_match_the_web_client() {
+        let (channel, message) = (Snowflake::new(10), Snowflake::new(20));
+        assert_eq!(
+            add_reaction_path(channel, message, "🧡", "Message Reaction Picker"),
+            "/channels/10/messages/20/reactions/%F0%9F%A7%A1/%40me?location=Message%20Reaction%20Picker&type=0"
+        );
+        assert_eq!(
+            remove_reaction_path(channel, message, "HUH:1464839301748621312", "Message Inline Button"),
+            "/channels/10/messages/20/reactions/HUH%3A1464839301748621312/0/%40me?location=Message%20Inline%20Button&burst=false"
+        );
+    }
+
+    #[test]
+    fn history_and_kick_paths_match_the_web_client() {
+        let channel = Snowflake::new(10);
+        assert_eq!(history_path(channel, 10, None), "/channels/10/messages?limit=10");
+        assert_eq!(
+            history_path(channel, 20, Some(Snowflake::new(5))),
+            "/channels/10/messages?before=5&limit=20"
+        );
+        let (guild, user) = (Snowflake::new(1), Snowflake::new(2));
+        assert_eq!(kick_path(guild, user, None), "/guilds/1/members/2?reason=");
+        assert_eq!(kick_path(guild, user, Some("  ")), "/guilds/1/members/2?reason=");
+        assert_eq!(kick_path(guild, user, Some("spam bot")), "/guilds/1/members/2?reason=spam%20bot");
+    }
+
+    fn keys(value: &Value) -> Vec<&str> {
+        value.as_object().unwrap().keys().map(String::as_str).collect()
+    }
+
+    /// Message bodies in the web client's key order (captures of
+    /// 2026-12-02): a reply's reference before `flags`, `allowed_mentions`
+    /// only with the ping off, attachments, stickers and polls after `flags`.
+    #[test]
+    fn message_bodies_match_the_web_client() {
+        let channel = Snowflake::new(10);
+        let plain = message_body(channel, &Outgoing { content: "hi".into(), ..Outgoing::default() }, "1");
+        assert_eq!(keys(&plain), ["mobile_network_type", "content", "nonce", "tts", "flags"]);
+
+        let reply = Outgoing {
+            content: "reply".into(),
+            reply_to: Some(Snowflake::new(30)),
+            guild_id: Some(Snowflake::new(5)),
+            ..Outgoing::default()
+        };
+        let pinging = message_body(channel, &reply, "1");
+        assert_eq!(
+            keys(&pinging),
+            ["mobile_network_type", "content", "nonce", "tts", "message_reference", "flags"]
+        );
+        assert_eq!(keys(&pinging["message_reference"]), ["guild_id", "channel_id", "message_id"]);
+        assert_eq!(pinging["message_reference"]["message_id"], "30");
+
+        let quiet_dm = Outgoing { mention_reply: false, guild_id: None, ..reply };
+        let quiet = message_body(channel, &quiet_dm, "1");
+        assert_eq!(
+            keys(&quiet),
+            ["mobile_network_type", "content", "nonce", "tts", "message_reference", "allowed_mentions", "flags"]
+        );
+        assert_eq!(keys(&quiet["message_reference"]), ["channel_id", "message_id"]);
+        assert_eq!(
+            quiet["allowed_mentions"],
+            json!({"parse": ["users", "roles", "everyone"], "replied_user": false})
+        );
+
+        let sticker = message_body(
+            channel,
+            &Outgoing { sticker_ids: vec![Snowflake::new(7)], ..Outgoing::default() },
+            "1",
+        );
+        assert_eq!(keys(&sticker), ["mobile_network_type", "content", "nonce", "tts", "flags", "sticker_ids"]);
+        assert_eq!(Outgoing::default().location, "chat_input");
+    }
+
+    #[test]
+    fn invite_bodies_match_the_web_client() {
+        let (body, context) = accept_invite_body(
+            "cbQ3CZpcx",
+            Some("sess"),
+            InviteFrom::Embed {
+                guild_id: None,
+                channel_id: Snowflake::new(10),
+                channel_type: 1,
+                message_id: Snowflake::new(20),
+            },
+        );
+        assert_eq!(body, json!({"session_id": "sess", "invite_instance_id": "20:cbQ3CZpcx"}));
+        assert_eq!(
+            context.to_string(),
+            r#"{"location":"Invite Button Embed","location_guild_id":null,"location_channel_id":"10","location_channel_type":1,"location_message_id":"20","invite_instance_id":"20:cbQ3CZpcx"}"#
+        );
+        let (body, context) = accept_invite_body("abc", Some("sess"), InviteFrom::Dialog(None));
+        assert_eq!(body, json!({"session_id": "sess"}));
+        assert_eq!(context, json!({"location": "Join Guild"}));
+        assert_eq!(
+            invite_body(Some("cbQ3CZpcx"), 2_592_000, 0).to_string(),
+            r#"{"validate":"cbQ3CZpcx","max_age":2592000,"max_uses":0,"target_type":null,"temporary":false,"flags":0}"#
+        );
+        assert_eq!(invite_body(None, 0, 1)["validate"], Value::Null);
+    }
+
+    #[test]
+    fn server_admin_bodies_match_the_web_client() {
+        assert_eq!(
+            create_channel_body("test", 0, Some(Snowflake::new(4))).to_string(),
+            r#"{"type":0,"name":"test","permission_overwrites":[],"parent_id":"4"}"#
+        );
+        assert_eq!(create_channel_body("cat", 4, None)["parent_id"], Value::Null);
+        assert_eq!(
+            soundboard_sound_body("test", "data:x", 0.5, Some("🔥")).to_string(),
+            r#"{"name":"test","sound":"data:x","volume":0.5,"emoji_name":"🔥"}"#
+        );
+        assert_eq!(
+            soundboard_sound_body("test", "data:x", 1.0, None).to_string(),
+            r#"{"name":"test","sound":"data:x","volume":1.0}"#
+        );
+        let profile = json!({"id": "1", "name": "Old", "icon_hash": null, "description": null,
+            "traits": [], "visibility": 2, "custom_banner_hash": null, "game_application_ids": []});
+        assert_eq!(
+            guild_profile_body(&profile, "Kubecords", "").to_string(),
+            r#"{"name":"Kubecords","description":"","icon":null,"custom_banner":null,"visibility":2,"brand_color_primary":null,"traits":[],"game_application_ids":[]}"#
+        );
+        // A server with an icon keeps it: the key is left out, not nulled.
+        let with_icon = json!({"icon_hash": "abc", "custom_banner_hash": null, "visibility": 1});
+        let body = guild_profile_body(&with_icon, "N", "D");
+        assert!(body.get("icon").is_none());
+        assert_eq!(body["visibility"], 1);
+    }
+
+    #[test]
+    fn md5_matches_the_rfc_test_vectors() {
+        assert_eq!(md5_hex(b""), "d41d8cd98f00b204e9800998ecf8427e");
+        assert_eq!(md5_hex(b"abc"), "900150983cd24fb0d6963f7d28e17f72");
+        assert_eq!(
+            md5_hex(b"12345678901234567890123456789012345678901234567890123456789012345678901234567890"),
+            "57edf4a22be3c955ac49da2e2107b67a"
+        );
+    }
+
+    #[test]
+    fn picker_gifs_mark_video_media() {
+        let gifs = picker_gifs(json!([
+            {"id": "a", "url": "https://klipy.com/gifs/a", "src": "https://media.example/a.webm"},
+            {"id": "b", "url": "https://tenor.com/b", "src": "https://media.example/b.gif?x=1"}
+        ]));
+        assert!(gifs[0].video);
+        assert!(!gifs[1].video);
     }
 
     #[test]
@@ -3160,17 +4201,33 @@ mod tests {
 
     #[test]
     fn role_channel_and_overwrite_payloads() {
+        // Creating and saving a role, as the web client does (captures of
+        // 2026-12-02).
+        assert_eq!(
+            RoleEdit::default().create_body().to_string(),
+            r#"{"name":"new role","color":0,"colors":{"primary_color":0,"secondary_color":null,"tertiary_color":null},"permissions":"0"}"#
+        );
+        let role = kc_state::Role {
+            id: Snowflake::new(7),
+            name: "new role".into(),
+            ..kc_state::Role::default()
+        };
+        let recoloured = RoleEdit { color: Some(15_844_367), ..RoleEdit::default() }.apply(&role);
+        assert_eq!(
+            role_body(&recoloured).to_string(),
+            r#"{"name":"new role","permissions":"0","color":15844367,"colors":{"primary_color":15844367,"secondary_color":null,"tertiary_color":null},"hoist":false,"mentionable":false,"icon":null,"unicode_emoji":null}"#
+        );
         let edit = RoleEdit {
             name: Some("Mods".into()),
             permissions: Some(1 << 40 | 1 << 1),
             hoist: Some(true),
             ..RoleEdit::default()
         };
-        assert_eq!(
-            edit.body(),
-            json!({"name": "Mods", "permissions": "1099511627778", "hoist": true})
-        );
-        assert_eq!(RoleEdit::default().body(), json!({}));
+        let mods = role_body(&edit.apply(&recoloured));
+        assert_eq!(mods["name"], "Mods");
+        assert_eq!(mods["permissions"], "1099511627778");
+        assert_eq!(mods["hoist"], true);
+        assert_eq!(mods["color"], 15_844_367);
         let edit = ChannelEdit {
             topic: Some(String::new()),
             rate_limit_per_user: Some(30),
@@ -3182,8 +4239,8 @@ mod tests {
             json!({"topic": "", "rate_limit_per_user": 30, "user_limit": 0})
         );
         assert_eq!(
-            overwrite_body(0, 1 << 10, 1 << 11),
-            json!({"type": 0, "allow": "1024", "deny": "2048"})
+            overwrite_body(Snowflake::new(9), 0, 1 << 10, 1 << 11).to_string(),
+            r#"{"id":"9","type":0,"allow":"1024","deny":"2048"}"#
         );
         assert_eq!(
             positions_body(&[(Snowflake::new(3), 2)]),
@@ -3192,10 +4249,6 @@ mod tests {
         assert_eq!(
             ban_body(9_999_999),
             json!({"delete_message_seconds": 604800})
-        );
-        assert_eq!(
-            invite_body(0, 10),
-            json!({"max_age": 0, "max_uses": 10, "temporary": false, "unique": true})
         );
     }
 

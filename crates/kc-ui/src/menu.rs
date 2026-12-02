@@ -82,6 +82,18 @@ impl AppState {
         self.attach_user_menu_in(widget, user_id, None);
     }
 
+    /// Like [`Self::attach_user_menu`], for a one-to-one DM's row in the DM
+    /// list: the web client reports what is done from that menu as
+    /// `{"location":"DMUserContextMenu"}` (capture `09-relationships`), not
+    /// `ContextMenu`.
+    pub(crate) fn attach_dm_user_menu(
+        self: &Rc<Self>,
+        widget: &impl IsA<gtk::Widget>,
+        user_id: Snowflake,
+    ) {
+        self.attach_user_menu_at(widget, user_id, None, "DMUserContextMenu");
+    }
+
     /// Like [`Self::attach_user_menu`], but acts on `guild` rather than the
     /// currently-selected one — for the Server Settings members list, whose
     /// non-modal dialog may name a different server than the one open.
@@ -91,6 +103,16 @@ impl AppState {
         user_id: Snowflake,
         guild: Option<Snowflake>,
     ) {
+        self.attach_user_menu_at(widget, user_id, guild, "ContextMenu");
+    }
+
+    fn attach_user_menu_at(
+        self: &Rc<Self>,
+        widget: &impl IsA<gtk::Widget>,
+        user_id: Snowflake,
+        guild: Option<Snowflake>,
+        location: &'static str,
+    ) {
         let gesture = gtk::GestureClick::new();
         gesture.set_button(gdk::BUTTON_SECONDARY);
         let app = self.clone();
@@ -98,7 +120,7 @@ impl AppState {
         gesture.connect_pressed(move |gesture, _, x, y| {
             gesture.set_state(gtk::EventSequenceState::Claimed);
             if let Some(anchor) = anchor.upgrade() {
-                app.show_user_menu_in(user_id, &anchor, x, y, guild);
+                app.show_user_menu_at(user_id, &anchor, x, y, guild, location);
             }
         });
         widget.add_controller(gesture);
@@ -161,6 +183,22 @@ impl AppState {
         x: f64,
         y: f64,
         guild: Option<Snowflake>,
+    ) -> Option<gtk::Popover> {
+        self.show_user_menu_at(user_id, anchor, x, y, guild, "ContextMenu")
+    }
+
+    /// The user menu, with `location` the place the web client reports for
+    /// the relationship changes made from it (`ContextMenu`, or
+    /// `DMUserContextMenu` from a DM's row). A friend request sent from it
+    /// is always `ContextMenu` (capture `09-relationships`).
+    fn show_user_menu_at(
+        self: &Rc<Self>,
+        user_id: Snowflake,
+        anchor: &gtk::Widget,
+        x: f64,
+        y: f64,
+        guild: Option<Snowflake>,
+        location: &'static str,
     ) -> Option<gtk::Popover> {
         let (account, _, _) = self.active()?;
         let account_user = self
@@ -393,7 +431,7 @@ impl AppState {
                     if add_friend {
                         app.befriend_user(user_id);
                     } else {
-                        app.remove_relationship(user_id);
+                        app.remove_relationship(user_id, location);
                     }
                 }),
                 self,
@@ -402,7 +440,7 @@ impl AppState {
                 add(
                     "Block",
                     true,
-                    Box::new(move |app| app.block_user(user_id)),
+                    Box::new(move |app| app.block_user(user_id, location)),
                     self,
                 );
             }
@@ -634,13 +672,14 @@ impl AppState {
         self.notify(text, Some(("Open in Browser", open)), 10);
     }
 
-    /// Blocks a user.
-    pub(crate) fn block_user(self: &Rc<Self>, user_id: Snowflake) {
+    /// Blocks a user; `location` is where it was done, as the web client
+    /// reports it (`ContextMenu`, `DMUserContextMenu`).
+    pub(crate) fn block_user(self: &Rc<Self>, user_id: Snowflake, location: &'static str) {
         let Some((_, http, _)) = self.active() else {
             return;
         };
         self.spawn(
-            async move { http.block_user(user_id).await },
+            async move { http.block_user(user_id, location).await },
             |app, result| match result {
                 Ok(()) => app.set_status("Blocked"),
                 Err(error) => app.set_status(&format!("Could not block: {error}")),

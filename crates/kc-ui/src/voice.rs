@@ -469,6 +469,8 @@ impl AppState {
     ) {
         clear_box(&self.voice_view);
         self.voice_tiles.borrow_mut().clear();
+        // The call controls, over the call you are in.
+        self.call_bar.set_enabled(joined);
         // The channel to offer joining, when we are not in it.
         let join_target = channel_id
             .filter(|_| !joined)

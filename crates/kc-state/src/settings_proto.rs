@@ -24,6 +24,233 @@ pub struct ProtoSettings {
     /// `Some(None)`: the custom status was cleared (or has expired).
     pub custom_status: Option<Option<CustomStatus>>,
     pub guild_folders: Option<Vec<GuildFolder>>,
+    /// The whole `StatusSettings` message as Discord sent it, every field
+    /// kept, so a status change can send it back whole.
+    pub status_settings: Option<StatusSettings>,
+}
+
+/// `PreloadedUserSettings.status` (field 11), every field of it. The web
+/// client changes the status and the custom status by sending this whole
+/// message back (`PATCH /users/@me/settings-proto/1`, capture
+/// `08-profile-settings`), echoing what it does not change, so Kubecord
+/// keeps all of it: `show_current_game` and the creation times too.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct StatusSettings {
+    /// 1: `StringValue status` (`online`, `idle`, `dnd`, `invisible`).
+    pub status: Option<String>,
+    /// 2: the custom status; absent when there is none.
+    pub custom_status: Option<CustomStatusProto>,
+    /// 3: `BoolValue show_current_game`, echoed as Discord sent it (`None`:
+    /// not sent).
+    pub show_current_game: Option<bool>,
+    /// 4: `fixed64 status_expires_at_ms`, for a status set for a while
+    /// (0: none).
+    pub status_expires_at_ms: u64,
+    /// 5: `UInt64Value status_created_at_ms`: when the status was last
+    /// changed.
+    pub status_created_at_ms: Option<u64>,
+}
+
+/// `CustomStatus` inside [`StatusSettings`]. Empty text and zero ids are
+/// absent, as proto3 leaves them out.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CustomStatusProto {
+    /// 1: `string text`.
+    pub text: String,
+    /// 2: `fixed64 emoji_id` (a server emoji).
+    pub emoji_id: u64,
+    /// 3: `string emoji_name`.
+    pub emoji_name: String,
+    /// 4: `fixed64 expires_at_ms` (0: never).
+    pub expires_at_ms: u64,
+    /// 5: `fixed64 created_at_ms`: when it was set.
+    pub created_at_ms: u64,
+}
+
+impl CustomStatusProto {
+    fn decode(bytes: &[u8]) -> Self {
+        let mut custom = Self::default();
+        for (number, field) in fields(bytes) {
+            match (number, field) {
+                (1, Field::Bytes(raw)) => custom.text = string(raw).unwrap_or_default(),
+                (2, Field::Fixed64(id)) => custom.emoji_id = id,
+                (3, Field::Bytes(raw)) => custom.emoji_name = string(raw).unwrap_or_default(),
+                (4, Field::Fixed64(at)) => custom.expires_at_ms = at,
+                (5, Field::Fixed64(at)) => custom.created_at_ms = at,
+                _ => {}
+            }
+        }
+        custom
+    }
+
+    fn encode(&self) -> Vec<u8> {
+        let mut out = Vec::new();
+        if !self.text.is_empty() {
+            put_bytes(&mut out, 1, self.text.as_bytes());
+        }
+        if self.emoji_id != 0 {
+            put_fixed64(&mut out, 2, self.emoji_id);
+        }
+        if !self.emoji_name.is_empty() {
+            put_bytes(&mut out, 3, self.emoji_name.as_bytes());
+        }
+        if self.expires_at_ms != 0 {
+            put_fixed64(&mut out, 4, self.expires_at_ms);
+        }
+        if self.created_at_ms != 0 {
+            put_fixed64(&mut out, 5, self.created_at_ms);
+        }
+        out
+    }
+
+    /// Whether it has run out by `now_ms`.
+    pub fn expired(&self, now_ms: u64) -> bool {
+        self.expires_at_ms != 0 && self.expires_at_ms <= now_ms
+    }
+}
+
+impl StatusSettings {
+    /// Reads a `StatusSettings` message.
+    pub fn decode(bytes: &[u8]) -> Self {
+        let mut settings = Self::default();
+        for (number, field) in fields(bytes) {
+            match (number, field) {
+                (1, Field::Bytes(raw)) => settings.status = wrapped_string(raw),
+                (2, Field::Bytes(raw)) => {
+                    settings.custom_status = Some(CustomStatusProto::decode(raw));
+                }
+                (3, Field::Bytes(raw)) => {
+                    settings.show_current_game = Some(matches!(wrapped(raw), Some(Field::Varint(v)) if v != 0));
+                }
+                (4, Field::Fixed64(at)) => settings.status_expires_at_ms = at,
+                (5, Field::Bytes(raw)) => settings.status_created_at_ms = wrapped_number(raw),
+                _ => {}
+            }
+        }
+        settings
+    }
+
+    /// Applies a partial update's `StatusSettings`: what it carries
+    /// replaces what was kept (protobuf's merge).
+    pub fn merge(&mut self, update: StatusSettings) {
+        if update.status.is_some() {
+            self.status = update.status;
+        }
+        if update.custom_status.is_some() {
+            self.custom_status = update.custom_status;
+        }
+        if update.show_current_game.is_some() {
+            self.show_current_game = update.show_current_game;
+        }
+        if update.status_expires_at_ms != 0 {
+            self.status_expires_at_ms = update.status_expires_at_ms;
+        }
+        if update.status_created_at_ms.is_some() {
+            self.status_created_at_ms = update.status_created_at_ms;
+        }
+    }
+
+    /// The message's bytes, fields in ascending order as the web client
+    /// writes them.
+    pub fn encode(&self) -> Vec<u8> {
+        let mut out = Vec::new();
+        if let Some(status) = &self.status {
+            let mut wrapper = Vec::new();
+            if !status.is_empty() {
+                put_bytes(&mut wrapper, 1, status.as_bytes());
+            }
+            put_bytes(&mut out, 1, &wrapper);
+        }
+        if let Some(custom) = &self.custom_status {
+            put_bytes(&mut out, 2, &custom.encode());
+        }
+        if let Some(show) = self.show_current_game {
+            let mut wrapper = Vec::new();
+            if show {
+                put_varint_field(&mut wrapper, 1, 1);
+            }
+            put_bytes(&mut out, 3, &wrapper);
+        }
+        if self.status_expires_at_ms != 0 {
+            put_fixed64(&mut out, 4, self.status_expires_at_ms);
+        }
+        if let Some(created) = self.status_created_at_ms {
+            let mut wrapper = Vec::new();
+            if created != 0 {
+                put_varint_field(&mut wrapper, 1, created);
+            }
+            put_bytes(&mut out, 5, &wrapper);
+        }
+        out
+    }
+
+    /// A `PreloadedUserSettings` carrying only this message (field 11), in
+    /// base64: the `settings` of `PATCH /users/@me/settings-proto/1`.
+    pub fn to_settings_base64(&self) -> String {
+        let mut settings = Vec::new();
+        put_bytes(&mut settings, STATUS, &self.encode());
+        base64::engine::general_purpose::STANDARD.encode(settings)
+    }
+
+    /// The settings with the status changed to `status` (for a while, when
+    /// `expires_at_ms` is given). The creation time moves to `now_ms` only
+    /// when the status itself changes; everything else is echoed, as the
+    /// web client does (capture `08-profile-settings`). A custom status that
+    /// has run out is dropped.
+    pub fn with_status(&self, status: &str, expires_at_ms: Option<u64>, now_ms: u64) -> Self {
+        let mut next = self.clone();
+        if next.status.as_deref() != Some(status) {
+            next.status = Some(status.to_owned());
+            next.status_created_at_ms = Some(now_ms);
+        }
+        next.status_expires_at_ms = expires_at_ms.unwrap_or(0);
+        if next.custom_status.as_ref().is_some_and(|custom| custom.expired(now_ms)) {
+            next.custom_status = None;
+        }
+        next
+    }
+
+    /// The settings with the custom status set (made at `now_ms`) or, with
+    /// `None`, cleared (left out). The status is echoed.
+    pub fn with_custom_status(&self, custom: Option<CustomStatusProto>, now_ms: u64) -> Self {
+        let mut next = self.clone();
+        next.custom_status = custom.map(|mut custom| {
+            custom.created_at_ms = now_ms;
+            custom
+        });
+        if next.status_expires_at_ms != 0 && next.status_expires_at_ms <= now_ms {
+            next.status_expires_at_ms = 0;
+        }
+        next
+    }
+}
+
+fn put_varint(out: &mut Vec<u8>, mut value: u64) {
+    loop {
+        let byte = (value & 0x7f) as u8;
+        value >>= 7;
+        if value == 0 {
+            out.push(byte);
+            return;
+        }
+        out.push(byte | 0x80);
+    }
+}
+
+fn put_varint_field(out: &mut Vec<u8>, number: u64, value: u64) {
+    put_varint(out, number << 3);
+    put_varint(out, value);
+}
+
+fn put_bytes(out: &mut Vec<u8>, number: u64, bytes: &[u8]) {
+    put_varint(out, (number << 3) | 2);
+    put_varint(out, bytes.len() as u64);
+    out.extend_from_slice(bytes);
+}
+
+fn put_fixed64(out: &mut Vec<u8>, number: u64, value: u64) {
+    put_varint(out, (number << 3) | 1);
+    out.extend_from_slice(&value.to_le_bytes());
 }
 
 enum Field<'a> {
@@ -209,6 +436,7 @@ pub fn decode(base64: &str, partial: bool, now_ms: u64) -> Option<ProtoSettings>
         };
         match number {
             STATUS => {
+                settings.status_settings = Some(StatusSettings::decode(raw));
                 let mut custom = None;
                 for (number, field) in fields(raw) {
                     match (number, field) {
@@ -332,6 +560,129 @@ pub(crate) mod tests {
         // A full proto without one means there is none.
         assert_eq!(decode(&encoded, false, 0).unwrap().custom_status, Some(None));
         assert!(decode("not base64!", false, 0).is_none());
+    }
+
+    fn b64(text: &str) -> Vec<u8> {
+        base64::engine::general_purpose::STANDARD.decode(text).unwrap()
+    }
+
+    /// The `StatusSettings` inside a captured `settings` value.
+    fn captured(text: &str) -> StatusSettings {
+        let settings = decode(text, false, 0).unwrap();
+        let status = settings.status_settings.unwrap();
+        // What is read writes back byte for byte.
+        assert_eq!(status.to_settings_base64(), text);
+        status
+    }
+
+    #[test]
+    fn status_settings_round_trip_the_web_clients_bytes() {
+        // `08-profile-settings`: online, custom status cleared.
+        let cleared = captured("WhUKCAoGb25saW5lGgAqBwj6gNbjnjQ=");
+        assert_eq!(cleared.status.as_deref(), Some("online"));
+        assert_eq!(cleared.custom_status, None);
+        assert_eq!(cleared.show_current_game, Some(false));
+        assert_eq!(cleared.status_created_at_ms, Some(1794968486010));
+        // A custom status for a day, with its creation time.
+        let timed = captured(
+            "WlQKCAoGb25saW5lEj0KKSdVbmktdmVyc2UnIGl0IHdhcyBpbiB0aGUgbmFtZSBhbGwgYWxvbmcuISK7OzyiAQAAKSJfFTeiAQAAGgAqBwj6gNbjnjQ=",
+        );
+        let custom = timed.custom_status.clone().unwrap();
+        assert_eq!(custom.text, "'Uni-verse' it was in the name all along.");
+        assert_eq!(custom.expires_at_ms, 1796306877218);
+        assert_eq!(custom.created_at_ms, 1796220477218);
+        // Idle for an hour: the status's own expiry (field 4).
+        let idle = captured(
+            "WlMKBgoEaWRsZRI1CionVW5pLXZlcnNlJyBpdCB3YXMgaW4gdGhlIG5hbWUgYWxsIGFsb25nLi4ps58VN6IBAAAaACGWnUw3ogEAACoHCLrV1rijNA==",
+        );
+        assert_eq!(idle.status_expires_at_ms, 1796224097686);
+        // The other captured status changes read and write back as well.
+        for text in [
+            "WksKCAoGb25saW5lEjQKKSdVbmktdmVyc2UnIGl0IHdhcyBpbiB0aGUgbmFtZSBhbGwgYWxvbmcuKfkqFTeiAQAAGgAqBwj6gNbjnjQ=",
+            "WkoKBgoEaWRsZRI1CionVW5pLXZlcnNlJyBpdCB3YXMgaW4gdGhlIG5hbWUgYWxsIGFsb25nLi4ps58VN6IBAAAaACoHCLrV1rijNA==",
+            "Wk8KCwoJaW52aXNpYmxlEjUKKidVbmktdmVyc2UnIGl0IHdhcyBpbiB0aGUgbmFtZSBhbGwgYWxvbmcuLimznxU3ogEAABoAKgcI9PnWuKM0",
+            "WkkKBQoDZG5kEjUKKidVbmktdmVyc2UnIGl0IHdhcyBpbiB0aGUgbmFtZSBhbGwgYWxvbmcuLimznxU3ogEAABoAKgcI1OPXuKM0",
+        ] {
+            captured(text);
+        }
+    }
+
+    #[test]
+    fn status_changes_are_what_the_web_client_sends() {
+        // Online with a custom status (capture message 65), then idle: the
+        // custom status is echoed and the status gets a new creation time
+        // (message 72).
+        let before = captured(
+            "WkwKCAoGb25saW5lEjUKKidVbmktdmVyc2UnIGl0IHdhcyBpbiB0aGUgbmFtZSBhbGwgYWxvbmcuLimznxU3ogEAABoAKgcI+oDW4540",
+        );
+        let idle = before.with_status("idle", None, 1796220496570);
+        assert_eq!(
+            idle.to_settings_base64(),
+            "WkoKBgoEaWRsZRI1CionVW5pLXZlcnNlJyBpdCB3YXMgaW4gdGhlIG5hbWUgYWxsIGFsb25nLi4ps58VN6IBAAAaACoHCLrV1rijNA=="
+        );
+        // The same status again, for an hour: the creation time stays
+        // (message 73).
+        let timed = idle.with_status("idle", Some(1796224097686), 1796220497700);
+        assert_eq!(
+            timed.to_settings_base64(),
+            "WlMKBgoEaWRsZRI1CionVW5pLXZlcnNlJyBpdCB3YXMgaW4gdGhlIG5hbWUgYWxsIGFsb25nLi4ps58VN6IBAAAaACGWnUw3ogEAACoHCLrV1rijNA=="
+        );
+        // Back online: the expiry goes (message 74).
+        assert_eq!(
+            timed.with_status("online", None, 1796220500111).to_settings_base64(),
+            "WkwKCAoGb25saW5lEjUKKidVbmktdmVyc2UnIGl0IHdhcyBpbiB0aGUgbmFtZSBhbGwgYWxvbmcuLimznxU3ogEAABoAKgcIj/HWuKM0"
+        );
+    }
+
+    #[test]
+    fn custom_status_changes_are_what_the_web_client_sends() {
+        let start = captured(
+            "WksKCAoGb25saW5lEjQKKSdVbmktdmVyc2UnIGl0IHdhcyBpbiB0aGUgbmFtZSBhbGwgYWxvbmcuKfkqFTeiAQAAGgAqBwj6gNbjnjQ=",
+        );
+        // Cleared: the custom status is left out (message 52).
+        let cleared = start.with_custom_status(None, 1796220470000);
+        assert_eq!(cleared.to_settings_base64(), "WhUKCAoGb25saW5lGgAqBwj6gNbjnjQ=");
+        // Set again with new text: made now (message 62).
+        let set = cleared.with_custom_status(
+            Some(CustomStatusProto {
+                text: "'Uni-verse' it was in the name all along..".into(),
+                ..CustomStatusProto::default()
+            }),
+            1796220489739,
+        );
+        assert_eq!(
+            set.to_settings_base64(),
+            "WkwKCAoGb25saW5lEjUKKidVbmktdmVyc2UnIGl0IHdhcyBpbiB0aGUgbmFtZSBhbGwgYWxvbmcuLikLkBU3ogEAABoAKgcI+oDW4540"
+        );
+        // A server emoji: its id (fixed64) and name, in field order.
+        let emoji = cleared.with_custom_status(
+            Some(CustomStatusProto {
+                emoji_id: 1,
+                emoji_name: "wave".into(),
+                ..CustomStatusProto::default()
+            }),
+            2,
+        );
+        let bytes = emoji.custom_status.unwrap().encode();
+        assert_eq!(
+            bytes,
+            [&[0x11][..], &1u64.to_le_bytes(), &[0x1a, 4], b"wave", &[0x29], &2u64.to_le_bytes()]
+                .concat()
+        );
+        assert!(b64("WhUKCAoGb25saW5lGgAqBwj6gNbjnjQ=").starts_with(&[0x5a]));
+    }
+
+    #[test]
+    fn a_partial_status_update_merges() {
+        let mut kept = captured(
+            "WkwKCAoGb25saW5lEjUKKidVbmktdmVyc2UnIGl0IHdhcyBpbiB0aGUgbmFtZSBhbGwgYWxvbmcuLimznxU3ogEAABoAKgcI+oDW4540",
+        );
+        let mut update = StatusSettings::default();
+        update.status = Some("dnd".into());
+        kept.merge(update);
+        assert_eq!(kept.status.as_deref(), Some("dnd"));
+        assert!(kept.custom_status.is_some());
+        assert_eq!(kept.show_current_game, Some(false));
     }
 
     #[test]

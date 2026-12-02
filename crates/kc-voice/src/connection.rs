@@ -34,6 +34,9 @@ pub struct VoiceParams {
     /// Guild id for a guild voice channel, channel id for a DM call, or the
     /// stream's `rtc_server_id` for a Go Live connection.
     pub server_id: Snowflake,
+    /// The voice channel. A stream (`screen`) connection identifies with the
+    /// stream's own RTC channel instead (`server_id - 1`, see
+    /// [`identify_payload`]), so this is not sent for one.
     pub channel_id: Snowflake,
     pub user_id: Snowflake,
     pub session_id: String,
@@ -373,6 +376,21 @@ const LOSS_KEYFRAME_SPACING: Duration = Duration::from_secs(1);
 const NETWORK_REPORT_INTERVAL: Duration = Duration::from_secs(2);
 /// How often the ping is measured.
 const PING_INTERVAL: Duration = Duration::from_secs(5);
+/// How long after the session description a voice connection first announces
+/// its video state. The web client does it once its media connection is up,
+/// 1 to 4.5 s after op 4 (captures of 2026-12-02); the server sends no
+/// cameras before it, so the wait is kept short.
+const JOIN_VIDEO_STATE_DELAY: Duration = Duration::from_secs(1);
+/// What a camera / a Go Live stream offers in its video state (op 12),
+/// the values the web client sends (captures of 2026-12-02).
+const CAMERA_MAX_BITRATE: u32 = 2_500_000;
+const SCREEN_MAX_BITRATE: u32 = 3_500_000;
+const VIDEO_MAX_FRAMERATE: u32 = 30;
+const VIDEO_MAX_WIDTH: u32 = 1280;
+const VIDEO_MAX_HEIGHT: u32 = 720;
+/// `delay` in the microphone's speaking payload (op 5): the web client sends
+/// 5 on a voice connection and 0 on a Go Live one (captures of 2026-12-02).
+const MICROPHONE_SPEAKING_DELAY: u32 = 5;
 
 /// Counters for sent video over one reporting period, logged so a viewer's
 /// freeze can be matched to what the network asked of us.
@@ -676,8 +694,145 @@ struct SessionState {
     srtcp_error_logged: bool,
     speaking: u8,
     video_enabled: bool,
-    last_binary_seq: u16,
+    /// Whether the video state (op 12) has gone out yet; the first time is
+    /// different (see `send_video_state`).
+    video_state_sent: bool,
+    /// The newest `seq` the server put on a message, JSON or binary: both
+    /// count on one counter, and heartbeats acknowledge it.
+    last_seq: u64,
     events: mpsc::UnboundedSender<VoiceEvent>,
+}
+
+/// A server message the handshake read while waiting for another one, kept
+/// to be handled, in the order it came, once the session is up.
+enum Buffered {
+    Json(Value),
+    Binary(Vec<u8>),
+}
+
+/// What the handshake read past: buffered messages and the newest `seq`.
+#[derive(Default)]
+struct Handshake {
+    pending: Vec<Buffered>,
+    last_seq: u64,
+}
+
+/// The `seq` a voice server message carries, if any. JSON messages after
+/// READY have a `seq` field (`{"seq":0,"op":11,…}`); binary ones start with
+/// it as a big-endian u16. They share one counter, and the web client's
+/// heartbeat acknowledges the newest of either (`seq_ack` 9 after JSON
+/// seq 9, 7 after binary seq 7; captures of 2026-12-02).
+fn json_seq(value: &Value) -> Option<u64> {
+    value["seq"].as_u64()
+}
+
+fn binary_seq(bytes: &[u8]) -> Option<u64> {
+    (bytes.len() >= 2).then(|| u16::from_be_bytes([bytes[0], bytes[1]]) as u64)
+}
+
+/// The voice identify (op 0), with the web client's fields and field order
+/// (captures of 2026-12-02): `max_dave_protocol_version` right after
+/// `token`, then the video offer. A Go Live connection identifies with the
+/// stream's RTC channel, one below its RTC server id (server
+/// `…915038`, channel `…915037`), not the voice channel it was started from.
+fn identify_payload(params: &VoiceParams) -> Value {
+    let channel_id = if params.screen {
+        Snowflake::new(params.server_id.get().saturating_sub(1))
+    } else {
+        params.channel_id
+    };
+    json!({
+        "op": 0,
+        "d": {
+            "server_id": params.server_id,
+            "channel_id": channel_id,
+            "user_id": params.user_id,
+            "session_id": params.session_id,
+            "token": params.token,
+            "max_dave_protocol_version": 1,
+            "video": params.video,
+            "streams": if params.video {
+                vec![json!({
+                    "type": if params.screen { "screen" } else { "video" },
+                    "rid": "100",
+                    "quality": 100
+                })]
+            } else {
+                Vec::new()
+            },
+        }
+    })
+}
+
+/// The select-protocol codecs (op 1), keyed as the web client keys them
+/// (captures of 2026-12-02): opus has `rtx_payload_type: null` and no codec
+/// carries `encode`/`decode`. The payload types stay the ones the UDP
+/// transport sends and receives on.
+fn codecs_payload() -> Value {
+    json!([
+        {"name": "opus", "type": "audio", "priority": 1000, "payload_type": PT_OPUS, "rtx_payload_type": null},
+        {"name": "H264", "type": "video", "priority": 1000, "payload_type": PT_H264, "rtx_payload_type": rtp::PT_H264_RTX}
+    ])
+}
+
+/// One video state (op 12) in the web client's shape (captures of
+/// 2026-12-02): the stream from READY is always listed, `active` says
+/// whether it is sending, and `video_ssrc`/`rtx_ssrc` are 0 while it is not.
+fn video_state_payload(
+    audio_ssrc: u32,
+    stream: Option<(u32, u32)>,
+    active: bool,
+    announce_ssrcs: bool,
+    screen: bool,
+) -> Value {
+    let (video_ssrc, rtx_ssrc) = match stream {
+        Some(ssrcs) if announce_ssrcs => ssrcs,
+        _ => (0, 0),
+    };
+    let streams: Vec<Value> = stream
+        .map(|(ssrc, rtx_ssrc)| {
+            json!({
+                "type": "video",
+                "rid": "100",
+                "ssrc": ssrc,
+                "active": active,
+                "quality": 100,
+                "rtx_ssrc": rtx_ssrc,
+                "max_bitrate": if screen { SCREEN_MAX_BITRATE } else { CAMERA_MAX_BITRATE },
+                "max_framerate": VIDEO_MAX_FRAMERATE,
+                "max_resolution": {
+                    "type": "fixed",
+                    "width": VIDEO_MAX_WIDTH,
+                    "height": VIDEO_MAX_HEIGHT
+                }
+            })
+        })
+        .into_iter()
+        .collect();
+    json!({
+        "op": 12,
+        "d": {
+            "audio_ssrc": audio_ssrc,
+            "video_ssrc": video_ssrc,
+            "rtx_ssrc": rtx_ssrc,
+            "streams": streams,
+        }
+    })
+}
+
+/// The media-sink wants (op 15) go out only once they name someone: the web
+/// client sent none while it knew no other participant's SSRC, and
+/// `{"2582":100,"any":0}` once it did (captures of 2026-12-02). A stream
+/// viewer is the exception: it asks for everything (`{"any":100}`), which
+/// the server needs before it sends the stream.
+fn sink_wants_worth_sending(wants: &Value, previous: Option<&Value>, receive_only: bool) -> bool {
+    if previous == Some(wants) {
+        return false;
+    }
+    let names_someone = wants
+        .as_object()
+        .is_some_and(|wants| wants.keys().any(|key| key != "any"));
+    names_someone || receive_only || previous.is_some()
 }
 
 async fn run(
@@ -691,7 +846,9 @@ async fn run(
         .endpoint
         .trim_start_matches("wss://")
         .trim_end_matches('/');
-    let url = format!("wss://{endpoint}/?v={VOICE_VERSION}&encoding=json");
+    // Only the version: the web client opens `wss://…/?v=9` with no
+    // `encoding` (captures of 2026-12-02).
+    let url = format!("wss://{endpoint}/?v={VOICE_VERSION}");
     info!(%url, "voice connecting");
 
     let stream = tokio::time::timeout(
@@ -703,38 +860,19 @@ async fn run(
     .map_err(|error| Error::Message(format!("voice websocket: {error}")))?;
     let (mut write, mut read) = stream.split();
 
-    let heartbeat = wait_for_hello(&mut read).await?;
-
-    send_json(
-        &mut write,
-        json!({
-            "op": 0,
-            "d": {
-                "server_id": params.server_id,
-                "channel_id": params.channel_id,
-                "user_id": params.user_id,
-                "session_id": params.session_id,
-                "token": params.token,
-                "video": params.video,
-                "streams": if params.video {
-                    vec![json!({
-                        "type": if params.screen { "screen" } else { "video" },
-                        "rid": "100",
-                        "quality": 100
-                    })]
-                } else {
-                    Vec::new()
-                },
-                "max_dave_protocol_version": 1,
-            }
-        }),
-    )
-    .await?;
-    // The web client then asks for the voice server's version (op 16; the
-    // answer is ignored, like any other message before READY).
+    // The web client identifies as soon as the socket is open, without
+    // waiting for HELLO (which arrives about 1 ms later), and asks for the
+    // server's version (op 16) only once READY is in: op 0, HELLO, READY,
+    // op 16, op 1 (captures of 2026-12-02).
+    send_json(&mut write, identify_payload(&params)).await?;
+    let mut handshake = Handshake::default();
+    let hello = wait_for_opcode(&mut read, &mut handshake, 8, Duration::from_secs(10)).await?;
+    let heartbeat = hello["d"]["heartbeat_interval"]
+        .as_u64()
+        .ok_or_else(|| Error::Message("voice HELLO has no interval".into()))?;
+    let ready = wait_for_opcode(&mut read, &mut handshake, 2, Duration::from_secs(15)).await?;
+    // The answer is handled (ignored) with the rest after the handshake.
     send_json(&mut write, json!({"op": 16, "d": {}})).await?;
-
-    let ready = wait_for_opcode(&mut read, 2).await?;
     let d = &ready["d"];
     let audio_ssrc = d["ssrc"]
         .as_u64()
@@ -795,18 +933,16 @@ async fn run(
                     "port": local.port(),
                     "mode": mode_name(mode),
                 },
-                "codecs": [
-                    {"name": "opus", "type": "audio", "priority": 1000, "payload_type": PT_OPUS},
-                    {"name": "H264", "type": "video", "priority": 1000, "payload_type": PT_H264, "rtx_payload_type": rtp::PT_H264_RTX, "encode": true, "decode": true}
-                ],
+                "codecs": codecs_payload(),
                 "rtc_connection_id": Uuid::new_v4().to_string(),
             }
         }),
     )
     .await?;
 
-    let (description, pending_json, pending_binary) =
-        wait_for_session_description(&mut read).await?;
+    let description = wait_for_opcode(&mut read, &mut handshake, 4, Duration::from_secs(15))
+        .await
+        .map_err(|error| Error::Message(format!("voice session description: {error}")))?;
     let d = &description["d"];
     let secret_key: Vec<u8> = d["secret_key"]
         .as_array()
@@ -912,32 +1048,53 @@ async fn run(
         srtcp_error_logged: false,
         speaking: 0,
         video_enabled: false,
-        last_binary_seq: 0,
+        video_state_sent: false,
+        last_seq: handshake.last_seq,
         events,
     };
 
     // The roster, SSRC announcements and DAVE traffic all race the session
-    // description; replay what the handshake buffered before entering the
-    // live loop.
-    for value in pending_json {
-        state.handle_json(value).await?;
-    }
-    for bytes in pending_binary {
-        state.handle_binary(&bytes).await?;
+    // description; replay what the handshake buffered, in the order it
+    // arrived, before entering the live loop.
+    for message in handshake.pending {
+        match message {
+            Buffered::Json(value) => state.handle_json(value).await?,
+            Buffered::Binary(bytes) => state.handle_binary(&bytes).await?,
+        };
     }
 
-    // Abaddon arms media the same way after the session description: one
-    // speaking payload and one encrypted Opus silence frame. Sending only
-    // `speaking: 0` leaves the server without a media source for this SSRC.
-    if !state.params.receive_only {
+    if state.params.screen && !state.params.receive_only {
+        // A Go Live connection carries no microphone: the web client sends
+        // `{"speaking":0,"delay":0,"ssrc":0}` once after op 4 and announces
+        // its stream at once (captures of 2026-12-02). The silence frame
+        // still goes out (UDP only, not on the websocket) so the server has
+        // a media source from this address, as below.
+        send_json(
+            &mut state.write,
+            json!({"op": 5, "d": {"speaking": 0, "delay": 0, "ssrc": 0}}),
+        )
+        .await?;
+        state.send_rtp_audio(&OPUS_SILENCE).await?;
+    } else if !state.params.receive_only {
+        // Abaddon arms media the same way after the session description: one
+        // speaking payload and one encrypted Opus silence frame. Sending only
+        // `speaking: 0` leaves the server without a media source for this
+        // SSRC. (The web client, on WebRTC, sends nothing until the
+        // microphone hears someone; the UDP transport needs this.)
         state.set_speaking(1).await?;
         state.send_rtp_audio(&OPUS_SILENCE).await?;
     }
     // The server sends no video to a client that has not announced its own
-    // video state (even "off") and said which streams it wants to see.
-    state.send_video_state().await?;
+    // video state (even "off") and said which streams it wants to see. A
+    // voice connection announces it a moment later, as the web client does
+    // (see `JOIN_VIDEO_STATE_DELAY`), unless the camera is turned on first.
+    if state.params.screen {
+        state.send_video_state().await?;
+    }
     state.update_sink_wants().await?;
     let _ = state.events.send(ready_event);
+    let join_video_state = tokio::time::sleep(JOIN_VIDEO_STATE_DELAY);
+    tokio::pin!(join_video_state);
 
     // Heartbeats double as the ping measurement, so they go out at least
     // every `PING_INTERVAL`, more often than the server asks.
@@ -966,6 +1123,9 @@ async fn run(
     let mut buffer = vec![0u8; 2048];
     loop {
         tokio::select! {
+            _ = &mut join_video_state, if !state.video_state_sent => {
+                state.send_video_state().await?;
+            }
             _ = activity.tick() => {
                 state.expire_speakers();
                 state.send_owed_keyframe();
@@ -996,7 +1156,7 @@ async fn run(
                     let _ = state.events.send(VoiceEvent::Ping { millis: None });
                 }
                 let stamp = now_millis();
-                let payload = json!({"op": 3, "d": {"t": stamp, "seq_ack": state.last_binary_seq}});
+                let payload = json!({"op": 3, "d": {"t": stamp, "seq_ack": state.last_seq}});
                 if let Err(error) = send_json(&mut state.write, payload).await {
                     warn!(%error, server = %state.params.endpoint, "voice heartbeat could not be sent");
                     break;
@@ -1299,49 +1459,61 @@ impl SessionState {
             return Ok(());
         }
         self.speaking = flags;
+        let delay = if self.params.screen {
+            0
+        } else {
+            MICROPHONE_SPEAKING_DELAY
+        };
         send_json(
             &mut self.write,
             json!({
                 "op": 5,
-                "d": {"speaking": flags, "delay": 0, "ssrc": self.audio_ssrc}
+                "d": {"speaking": flags, "delay": delay, "ssrc": self.audio_ssrc}
             }),
         )
         .await
     }
 
+    /// The video stream from READY: its SSRC and retransmission SSRC.
+    fn ready_stream(&self) -> Option<(u32, u32)> {
+        self.video_ssrc
+            .map(|ssrc| (ssrc, self.rtx_ssrc.unwrap_or(ssrc + 1)))
+    }
+
+    /// Sends the video state (op 12) the way the web client does (captures
+    /// of 2026-12-02). The first one announces the READY stream with no
+    /// audio (`audio_ssrc` 0, the stream's SSRCs, `active: false`); a voice
+    /// connection follows it at once with its real state (its audio SSRC,
+    /// video SSRCs 0 while the camera is off). A Go Live connection always
+    /// reports `audio_ssrc` 0, and a stream viewer, which never sends video,
+    /// only its "off" state.
     async fn send_video_state(&mut self) -> Result<()> {
-        let (video_ssrc, rtx_ssrc) = if self.video_enabled {
-            (self.video_ssrc.unwrap_or(0), self.rtx_ssrc.unwrap_or(0))
-        } else {
-            (0, 0)
-        };
-        let streams = if self.video_enabled {
-            self.video_ssrc
-                .map(|ssrc| {
-                    vec![json!({
-                        "type": "video",
-                        "rid": "100",
-                        "ssrc": ssrc,
-                        "rtx_ssrc": self.rtx_ssrc.unwrap_or(ssrc + 1),
-                        "quality": 100,
-                        "active": true
-                    })]
-                })
-                .unwrap_or_default()
-        } else {
-            Vec::new()
-        };
+        let screen = self.params.screen;
+        let stream = self.ready_stream();
+        if !self.video_state_sent {
+            self.video_state_sent = true;
+            if !self.params.receive_only {
+                send_json(
+                    &mut self.write,
+                    video_state_payload(0, stream, false, true, screen),
+                )
+                .await?;
+                if screen && !self.video_enabled {
+                    // That was a Go Live connection's whole "off" state.
+                    return Ok(());
+                }
+            }
+        }
+        let audio_ssrc = if screen { 0 } else { self.audio_ssrc };
         send_json(
             &mut self.write,
-            json!({
-                "op": 12,
-                "d": {
-                    "audio_ssrc": self.audio_ssrc,
-                    "video_ssrc": video_ssrc,
-                    "rtx_ssrc": rtx_ssrc,
-                    "streams": streams,
-                }
-            }),
+            video_state_payload(
+                audio_ssrc,
+                stream,
+                self.video_enabled,
+                self.video_enabled,
+                screen,
+            ),
         )
         .await
     }
@@ -1444,6 +1616,9 @@ impl SessionState {
     }
 
     async fn handle_json(&mut self, value: Value) -> Result<bool> {
+        if let Some(seq) = json_seq(&value) {
+            self.last_seq = seq;
+        }
         let op = value["op"].as_i64();
         let keep_going = self.handle_json_op(value).await?;
         // Someone's SSRC became known, or they left: what to ask for changed.
@@ -1602,7 +1777,9 @@ impl SessionState {
         if bytes.len() < 3 {
             return Ok(true);
         }
-        self.last_binary_seq = u16::from_be_bytes([bytes[0], bytes[1]]);
+        if let Some(seq) = binary_seq(bytes) {
+            self.last_seq = seq;
+        }
         let op = bytes[2];
         let body = &bytes[3..];
         match op {
@@ -1899,10 +2076,15 @@ impl SessionState {
     }
 
     /// Sends the media-sink wants when they changed (someone's SSRC became
-    /// known, or they left).
+    /// known, or they left), and not before they name anyone (see
+    /// `sink_wants_worth_sending`).
     async fn update_sink_wants(&mut self) -> Result<()> {
         let wants = self.sink_wants();
-        if self.sink_wants.as_ref() == Some(&wants) {
+        if !sink_wants_worth_sending(
+            &wants,
+            self.sink_wants.as_ref(),
+            self.params.receive_only,
+        ) {
             return Ok(());
         }
         send_json(&mut self.write, json!({"op": 15, "d": wants})).await?;
@@ -2410,41 +2592,50 @@ impl SessionState {
     }
 }
 
-async fn wait_for_hello(read: &mut WsRead) -> Result<u64> {
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
-    loop {
-        let value = tokio::time::timeout_at(deadline, next_json(read))
-            .await
-            .map_err(|_| Error::Message("voice HELLO timed out".into()))??;
-        if value["op"].as_i64() == Some(8) {
-            return value["d"]["heartbeat_interval"]
-                .as_u64()
-                .ok_or_else(|| Error::Message("voice HELLO has no interval".into()));
-        }
-    }
-}
-
-async fn wait_for_session_description(
+/// Reads until the server sends `opcode`, keeping everything else the
+/// session must still handle (see `replayed_after_handshake`) and the
+/// newest `seq`. A message of that opcode buffered earlier is taken first,
+/// so HELLO and READY may come in either order.
+async fn wait_for_opcode(
     read: &mut WsRead,
-) -> Result<(Value, Vec<Value>, Vec<Vec<u8>>)> {
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
-    let mut pending_json = Vec::new();
-    let mut pending_binary = Vec::new();
+    handshake: &mut Handshake,
+    opcode: i64,
+    timeout: Duration,
+) -> Result<Value> {
+    if let Some(index) = handshake
+        .pending
+        .iter()
+        .position(|message| matches!(message, Buffered::Json(value) if value["op"].as_i64() == Some(opcode)))
+        && let Buffered::Json(value) = handshake.pending.remove(index)
+    {
+        return Ok(value);
+    }
+    let deadline = tokio::time::Instant::now() + timeout;
     loop {
         let message = tokio::time::timeout_at(deadline, read.next())
             .await
-            .map_err(|_| Error::Message("voice session description timed out".into()))?;
+            .map_err(|_| Error::Message(format!("voice opcode {opcode} timed out")))?;
         match message {
             Some(Ok(Message::Text(text))) => {
                 let value: Value = serde_json::from_str(&text)
                     .map_err(|error| Error::Message(format!("voice json: {error}")))?;
+                if let Some(seq) = json_seq(&value) {
+                    handshake.last_seq = seq;
+                }
                 match value["op"].as_i64() {
-                    Some(4) => return Ok((value, pending_json, pending_binary)),
-                    Some(op) if replayed_after_handshake(op) => pending_json.push(value),
+                    Some(op) if op == opcode => return Ok(value),
+                    Some(op) if replayed_after_handshake(op) => {
+                        handshake.pending.push(Buffered::Json(value));
+                    }
                     _ => {}
                 }
             }
-            Some(Ok(Message::Binary(bytes))) => pending_binary.push(bytes.to_vec()),
+            Some(Ok(Message::Binary(bytes))) => {
+                if let Some(seq) = binary_seq(&bytes) {
+                    handshake.last_seq = seq;
+                }
+                handshake.pending.push(Buffered::Binary(bytes.to_vec()));
+            }
             Some(Ok(Message::Close(frame))) => {
                 let (_, reason) = close_parts(frame);
                 return Err(Error::Message(format!("voice closed: {reason}")));
@@ -2469,41 +2660,6 @@ async fn wait_for_session_description(
 /// handshake's own messages are left out: heartbeat acks (6) and HELLO (8).
 fn replayed_after_handshake(op: i64) -> bool {
     !matches!(op, 6 | 8)
-}
-
-async fn wait_for_opcode(read: &mut WsRead, opcode: i64) -> Result<Value> {
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
-    loop {
-        let value = tokio::time::timeout_at(deadline, next_json(read))
-            .await
-            .map_err(|_| Error::Message(format!("voice opcode {opcode} timed out")))??;
-        if value["op"].as_i64() == Some(opcode) {
-            return Ok(value);
-        }
-        if value["op"].as_i64() == Some(-1) {
-            // close frame
-            return Err(Error::Message("voice socket closed".into()));
-        }
-    }
-}
-
-async fn next_json(read: &mut WsRead) -> Result<Value> {
-    loop {
-        match read.next().await {
-            Some(Ok(Message::Text(text))) => {
-                return serde_json::from_str(&text)
-                    .map_err(|error| Error::Message(format!("voice json: {error}")));
-            }
-            Some(Ok(Message::Binary(_))) => continue,
-            Some(Ok(Message::Close(frame))) => {
-                let (_, reason) = close_parts(frame);
-                return Err(Error::Message(format!("voice closed: {reason}")));
-            }
-            Some(Ok(_)) => continue,
-            Some(Err(error)) => return Err(Error::Message(format!("voice ws read: {error}"))),
-            None => return Err(Error::Message("voice ws ended".into())),
-        }
-    }
 }
 
 async fn send_json(write: &mut WsWrite, value: Value) -> Result<()> {
@@ -2740,6 +2896,113 @@ mod tests {
         }
         assert!(!replayed_after_handshake(6));
         assert!(!replayed_after_handshake(8));
+    }
+
+    fn params(screen: bool) -> VoiceParams {
+        VoiceParams {
+            server_id: Snowflake::new(1577696011759915038),
+            channel_id: Snowflake::new(1573530898559926567),
+            user_id: Snowflake::new(1420997784101720165),
+            session_id: "session".into(),
+            token: "token".into(),
+            endpoint: "c-example.discord.media:2096".into(),
+            video: true,
+            screen,
+            dave_channel_id: Snowflake::new(1577696011759915037),
+            receive_only: false,
+        }
+    }
+
+    fn keys(value: &Value) -> Vec<String> {
+        value.as_object().unwrap().keys().cloned().collect()
+    }
+
+    #[test]
+    fn identify_matches_the_web_client() {
+        let voice = identify_payload(&params(false));
+        // Field order of the web client's op 0 (captures of 2026-12-02).
+        assert_eq!(
+            keys(&voice["d"]),
+            [
+                "server_id",
+                "channel_id",
+                "user_id",
+                "session_id",
+                "token",
+                "max_dave_protocol_version",
+                "video",
+                "streams"
+            ]
+        );
+        assert_eq!(voice["d"]["channel_id"], "1573530898559926567");
+        assert_eq!(
+            voice["d"]["streams"].to_string(),
+            r#"[{"type":"video","rid":"100","quality":100}]"#
+        );
+        // Go Live: the stream's RTC channel, one below its server id.
+        let screen = identify_payload(&params(true));
+        assert_eq!(screen["d"]["channel_id"], "1577696011759915037");
+        assert_eq!(screen["d"]["streams"][0]["type"], "screen");
+    }
+
+    #[test]
+    fn codecs_are_keyed_like_the_web_client() {
+        let codecs = codecs_payload();
+        assert_eq!(
+            keys(&codecs[0]),
+            ["name", "type", "priority", "payload_type", "rtx_payload_type"]
+        );
+        assert!(codecs[0]["rtx_payload_type"].is_null());
+        assert_eq!(
+            keys(&codecs[1]),
+            ["name", "type", "priority", "payload_type", "rtx_payload_type"]
+        );
+    }
+
+    #[test]
+    fn video_state_always_lists_the_ready_stream() {
+        let stream = Some((9571, 9572));
+        // Camera off: SSRCs 0, the stream still listed, inactive.
+        assert_eq!(
+            video_state_payload(335017317, stream, false, false, false)["d"].to_string(),
+            r#"{"audio_ssrc":335017317,"video_ssrc":0,"rtx_ssrc":0,"streams":[{"type":"video","rid":"100","ssrc":9571,"active":false,"quality":100,"rtx_ssrc":9572,"max_bitrate":2500000,"max_framerate":30,"max_resolution":{"type":"fixed","width":1280,"height":720}}]}"#
+        );
+        // The first announcement: no audio, the stream's SSRCs, inactive.
+        assert_eq!(
+            video_state_payload(0, stream, false, true, false)["d"].to_string(),
+            r#"{"audio_ssrc":0,"video_ssrc":9571,"rtx_ssrc":9572,"streams":[{"type":"video","rid":"100","ssrc":9571,"active":false,"quality":100,"rtx_ssrc":9572,"max_bitrate":2500000,"max_framerate":30,"max_resolution":{"type":"fixed","width":1280,"height":720}}]}"#
+        );
+        // Go Live sending: higher bitrate.
+        let live = video_state_payload(0, Some((5504, 5505)), true, true, true);
+        assert_eq!(live["d"]["video_ssrc"], 5504);
+        assert_eq!(live["d"]["streams"][0]["active"], true);
+        assert_eq!(live["d"]["streams"][0]["max_bitrate"], 3500000);
+        // No stream in READY: nothing to list.
+        assert_eq!(
+            video_state_payload(1, None, false, false, false)["d"]["streams"],
+            json!([])
+        );
+    }
+
+    #[test]
+    fn sink_wants_wait_until_they_name_someone() {
+        let alone = json!({"any": 0});
+        let someone = json!({"2582": 100, "any": 0});
+        assert!(!sink_wants_worth_sending(&alone, None, false));
+        assert!(sink_wants_worth_sending(&someone, None, false));
+        assert!(!sink_wants_worth_sending(&someone, Some(&someone), false));
+        // They left: the change still goes out.
+        assert!(sink_wants_worth_sending(&alone, Some(&someone), false));
+        // A stream viewer asks for everything from the start.
+        assert!(sink_wants_worth_sending(&json!({"any": 100}), None, true));
+    }
+
+    #[test]
+    fn seq_comes_from_json_and_binary_messages() {
+        assert_eq!(json_seq(&json!({"seq": 9, "op": 15, "d": {"any": 0}})), Some(9));
+        assert_eq!(json_seq(&json!({"op": 8, "d": {}})), None);
+        assert_eq!(binary_seq(&[0x00, 0x07, 30]), Some(7));
+        assert_eq!(binary_seq(&[0x01]), None);
     }
 
     #[test]

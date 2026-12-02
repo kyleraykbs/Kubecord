@@ -231,20 +231,20 @@ impl AppState {
                 row.add_suffix(&accept);
                 let decline = action("window-close-symbolic", "Decline");
                 let app = self.clone();
-                decline.connect_clicked(move |_| app.remove_relationship(id));
+                decline.connect_clicked(move |_| app.remove_relationship(id, "Friends"));
                 row.add_suffix(&decline);
             }
             Relationship::OUTGOING_REQUEST => {
                 let cancel = action("window-close-symbolic", "Cancel Request");
                 let app = self.clone();
-                cancel.connect_clicked(move |_| app.remove_relationship(id));
+                cancel.connect_clicked(move |_| app.remove_relationship(id, "Friends"));
                 row.add_suffix(&cancel);
             }
             _ => {
                 let unblock = gtk::Button::with_label("Unblock");
                 unblock.set_valign(gtk::Align::Center);
                 let app = self.clone();
-                unblock.connect_clicked(move |_| app.remove_relationship(id));
+                unblock.connect_clicked(move |_| app.remove_relationship(id, "Friends"));
                 row.add_suffix(&unblock);
             }
         }
@@ -279,12 +279,15 @@ impl AppState {
         );
     }
 
-    pub(crate) fn remove_relationship(self: &Rc<Self>, user_id: Snowflake) {
+    /// Removes a friend, declines or cancels a request, or unblocks.
+    /// `location` is where it was done, as the web client reports it
+    /// (`Friends`, `ContextMenu`, `DMUserContextMenu`).
+    pub(crate) fn remove_relationship(self: &Rc<Self>, user_id: Snowflake, location: &'static str) {
         let Some((_, http, _)) = self.active() else {
             return;
         };
         self.spawn(
-            async move { http.remove_relationship(user_id).await },
+            async move { http.remove_relationship(user_id, location).await },
             |app, result| {
                 if let Err(error) = result {
                     app.set_status(&format!("Request failed: {error}"));
@@ -302,7 +305,7 @@ impl AppState {
         let app = self.clone();
         dialog.connect_response(None, move |_, response| {
             if response == "remove" {
-                app.remove_relationship(user_id);
+                app.remove_relationship(user_id, "Friends");
             }
         });
         dialog.present(Some(&self.window));

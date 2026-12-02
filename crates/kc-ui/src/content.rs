@@ -1055,22 +1055,27 @@ impl AppState {
 
     /// Invite cards for any `discord.gg/…` links in `content`. Discord does not
     /// embed invites server-side for user clients, so the client resolves them.
-    pub(crate) fn invite_cards(self: &Rc<Self>, content: &str) -> Vec<gtk::Widget> {
+    /// `place` is the message they are under (reported when one is joined).
+    pub(crate) fn invite_cards(
+        self: &Rc<Self>,
+        content: &str,
+        place: Option<kc_http::client::InviteFrom<'static>>,
+    ) -> Vec<gtk::Widget> {
         let mut seen = std::collections::HashSet::new();
         invite_codes(content)
             .into_iter()
             .filter(|code| seen.insert(code.clone()))
-            .map(|code| self.invite_card(&code))
+            .map(|code| self.invite_card(&code, place))
             .collect()
     }
 
     /// One invite card: fills from cache, or shows a spinner while it resolves.
-    fn invite_card(self: &Rc<Self>, code: &str) -> gtk::Widget {
+    fn invite_card(self: &Rc<Self>, code: &str, place: Option<kc_http::client::InviteFrom<'static>>) -> gtk::Widget {
         let frame = gtk::Box::new(gtk::Orientation::Vertical, 8);
         frame.add_css_class("kc-invite");
 
         if let Some(cached) = INVITE_CACHE.with_borrow(|cache| cache.get(code).cloned()) {
-            self.fill_invite_card(&frame, code, cached.as_ref());
+            self.fill_invite_card(&frame, code, cached.as_ref(), place);
             return max_width(&frame, INVITE_WIDTH).upcast();
         }
 
@@ -1109,7 +1114,7 @@ impl AppState {
                     while let Some(child) = frame.first_child() {
                         frame.remove(&child);
                     }
-                    app.fill_invite_card(&frame, &code, resolved.as_ref());
+                    app.fill_invite_card(&frame, &code, resolved.as_ref(), place);
                 }
             },
         );
@@ -1122,6 +1127,7 @@ impl AppState {
         frame: &gtk::Box,
         code: &str,
         info: Option<&ResolvedInvite>,
+        place: Option<kc_http::client::InviteFrom<'static>>,
     ) {
         let Some(info) = info else {
             frame.append(&label("Invalid or expired invite", &["dim-label"]));
@@ -1179,6 +1185,10 @@ impl AppState {
         button.connect_clicked(move |_| {
             if member {
                 app.select_guild(guild_id);
+            } else if let Some(place) = place {
+                // The card already looked the invite up: accepted straight
+                // away, saying it came from this card, as the web client does.
+                app.join_server_from_card(&code, place);
             } else {
                 app.join_server(&code);
             }

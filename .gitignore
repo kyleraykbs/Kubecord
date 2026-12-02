@@ -9,3 +9,9 @@ result
 /flatpak/.flatpak-builder/
 /flatpak/repo/
 *.flatpak
+
+# Discord HAR captures (contain session tokens)
+captures/*
+!captures/CHECKLIST.md
+*.har
+__pycache__/

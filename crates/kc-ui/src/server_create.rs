@@ -136,19 +136,34 @@ impl AppState {
             move |app, result| match result {
                 Ok(invite) => {
                     let invite = Rc::new(invite);
-                    app.guard(crate::safety::Action::JoinServer, move |app| app.accept_invite(code, invite));
+                    app.guard(crate::safety::Action::JoinServer, move |app| app.accept_invite(code, Some(invite), None));
                 }
                 Err(error) => app.set_status(&format!("Could not join that server: {error}")),
             },
         );
     }
 
-    fn accept_invite(self: &Rc<Self>, code: String, invite: Rc<kc_http::client::Invite>) {
+    /// Accepts an invite from the Join button of an invite card under a
+    /// message. The card has already looked it up, so (as on the website) it
+    /// is accepted without asking again, reporting the card it came from.
+    pub(crate) fn join_server_from_card(self: &Rc<Self>, code: &str, place: kc_http::client::InviteFrom<'static>) {
+        let code = code.to_owned();
+        self.guard(crate::safety::Action::JoinServer, move |app| app.accept_invite(code, None, Some(place)));
+    }
+
+    /// Accepts `code`: from the Join a Server dialog with the invite looked
+    /// up (`invite`), or from an invite card (`card`).
+    fn accept_invite(
+        self: &Rc<Self>,
+        code: String,
+        invite: Option<Rc<kc_http::client::Invite>>,
+        card: Option<kc_http::client::InviteFrom<'static>>,
+    ) {
         let Some((_, http, store)) = self.active() else {
             return;
         };
         let session_id = store.read(|state| state.session_id.clone());
-        let invite = (*invite).clone();
+        let invite = invite.map(|invite| (*invite).clone());
         self.with_captcha(
             "Discord wants to make sure you're human before you join this server.",
             move |captcha| {
@@ -156,7 +171,10 @@ impl AppState {
                 let code = code.clone();
                 let session_id = session_id.clone();
                 let invite = invite.clone();
-                async move { http.accept_invite(&code, session_id.as_deref(), Some(&invite), captcha.as_ref()).await }
+                async move {
+                    let from = card.unwrap_or(kc_http::client::InviteFrom::Dialog(invite.as_ref()));
+                    http.accept_invite(&code, session_id.as_deref(), from, captcha.as_ref()).await
+                }
             },
             move |app, result| match result {
                 // The server also arrives over the gateway; selecting it opens

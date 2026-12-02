@@ -62,6 +62,43 @@ fn pick_file(window: &impl IsA<gtk::Window>, title: &str, types: &[(&str, &str)]
     });
 }
 
+/// A still image as a 128x128 PNG, fitted in and centred on a transparent
+/// square, as the web client's Emoji Studio uploads one; `None` for an
+/// animation (sent as it is) or what cannot be read.
+fn emoji_png(bytes: &[u8]) -> Option<Vec<u8>> {
+    use gtk::gdk_pixbuf::{Colorspace, InterpType, Pixbuf, PixbufAnimation};
+    const SIDE: i32 = 128;
+    let stream = gtk::gio::MemoryInputStream::from_bytes(&glib::Bytes::from(bytes));
+    let animation = PixbufAnimation::from_stream(&stream, gtk::gio::Cancellable::NONE).ok()?;
+    if !animation.is_static_image() {
+        return None;
+    }
+    let source = animation.static_image()?.add_alpha(false, 0, 0, 0).ok()?;
+    let (width, height) = (source.width(), source.height());
+    if width <= 0 || height <= 0 {
+        return None;
+    }
+    let scale = f64::from(SIDE) / f64::from(width.max(height));
+    let fitted_width = ((f64::from(width) * scale).round() as i32).clamp(1, SIDE);
+    let fitted_height = ((f64::from(height) * scale).round() as i32).clamp(1, SIDE);
+    let (x, y) = ((SIDE - fitted_width) / 2, (SIDE - fitted_height) / 2);
+    let canvas = Pixbuf::new(Colorspace::Rgb, true, 8, SIDE, SIDE)?;
+    canvas.fill(0);
+    source.scale(
+        &canvas,
+        x,
+        y,
+        fitted_width,
+        fitted_height,
+        f64::from(x),
+        f64::from(y),
+        scale,
+        scale,
+        InterpType::Hyper,
+    );
+    canvas.save_to_bufferv("png", &[]).ok()
+}
+
 impl AppState {
     // -- emoji -----------------------------------------------------------
 
@@ -152,14 +189,29 @@ impl AppState {
             let (guild, panel) = (panel.guild, panel.clone());
             let file = file_name(&path);
             let name = emoji_name(&file);
+            let original = match std::fs::read(&path) {
+                Ok(bytes) => bytes,
+                Err(error) => {
+                    panel.toast(&format!("Could not add the emoji: {error}"));
+                    return;
+                }
+            };
+            // A still image goes up as the web client's Emoji Studio sends
+            // it, a 128x128 PNG (captures of 2026-12-02); an animated one
+            // as it is.
+            let (bytes, sent_name) = match emoji_png(&original) {
+                Some(png) => (png, format!("{}.png", file.rsplit_once('.').map_or(file.as_str(), |(stem, _)| stem))),
+                None => (original.clone(), file.clone()),
+            };
             spawn_local(
                 &app,
                 async move {
-                    let bytes = tokio::fs::read(&path).await.map_err(|error| error.to_string())?;
                     if bytes.len() > EMOJI_BYTES {
                         return Err("the image is larger than 256 KB".to_owned());
                     }
-                    http.create_emoji(guild, &name, &bytes, &file).await.map_err(|error| error.describe())?;
+                    http.create_emoji(guild, &name, &bytes, &sent_name, &original)
+                        .await
+                        .map_err(|error| error.describe())?;
                     Ok(name)
                 },
                 move |_, result| match result {

@@ -21,6 +21,7 @@ use libadwaita::prelude::*;
 
 use crate::session::Command;
 use crate::shell::AppState;
+use crate::video_setup::spawn_local;
 
 // -- the state machine -------------------------------------------------------
 
@@ -269,8 +270,9 @@ pub(crate) struct LoginPage {
     pub cancel: gtk::Button,
     pub error: gtk::Label,
     pub step: RefCell<Step>,
-    /// The logged-out client of the sign-in in progress (its fingerprint
-    /// is kept for the code step).
+    /// The logged-out client of the login page now shown: made when the
+    /// page opens and kept for every attempt on it (its fingerprint and
+    /// cookies too), as the web client's one page load is.
     pub client: RefCell<Option<AuthClient>>,
     pub busy: Cell<bool>,
     /// Bumped whenever the page is reset (Cancel, a new attempt), so a
@@ -601,11 +603,13 @@ impl AppState {
             app.login.show_feedback(&Feedback::default());
             app.login.render();
             app.focus_login();
+            if !app.login.token_mode() && app.stack.visible_child_name().as_deref() == Some("login") {
+                app.open_login_page();
+            }
         });
         let app = self.clone();
         login.back_button.connect_clicked(move |_| {
             *app.login.step.borrow_mut() = Step::Credentials;
-            app.login.client.replace(None);
             app.login.code_row.set_text("");
             app.login.show_feedback(&Feedback::default());
             app.login.render();
@@ -650,6 +654,31 @@ impl AppState {
         let has_accounts = !self.model.borrow().accounts.is_empty();
         self.login.cancel.set_visible(has_accounts);
         self.focus_login();
+        if !self.login.token_mode() {
+            self.open_login_page();
+        }
+    }
+
+    /// The password form is shown: the login page "loads", once per showing
+    /// (see [`AuthClient::open_login_page`]), with the client every attempt
+    /// on it then uses.
+    fn open_login_page(self: &Rc<Self>) {
+        if self.login.client.borrow().is_some() {
+            return;
+        }
+        let client = auth_client();
+        self.login.client.replace(Some(client.clone()));
+        spawn_local(self, async move { client.open_login_page().await }, |_, ()| {});
+    }
+
+    /// The login page's client, made now if the page did not open one.
+    fn login_client(self: &Rc<Self>) -> AuthClient {
+        if let Some(client) = self.login.client.borrow().clone() {
+            return client;
+        }
+        let client = auth_client();
+        self.login.client.replace(Some(client.clone()));
+        client
     }
 
     pub(crate) fn show_login(self: &Rc<Self>) {
@@ -688,8 +717,7 @@ impl AppState {
                 // The field is emptied once read; a failed attempt asks again.
                 login.password_row.set_text("");
                 let password = Arc::new(password);
-                let client = auth_client();
-                login.client.replace(Some(client.clone()));
+                let client = self.login_client();
                 login.show_feedback(&Feedback::default());
                 login.set_busy(true);
                 let generation = login.generation.get();
@@ -721,7 +749,7 @@ impl AppState {
                     return;
                 };
                 let code = Arc::new(code);
-                let ticket = challenge.ticket.clone();
+                let challenge = Arc::new(challenge);
                 login.show_feedback(&Feedback::default());
                 login.set_busy(true);
                 let generation = login.generation.get();
@@ -729,10 +757,11 @@ impl AppState {
                 self.with_captcha(
                     "Discord wants a captcha before it signs you in.",
                     move |captcha| {
-                        let (client, code, ticket) = (client.clone(), code.clone(), ticket.clone());
+                        let (client, code, challenge) =
+                            (client.clone(), code.clone(), challenge.clone());
                         async move {
                             client
-                                .submit_code(method, &code, &ticket, captcha.as_ref())
+                                .submit_code(method, &code, &challenge, captcha.as_ref())
                                 .await
                         }
                     },
@@ -823,9 +852,6 @@ impl AppState {
                     },
                     "sign-in continues"
                 );
-                if next_step == Step::Credentials {
-                    self.login.client.replace(None);
-                }
                 *self.login.step.borrow_mut() = next_step;
                 self.login.set_busy(false);
                 self.login.render();
@@ -874,6 +900,7 @@ impl AppState {
                 sms: true,
                 backup: true,
                 webauthn: false,
+                login_instance_id: None,
             },
             sms: None,
         };
@@ -946,6 +973,7 @@ mod tests {
             sms,
             backup,
             webauthn: false,
+            login_instance_id: Some("instance".into()),
         }
     }
 

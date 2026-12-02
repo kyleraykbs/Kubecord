@@ -219,10 +219,18 @@ impl AppState {
         if let Some(gateway) = session::gateway(account) {
             gateway.update_presence(status, custom.as_ref().map(presence_custom), false);
         }
-        store.write(|state| state.status = Some(status.to_owned()));
+        // The whole StatusSettings goes back with the new status, as the
+        // web client sends it; kept at once so a quick second change builds
+        // on this one.
+        let now = kc_state::time::unix_millis_now();
+        let settings = store.write(|state| {
+            state.status = Some(status.to_owned());
+            state.status_settings = state.status_settings.with_status(status, None, now);
+            state.status_settings.clone()
+        });
         self.render_user_bar();
         self.spawn(
-            async move { http.set_status(status).await },
+            async move { http.set_status_settings(&settings).await },
             |app, result| {
                 if let Err(error) = result {
                     app.set_status(&format!("Could not save status: {error}"));
@@ -253,22 +261,21 @@ impl AppState {
         if let Some(gateway) = session::gateway(account) {
             gateway.update_presence(&status, custom.as_ref().map(presence_custom), false);
         }
-        store.write(|state| state.custom_status = custom.clone());
+        let proto = custom.as_ref().map(|custom| kc_state::settings_proto::CustomStatusProto {
+            text: custom.text.clone().unwrap_or_default(),
+            emoji_id: custom.emoji_id.map(|id| id.get()).unwrap_or(0),
+            emoji_name: custom.emoji_name.clone().unwrap_or_default(),
+            ..Default::default()
+        });
+        let now = kc_state::time::unix_millis_now();
+        let settings = store.write(|state| {
+            state.custom_status = custom.clone();
+            state.status_settings = state.status_settings.with_custom_status(proto, now);
+            state.status_settings.clone()
+        });
         self.render_user_bar();
         self.spawn(
-            async move {
-                match &custom {
-                    Some(custom) => {
-                        http.set_custom_status(
-                            custom.text.as_deref(),
-                            custom.emoji_name.as_deref(),
-                            custom.emoji_id,
-                        )
-                        .await
-                    }
-                    None => http.set_custom_status(None, None, None).await,
-                }
-            },
+            async move { http.set_status_settings(&settings).await },
             |app, result| {
                 if let Err(error) = result {
                     app.set_status(&format!("Could not save custom status: {error}"));
@@ -656,6 +663,8 @@ impl AppState {
         let server_nick = gtk::Entry::new();
         // The index into `guilds` the picker is on (0 when there is one).
         let chosen = Rc::new(std::cell::Cell::new(0usize));
+        // The chosen server's bio and pronouns as shown when it was picked.
+        let server_initial: Rc<std::cell::RefCell<(String, String)>> = Rc::default();
         if guilds.is_empty() {
             let hint = label("Join a server to edit a server profile.", &["dim-label"]);
             hint.set_margin_top(12);
@@ -684,16 +693,34 @@ impl AppState {
             server_bio.set_placeholder_text(Some("A bio just for this server"));
             server_page.append(&server_bio);
 
-            // Keep the chosen index and the shown nickname in step with the
-            // picker; the live bio/pronouns of other servers are not
-            // prefetched (only the first server's are, below).
+            // Keep the chosen index, the shown nickname and the server's
+            // bio/pronouns in step with the picker. The web client's profile
+            // settings fetch no profile (capture `08-profile-settings`), so
+            // the bio and pronouns come from a profile already fetched
+            // lately, else start empty; only what is then changed is sent.
             let guilds_meta = guilds.clone();
             let nick_ref = server_nick.clone();
+            let bio_ref = server_bio.clone();
+            let pronouns_ref = server_pronouns.clone();
             let chosen_ref = chosen.clone();
+            let initial_ref = server_initial.clone();
+            let http_kept = http.clone();
             let update = move |index: usize| {
                 chosen_ref.set(index);
-                if let Some((_, _, nick)) = guilds_meta.get(index) {
+                if let Some((guild, _, nick)) = guilds_meta.get(index) {
                     nick_ref.set_text(nick.as_deref().unwrap_or(""));
+                    let kept = http_kept.cached_profile(my_id, Some(*guild));
+                    let field = |name: &str| {
+                        kept.as_ref()
+                            .and_then(|profile| profile.pointer(&format!("/guild_member_profile/{name}")))
+                            .and_then(|value| value.as_str())
+                            .unwrap_or("")
+                            .to_owned()
+                    };
+                    let (bio, pronouns) = (field("bio"), field("pronouns"));
+                    bio_ref.set_text(&bio);
+                    pronouns_ref.set_text(&pronouns);
+                    *initial_ref.borrow_mut() = (bio, pronouns);
                 }
             };
             update(picker.selected() as usize);
@@ -719,65 +746,39 @@ impl AppState {
         dialog.set_child(Some(&outer));
         dialog.present(Some(&self.window));
 
-        // Prefill the user profile's pronouns and bio from the live profile.
-        let pronouns_ref = glib::SendWeakRef::from(pronouns.downgrade());
+        // Prefill the user profile. The web client's profile settings fetch
+        // no profile, only `GET /users/@me` (capture `08-profile-settings`),
+        // which has the bio; the pronouns come from a profile fetched lately,
+        // if any. What was shown is kept, so only changes are sent.
+        let user_initial: Rc<std::cell::RefCell<(String, String)>> = Rc::default();
+        let kept_pronouns = http
+            .cached_profile(my_id, None)
+            .and_then(|profile| {
+                profile
+                    .pointer("/user_profile/pronouns")
+                    .and_then(|value| value.as_str())
+                    .map(str::to_owned)
+            })
+            .unwrap_or_default();
+        pronouns.set_text(&kept_pronouns);
+        user_initial.borrow_mut().0 = kept_pronouns;
         let bio_ref = glib::SendWeakRef::from(bio_view.downgrade());
         let http_prefill = http.clone();
-        self.spawn(
-            async move { http_prefill.user_profile(my_id, None).await },
+        let initial_bio = user_initial.clone();
+        spawn_local(
+            self,
+            async move { http_prefill.get_raw("/users/@me").await },
             move |_, result| {
-                let Ok(profile) = result else {
+                let Ok(me) = result else {
                     return;
                 };
-                if let Some(entry) = pronouns_ref.upgrade() {
-                    entry.set_text(
-                        profile
-                            .pointer("/user_profile/pronouns")
-                            .and_then(|value| value.as_str())
-                            .unwrap_or(""),
-                    );
-                }
+                let bio = me["bio"].as_str().unwrap_or("").to_owned();
                 if let Some(view) = bio_ref.upgrade() {
-                    view.buffer().set_text(
-                        profile
-                            .pointer("/user_profile/bio")
-                            .and_then(|value| value.as_str())
-                            .unwrap_or(""),
-                    );
+                    view.buffer().set_text(&bio);
                 }
+                initial_bio.borrow_mut().1 = bio;
             },
         );
-
-        // Prefill the first server's live bio/pronouns (nick came from state).
-        if let Some(guild) = guilds.first().map(|guild| guild.0) {
-            let server_bio_ref = glib::SendWeakRef::from(server_bio.downgrade());
-            let server_pronouns_ref = glib::SendWeakRef::from(server_pronouns.downgrade());
-            let http_server = http.clone();
-            self.spawn(
-                async move { http_server.user_profile(my_id, Some(guild)).await },
-                move |_, result| {
-                    let Ok(profile) = result else {
-                        return;
-                    };
-                    if let Some(entry) = server_bio_ref.upgrade() {
-                        entry.set_text(
-                            profile
-                                .pointer("/guild_member_profile/bio")
-                                .and_then(|value| value.as_str())
-                                .unwrap_or(""),
-                        );
-                    }
-                    if let Some(entry) = server_pronouns_ref.upgrade() {
-                        entry.set_text(
-                            profile
-                                .pointer("/guild_member_profile/pronouns")
-                                .and_then(|value| value.as_str())
-                                .unwrap_or(""),
-                        );
-                    }
-                },
-            );
-        }
 
         let app = self.clone();
         let guilds_meta = guilds;
@@ -800,24 +801,28 @@ impl AppState {
                     dialog.close();
                     return;
                 };
+                let (old_bio, old_pronouns) = server_initial.borrow().clone();
                 app.save_server_profile(
                     &dialog,
                     ServerProfileInput {
                         guild,
                         old_nick: old_nick.unwrap_or_default(),
                         nick: server_nick.text().trim().to_string(),
+                        old_bio,
                         bio: server_bio.text().trim().to_string(),
+                        old_pronouns,
                         pronouns: server_pronouns.text().trim().to_string(),
                         avatar: server_avatar_state.borrow().clone(),
                     },
                 );
             } else {
+                let (old_pronouns, old_bio) = user_initial.borrow().clone();
                 app.save_user_profile(
                     &dialog,
                     &current_name,
                     &name,
-                    &pronouns,
-                    &bio_view,
+                    (&old_pronouns, &pronouns),
+                    (&old_bio, &bio_view),
                     user_avatar_state.borrow().clone(),
                 );
             }
@@ -825,13 +830,16 @@ impl AppState {
     }
 
     /// Saves the user (global) profile: display name, pronouns, bio, avatar.
+    /// Only what changed is sent, as the web client does (capture
+    /// `08-profile-settings`: `{"pronouns"}` or `{"bio"}` alone); an emptied
+    /// display name clears it (`{"global_name": ""}`).
     fn save_user_profile(
         self: &Rc<Self>,
         dialog: &adw::Dialog,
         current_name: &str,
         name: &gtk::Entry,
-        pronouns: &gtk::Entry,
-        bio_view: &gtk::TextView,
+        (old_pronouns, pronouns): (&str, &gtk::Entry),
+        (old_bio, bio_view): (&str, &gtk::TextView),
         avatar: kc_http::AvatarEdit,
     ) {
         let new_name = name.text().trim().to_string();
@@ -845,13 +853,15 @@ impl AppState {
         let Some((_, http, _)) = self.active() else {
             return;
         };
-        let rename = (new_name != current_name && !new_name.is_empty()).then_some(new_name.clone());
+        let rename = (new_name != current_name).then_some(new_name.clone());
+        let bio = (new_bio != old_bio.trim()).then_some(new_bio);
+        let pronouns = (new_pronouns != old_pronouns.trim()).then_some(new_pronouns);
         self.spawn(
             async move {
                 if let Some(name) = rename {
                     http.set_global_name(&name).await?;
                 }
-                http.set_profile(&new_bio, &new_pronouns).await?;
+                http.set_profile(bio.as_deref(), pronouns.as_deref()).await?;
                 match avatar {
                     kc_http::AvatarEdit::Keep => Ok(()),
                     kc_http::AvatarEdit::Remove => http.set_avatar(None).await,
@@ -878,9 +888,10 @@ impl AppState {
         let guild = input.guild;
         let nick_changed = input.nick != input.old_nick;
         let new_nick = input.nick;
+        // Only the fields that changed, as the web client sends them.
         let edit = kc_http::ServerProfileEdit {
-            bio: Some(input.bio),
-            pronouns: Some(input.pronouns),
+            bio: (input.bio != input.old_bio.trim()).then_some(input.bio),
+            pronouns: (input.pronouns != input.old_pronouns.trim()).then_some(input.pronouns),
             avatar: input.avatar,
             nick: None,
         };
@@ -1008,7 +1019,9 @@ struct ServerProfileInput {
     guild: Snowflake,
     old_nick: String,
     nick: String,
+    old_bio: String,
     bio: String,
+    old_pronouns: String,
     pronouns: String,
     avatar: kc_http::AvatarEdit,
 }

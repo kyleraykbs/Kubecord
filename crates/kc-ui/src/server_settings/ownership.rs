@@ -103,7 +103,7 @@ impl AppState {
         };
         let Some((features, level, everyone)) = store.read(|state| {
             let server = state.guilds.get(&guild)?;
-            let everyone = server.roles.iter().find(|role| role.id == guild).map(|role| role.permissions);
+            let everyone = server.roles.iter().find(|role| role.id == guild).cloned();
             Some((server.features.clone(), server.verification_level.unwrap_or(0), everyone))
         }) else {
             done(self, Err("the server isn't loaded yet".to_owned()));
@@ -129,12 +129,14 @@ impl AppState {
                     done(app, Err(error.describe()));
                     return;
                 }
-                match everyone.filter(|perms| setup.strip_everyone && perms & MODERATION != 0) {
-                    Some(perms) => {
-                        let edit = RoleEdit { permissions: Some(perms & !MODERATION), ..RoleEdit::default() };
+                match everyone.filter(|role| setup.strip_everyone && role.permissions & MODERATION != 0) {
+                    Some(role) => {
+                        let edit = RoleEdit { permissions: Some(role.permissions & !MODERATION), ..RoleEdit::default() };
+                        // The whole role goes back, as the web client sends it.
+                        let role = edit.apply(&role);
                         spawn_local(
                             app,
-                            async move { role_http.edit_role(guild, guild, &edit).await },
+                            async move { role_http.edit_role(guild, &role).await },
                             move |app, result| {
                                 done(app, result.map(|_| ()).map_err(|error| {
                                     format!("Community is on, but @everyone kept its permissions: {}", error.describe())

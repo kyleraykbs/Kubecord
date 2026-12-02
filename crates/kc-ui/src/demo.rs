@@ -10,7 +10,8 @@
 //!   voice channel there and a voice state update.
 //! - `voice-empty`: the page of a voice channel nobody is in.
 //! - `voice-people`: the page of a voice channel others are in.
-//! - `voice-joined`: in a voice channel, muted and deafened.
+//! - `voice-joined`: in a voice channel, muted and deafened, with the call
+//!   controls showing over the call.
 //! - `stream-menu`: watching Ada's screen share; her user menu (saved like
 //!   the other menus) offers Stop Watching and a Stream Volume slider.
 //! - `mod-menu`, `mod-menu-higher`, `mod-move`: the user menu (saved to
@@ -1177,6 +1178,8 @@ impl AppState {
                     self.open_channel(lounge);
                 }
                 self.render_voice_panel();
+                // The call controls, as hovering the call shows them.
+                self.call_bar.show_now();
             }
             "stream-menu" => {
                 // Ada is screen-sharing and you are watching her: her user

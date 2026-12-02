@@ -68,6 +68,14 @@ async fn main() -> Result<()> {
     };
 
     let command = args.first().cloned().unwrap_or_default();
+    // One request of each shape, twice (the second time with the cookies
+    // the first set), to compare the headers on the wire with Chrome's.
+    if command == "wire-probe" {
+        let http = HttpClient::new(token.clone());
+        http.wire_probe().await;
+        http.wire_probe().await;
+        return Ok(());
+    }
     let filtered = args;
     let command = command.as_str();
 

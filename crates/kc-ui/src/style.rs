@@ -43,6 +43,40 @@ const CSS: &str = r#"
     margin-top: 8px;
 }
 
+/* The call controls over a call you are in (shown while hovering it). */
+.kc-call-bar {
+    padding: 6px;
+    border-radius: 14px;
+    background-color: alpha(@popover_bg_color, 0.92);
+    box-shadow: 0 2px 10px alpha(black, 0.35);
+}
+.kc-call-bar button {
+    min-width: 36px;
+    min-height: 36px;
+    padding: 0 6px;
+    border-radius: 10px;
+}
+.kc-call-bar .kc-call-group > button,
+.kc-call-bar .kc-call-group > menubutton > button {
+    background-color: alpha(currentColor, 0.08);
+}
+.kc-call-bar .kc-call-arrow > button {
+    min-width: 22px;
+    padding: 0 2px;
+}
+.kc-call-bar button.kc-call-off {
+    color: @error_color;
+    background-color: alpha(@error_color, 0.18);
+}
+.kc-call-bar button.kc-call-hang-up {
+    min-width: 52px;
+    color: white;
+    background-color: @error_bg_color;
+}
+.kc-call-bar button.kc-call-hang-up:hover {
+    background-color: shade(@error_bg_color, 1.1);
+}
+
 /* Files dragged over the chat. */
 .kc-drop-hint {
     margin: 12px;

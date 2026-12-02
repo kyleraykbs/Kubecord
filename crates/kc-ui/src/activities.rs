@@ -181,6 +181,114 @@ thread_local! {
     /// Instances whose window this session closed, by launch id: (app,
     /// when).
     static LEFT: RefCell<HashMap<String, (Snowflake, Instant)>> = RefCell::new(HashMap::new());
+    /// Proxy tickets asked for ahead of a launch or join, by (app, channel).
+    static TICKETS: RefCell<HashMap<(Snowflake, Snowflake), Ticket>> = RefCell::new(HashMap::new());
+}
+
+/// Who waits for a proxy ticket asked for ahead of time.
+type TicketWaiter = Box<dyn FnOnce(&Rc<AppState>, Option<String>)>;
+
+/// A proxy ticket asked for before the launch: still on its way (with whoever
+/// waits for it), or here.
+enum Ticket {
+    Pending(Vec<TicketWaiter>),
+    Ready(Option<String>, Instant),
+}
+
+/// How long a ticket asked for ahead stays good to use.
+const TICKET_AGE: Duration = Duration::from_secs(60);
+
+/// What the web client does just before it launches or joins an Activity
+/// (capture `14-activities`): asks for the proxy ticket and warms up the
+/// Activity's host, both before `POST /activities/{channel}/{app}` or the
+/// launch command, not once the instance has arrived. The ticket is kept
+/// for the window ([`take_ticket`]).
+fn prefetch_ticket(app: &Rc<AppState>, application_id: Snowflake, channel_id: Snowflake) {
+    let key = (application_id, channel_id);
+    let asked = TICKETS.with_borrow(|tickets| match tickets.get(&key) {
+        Some(Ticket::Pending(_)) => true,
+        Some(Ticket::Ready(_, at)) => at.elapsed() < TICKET_AGE,
+        None => false,
+    });
+    let Some((_, http, _)) = app.active().filter(|_| !asked) else {
+        return;
+    };
+    TICKETS.with_borrow_mut(|tickets| tickets.insert(key, Ticket::Pending(Vec::new())));
+    crate::video_setup::spawn_local(
+        app,
+        async move {
+            let (ticket, _) = tokio::join!(
+                http.activity_proxy_ticket(application_id, channel_id),
+                cdn::activity_prewarm(application_id),
+            );
+            ticket
+                .inspect_err(|error| tracing::warn!(%error, "activity proxy ticket"))
+                .ok()
+                .flatten()
+        },
+        move |app, ticket| {
+            let waiting = TICKETS.with_borrow_mut(|tickets| {
+                match tickets.insert(key, Ticket::Ready(ticket.clone(), Instant::now())) {
+                    Some(Ticket::Pending(waiting)) => waiting,
+                    _ => Vec::new(),
+                }
+            });
+            if !waiting.is_empty() {
+                TICKETS.with_borrow_mut(|tickets| tickets.remove(&key));
+            }
+            for waiter in waiting {
+                waiter(app, ticket.clone());
+            }
+        },
+    );
+}
+
+/// Hands `done` the proxy ticket for a window: the one asked for ahead of
+/// the launch (waiting for it if it is on its way), else a new one (joining
+/// an instance this session did not start).
+#[cfg_attr(not(feature = "activities"), allow(dead_code))]
+fn take_ticket(
+    app: &Rc<AppState>,
+    application_id: Snowflake,
+    channel_id: Snowflake,
+    done: impl FnOnce(&Rc<AppState>, Option<String>) + 'static,
+) {
+    let key = (application_id, channel_id);
+    let mut done = Some(done);
+    let kept = TICKETS.with_borrow_mut(|tickets| match tickets.remove(&key) {
+        Some(Ticket::Pending(mut waiting)) => {
+            if let Some(done) = done.take() {
+                waiting.push(Box::new(done));
+            }
+            tickets.insert(key, Ticket::Pending(waiting));
+            None
+        }
+        Some(Ticket::Ready(ticket, at)) if at.elapsed() < TICKET_AGE => Some(Some(ticket)),
+        _ => Some(None),
+    });
+    let Some(done) = done else {
+        return;
+    };
+    match kept {
+        None => {}
+        Some(Some(ticket)) => done(app, ticket),
+        Some(None) => {
+            let Some((_, http, _)) = app.active() else {
+                return;
+            };
+            crate::video_setup::spawn_local(
+                app,
+                async move { http.activity_proxy_ticket(application_id, channel_id).await },
+                move |app, ticket| {
+                    let ticket = ticket
+                        .inspect_err(|error| tracing::warn!(%error, "activity proxy ticket"))
+                        .ok()
+                        .flatten();
+                    done(app, ticket);
+                },
+            );
+        }
+    }
 }
 
 /// An Activity's name, if known.
@@ -495,6 +603,27 @@ impl AppState {
         }
     }
 
+    /// Development aid (`KUBECORD_ACTIVITY_JOIN`): joins the running
+    /// instance of `application_id` with the most people.
+    pub(crate) fn join_running_activity(self: &Rc<Self>, application_id: Snowflake) {
+        let best = INSTANCES.with_borrow(|instances| {
+            instances
+                .values()
+                .filter(|instance| instance.application_id == application_id)
+                .max_by_key(|instance| instance.people().len())
+                .cloned()
+        });
+        match best {
+            Some(instance) => {
+                tracing::info!(app = %application_id, channel = %instance.channel_id, launch = %instance.launch_id, "joining an activity (KUBECORD_ACTIVITY_JOIN)");
+                self.join_activity(application_id, (instance.channel_id, instance.guild_id));
+            }
+            None => {
+                tracing::warn!(app = %application_id, "KUBECORD_ACTIVITY_JOIN: no running instance seen")
+            }
+        }
+    }
+
     /// Starts `application_id` in `place`, as the official client does: by
     /// its launch (primary entry point) command. The instance, and with it
     /// the window, comes on the gateway.
@@ -508,6 +637,7 @@ impl AppState {
             self.set_status("Not connected to Discord yet");
             return;
         };
+        prefetch_ticket(self, application_id, channel_id);
         let lookup = http.clone();
         crate::video_setup::spawn_local(
             self,
@@ -552,6 +682,7 @@ impl AppState {
         let Some(session_id) = crate::session::session_id(account) else {
             return;
         };
+        prefetch_ticket(self, application_id, channel_id);
         crate::video_setup::spawn_local(
             self,
             async move {
@@ -951,23 +1082,18 @@ mod frame {
         });
         window.present();
 
-        // The proxy ticket lets the Activity's servers know who is asking.
-        let Some((_, http, _)) = app.active() else {
-            return;
-        };
+        // The proxy ticket lets the Activity's servers know who is asking;
+        // it was asked for before the launch.
         let (application_id, channel_id) = (instance.application_id, instance.channel_id);
         let weak = Rc::downgrade(&frame);
-        crate::video_setup::spawn_local(
+        super::take_ticket(
             app,
-            async move { http.activity_proxy_ticket(application_id, channel_id).await },
+            application_id,
+            channel_id,
             move |_, ticket| {
                 let Some(frame) = weak.upgrade() else {
                     return;
                 };
-                let ticket = ticket
-                    .inspect_err(|error| tracing::warn!(%error, "activity proxy ticket"))
-                    .ok()
-                    .flatten();
                 let dark = adw::StyleManager::default().is_dark();
                 let page = host_page(
                     &frame.instance.borrow(),
@@ -1058,6 +1184,24 @@ mod frame {
             ("location_id", instance.location_id.clone()),
             ("launch_id", instance.launch_id.clone()),
         ];
+        // The frame URL's parameters in the web client's order and with its
+        // values (capture `14-activities`): the appearance settings it
+        // passes on, at their defaults, then the ticket and where it runs.
+        for (name, value) in [
+            ("referrer_id", "undefined"),
+            ("custom_id", "undefined"),
+            ("theme", if dark { "darker" } else { "light" }),
+            ("ui_density", "default"),
+            ("message_display_compact", "false"),
+            ("font_scale", "100"),
+            ("reduced_motion", "false"),
+            ("high_contrast", "false"),
+            ("forced_colors", "false"),
+            ("underline_links", "false"),
+            ("hide_personal_information", "false"),
+        ] {
+            params.push((name, value.to_owned()));
+        }
         if let Some(ticket) = ticket {
             params.push(("discord_proxy_ticket", ticket.to_owned()));
         }
@@ -1067,14 +1211,30 @@ mod frame {
         params.push(("channel_id", instance.channel_id.to_string()));
         params.push(("frame_id", frame_id.to_owned()));
         params.push(("platform", "desktop".to_owned()));
-        params.push(("theme", if dark { "dark" } else { "light" }.to_owned()));
+        params.push(("discord_shim", "1".to_owned()));
         let query = params
             .iter()
             .map(|(name, value)| format!("{name}={}", glib::Uri::escape_string(value, None, false)))
             .collect::<Vec<_>>()
             .join("&");
+        // The frame's hello carries what it always did: where it runs, not
+        // the appearance settings.
         let hello: serde_json::Map<String, Value> = params
             .iter()
+            .filter(|(name, _)| {
+                matches!(
+                    *name,
+                    "instance_id"
+                        | "location_id"
+                        | "launch_id"
+                        | "theme"
+                        | "discord_proxy_ticket"
+                        | "guild_id"
+                        | "channel_id"
+                        | "frame_id"
+                        | "platform"
+                )
+            })
             .map(|(name, value)| ((*name).to_owned(), Value::String(value.clone())))
             .collect();
         // JSON for the script, with `<` escaped so nothing can close the tag.
@@ -1262,7 +1422,24 @@ frame.src = {src_js};
                     }
                     self.reply(cmd, &nonce, json!({ "evt": event }));
                 }
-                "SET_ACTIVITY" => self.reply(cmd, &nonce, args["activity"].clone()),
+                "SET_ACTIVITY" => {
+                    // The activity as Discord sets it: named after the app,
+                    // "Playing" unless the app said otherwise (the SDK
+                    // rejects a reply without both).
+                    let mut activity = args["activity"].clone();
+                    if !activity.is_object() {
+                        activity = json!({});
+                    }
+                    if activity["name"].as_str().is_none() {
+                        activity["name"] = json!(self.name);
+                    }
+                    if activity["type"].as_u64().is_none() {
+                        activity["type"] = json!(0);
+                    }
+                    activity["application_id"] =
+                        json!(self.instance.borrow().application_id.to_string());
+                    self.reply(cmd, &nonce, activity);
+                }
                 "SET_CONFIG" => self.reply(cmd, &nonce, args),
                 "CAPTURE_LOG" => {
                     tracing::debug!(activity = %self.name, level = %args["level"], message = %args["message"], "activity log");
@@ -1373,17 +1550,28 @@ frame.src = {src_js};
                 ("response_type".to_owned(), "code".to_owned()),
                 ("scope".to_owned(), scopes.join(" ")),
             ];
-            for name in ["state", "code_challenge", "code_challenge_method", "nonce"] {
+            // `state` goes even when empty (`state=`), as the web client
+            // sends it (capture `14-activities`).
+            query.push((
+                "state".to_owned(),
+                args["state"].as_str().unwrap_or_default().to_owned(),
+            ));
+            for name in ["code_challenge", "code_challenge_method", "nonce"] {
                 if let Some(value) = args[name].as_str() {
                     query.push((name.to_owned(), value.to_owned()));
                 }
             }
             let silent = args["prompt"] == "none";
-            let asked_type = args["integration_type"].as_u64();
+            // The integration type the SDK asked for, else a user install:
+            // named on the preview's query and in the grant's body, but not
+            // on the grant's query (capture `14-activities`).
+            let integration_type = args["integration_type"].as_u64().unwrap_or(1);
             let Some((_, http, _)) = app.active() else {
                 return;
             };
-            let preview_query = encode(&query);
+            let mut preview_pairs = query.clone();
+            preview_pairs.push(("integration_type".to_owned(), integration_type.to_string()));
+            let preview_query = encode(&preview_pairs);
             let preview_http = http.clone();
             let frame = Rc::downgrade(self);
             crate::video_setup::spawn_local(
@@ -1400,13 +1588,6 @@ frame.src = {src_js};
                             return;
                         }
                     };
-                    // A user install when the app offers one, as the
-                    // official client chooses.
-                    let integration_type = asked_type.unwrap_or_else(|| {
-                        u64::from(
-                            !preview["application"]["integration_types_config"]["1"].is_null(),
-                        )
-                    });
                     let channel_type = app
                         .with_session(|session| {
                             session.store.read(|state| {
@@ -1427,8 +1608,6 @@ frame.src = {src_js};
                             "channel_type": channel_type,
                         },
                     });
-                    let mut query = query;
-                    query.push(("integration_type".to_owned(), integration_type.to_string()));
                     let grant = {
                         let frame = Rc::downgrade(&frame);
                         let app = app.clone();
@@ -1473,7 +1652,9 @@ frame.src = {src_js};
                             );
                         }
                     };
-                    if silent && preview["authorized"] == true {
+                    // Development aid: consent given without asking.
+                    let automatic = std::env::var_os("KUBECORD_ACTIVITY_AUTHORIZE").is_some();
+                    if automatic || (silent && preview["authorized"] == true) {
                         grant();
                         return;
                     }
@@ -1517,11 +1698,14 @@ frame.src = {src_js};
             let me = app
                 .with_session(|session| session.user.as_ref().map(|user| user.id.to_string()))
                 .flatten();
+            let Some((_, http, _)) = app.active() else {
+                return;
+            };
             let frame = Rc::downgrade(self);
             let checked = token.clone();
             crate::video_setup::spawn_local(
                 app,
-                async move { kc_http::cdn::oauth2_me(&checked).await },
+                async move { http.oauth2_me(&checked).await },
                 move |_, answer| {
                     let Some(frame) = frame.upgrade() else {
                         return;
@@ -1736,9 +1920,13 @@ frame.src = {src_js};
                 if let Some(guild) = guild {
                     out["guild_id"] = json!(guild.to_string());
                 }
-                if let Some(name) = &channel.name {
-                    out["name"] = json!(name);
-                }
+                // A DM has no name of its own: the one the client shows.
+                out["name"] = json!(
+                    channel
+                        .name
+                        .clone()
+                        .unwrap_or_else(|| state.channel_title(channel))
+                );
                 if let Some(topic) = &channel.topic {
                     out["topic"] = json!(topic);
                 }
@@ -1889,6 +2077,11 @@ mod tests {
                 "https://1211781489931452447.discordsays.com/?instance_id=i-1577-gc-10-20"
             )
         );
+        // The web client's parameters, in its order (capture `14-activities`).
+        assert!(page.contains(
+            "&location_id=gc-10-20&launch_id=1577&referrer_id=undefined&custom_id=undefined&theme=darker&ui_density=default&message_display_compact=false&font_scale=100&reduced_motion=false&high_contrast=false&forced_colors=false&underline_links=false&hide_personal_information=false&discord_proxy_ticket="
+        ));
+        assert!(page.contains("&guild_id=10&channel_id=20&frame_id=f-1&platform=desktop&discord_shim=1"));
         assert!(page.contains("frame_id=f-1"));
         assert!(page.contains("platform=desktop"));
         assert!(page.contains("referrerpolicy=\"origin\""));

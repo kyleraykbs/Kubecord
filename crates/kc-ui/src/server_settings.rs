@@ -12,6 +12,7 @@ use libadwaita::prelude::*;
 use serde_json::{Value, json};
 
 use kc_core::Snowflake;
+use kc_http::client::SettingsRead;
 use kc_http::{Invite, RoleEdit, cdn};
 use kc_state::permissions::{self, GROUPS};
 use kc_state::time::{iso_to_unix_millis, unix_millis_now};
@@ -434,6 +435,8 @@ impl AppState {
             community: gtk::Box::new(gtk::Orientation::Vertical, 0),
         });
 
+        self.settings_reads(guild, &[SettingsRead::NewMemberWelcome, SettingsRead::Templates]);
+
         let pages = gtk::Stack::new();
         pages.set_transition_type(gtk::StackTransitionType::Crossfade);
         for (id, _, _, _) in &shown {
@@ -518,6 +521,12 @@ impl AppState {
                     "bans" => app.load_bans(&opened),
                     "invites" => app.load_invites(&opened),
                     "audit" => app.load_audit(&opened),
+                    "roles" => app.settings_reads(
+                        opened.guild,
+                        &[SettingsRead::Integrations, SettingsRead::RoleMemberCounts],
+                    ),
+                    "emoji" => app.settings_reads(opened.guild, &[SettingsRead::Emojis]),
+                    "stickers" => app.settings_reads(opened.guild, &[SettingsRead::Stickers]),
                     _ => {}
                 }
             }
@@ -663,7 +672,7 @@ impl AppState {
                 target.toast("A server name needs at least 2 characters");
                 return;
             }
-            app.patch_guild(&target, json!({ "name": text }), "Server name saved");
+            app.save_guild_profile(&target, Some(text), None, "Server name saved");
         });
         about.add(&name);
         let description = adw::EntryRow::new();
@@ -674,16 +683,7 @@ impl AppState {
         let target = panel.clone();
         description.connect_apply(move |row| {
             let text = row.text().trim().to_owned();
-            let value = if text.is_empty() {
-                Value::Null
-            } else {
-                json!(text)
-            };
-            app.patch_guild(
-                &target,
-                json!({ "description": value }),
-                "Description saved",
-            );
+            app.save_guild_profile(&target, None, Some(text), "Description saved");
         });
         about.add(&description);
         page.append(&about);
@@ -806,6 +806,51 @@ impl AppState {
         messages.add(&notifications);
         page.append(&messages);
         page
+    }
+
+    /// Reads what the web client reads as a Server Settings page opens
+    /// (captures of 2026-12-02), together; Kubecord's pages are built from
+    /// what it already has, so the answers are not used.
+    fn settings_reads(self: &Rc<Self>, guild: Snowflake, reads: &[SettingsRead]) {
+        let Some((_, http, _)) = self.active() else {
+            return;
+        };
+        for &read in reads {
+            let http = http.clone();
+            self.spawn(async move { http.server_settings_read(guild, read).await.map(|_| ()) }, |_, _| {});
+        }
+    }
+
+    /// Renames the server or sets its description the way the web client
+    /// does (captures of 2026-12-02): reads the server's profile, then sends
+    /// it back through the profile route with the change (and the rest as
+    /// it was).
+    fn save_guild_profile(
+        self: &Rc<Self>,
+        panel: &Rc<Panel>,
+        name: Option<String>,
+        description: Option<String>,
+        done: &'static str,
+    ) {
+        let Some((_, http, _)) = self.active() else {
+            return;
+        };
+        let guild = panel.guild;
+        let panel = panel.clone();
+        spawn_local(
+            self,
+            async move {
+                let profile = http.guild_profile(guild).await?;
+                let name = name.unwrap_or_else(|| profile["name"].as_str().unwrap_or_default().to_owned());
+                let description = description
+                    .unwrap_or_else(|| profile["description"].as_str().unwrap_or_default().to_owned());
+                http.edit_guild_profile(guild, &profile, &name, &description).await
+            },
+            move |_, result| match result {
+                Ok(_) => panel.toast(done),
+                Err(error) => panel.fail("Could not save", &error),
+            },
+        );
     }
 
     fn patch_guild(self: &Rc<Self>, panel: &Rc<Panel>, body: Value, done: &'static str) {
@@ -1085,7 +1130,7 @@ impl AppState {
         let page = page_box();
         let editor = Rc::new(RoleEditor {
             guild,
-            role: role_id,
+            current: std::cell::RefCell::new(role.clone()),
             toasts: toasts.clone(),
             permissions: Cell::new(role.permissions),
             reverting: Cell::new(false),
@@ -1316,13 +1361,31 @@ impl AppState {
         let Some((_, http, _)) = self.active() else {
             return;
         };
-        let (guild, role) = (editor.guild, editor.role);
+        let guild = editor.guild;
+        let before = editor.current.borrow().clone();
+        let after = edit.apply(&before);
+        editor.current.replace(after.clone());
         let editor = editor.clone();
         spawn_local(
             self,
-            async move { http.edit_role(guild, role, &edit).await },
-            move |_, result| {
+            async move { http.edit_role(guild, &after).await },
+            move |app, result| {
+                if let Ok(saved) = &result
+                    && let Some((_, _, store)) = app.active()
+                {
+                    // The gateway's GUILD_ROLE_UPDATE may come later.
+                    store.write(|state| {
+                        if let Some(known) = state
+                            .guilds
+                            .get_mut(&guild)
+                            .and_then(|server| server.roles.iter_mut().find(|known| known.id == saved.id))
+                        {
+                            *known = saved.clone();
+                        }
+                    });
+                }
                 if let Err(error) = result {
+                    editor.current.replace(before);
                     tracing::warn!(%error, "role edit failed");
                     let toast = adw::Toast::new(&format!("Could not save: {}", error.describe()));
                     toast.set_timeout(10);
@@ -1861,15 +1924,19 @@ impl AppState {
             button.set_sensitive(false);
             let button = button.downgrade();
             let link = link.downgrade();
+            // The web client names the code it made last time for this
+            // channel, which Discord hands back while it is still good.
+            let validate = LAST_INVITES.with_borrow(|last| last.get(&channel_id).cloned());
             spawn_local(
                 &app,
-                async move { http.create_invite_with(channel_id, max_age, max_uses).await },
+                async move { http.create_invite_with(channel_id, validate.as_deref(), max_age, max_uses).await },
                 move |app, result| {
                     if let Some(button) = button.upgrade() {
                         button.set_sensitive(true);
                     }
                     match result {
                         Ok(code) if !code.is_empty() => {
+                            LAST_INVITES.with_borrow_mut(|last| last.insert(channel_id, code.clone()));
                             let url = format!("https://discord.gg/{code}");
                             if let Some(link) = link.upgrade() {
                                 link.set_text(&url);
@@ -2038,10 +2105,18 @@ impl AppState {
     }
 }
 
+thread_local! {
+    /// The invite code made last for each channel this session.
+    static LAST_INVITES: RefCell<std::collections::HashMap<Snowflake, String>> =
+        RefCell::new(std::collections::HashMap::new());
+}
+
 /// The role being edited, with its permissions as last sent.
 struct RoleEditor {
     guild: Snowflake,
-    role: Snowflake,
+    /// The role as last saved (or being saved): the web client sends the
+    /// whole role with every change (captures of 2026-12-02).
+    current: std::cell::RefCell<Role>,
     toasts: adw::ToastOverlay,
     permissions: Cell<u64>,
     reverting: Cell<bool>,

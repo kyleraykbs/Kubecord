@@ -150,10 +150,17 @@ impl AppState {
         if reply_to.is_some() {
             self.cancel_context();
         }
+        // A reply's reference names the server, as the web client's does.
+        let guild_id = self
+            .with_session(|session| {
+                session.store.read(|state| state.channels.get(&channel_id).and_then(|known| known.guild_id))
+            })
+            .flatten();
         let message = kc_http::Outgoing {
             sticker_ids: vec![sticker],
             reply_to,
             mention_reply: mention,
+            guild_id,
             ..kc_http::Outgoing::default()
         };
         self.spawn(async move { http.send(channel_id, &message).await }, |app, result| {

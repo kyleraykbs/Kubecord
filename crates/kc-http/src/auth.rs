@@ -8,6 +8,15 @@
 //! super properties every other request does, and the `X-Fingerprint` the
 //! logged-out web client gets from `GET /experiments`.
 //!
+//! The web client's login page does more than sign in: as it opens it asks
+//! for the experiments (`{"location":"Login"}`), and about 1.4 s later for
+//! `/auth/location-metadata` and `/auth/conditional/start` (the passkey
+//! offer), all before anything is typed (capture `01-login-cold`). One
+//! [`AuthClient`] stands for one opened login page: it is made when the page
+//! is shown ([`AuthClient::open_login_page`]) and kept for every attempt on
+//! it, so the fingerprint and cookies stay the same throughout, and when the
+//! sign-in gives a token its cookies go to the account's jar.
+//!
 //! The password and codes never reach a log or an error: nothing here logs a
 //! request or response body, [`Password`] and [`MfaChallenge`] print
 //! redacted, request bodies are wiped once sent, and errors are built from
@@ -26,6 +35,7 @@ use zeroize::{Zeroize, Zeroizing};
 
 use crate::API_BASE;
 use crate::client::{CaptchaAnswer, browser_headers};
+use crate::cookies::CookieJar;
 use crate::error::{Error, Result};
 
 /// The page the login requests come from.
@@ -72,6 +82,10 @@ pub struct MfaChallenge {
     pub backup: bool,
     /// A security key: not supported here (it needs a browser).
     pub webauthn: bool,
+    /// The id Discord gives this login attempt with the challenge; the web
+    /// client sends it back, last, in the code check's body (capture
+    /// `01-login-cold`, `POST /auth/mfa/totp`).
+    pub login_instance_id: Option<String>,
 }
 
 impl fmt::Debug for MfaChallenge {
@@ -82,6 +96,7 @@ impl fmt::Debug for MfaChallenge {
             .field("sms", &self.sms)
             .field("backup", &self.backup)
             .field("webauthn", &self.webauthn)
+            .field("login_instance_id", &self.login_instance_id.is_some())
             .finish()
     }
 }
@@ -163,18 +178,24 @@ pub fn login_body(
     to_bytes(body)
 }
 
-/// The body of a two-factor code check.
+/// The body of a two-factor code check (TOTP, backup code or SMS alike):
+/// `{"code","ticket","login_source":null,"gift_code_sku_id":null,
+/// "login_instance_id"}`, the last echoing the id the login's challenge
+/// carried (capture `01-login-cold`).
 pub fn mfa_body(
     code: &Password,
-    ticket: &str,
+    challenge: &MfaChallenge,
     captcha: Option<&CaptchaAnswer>,
 ) -> Zeroizing<Vec<u8>> {
     let mut body = json!({
         "code": code.expose(),
-        "ticket": ticket,
+        "ticket": challenge.ticket,
         "login_source": null,
         "gift_code_sku_id": null,
     });
+    if let Some(id) = &challenge.login_instance_id {
+        body["login_instance_id"] = json!(id);
+    }
     add_captcha(&mut body, captcha);
     to_bytes(body)
 }
@@ -236,6 +257,7 @@ pub fn parse_response(
                 backup: flag("backup"),
                 // `webauthn` is a JSON string of options when offered.
                 webauthn: value.get("webauthn").is_some_and(|value| !value.is_null()),
+                login_instance_id: text("login_instance_id"),
             });
         }
         return AuthResponse::Rejected(Rejection::Other(
@@ -338,6 +360,18 @@ pub fn parse_response(
     }))
 }
 
+/// The `captcha_session_id` of a captcha challenge, which the web client
+/// sends back as `X-Captcha-Session-Id` with the solved retry.
+pub fn captcha_session_id(body: &[u8]) -> Option<String> {
+    let value = serde_json::from_slice::<Value>(body).ok()?;
+    value.get("captcha_key")?;
+    value
+        .get("captcha_session_id")?
+        .as_str()
+        .filter(|id| !id.is_empty())
+        .map(str::to_owned)
+}
+
 /// What `POST /auth/mfa/sms/send` reports: the masked phone number.
 pub fn parse_sms_sent(body: &[u8]) -> Option<String> {
     serde_json::from_slice::<Value>(body)
@@ -347,15 +381,22 @@ pub fn parse_sms_sent(body: &[u8]) -> Option<String> {
         .map(str::to_owned)
 }
 
-/// A logged-out client for the login requests. Clones share the fingerprint,
-/// which is kept for the whole sign-in (the code check uses the same one).
+/// A logged-out client for one opened login page. Clones share the
+/// fingerprint and cookies, which are kept for every attempt on the page
+/// (the code check uses the same ones as the password).
 #[derive(Clone)]
 pub struct AuthClient {
     http: wreq::Client,
     base: String,
     locale: String,
-    timezone: String,
     fingerprint: Arc<Mutex<Option<String>>>,
+    /// Held while the fingerprint is being fetched, so the page opening and
+    /// a quick first attempt do not both ask.
+    fetching: Arc<tokio::sync::Mutex<()>>,
+    cookies: CookieJar,
+    /// The `captcha_session_id` of the last captcha Discord asked for, sent
+    /// back with its answer.
+    captcha_session: Arc<Mutex<Option<String>>>,
 }
 
 impl Default for AuthClient {
@@ -374,45 +415,95 @@ impl AuthClient {
     pub fn with_base(base: impl Into<String>) -> Self {
         let base = base.into().trim_end_matches('/').to_owned();
         let loopback = base.starts_with("http://127.0.0.1:");
+        let cookies = CookieJar::in_memory();
         let http = crate::browser::client_builder()
             .https_only(!loopback)
             // Keep the device cookies Discord sets on the first request
             // (`__dcfduid` / `__sdcfduid`, tied to the fingerprint) and send
             // them on the rest of the sign-in. Without them Discord issues the
             // two-factor ticket but rejects the code ("invalid"), the same as
-            // a browser with cookies blocked.
-            .cookie_store(true)
+            // a browser with cookies blocked. They go on to the account's jar
+            // when the sign-in gives a token.
+            .cookie_provider(cookies.store())
             .build()
             .expect("wreq client");
         Self {
             http,
             base,
             locale: "en-US".to_owned(),
-            timezone: std::env::var("TZ").unwrap_or_else(|_| "UTC".to_owned()),
             fingerprint: Arc::new(Mutex::new(None)),
+            fetching: Arc::new(tokio::sync::Mutex::new(())),
+            cookies,
+            captcha_session: Arc::new(Mutex::new(None)),
         }
     }
 
+    /// A logged-out request from the login page, with the fingerprint once
+    /// it is known (the web client sends it on everything after the
+    /// experiments answered).
     fn request(&self, method: wreq::Method, path: &str) -> wreq::RequestBuilder {
-        browser_headers(
-            self.http.request(method, format!("{}{}", self.base, path)),
+        let request = browser_headers(
+            self.http.request(method.clone(), format!("{}{}", self.base, path)),
+            &method,
             LOGIN_REFERER,
             &self.locale,
-            &self.timezone,
-        )
+        );
+        match self.fingerprint.lock().clone() {
+            Some(fingerprint) => request.header("x-fingerprint", fingerprint),
+            None => request,
+        }
     }
 
-    /// The fingerprint from `GET /experiments`, fetched once. A failure is
-    /// not fatal: the login is sent without one.
+    /// The sign-in's cookies.
+    pub fn cookies(&self) -> &CookieJar {
+        &self.cookies
+    }
+
+    /// What the web client's login page asks for as it opens: the
+    /// experiments (which give the fingerprint), then, about 1.4 s after the
+    /// page appeared, `GET /auth/location-metadata` and
+    /// `POST /auth/conditional/start` together (capture `01-login-cold`:
+    /// 462.5 s, then both at 463.9 s). Answers are not needed; failures are
+    /// ignored.
+    pub async fn open_login_page(&self) {
+        let opened = tokio::time::Instant::now();
+        let _ = self.fingerprint().await;
+        tokio::time::sleep_until(opened + std::time::Duration::from_millis(1400)).await;
+        let metadata = async {
+            let _ = crate::browser::send(self.request(wreq::Method::GET, "/auth/location-metadata")).await;
+        };
+        // An empty POST (`content-length: 0`, no `content-type`) with an
+        // empty `authorization`, as the page's passkey offer sends it.
+        let conditional = async {
+            let _ = crate::browser::send(
+                self.request(wreq::Method::POST, "/auth/conditional/start")
+                    .header("authorization", "")
+                    .body(Vec::<u8>::new()),
+            )
+            .await;
+        };
+        tokio::join!(metadata, conditional);
+    }
+
+    /// The fingerprint from `GET /experiments?with_guild_experiments=true`
+    /// (sent with `{"location":"Login"}`, as the login page does), fetched
+    /// once. A failure is not fatal: the login is sent without one, and the
+    /// next request asks again.
     pub async fn fingerprint(&self) -> Option<String> {
         if let Some(fingerprint) = self.fingerprint.lock().clone() {
             return Some(fingerprint);
         }
-        let response = self
-            .request(wreq::Method::GET, "/experiments")
-            .send()
-            .await
-            .ok()?;
+        let _fetching = self.fetching.lock().await;
+        if let Some(fingerprint) = self.fingerprint.lock().clone() {
+            return Some(fingerprint);
+        }
+        let request = self
+            .request(wreq::Method::GET, "/experiments?with_guild_experiments=true")
+            .header("x-context-properties", {
+                use base64::Engine as _;
+                base64::engine::general_purpose::STANDARD.encode(json!({ "location": "Login" }).to_string())
+            });
+        let response = crate::browser::send(request).await.ok()?;
         if !response.status().is_success() {
             tracing::info!(status = %response.status(), "no login fingerprint");
             return None;
@@ -436,14 +527,15 @@ impl AuthClient {
         self.post("/auth/login", body, captcha).await
     }
 
-    /// Checks a two-factor code against the login's ticket.
+    /// Checks a two-factor code against the login's challenge.
     pub async fn submit_code(
         &self,
         method: MfaMethod,
         code: &Password,
-        ticket: &str,
+        challenge: &MfaChallenge,
         captcha: Option<&CaptchaAnswer>,
     ) -> Result<AuthResponse> {
+        let ticket = challenge.ticket.as_str();
         // Diagnostics for a rejected code: the code's shape and the ticket's
         // length, never their values, so a mangled/empty code or a missing
         // ticket is visible without leaking the secret.
@@ -456,7 +548,7 @@ impl AuthClient {
             has_captcha = captcha.is_some(),
             "submitting a two-factor code"
         );
-        let body = mfa_body(code, ticket, captcha);
+        let body = mfa_body(code, challenge, captcha);
         self.post(method.path(), body, captcha).await
     }
 
@@ -505,7 +597,13 @@ impl AuthClient {
         captcha: Option<&CaptchaAnswer>,
     ) -> Result<AuthResponse> {
         let (status, retry_after, bytes) = self.send(path, body, captcha).await?;
-        match parse_response(status, retry_after, &bytes) {
+        let response = parse_response(status, retry_after, &bytes);
+        if let AuthResponse::Token(token) = &response {
+            // The browser carries the login page's cookies into the app:
+            // the account's jar takes them over.
+            CookieJar::for_token(token).absorb(&self.cookies);
+        }
+        match response {
             AuthResponse::Captcha {
                 service,
                 sitekey,
@@ -530,20 +628,24 @@ impl AuthClient {
         body: Zeroizing<Vec<u8>>,
         captcha: Option<&CaptchaAnswer>,
     ) -> Result<(StatusCode, Option<f64>, Zeroizing<Vec<u8>>)> {
+        // Fetched first, so `request` adds it.
+        let _ = self.fingerprint().await;
         let mut request = self
             .request(wreq::Method::POST, path)
             .header("content-type", "application/json");
-        if let Some(fingerprint) = self.fingerprint().await {
-            request = request.header("x-fingerprint", fingerprint);
-        }
         if let Some(captcha) = captcha {
             request = request.header("x-captcha-key", &captcha.key);
             if let Some(rqtoken) = &captcha.rqtoken {
                 request = request.header("x-captcha-rqtoken", rqtoken);
             }
+            // The web client's captcha retry sends the challenge's session
+            // id back too, when it had one.
+            if let Some(session) = self.captcha_session.lock().take() {
+                request = request.header("x-captcha-session-id", session);
+            }
         }
         // wreq takes its own copy; ours is wiped when `body` drops.
-        let response = request.body(body.to_vec()).send().await?;
+        let response = crate::browser::send(request.body(body.to_vec())).await?;
         drop(body);
         let status = response.status();
         let retry_after = response
@@ -553,6 +655,9 @@ impl AuthClient {
             .and_then(|value| value.parse::<f64>().ok());
         let bytes = Zeroizing::new(response.bytes().await?.to_vec());
         tracing::info!(path, %status, "login request answered");
+        if let Some(session) = captcha_session_id(&bytes) {
+            *self.captcha_session.lock() = Some(session);
+        }
         // On a failure, log Discord's own error code and message (never the
         // request, which holds the password/code). This is how Discord
         // describes the problem, so a rejected login can be diagnosed.
@@ -605,15 +710,34 @@ mod tests {
         assert_eq!(value["captcha_rqtoken"], "rq");
     }
 
+    fn challenge(ticket: &str, instance: Option<&str>) -> MfaChallenge {
+        MfaChallenge {
+            ticket: ticket.into(),
+            totp: true,
+            sms: true,
+            backup: true,
+            webauthn: false,
+            login_instance_id: instance.map(str::to_owned),
+        }
+    }
+
     #[test]
     fn mfa_bodies() {
-        let body = mfa_body(&Password::new("123456"), "ticket", None);
-        let value: Value = serde_json::from_slice(&body).unwrap();
-        assert_eq!(
-            value,
-            json!({"code": "123456", "ticket": "ticket", "login_source": null,
-                   "gift_code_sku_id": null})
+        // As `01-login-cold` sends it: the login's instance id goes last.
+        let body = mfa_body(
+            &Password::new("123456"),
+            &challenge("ticket", Some("8e2c6b5a-a780-4d35-9ad3-2690f9411475")),
+            None,
         );
+        assert_eq!(
+            std::str::from_utf8(&body).unwrap(),
+            r#"{"code":"123456","ticket":"ticket","login_source":null,"gift_code_sku_id":null,"login_instance_id":"8e2c6b5a-a780-4d35-9ad3-2690f9411475"}"#
+        );
+        // A challenge without one (an older answer) sends none.
+        let value: Value =
+            serde_json::from_slice(&mfa_body(&Password::new("1"), &challenge("t", None), None))
+                .unwrap();
+        assert_eq!(value.get("login_instance_id"), None);
         let value: Value = serde_json::from_slice(&sms_send_body("t", None)).unwrap();
         assert_eq!(value, json!({"ticket": "t"}));
         // With a captcha answer the key rides along in the body.
@@ -636,13 +760,7 @@ mod tests {
     fn secrets_never_print() {
         let password = Password::new("hunter2");
         assert!(!format!("{password:?}").contains("hunter2"));
-        let challenge = MfaChallenge {
-            ticket: "secret-ticket".into(),
-            totp: true,
-            sms: false,
-            backup: true,
-            webauthn: false,
-        };
+        let challenge = challenge("secret-ticket", Some("instance"));
         assert!(!format!("{challenge:?}").contains("secret-ticket"));
         let token = parse(200, r#"{"token":"mfa.abcdefghijklmnopqrstuvwxyz"}"#);
         assert!(!format!("{token:?}").contains("abcdefghijklmnopqrstuvwxyz"));
@@ -663,17 +781,11 @@ mod tests {
     fn two_factor_is_asked_for() {
         let response = parse(
             200,
-            r#"{"user_id":"1","mfa":true,"sms":true,"ticket":"t1","backup":true,"totp":true,"webauthn":null}"#,
+            r#"{"user_id":"1","mfa":true,"sms":true,"ticket":"t1","backup":true,"totp":true,"webauthn":null,"login_instance_id":"8e2c6b5a-a780-4d35-9ad3-2690f9411475"}"#,
         );
         assert_eq!(
             response,
-            AuthResponse::Mfa(MfaChallenge {
-                ticket: "t1".into(),
-                totp: true,
-                sms: true,
-                backup: true,
-                webauthn: false,
-            })
+            AuthResponse::Mfa(challenge("t1", Some("8e2c6b5a-a780-4d35-9ad3-2690f9411475")))
         );
         let response = parse(
             200,
@@ -714,6 +826,14 @@ mod tests {
             rejected(400, r#"{"captcha_key":["invalid-response"]}"#),
             Rejection::Other(_)
         ));
+        assert_eq!(
+            captcha_session_id(
+                br#"{"captcha_key":["captcha-required"],"captcha_sitekey":"s","captcha_session_id":"sess"}"#
+            )
+            .as_deref(),
+            Some("sess")
+        );
+        assert_eq!(captcha_session_id(br#"{"captcha_session_id":"x"}"#), None);
     }
 
     #[test]
@@ -896,11 +1016,11 @@ mod tests {
             ("200 OK", r#"{"fingerprint":"111.fp","assignments":[]}"#),
             (
                 "400 Bad Request",
-                r#"{"captcha_key":["captcha-required"],"captcha_sitekey":"site","captcha_service":"hcaptcha","captcha_rqtoken":"rq"}"#,
+                r#"{"captcha_key":["captcha-required"],"captcha_sitekey":"site","captcha_service":"hcaptcha","captcha_rqtoken":"rq","captcha_session_id":"sess"}"#,
             ),
             (
                 "200 OK",
-                r#"{"user_id":"1","mfa":true,"sms":false,"ticket":"tick","backup":true,"totp":true,"webauthn":null}"#,
+                r#"{"user_id":"1","mfa":true,"sms":false,"ticket":"tick","backup":true,"totp":true,"webauthn":null,"login_instance_id":"inst"}"#,
             ),
             ("200 OK", r#"{"token":"the-token","user_settings":{}}"#),
         ])
@@ -921,18 +1041,20 @@ mod tests {
             panic!("expected two-factor");
         };
         let response = client
-            .submit_code(
-                MfaMethod::Totp,
-                &Password::new("123456"),
-                &challenge.ticket,
-                None,
-            )
+            .submit_code(MfaMethod::Totp, &Password::new("123456"), &challenge, None)
             .await
             .unwrap();
         assert_eq!(response, AuthResponse::Token(Token::new("the-token")));
 
         let seen = server.await.unwrap();
-        assert!(seen[0].head.starts_with("GET /api/v9/experiments "));
+        assert!(seen[0]
+            .head
+            .starts_with("GET /api/v9/experiments?with_guild_experiments=true "));
+        // {"location":"Login"}
+        assert_eq!(
+            header(&seen[0], "x-context-properties"),
+            Some("eyJsb2NhdGlvbiI6IkxvZ2luIn0=")
+        );
         for request in &seen[1..] {
             assert_eq!(header(request, "authorization"), None);
             assert_eq!(header(request, "x-fingerprint"), Some("111.fp"));
@@ -946,12 +1068,43 @@ mod tests {
         assert_eq!(seen[2].body["captcha_key"], "solved");
         assert_eq!(seen[2].body["captcha_rqtoken"], "rq");
         assert_eq!(header(&seen[2], "x-captcha-key"), Some("solved"));
+        assert_eq!(header(&seen[2], "x-captcha-session-id"), Some("sess"));
+        assert_eq!(header(&seen[3], "x-captcha-session-id"), None);
         assert!(seen[3].head.starts_with("POST /api/v9/auth/mfa/totp "));
         assert_eq!(
             seen[3].body,
             json!({"code": "123456", "ticket": "tick", "login_source": null,
-                   "gift_code_sku_id": null})
+                   "gift_code_sku_id": null, "login_instance_id": "inst"})
         );
+    }
+
+    #[tokio::test]
+    async fn opening_the_login_page_asks_what_the_web_page_asks() {
+        let (base, server) = serve(vec![
+            ("200 OK", r#"{"fingerprint":"222.fp","assignments":[]}"#),
+            ("200 OK", r#"{"consent_required":false,"country_code":"US"}"#),
+            ("200 OK", r#"{"challenge":"{}","ticket":"t"}"#),
+        ])
+        .await;
+        let client = AuthClient::with_base(base);
+        client.open_login_page().await;
+        let mut seen = server.await.unwrap();
+        assert!(seen[0]
+            .head
+            .starts_with("GET /api/v9/experiments?with_guild_experiments=true "));
+        assert_eq!(header(&seen[0], "x-fingerprint"), None);
+        // The other two go together, in either order.
+        seen[1..].sort_by_key(|request| request.head.starts_with("POST"));
+        assert!(seen[1].head.starts_with("GET /api/v9/auth/location-metadata "));
+        assert_eq!(header(&seen[1], "x-fingerprint"), Some("222.fp"));
+        assert_eq!(header(&seen[1], "authorization"), None);
+        assert!(seen[2].head.starts_with("POST /api/v9/auth/conditional/start "));
+        assert_eq!(header(&seen[2], "x-fingerprint"), Some("222.fp"));
+        assert_eq!(header(&seen[2], "authorization"), Some(""));
+        // An empty body (HTTP/2 sends it as `content-length: 0`, as
+        // `HttpClient::request` does; this HTTP/1.1 test server sees none).
+        assert!(matches!(header(&seen[2], "content-length"), None | Some("0")));
+        assert_eq!(header(&seen[2], "content-type"), None);
     }
 
     #[tokio::test]
