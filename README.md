@@ -328,6 +328,12 @@ The smaller differences are listed in
   heard when others play them), with right-click to preview.
 - **Voice processing**: noise suppression, echo cancellation, automatic gain and
   input sensitivity.
+- **Call controls**: a bar over the call while you point at it, a timer for
+  how long you've been in, and per-user volumes remembered.
+- **Activities**: Discord's Activities (its golf game, chess, Wordle, …).
+  Start one from a call or from the message box in any channel or DM, join
+  one from the call or from a Game Invitation card, and see who's playing.
+  Optional Activity mods and a Web Inspector for tinkering.
 
   <img src="https://github.com/user-attachments/assets/74427ba5-3679-47b1-b78c-f0f7fddfb376" width="420" alt="Voice settings">
 
@@ -351,7 +357,9 @@ The smaller differences are listed in
   website videos play there too when [yt-dlp](https://github.com/yt-dlp/yt-dlp)
   is installed (the Nix package brings it).
 - **Attachments**: embeds and files (with download), and previews of files
-  before you send them. Remove the link previews from your own messages.
+  before you send them. Drop or paste files to upload them; a picture that's
+  too large can be compressed to fit. Remove the link previews from your own
+  messages.
 - **GIFs**: every kind (MP4, GIF, …), with favorites and search (including
   partial favorites search, matched by link).
 - **Emoji**: server and standard emoji with a picker, `:shortcode:` emoji as
@@ -362,7 +370,8 @@ The smaller differences are listed in
 - **Spellcheck**: with suggestions on right-click.
 - **Typing indicators**: with an option to hide your own.
 - **Apps and bots**: slash commands with autocomplete and file options;
-  buttons, select menus and forms; app commands on users and messages.
+  buttons, select menus and forms; app commands on users and messages; Add
+  App to install a bot's app to a server or your account.
 - **Message logger**: keeps deleted messages (shown in red) and edit history,
   locally only, with separate keep times for text and media, and size limits
   that drop the largest media first.
@@ -393,7 +402,8 @@ The smaller differences are listed in
   settings.
 - **Settings**: extensive, and settable from Nix too (see [docs/nix.md](docs/nix.md)).
 - **Theming**: follows your GTK colors (Stylix compatible), or uses Discord's
-  own dark and light themes, with Discord's font optional.
+  own themes (Dark, Ash, Onyx and Light, plus the Classic ones), with
+  Discord's font optional.
 - **Transparency**: a see-through background with adjustable opacity.
 
   <img width="600" alt="Kubecord with a transparent background" src="https://github.com/user-attachments/assets/ab7c98be-4eb6-4d38-b36c-92a870cdda3d" />
@@ -407,7 +417,6 @@ The smaller differences are listed in
 - Server events
 - Sending super reactions
 - AutoMod and onboarding settings
-- Discord's web activities (its golf game, chess, wordle, …)
 - Animated profile overlays
 
 ## Building
