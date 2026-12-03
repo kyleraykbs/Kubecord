@@ -256,7 +256,8 @@ ban is unlikely; friending people is the most likely place to get one.
 <br>
 
 **It looks like Discord's website in Chrome.** Kubecord was checked against
-captures of the real website, request by request:
+captures of the real website, request by request (every action, and how each
+was checked: [docs/web-client-parity.md](docs/web-client-parity.md)):
 
 - **The connection itself**: TLS through BoringSSL (Chrome's own library) with
   Chrome's handshake, and Chrome's HTTP/2 settings. A typical Rust or Python
@@ -295,6 +296,9 @@ passed. They can be turned off in Settings → Advanced, behind a big warning.
   Cloudflare's JavaScript check on discord.com, which Kubecord can't do.
 - Voice and video use Discord's UDP protocol, as the desktop app does; the
   website uses WebRTC.
+
+The smaller differences are listed in
+[docs/web-client-parity.md](docs/web-client-parity.md#what-isnt-matched).
 
 </details>
 
@@ -466,6 +470,15 @@ crates/kc-probe     protocol probe CLI
 crates/kubecord     application entry point
 data/               desktop entry and icons
 ```
+
+### Matching the web client
+
+Every request, gateway message and header Kubecord sends is meant to match
+discord.com in stock Chrome. What it does for each action, and how it was
+checked, is in [docs/web-client-parity.md](docs/web-client-parity.md). The
+tools to capture Kubecord and Chrome doing the same thing and compare them
+are in [tools/wirecheck](tools/wirecheck/README.md). After changing a
+request, compare it against a capture of the website.
 
 ### Demo mode
 

@@ -437,6 +437,20 @@ button.kc-link-button:hover {
     background-color: alpha(black, 0.6);
 }
 
+/* The play badge over a video's poster. */
+.kc-play-badge {
+    min-width: 56px;
+    min-height: 56px;
+    border-radius: 9999px;
+    color: white;
+    background-color: alpha(black, 0.6);
+}
+
+/* The triangle's weight sits left of its box: nudged to look centred. */
+.kc-play-badge image {
+    margin-left: 3px;
+}
+
 .kc-file {
     padding: 8px 12px;
     border-radius: 8px;
@@ -575,6 +589,34 @@ button.kc-link-button:hover {
 
 .kc-poll progressbar.kc-poll-winner progress {
     background-color: @success_bg_color;
+}
+
+/* An app's "Game Invitation" (a message that started an Activity). */
+.kc-app-invite {
+    padding: 16px;
+    border-radius: 12px;
+    background-color: alpha(@window_fg_color, 0.05);
+}
+
+.kc-app-invite-icon {
+    border-radius: 12px;
+}
+
+.kc-app-invite-play {
+    padding: 8px 16px;
+    border-radius: 8px;
+    font-weight: bold;
+    color: #1e1f22;
+    background-color: #ffffff;
+}
+
+.kc-app-invite-play:hover {
+    background-color: #e6e6e9;
+}
+
+.kc-app-invite-play:disabled {
+    color: alpha(@window_fg_color, 0.5);
+    background-color: alpha(@window_fg_color, 0.08);
 }
 
 .kc-search-chip {

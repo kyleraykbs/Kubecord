@@ -231,6 +231,11 @@ pub struct Guild {
     /// Where join and boost messages are posted.
     #[serde(default)]
     pub system_channel_id: Option<Snowflake>,
+    /// What the system channel leaves out (`SUPPRESS_*`); with
+    /// [`Guild::SUPPRESS_JOIN_NOTIFICATION_REPLIES`] join messages take no
+    /// wave.
+    #[serde(default)]
+    pub system_channel_flags: u64,
     /// 0: all messages, 1: only mentions.
     #[serde(default)]
     pub default_message_notifications: Option<u8>,
@@ -240,6 +245,15 @@ pub struct Guild {
 }
 
 impl Guild {
+    /// `system_channel_flags`: no "Wave to say hi" on join messages.
+    pub const SUPPRESS_JOIN_NOTIFICATION_REPLIES: u64 = 1 << 3;
+
+    /// Whether join messages here offer a wave (the server's "Prompt
+    /// members to reply to welcome messages with a sticker").
+    pub fn join_replies_allowed(&self) -> bool {
+        self.system_channel_flags & Self::SUPPRESS_JOIN_NOTIFICATION_REPLIES == 0
+    }
+
     /// A Community server (which stage channels, among others, need).
     pub fn is_community(&self) -> bool {
         self.features.iter().any(|feature| feature == "COMMUNITY")

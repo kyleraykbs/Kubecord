@@ -371,17 +371,16 @@ impl AppState {
         // status dot below the avatar instead of on its corner.
         user_avatar_slot.set_valign(gtk::Align::Center);
 
-        // Names wrap at spaces onto a second line; a single word too long
-        // for the bar is cut with an ellipsis instead of broken.
+        // One line, cut with an ellipsis, as in Discord's user panel: the bar
+        // is the same height for every account. (Wrapping at spaces made a
+        // name with a space ask for two lines' height even when it fit on
+        // one.)
         let user_name_label = gtk::Label::new(None);
         user_name_label.set_xalign(0.0);
-        user_name_label.set_wrap(true);
-        user_name_label.set_wrap_mode(gtk::pango::WrapMode::Word);
-        user_name_label.set_lines(2);
+        user_name_label.set_single_line_mode(true);
         user_name_label.set_ellipsize(gtk::pango::EllipsizeMode::End);
         // A small natural width lets the box hand the name the leftover
-        // space; measured at its full width, the wrapped height came out
-        // short of what the narrower allocation needed.
+        // space rather than widening the sidebar for a long name.
         user_name_label.set_max_width_chars(1);
         user_name_label.set_hexpand(true);
         user_name_label.add_css_class("heading");

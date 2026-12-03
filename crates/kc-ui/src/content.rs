@@ -363,6 +363,38 @@ fn local_time(iso: &str) -> Option<glib::DateTime> {
 }
 
 /// Display size for media of the given pixel dimensions.
+/// Shows the first frame of the local video at `uri` (`file://…`) in
+/// `picture`. GTK's media file prerolls to it without playing; the frame is
+/// kept as a still and the media file (with its decoder) let go.
+fn local_video_poster(picture: &gtk::Picture, uri: &str) {
+    let Some(path) = crate::images::local_path(uri).filter(|path| path.exists()) else {
+        return;
+    };
+    let media = gtk::MediaFile::for_filename(&path);
+    media.set_muted(true);
+    // The media file keeps itself (through this handler) until a frame or
+    // an error arrives; then the cycle is broken.
+    let keep = Rc::new(std::cell::RefCell::new(Some(media.clone())));
+    let target = picture.downgrade();
+    let held = keep.clone();
+    media.connect_invalidate_contents(move |media| {
+        if media.intrinsic_width() <= 0 {
+            return;
+        }
+        if let Some(picture) = target.upgrade()
+            && picture.paintable().is_none()
+        {
+            picture.set_paintable(Some(&media.current_image()));
+        }
+        let held = held.clone();
+        glib::idle_add_local_once(move || drop(held.take()));
+    });
+    media.connect_error_notify(move |_| {
+        let keep = keep.clone();
+        glib::idle_add_local_once(move || drop(keep.take()));
+    });
+}
+
 fn fit(width: u32, height: u32) -> (i32, i32) {
     let (width, height) = (f64::from(width.max(1)), f64::from(height.max(1)));
     let scale = (MEDIA_MAX_WIDTH / width)
@@ -1304,22 +1336,25 @@ impl AppState {
     fn media_preview(self: &Rc<Self>, media: Media) -> gtk::Widget {
         let (display_width, display_height) = fit(media.width, media.height);
         let scale = self.window.scale_factor().max(1) as u32;
-        let mut url = cdn::resized(
-            media.still,
-            display_width as u32 * scale,
-            display_height as u32 * scale,
-        );
-        if matches!(media.kind, MediaKind::Video { .. }) && url.starts_with(cdn::MEDIA_BASE) {
-            // The proxy renders a still frame of a video on request.
-            url.push_str("&format=webp");
-        }
+        let (pixel_width, pixel_height) =
+            (display_width as u32 * scale, display_height as u32 * scale);
+        // A video file's poster is a still frame the media proxy renders on
+        // request; a webpage video's is its thumbnail image.
+        let video_file = matches!(media.kind, MediaKind::Video { file_url: Some(_) });
+        let url = if video_file {
+            cdn::video_poster(media.still, pixel_width, pixel_height)
+        } else {
+            cdn::resized(media.still, pixel_width, pixel_height)
+        };
 
         let picture = gtk::Picture::new();
         picture.set_can_shrink(true);
         picture.set_content_fit(gtk::ContentFit::Cover);
-        // With no poster (a bare video link), the frame keeps its size for
-        // the video played in it.
-        picture.set_size_request(if media.still.is_empty() { display_width } else { -1 }, display_height);
+        // A video's frame keeps its size before its poster arrives (or when
+        // it has none), so the play badge sits in the middle of it and the
+        // video played in it fills it.
+        let fixed_width = media.still.is_empty() || matches!(media.kind, MediaKind::Video { .. });
+        picture.set_size_request(if fixed_width { display_width } else { -1 }, display_height);
         picture.add_css_class("kc-media");
         picture.set_overflow(gtk::Overflow::Hidden);
         if let Some(description) = media.description.filter(|text| !text.is_empty()) {
@@ -1333,16 +1368,21 @@ impl AppState {
         let mut cover: Vec<gtk::Widget> = Vec::new();
         match &media.kind {
             MediaKind::Video { .. } => {
+                // A round badge in the middle of the frame.
+                let badge = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+                badge.add_css_class("kc-play-badge");
+                badge.set_halign(gtk::Align::Center);
+                badge.set_valign(gtk::Align::Center);
+                badge.set_can_target(false);
                 let play = gtk::Image::from_icon_name("media-playback-start-symbolic");
-                play.set_pixel_size(48);
-                play.add_css_class("osd");
-                play.add_css_class("circular");
+                play.set_pixel_size(24);
+                play.set_hexpand(true);
                 play.set_halign(gtk::Align::Center);
                 play.set_valign(gtk::Align::Center);
-                play.set_can_target(false);
-                overlay.add_overlay(&play);
+                badge.append(&play);
+                overlay.add_overlay(&badge);
                 overlay.add_css_class("kc-video-frame");
-                cover.push(play.upcast());
+                cover.push(badge.upcast());
             }
             MediaKind::Gif { .. } | MediaKind::AnimatedGif => {
                 let tag = gtk::Label::new(Some("GIF"));
@@ -1412,6 +1452,10 @@ impl AppState {
                             picture.set_paintable(Some(texture));
                         }
                     });
+                } else if video_file && still.starts_with("file://") {
+                    // A kept copy of a deleted message's video: no proxy
+                    // to render a poster, so take the file's first frame.
+                    local_video_poster(&picture, &still);
                 } else {
                     app.images.set_picture(&picture, &still);
                 }

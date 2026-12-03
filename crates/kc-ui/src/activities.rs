@@ -183,6 +183,50 @@ thread_local! {
     static LEFT: RefCell<HashMap<String, (Snowflake, Instant)>> = RefCell::new(HashMap::new());
     /// Proxy tickets asked for ahead of a launch or join, by (app, channel).
     static TICKETS: RefCell<HashMap<(Snowflake, Snowflake), Ticket>> = RefCell::new(HashMap::new());
+    /// Game Invitation cards on screen: (channel, message, card), redrawn
+    /// when an Activity starts or ends in their channel.
+    static GAME_INVITES: RefCell<Vec<(Snowflake, Snowflake, gtk::glib::WeakRef<gtk::Box>)>> =
+        const { RefCell::new(Vec::new()) };
+}
+
+/// What a Game Invitation card's button does, as the web client decides it
+/// (`ACTIVITY_INSTANCE_EMBED`): with nothing running, Play starts a new
+/// game where Activities may start; a running one is joined, and one this
+/// session is in shows as Joined.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum InviteAction {
+    Launch,
+    /// Nothing runs and none may start here: the reason.
+    CannotLaunch,
+    Join,
+    Joined,
+}
+
+impl InviteAction {
+    fn label(&self) -> &'static str {
+        match self {
+            Self::Launch | Self::CannotLaunch => "Play",
+            Self::Join => "Join",
+            Self::Joined => "Joined",
+        }
+    }
+
+    /// The line under the app's name when nothing is running.
+    fn ended_text(&self) -> &'static str {
+        match self {
+            Self::CannotLaunch => "Game has ended.",
+            _ => "Game ended. Start a new one?",
+        }
+    }
+
+    fn pick(running: Option<&Instance>, mine: bool, can_launch: bool) -> Self {
+        match running {
+            None if can_launch => Self::Launch,
+            None => Self::CannotLaunch,
+            Some(_) if mine => Self::Joined,
+            Some(_) => Self::Join,
+        }
+    }
 }
 
 /// Who waits for a proxy ticket asked for ahead of time.
@@ -874,6 +918,7 @@ impl AppState {
                 .flatten();
             if open == Some(instance.channel_id) {
                 self.refresh_voice_view();
+                self.refresh_game_invites(instance.channel_id);
             }
         }
         #[cfg(feature = "activities")]
@@ -881,6 +926,153 @@ impl AppState {
         #[cfg(not(feature = "activities"))]
         if mine {
             self.set_status("This build of Kubecord has no web view, so it cannot show Activities");
+        }
+    }
+}
+
+impl AppState {
+    /// The "Game Invitation" card under an app's message that started an
+    /// Activity (`activity_instance`), as the web client draws it: the
+    /// app, whether a game runs here and who plays, and Play or Join.
+    pub(crate) fn activity_invite_card(
+        self: &Rc<Self>,
+        message: &kc_state::Message,
+        guild_id: Option<Snowflake>,
+        state: &kc_state::State,
+    ) -> Option<gtk::Widget> {
+        let application = message.application.as_ref()?;
+        message.activity_instance.as_ref()?;
+        let card = gtk::Box::new(gtk::Orientation::Vertical, 12);
+        card.add_css_class("kc-app-invite");
+        card.set_halign(gtk::Align::Start);
+        card.set_width_request(360);
+        card.set_margin_top(4);
+        let can_launch = state
+            .channels
+            .get(&message.channel_id)
+            .is_some_and(|channel| hosts_activities(channel.kind))
+            && (guild_id.is_none()
+                || state.can(message.channel_id, kc_state::permissions::USE_EMBEDDED_ACTIVITIES));
+        self.fill_game_invite(&card, application, message.channel_id, guild_id, can_launch);
+        GAME_INVITES.with_borrow_mut(|cards| {
+            cards.retain(|(_, id, card)| *id != message.id && card.upgrade().is_some());
+            cards.push((message.channel_id, message.id, card.downgrade()));
+        });
+        // Keep what it knows of the app for the call's tiles and the shelf.
+        APPS.with_borrow_mut(|apps| {
+            if !matches!(apps.get(&application.id), Some(Some(_))) && !application.name.is_empty() {
+                apps.insert(application.id, Some((application.name.clone(), application.icon.clone())));
+            }
+        });
+        Some(card.upcast())
+    }
+
+    fn fill_game_invite(
+        self: &Rc<Self>,
+        card: &gtk::Box,
+        application: &kc_state::MessageApplication,
+        channel_id: Snowflake,
+        guild_id: Option<Snowflake>,
+        can_launch: bool,
+    ) {
+        clear_box(card);
+        let running = running_in(channel_id)
+            .into_iter()
+            .filter(|instance| instance.application_id == application.id)
+            .max_by_key(|instance| instance.people().len());
+        let me = self
+            .with_session(|session| session.user.as_ref().map(|user| user.id))
+            .flatten();
+        let session_id = self
+            .active()
+            .and_then(|(account, ..)| crate::session::session_id(account));
+        let mine = running
+            .as_ref()
+            .is_some_and(|instance| instance.has(me, session_id.as_deref()));
+        let action = InviteAction::pick(running.as_ref(), mine, can_launch);
+
+        let header = gtk::Label::new(Some("Game Invitation"));
+        header.add_css_class("caption-heading");
+        header.add_css_class("dim-label");
+        header.set_xalign(0.0);
+        card.append(&header);
+
+        let row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+        let icon = gtk::Image::new();
+        icon.set_pixel_size(56);
+        icon.add_css_class("kc-app-invite-icon");
+        icon.set_overflow(gtk::Overflow::Hidden);
+        match &application.icon {
+            Some(hash) => self.images.set_image(&icon, &cdn::app_icon(application.id, hash, 128)),
+            None => icon.set_icon_name(Some(crate::widgets::first_icon(&[
+                "applications-games-symbolic",
+                "input-gaming-symbolic",
+            ]))),
+        }
+        row.append(&icon);
+        let text = gtk::Box::new(gtk::Orientation::Vertical, 2);
+        text.set_valign(gtk::Align::Center);
+        text.set_hexpand(true);
+        let name = if application.name.is_empty() {
+            app_name(application.id).unwrap_or_else(|| "Activity".to_owned())
+        } else {
+            application.name.clone()
+        };
+        let title = gtk::Label::new(Some(&name));
+        title.add_css_class("heading");
+        title.set_xalign(0.0);
+        title.set_ellipsize(gtk::pango::EllipsizeMode::End);
+        text.append(&title);
+        let info = match &running {
+            None => action.ended_text().to_owned(),
+            Some(instance) => format!("{} playing", instance.people().len()),
+        };
+        let info = gtk::Label::new(Some(&info));
+        info.add_css_class("caption");
+        info.set_xalign(0.0);
+        info.set_wrap(true);
+        text.append(&info);
+        row.append(&text);
+        card.append(&row);
+
+        let button = gtk::Button::with_label(action.label());
+        button.add_css_class("kc-app-invite-play");
+        button.set_hexpand(true);
+        match action {
+            InviteAction::CannotLaunch => {
+                button.set_sensitive(false);
+                button.set_tooltip_text(Some("You cannot launch an activity here"));
+            }
+            InviteAction::Joined => button.set_sensitive(false),
+            InviteAction::Launch | InviteAction::Join => {
+                let app = self.clone();
+                let application_id = application.id;
+                button.connect_clicked(move |button| {
+                    button.set_sensitive(false);
+                    if action == InviteAction::Launch {
+                        app.launch_activity(application_id, (channel_id, guild_id));
+                    } else {
+                        app.join_activity(application_id, (channel_id, guild_id));
+                    }
+                });
+            }
+        }
+        card.append(&button);
+    }
+
+    /// An Activity started, changed or ended in `channel_id`: its Game
+    /// Invitation cards show Play, Join or Joined again.
+    fn refresh_game_invites(self: &Rc<Self>, channel_id: Snowflake) {
+        let messages: Vec<Snowflake> = GAME_INVITES.with_borrow_mut(|cards| {
+            cards.retain(|(_, _, card)| card.upgrade().is_some());
+            cards
+                .iter()
+                .filter(|(channel, ..)| *channel == channel_id)
+                .map(|(_, message, _)| *message)
+                .collect()
+        });
+        for message in messages {
+            self.message_updated(channel_id, message);
         }
     }
 }
@@ -2051,6 +2243,28 @@ mod tests {
         let names: Vec<&str> = apps.iter().map(|app| app.name.as_str()).collect();
         assert_eq!(names, ["Wordle", "Putt Party"]);
         assert_eq!(apps[0].icon.as_deref(), Some("abc"));
+    }
+
+    /// The card's button, as the web client's: Play with nothing running
+    /// (disabled where none may start), Join, or Joined once in it.
+    #[test]
+    fn a_game_invitation_offers_play_join_or_joined() {
+        let instance = Instance {
+            application_id: Snowflake::new(1),
+            launch_id: "9".into(),
+            composite_id: String::new(),
+            location_id: "pc-2".into(),
+            channel_id: Snowflake::new(2),
+            guild_id: None,
+            participants: vec![(Snowflake::new(3), "s".into())],
+        };
+        assert_eq!(InviteAction::pick(None, false, true), InviteAction::Launch);
+        assert_eq!(InviteAction::pick(None, false, false), InviteAction::CannotLaunch);
+        assert_eq!(InviteAction::pick(Some(&instance), false, true), InviteAction::Join);
+        assert_eq!(InviteAction::pick(Some(&instance), true, true), InviteAction::Joined);
+        assert_eq!(InviteAction::Launch.ended_text(), "Game ended. Start a new one?");
+        assert_eq!(InviteAction::CannotLaunch.ended_text(), "Game has ended.");
+        assert_eq!(InviteAction::CannotLaunch.label(), "Play");
     }
 
     #[test]

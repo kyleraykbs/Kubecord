@@ -1231,6 +1231,9 @@ impl State {
         if let Some(system) = data.get("system_channel_id") {
             guild.system_channel_id = system.as_str().and_then(|id| id.parse().ok());
         }
+        if let Some(flags) = data["system_channel_flags"].as_u64() {
+            guild.system_channel_flags = flags;
+        }
         if let Some(level) = data["default_message_notifications"].as_u64() {
             guild.default_message_notifications = Some(level as u8);
         }

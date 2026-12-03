@@ -438,6 +438,8 @@ impl LoginPage {
         scroll.set_child(Some(&clamp));
 
         let page = adw::ToolbarView::new();
+        // Painted like the chat when the window is see-through (theme.rs).
+        page.add_css_class("kc-login");
         page.add_top_bar(&adw::HeaderBar::new());
         page.set_content(Some(&scroll));
 

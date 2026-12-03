@@ -136,6 +136,22 @@ pub fn resized(proxy_url: &str, width: u32, height: u32) -> String {
     format!("{proxy_url}{separator}width={width}&height={height}")
 }
 
+/// A still frame of a video on the media proxy, at `width` x `height`, as
+/// the web client asks for a video attachment's poster:
+/// `{proxy_url}format=webp&width=W&height=H` (the proxy URL Discord hands out
+/// already ends in `&`). Anything not on the proxy is returned as is.
+pub fn video_poster(proxy_url: &str, width: u32, height: u32) -> String {
+    if !proxy_url.starts_with(MEDIA_BASE) {
+        return proxy_url.to_owned();
+    }
+    let separator = match proxy_url.chars().last() {
+        Some('?' | '&') => "",
+        _ if proxy_url.contains('?') => "&",
+        _ => "?",
+    };
+    format!("{proxy_url}{separator}format=webp&width={width}&height={height}")
+}
+
 /// Downloads a media URL without credentials.
 pub async fn fetch(url: &str) -> Result<Vec<u8>> {
     fetch_up_to(url, MAX_DOWNLOAD_BYTES).await
@@ -273,6 +289,39 @@ mod tests {
         assert_eq!(
             resized("https://example.com/a.png", 400, 300),
             "https://example.com/a.png"
+        );
+    }
+
+    #[test]
+    fn a_video_poster_is_asked_for_as_the_web_client_does() {
+        // Capture 07-search: `…mp4?ex=…&is=…&hm=…&format=webp&width=550&height=309`.
+        assert_eq!(
+            video_poster(
+                "https://media.discordapp.net/attachments/1/2/a.mp4?ex=1&is=2&hm=3&",
+                550,
+                309
+            ),
+            "https://media.discordapp.net/attachments/1/2/a.mp4?ex=1&is=2&hm=3&format=webp&width=550&height=309"
+        );
+        assert_eq!(
+            video_poster(
+                "https://media.discordapp.net/attachments/1/2/a.mp4",
+                550,
+                309
+            ),
+            "https://media.discordapp.net/attachments/1/2/a.mp4?format=webp&width=550&height=309"
+        );
+        assert_eq!(
+            video_poster(
+                "https://media.discordapp.net/attachments/1/2/a.mp4?ex=1",
+                550,
+                309
+            ),
+            "https://media.discordapp.net/attachments/1/2/a.mp4?ex=1&format=webp&width=550&height=309"
+        );
+        assert_eq!(
+            video_poster("file:///logs/a.mp4", 550, 309),
+            "file:///logs/a.mp4"
         );
     }
 }

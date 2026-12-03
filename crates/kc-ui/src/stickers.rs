@@ -18,6 +18,25 @@ use crate::widgets::label;
 
 /// Discord's waving Wumpus, the sticker its "Wave to say hi" sends.
 pub(crate) const WAVE_STICKER: Snowflake = Snowflake(749_054_660_769_218_631);
+
+/// The stickers a join message's "Wave to say hi!" picks from (id and
+/// format), in the web client's order (bundle of 2026-11).
+const GREET_STICKERS: [(Snowflake, u8); 6] = [
+    (WAVE_STICKER, LOTTIE),
+    (Snowflake(751_606_379_340_365_864), LOTTIE),
+    (Snowflake(754_108_890_559_283_200), LOTTIE),
+    (Snowflake(781_291_131_828_699_156), 2),
+    (Snowflake(816_087_792_291_282_944), LOTTIE),
+    (Snowflake(819_128_604_311_027_752), LOTTIE),
+];
+
+/// The sticker a join message offers this account, as the web client picks
+/// it: by the creation times of the account and the message, so it stays
+/// the same each time the message is drawn.
+fn greet_sticker(me: Option<Snowflake>, message: Snowflake) -> (Snowflake, u8) {
+    let sum = me.map_or(0, Snowflake::timestamp) + message.timestamp();
+    GREET_STICKERS[(sum % GREET_STICKERS.len() as u64) as usize]
+}
 const LOTTIE: u8 = 3;
 /// Shown in a message, and in the picker.
 const MESSAGE_SIZE: i32 = 160;
@@ -170,18 +189,24 @@ impl AppState {
         });
     }
 
-    /// "Wave to say hi": greets someone who just joined with the waving
-    /// sticker, as a reply to their join message.
-    fn wave_to(self: &Rc<Self>, message: &Message, button: &gtk::Button) {
+    /// "Wave to say hi": greets someone who just joined with `sticker`, as
+    /// a reply to their join message in `guild_id`'s channel.
+    fn wave_to(
+        self: &Rc<Self>,
+        message: &Message,
+        guild_id: Option<Snowflake>,
+        sticker: Snowflake,
+        button: &gtk::Button,
+    ) {
         let Some((_, http, _)) = self.active() else {
             return;
         };
-        let (channel_id, message_id, guild_id) = (message.channel_id, message.id, message.guild_id);
+        let (channel_id, message_id) = (message.channel_id, message.id);
         button.set_sensitive(false);
         let button = button.clone();
         spawn_local(
             self,
-            async move { http.greet(channel_id, WAVE_STICKER, Some((guild_id, message_id))).await },
+            async move { http.greet(channel_id, sticker, Some((guild_id, message_id))).await },
             move |app, result| {
                 if let Err(error) = result {
                     button.set_sensitive(true);
@@ -191,18 +216,24 @@ impl AppState {
         );
     }
 
-    /// The "Wave to say hi!" button under a join message.
-    pub(crate) fn wave_button(self: &Rc<Self>, message: &Message) -> gtk::Button {
+    /// The "Wave to say hi!" button under a join message in `guild_id`.
+    pub(crate) fn wave_button(
+        self: &Rc<Self>,
+        message: &Message,
+        guild_id: Option<Snowflake>,
+        me: Option<Snowflake>,
+    ) -> gtk::Button {
+        let (sticker, format) = greet_sticker(me, message.id);
         let button = gtk::Button::new();
         button.add_css_class("kc-wave");
         let content = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-        content.append(&self.sticker_picture(WAVE_STICKER, LOTTIE, 28, true));
+        content.append(&self.sticker_picture(sticker, format, 28, true));
         content.append(&label("Wave to say hi!", &[]));
         button.set_child(Some(&content));
         button.set_halign(gtk::Align::Start);
         let app = self.clone();
         let message = message.clone();
-        button.connect_clicked(move |button| app.wave_to(&message, button));
+        button.connect_clicked(move |button| app.wave_to(&message, guild_id, sticker, button));
         button
     }
 
@@ -374,6 +405,16 @@ impl AppState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The web client's pick: (account time + message time) mod 6.
+    #[test]
+    fn a_join_message_offers_the_web_clients_sticker() {
+        let at = |unix_ms: u64| Snowflake::from_unix_millis(unix_ms, 0);
+        let me = at(1_600_000_000_000);
+        assert_eq!(greet_sticker(Some(me), at(1_700_000_000_000)).0, GREET_STICKERS[(3_300_000_000_000u64 % 6) as usize].0);
+        assert_eq!(greet_sticker(Some(me), at(1_700_000_000_001)).0, GREET_STICKERS[(3_300_000_000_001u64 % 6) as usize].0);
+        assert_eq!(greet_sticker(None, at(1_700_000_000_000)).0, GREET_STICKERS[(1_700_000_000_000u64 % 6) as usize].0);
+    }
 
     #[test]
     fn a_frame_becomes_a_texture_of_its_size() {

@@ -276,6 +276,14 @@ pub struct Message {
     /// A poll the message carries.
     #[serde(default)]
     pub poll: Option<Poll>,
+    /// The app behind an Activity invitation (`activity_instance`), as
+    /// Discord embeds it in the message.
+    #[serde(default)]
+    pub application: Option<MessageApplication>,
+    /// An Activity started from this message (an app's launch command):
+    /// the official client shows it as a "Game Invitation" card.
+    #[serde(default)]
+    pub activity_instance: Option<ActivityInstanceRef>,
     /// Deleted on Discord, and shown from the message log.
     #[serde(skip)]
     pub deleted: bool,
@@ -286,6 +294,22 @@ pub struct Message {
     /// Never sent by Discord; always [`SendState::Sent`] for its messages.
     #[serde(skip)]
     pub send_state: SendState,
+}
+
+/// The app a message names (`application`): enough to draw its card.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct MessageApplication {
+    pub id: Snowflake,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub icon: Option<String>,
+}
+
+/// The Activity instance a message started (`i-<launch>-<location>`).
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ActivityInstanceRef {
+    pub id: String,
 }
 
 /// An earlier version of a message's text, kept by the message log.
@@ -520,6 +544,8 @@ impl Message {
             interaction: None,
             call: None,
             poll: None,
+            application: None,
+            activity_instance: None,
             deleted: false,
             edits: Vec::new(),
             send_state: SendState::Sending,
@@ -572,6 +598,24 @@ impl Message {
 #[cfg(test)]
 mod tests {
     use super::EmbedMedia;
+
+    /// An app's /launch answer carries the app and the instance it started
+    /// (capture `03-navigation`, Putt Party).
+    #[test]
+    fn a_launch_answer_reads_its_app_and_instance() {
+        let message: super::Message = serde_json::from_value(serde_json::json!({
+            "id": "10", "channel_id": "2", "type": 20,
+            "author": {"id": "945737671223947305", "username": "Putt Party", "bot": true},
+            "application": {"id": "945737671223947305", "name": "Putt Party",
+                "icon": "12ee915c2f75d7f2c7d551819534f158", "type": null},
+            "activity_instance": {"id": "i-1577643101483311255-pc-2"}
+        }))
+        .unwrap();
+        let app = message.application.unwrap();
+        assert_eq!((app.id.get(), app.name.as_str()), (945_737_671_223_947_305, "Putt Party"));
+        assert_eq!(app.icon.as_deref(), Some("12ee915c2f75d7f2c7d551819534f158"));
+        assert_eq!(message.activity_instance.unwrap().id, "i-1577643101483311255-pc-2");
+    }
 
     fn media(url: &str, content_type: Option<&str>, flags: u64) -> EmbedMedia {
         EmbedMedia {

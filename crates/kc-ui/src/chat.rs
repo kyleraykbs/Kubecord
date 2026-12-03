@@ -1362,15 +1362,22 @@ impl AppState {
         text_label.set_xalign(0.0);
         text_label.set_wrap(true);
         text_label.set_hexpand(true);
-        // Someone else joined: a button to greet them with a wave.
+        // Someone else joined: a button to greet them with a wave, where
+        // the web client shows one - in a server that prompts for it, for
+        // people (not bots), when this account may write here. Discord
+        // turns a wave down ("Unknown message") where the server has
+        // switched the prompt off.
         if message.kind == 7
+            && let Some(guild_id) = guild
             && state.my_id() != Some(message.author.id)
+            && message.author.bot != Some(true)
+            && state.guild(guild_id).is_some_and(|guild| guild.join_replies_allowed())
             && state.can_send(message.channel_id)
         {
             let column = gtk::Box::new(gtk::Orientation::Vertical, 6);
             column.set_hexpand(true);
             column.append(&text_label);
-            column.append(&self.wave_button(message));
+            column.append(&self.wave_button(message, Some(guild_id), state.my_id()));
             row.append(&column);
             return row;
         }
@@ -1621,6 +1628,9 @@ impl AppState {
         }
         if let Some(poll) = &message.poll {
             column.append(&self.poll_widget(message, poll, state));
+        }
+        if let Some(card) = self.activity_invite_card(message, guild, state) {
+            column.append(&card);
         }
         for sticker in &message.sticker_items {
             column.append(&self.sticker_widget(sticker));

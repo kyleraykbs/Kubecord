@@ -1978,21 +1978,15 @@ impl HttpClient {
     }
 
     /// Greets someone with a sticker (the "Wave to say hi" on a join
-    /// message), replying to `reply_to` (its channel, id and server).
+    /// message), replying to `reply_to`: the channel's server and the
+    /// message's id.
     pub async fn greet(
         &self,
         channel_id: Snowflake,
         sticker_id: Snowflake,
         reply_to: Option<(Option<Snowflake>, Snowflake)>,
     ) -> Result<Message> {
-        let mut body = json!({ "sticker_ids": [sticker_id] });
-        if let Some((guild_id, message_id)) = reply_to {
-            let mut reference = json!({ "channel_id": channel_id, "message_id": message_id });
-            if let Some(guild_id) = guild_id {
-                reference["guild_id"] = json!(guild_id);
-            }
-            body["message_reference"] = reference;
-        }
+        let body = greet_body(channel_id, sticker_id, reply_to);
         let value = self
             .request_json_in(
                 Method::POST,
@@ -3377,6 +3371,28 @@ fn reply_ping_off() -> Value {
 }
 
 /// A message's body as the web client sends it (captures of 2026-12-02):
+/// A greet's body, as the web client's `sendGreetMessage` builds it:
+/// `sticker_ids`, then the reply's `message_reference` (`guild_id` - the
+/// channel's server, left out in a DM - `channel_id`, `message_id`). Its
+/// `allowed_mentions` is unset for a greet, which pings, so it is left out.
+fn greet_body(
+    channel_id: Snowflake,
+    sticker_id: Snowflake,
+    reply_to: Option<(Option<Snowflake>, Snowflake)>,
+) -> Value {
+    let mut body = json!({ "sticker_ids": [sticker_id] });
+    if let Some((guild_id, message_id)) = reply_to {
+        let mut reference = json!({});
+        if let Some(guild_id) = guild_id {
+            reference["guild_id"] = json!(guild_id);
+        }
+        reference["channel_id"] = json!(channel_id);
+        reference["message_id"] = json!(message_id);
+        body["message_reference"] = reference;
+    }
+    body
+}
+
 /// `mobile_network_type, content, nonce, tts`, then a reply's reference
 /// (`guild_id` only in a server) and, when the reply does not ping,
 /// `allowed_mentions`, then `flags`; attachments, stickers and a poll come
@@ -4036,6 +4052,21 @@ mod tests {
 
     fn keys(value: &Value) -> Vec<&str> {
         value.as_object().unwrap().keys().map(String::as_str).collect()
+    }
+
+    /// A wave on a join message names the channel's server first, as the
+    /// web client's `getSendMessageOptionsForReply` does; a DM's names none.
+    #[test]
+    fn greet_bodies_match_the_web_client() {
+        let (channel, sticker) = (Snowflake::new(10), Snowflake::new(749_054_660_769_218_631));
+        let reply = greet_body(channel, sticker, Some((Some(Snowflake::new(1)), Snowflake::new(30))));
+        assert_eq!(keys(&reply), ["sticker_ids", "message_reference"]);
+        assert_eq!(reply["sticker_ids"][0], "749054660769218631");
+        assert_eq!(keys(&reply["message_reference"]), ["guild_id", "channel_id", "message_id"]);
+        assert_eq!(reply["message_reference"]["guild_id"], "1");
+        let dm = greet_body(channel, sticker, Some((None, Snowflake::new(30))));
+        assert_eq!(keys(&dm["message_reference"]), ["channel_id", "message_id"]);
+        assert_eq!(keys(&greet_body(channel, sticker, None)), ["sticker_ids"]);
     }
 
     /// Message bodies in the web client's key order (captures of

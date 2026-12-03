@@ -100,8 +100,11 @@ window.kc-main-window .kc-pane-chat > .top-bar,
 window.kc-main-window .kc-pane-chat > .top-bar:backdrop,
 window.kc-main-window .kc-chat-body,
 window.kc-main-window .kc-pane-friends {{ background-color: {chat}; box-shadow: none; }}
+/* The login page, header included (its bar is cleared above): otherwise
+   nothing at all is painted behind the form and its text. */
+window.kc-main-window toolbarview.kc-login {{ background-color: {chat}; }}
 window.kc-main-window .kc-pane-members {{ background-color: {members}; }}
-{user_bar}window.kc-main-window .kc-pane-chat,
+{user_bar}{composer}window.kc-main-window .kc-pane-chat,
 window.kc-main-window .kc-chat-header,
 window.kc-main-window .kc-chat-header:backdrop,
 window.kc-main-window .kc-pane-sidebar headerbar,
@@ -129,6 +132,15 @@ window.kc-main-window .kc-pane-sidebar headerbar:backdrop {{ box-shadow: inset 0
         user_bar = palette.as_ref().map_or(String::new(), |p| format!(
             "window.kc-main-window .kc-userbar {{ background-color: {}; }}\n",
             see(p.user_bar)
+        )),
+        // The theme's message box is the one large surface left fully
+        // opaque, so GTK declares it the window's opaque region; some
+        // compositors (seen on europa) then draw the row just above that
+        // region as opaque too, a 1px dark line over the chat. A hair short
+        // of opaque looks the same and declares nothing.
+        composer = palette.as_ref().map_or(String::new(), |p| format!(
+            "window.kc-main-window .kc-composer {{ background-color: color-mix(in srgb, {} 99%, transparent); }}\n",
+            p.input
         )),
         sidebar = see(palette.as_ref().map_or("@sidebar_bg_color", |p| p.sidebar)),
         members = see(palette.as_ref().map_or("@sidebar_bg_color", |p| p.members)),
@@ -745,6 +757,12 @@ mod tests {
         let see = transparency_css(80, Some(DiscordTheme::Dark(DiscordDarkTheme::Dark)));
         assert!(see.contains("#121214 80%") && see.contains(".kc-userbar"));
         assert!(!transparency_css(80, None).contains(".kc-userbar"));
+        // The message box stays (just short of) solid, so it is not the
+        // window's opaque region.
+        assert!(see.contains(".kc-composer { background-color: color-mix(in srgb, #222327 99%, transparent); }"));
+        assert!(!transparency_css(80, None).contains(".kc-composer"));
+        assert!(see.contains("toolbarview.kc-login { background-color: color-mix(in srgb, #1a1a1e 80%, transparent); }"));
+        assert!(transparency_css(80, None).contains("toolbarview.kc-login { background-color: color-mix(in srgb, @window_bg_color 80%, transparent); }"));
     }
 
     #[test]
