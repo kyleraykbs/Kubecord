@@ -1047,9 +1047,7 @@ impl AppState {
         let app = self.clone();
         let url = url.to_owned();
         let filename = filename.to_owned();
-        dialog.save(
-            Some(&self.window),
-            gtk::gio::Cancellable::NONE,
+        crate::file_picker::save(&dialog, Some(&self.window),
             move |result| {
                 let Ok(destination) = result else {
                     // The user cancelled the dialog.

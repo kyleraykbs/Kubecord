@@ -165,6 +165,9 @@ pub struct CapturePreferences {
     pub sidebar_width: i32,
     /// Start the camera preview as soon as the camera popup opens.
     pub always_preview: bool,
+    /// Our Go Live's preview (what people see hovering it) is the picture
+    /// chosen in Settings rather than a still of the stream.
+    pub custom_stream_preview: bool,
     /// Show Discord's captchas in kubecord instead of sending the user to
     /// the browser.
     pub captcha_in_app: bool,
@@ -248,6 +251,9 @@ pub struct CapturePreferences {
     /// Underline misspelled words in the message box. On by default.
     #[serde(default = "default_true")]
     pub spellcheck: bool,
+    /// How many of your most used emoji the picker shows at its top (0
+    /// hides the section).
+    pub frequent_emoji_count: u32,
     /// Noise suppression: 0 off, 1 standard (WebRTC), 2 strong (RNNoise).
     pub noise_suppression: u32,
     pub echo_cancellation: bool,
@@ -364,6 +370,7 @@ impl Default for CapturePreferences {
             stream_audio_gain: 1.0,
             sidebar_width: SIDEBAR_WIDTH,
             always_preview: false,
+            custom_stream_preview: false,
             captcha_in_app: true,
             safety_limits: true,
             send_typing: true,
@@ -381,6 +388,7 @@ impl Default for CapturePreferences {
             unload_distant_messages: true,
             animate_gifs_unfocused: false,
             spellcheck: true,
+            frequent_emoji_count: 20,
             follow_system_scheme: true,
             dark_scheme: true,
             discord_dark_theme: DiscordDarkTheme::Dark,

@@ -524,6 +524,16 @@ impl AppState {
         popover: &gtk::Popover,
         channel_id: Snowflake,
     ) {
+        if self.channel_unread(channel_id) {
+            let item = crate::menu::menu_item("Mark As Read", false);
+            let popover = popover.clone();
+            let app = self.clone();
+            item.connect_clicked(move |_| {
+                popover.popdown();
+                app.ack_channel_now(channel_id);
+            });
+            menu.append(&item);
+        }
         let items: [(&str, bool, crate::menu::MenuAction); 3] = [
             (
                 "Add Friends to Group",

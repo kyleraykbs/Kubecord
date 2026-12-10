@@ -185,7 +185,7 @@ impl AppState {
         dialog.set_initial_name(Some(&file_name(url, kind)));
         let app = self.clone();
         let url = url.to_owned();
-        dialog.save(Some(parent), gtk::gio::Cancellable::NONE, move |result| {
+        crate::file_picker::save(&dialog, Some(parent), move |result| {
             let Ok(file) = result else {
                 return;
             };

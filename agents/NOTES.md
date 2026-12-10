@@ -885,3 +885,25 @@ Left (low / uncertain, noted for the user): login Cancel during an in-flight req
 - Verified identical to Chrome 158 on the wire: TLS ClientHello (JA4 without GREASE), HTTP/2 SETTINGS/WINDOW_UPDATE/pseudo order, header order for every request shape, HPACK policy, priority weight 220 (sent 219), `content-length: 0` on bodiless POST/PUT/PATCH, `origin` only on non-GET, one `cookie` field per cookie.
 - Known gaps: no HTTP/3; no `cf_clearance` (Cloudflare JS); UDP voice vs WebRTC; analytics not sent; `x-discord-mfa-authorization` isn't in the order table yet (falls back to a general ranking); after a password login Kubecord still makes one `GET /users/@me` the web client doesn't.
 - The REST/gateway/voice changes from the 2026-12-02 captures are not yet verified with a logged-in Kubecord capture: do the checklist scenarios with `tools/wirecheck/capture-kubecord.sh` and run `wirecheck.py run`.
+
+## File choosers without a FileChooser portal; stream previews without joining (2026-12-07)
+
+- `gtk::FileDialog` goes through xdg-desktop-portal whenever it runs. With `default=gnome` outside a GNOME session, x-d-p-gnome exports only Settings, so the frontend's call fails (`Backend call failed: No such interface "org.freedesktop.impl.portal.FileChooser"` in the portal's journal) and nothing shows. GTK maps the portal's failure response to `DialogError::Dismissed`, the same as the person closing it. `file_picker.rs` treats "dismissed while our window never lost focus, within 3 s" (or `Failed`) as the portal failing, reopens the request as the in-process `FileChooserDialog`, and uses that for the rest of the run. Every `FileDialog` goes through `crate::file_picker::{open, open_multiple, save}`.
+- Stream previews: `GET /api/v9/streams/{key percent-encoded}/preview?version={ms since epoch}` → `{url}` on cdn.discordapp.com (from the 2026-12 HARs; needs Connect, not being in the call; `call:` keys often 404). `stream_preview.rs` reuses an answer for 30 s. Shown when hovering a LIVE row in the channel list, and dimmed behind an unwatched stream tile. Our own Go Live uploads one: `POST /streams/{key}/preview` with `{"thumbnail": "data:image/jpeg;base64,…"}`, a 512×288 JPEG (13-voice.har: posted 2–3 s after the stream's voice session description; a second within a minute got 429, retry_after ≈ 38 s). `PreviewGrab` in `session.rs` asks the encoder for a keyframe 3 s after StreamReady and every 5 min (the repeat interval is a guess, not seen in a capture), `kc_media::thumbnail::keyframe_jpeg` decodes it, and the UI posts it with the account's own `HttpClient`. Settings → Video → Stream Preview can send a picture of your own instead (`custom_stream_preview`, kept at `$XDG_CONFIG_HOME/kubecord/stream-preview.jpg`, centre-cropped to 16:9).
+
+## Rail voice badge and stream viewers (2026-12-09)
+
+- Web client (captured bundle): each server icon gets an "upper badge" (top
+  right; mentions stay bottom right). Not in the server's call: hidden if
+  the server is muted; else a live stage you can see, else the busiest of
+  stream / camera / voice among voice states in channels you can VIEW, not
+  muted, not the AFK channel, not a stage, not blocked users. In the call:
+  stage, else your own stream, else anyone's camera in your channel, else
+  voice, drawn green (`isCurrentUserConnected`). A closed folder shows only
+  your own call's badge. `State::guild_voice_activity` + `rail::rail_voice`.
+- Stream viewers come from STREAM_UPDATE `viewer_ids` (owner gets them for
+  their stream). The web client shows up to 3 24px faces, the last replaced
+  by "+N" past 3, with a hover list. Kubecord puts them bottom right of
+  stream tiles (one CenterBox row with the name and members toggle, so they
+  never overlap) and of a popped-out stream window; `stream_viewers_changed`
+  refreshes both. Demo: `KUBECORD_DEMO=stream-viewers`.

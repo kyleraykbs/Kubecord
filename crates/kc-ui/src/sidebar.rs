@@ -17,36 +17,27 @@ use crate::session::{AccountId, Command};
 use crate::shell::AppState;
 use crate::voice::is_voice_only;
 use crate::widgets::{avatar_with_status, badge, clear_box, first_icon, label};
+use crate::channel_drag::VOICE_DRAG;
 
-/// What a dragged voice participant carries, before their user id.
-const VOICE_DRAG: &str = "kc-voice-user:";
-
-/// How long a channel shows before it is marked read. The web client acks
-/// a channel about 3 s after asking for its messages (2.8-3.3 s in all 23
-/// cases), and a bot's reply about 3 s after the command (Chrome captures,
-/// 2026-11-23).
+/// The least time between two acks of one channel sent to Discord while it
+/// stays open and messages keep arriving. Opening a channel marks it read
+/// at once, here and on Discord; the web client waits about 3 s
+/// (2.8-3.3 s, Chrome captures 2026-11-23), which left channels and DMs
+/// showing unread after they had been read.
 const ACK_DELAY: Duration = Duration::from_secs(3);
 
-thread_local! {
-    /// Acks waiting out [`ACK_DELAY`], per account and channel.
-    static PENDING_ACKS: RefCell<HashMap<(AccountId, Snowflake), glib::SourceId>> =
-        RefCell::new(HashMap::new());
+/// The last ack of a channel sent to Discord, and the one waiting out
+/// [`ACK_DELAY`] after it.
+struct AckSlot {
+    sent_at: std::time::Instant,
+    sent: Snowflake,
+    waiting: Option<glib::SourceId>,
 }
 
-/// Drops the waiting acks of every channel but `keep`: one the user left
-/// before its delay ran out is not marked read.
-fn cancel_acks_except(keep: Option<Snowflake>) {
-    let cancelled: Vec<glib::SourceId> = PENDING_ACKS.with_borrow_mut(|pending| {
-        let gone: Vec<_> = pending
-            .keys()
-            .filter(|(_, channel)| Some(*channel) != keep)
-            .copied()
-            .collect();
-        gone.iter().filter_map(|key| pending.remove(key)).collect()
-    });
-    for timer in cancelled {
-        timer.remove();
-    }
+thread_local! {
+    /// Per account and channel.
+    static ACKS: RefCell<HashMap<(AccountId, Snowflake), AckSlot>> =
+        RefCell::new(HashMap::new());
 }
 
 /// One sidebar row of a guild channel.
@@ -394,7 +385,7 @@ impl AppState {
             button.connect_clicked(move |_| app.open_channel(channel.clone()));
             // Right-click a one-to-one DM for the usual user menu.
             if let Some(recipient) = row.channel.dm_recipient().map(|user| user.id) {
-                self.attach_dm_user_menu(&button, recipient);
+                self.attach_dm_user_menu(&button, recipient, row.channel.id);
             } else if row.channel.kind == ChannelType::GroupDm {
                 self.attach_group_menu(&button, row.channel.id);
             }
@@ -553,6 +544,8 @@ impl AppState {
                 content.append(&name);
                 header.set_child(Some(&content));
                 self.attach_channel_menu(&header, category);
+                self.attach_channel_drag(&header, category);
+                self.attach_channel_drop(&header, category);
                 let app = self.clone();
                 let id = category.id;
                 header.connect_clicked(move |_| {
@@ -579,7 +572,7 @@ impl AppState {
                     self.channel_box.append(&button);
                 }
                 for user in &row.voice {
-                    self.channel_box.append(&self.voice_user_row(user));
+                    self.channel_box.append(&self.voice_user_row(user, &row.channel));
                 }
             }
         }
@@ -662,39 +655,11 @@ impl AppState {
         });
         if voice {
             button.set_tooltip_text(Some("Double-click to join"));
-            // A participant dragged here is moved (with Move Members).
-            if let Some(guild) = channel.guild_id {
-                let drop = gtk::DropTarget::new(String::static_type(), gtk::gdk::DragAction::MOVE);
-                let app = self.clone();
-                let target = channel.id;
-                drop.connect_drop(move |_, value, _, _| {
-                    let Some(user) = value
-                        .get::<String>()
-                        .ok()
-                        .and_then(|text| text.strip_prefix(VOICE_DRAG)?.parse::<Snowflake>().ok())
-                    else {
-                        return false;
-                    };
-                    let allowed = app
-                        .with_session(|session| {
-                            session.store.read(|state| {
-                                state
-                                    .move_targets(guild)
-                                    .iter()
-                                    .any(|(channel, _)| *channel == target)
-                            })
-                        })
-                        .unwrap_or(false);
-                    if !allowed {
-                        app.set_status("You can't move people into that channel");
-                        return false;
-                    }
-                    app.voice_edit(guild, user, kc_http::MemberEdit::Move(Some(target)));
-                    true
-                });
-                button.add_controller(drop);
-            }
         }
+        // Dragged to a new place (Manage Channels); a voice channel also
+        // takes participants dragged onto it (Move Members).
+        self.attach_channel_drag(&button, channel);
+        self.attach_channel_drop(&button, channel);
 
         // Right-click: join or leave a voice channel, mark a text channel read.
         let menu = gtk::GestureClick::new();
@@ -835,7 +800,7 @@ impl AppState {
         popover
     }
 
-    fn voice_user_row(self: &Rc<Self>, user: &VoiceUser) -> gtk::Box {
+    fn voice_user_row(self: &Rc<Self>, user: &VoiceUser, channel: &Channel) -> gtk::Box {
         let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         row.set_margin_start(34);
         row.set_margin_top(2);
@@ -857,6 +822,9 @@ impl AppState {
             let live = gtk::Label::new(Some("LIVE"));
             live.add_css_class("kc-badge");
             row.append(&live);
+            // Their stream's still, beside the row, without joining.
+            let key = crate::session::stream_key(channel.guild_id, channel.id, user.id);
+            self.attach_stream_preview(&row, key, &user.name);
         }
         for (shown, server, icon, tooltip) in [
             (
@@ -923,6 +891,23 @@ impl AppState {
                 &format!("{VOICE_DRAG}{id}").to_value(),
             ))
         });
+        // The pointer carries a card of the person, not a snapshot of the row.
+        let app = self.clone();
+        let (name, avatar) = (user.name.clone(), user.avatar.clone());
+        drag.connect_drag_begin(move |source, drag| {
+            let avatar = app.images.avatar(32, &name, Some(&avatar));
+            let card = crate::channel_drag::drag_card(avatar.upcast(), &name);
+            gtk::DragIcon::for_drag(drag).set_child(Some(&card));
+            drag.set_hotspot(6, 6);
+            if let Some(widget) = source.widget() {
+                widget.add_css_class("kc-dragging");
+            }
+        });
+        drag.connect_drag_end(|source, _, _| {
+            if let Some(widget) = source.widget() {
+                widget.remove_css_class("kc-dragging");
+            }
+        });
         row.add_controller(drag);
         row
     }
@@ -932,7 +917,6 @@ impl AppState {
     /// Shows the friends page and the direct-message list.
     pub(crate) fn open_home(self: &Rc<Self>) {
         kc_core::page::show_home();
-        cancel_acks_except(None);
         self.with_session_mut(|session| {
             session.dm_mode = true;
             session.selected_guild = None;
@@ -986,7 +970,6 @@ impl AppState {
         };
         self.withdraw_channel_notification(active, channel.id);
         kc_core::page::show_channel(channel.guild_id, channel.id);
-        cancel_acks_except(Some(channel.id));
         // Opening a DM, the web client asks whether a call is going on in it.
         if channel.is_private()
             && self.with_session(|session| session.selected_channel != Some(channel.id)).unwrap_or(true)
@@ -1123,37 +1106,90 @@ impl AppState {
         });
     }
 
-    /// Marks the open channel read after [`ACK_DELAY`], as the web client
-    /// does; repeats while one waits fold into it, and leaving the channel
-    /// first cancels it.
+    /// Marks the open channel read up to its newest message: at once here,
+    /// and on Discord at once too, unless an ack of it went out less than
+    /// [`ACK_DELAY`] ago (messages arriving while it is open), when the
+    /// newest one read goes out as that time runs out.
     pub(crate) fn ack_channel(self: &Rc<Self>, channel: Snowflake) {
-        let Some((account, _, store)) = self.active() else {
+        let Some((account, http, store)) = self.active() else {
             return;
         };
-        if !store.read(|state| unread(state, channel))
-            || PENDING_ACKS.with_borrow(|pending| pending.contains_key(&(account, channel)))
-        {
-            return;
-        }
-        let app = Rc::downgrade(self);
-        let timer = glib::timeout_add_local_once(ACK_DELAY, move || {
-            PENDING_ACKS.with_borrow_mut(|pending| pending.remove(&(account, channel)));
-            let Some(app) = app.upgrade() else {
-                return;
-            };
-            let shown = app.active().is_some_and(|(active, _, _)| active == account)
-                && app.with_session(|session| session.selected_channel == Some(channel)) == Some(true);
-            if shown {
-                app.ack_channel_now(channel);
-            }
+        let newest = store.read(|state| {
+            unread(state, channel)
+                .then(|| state.last_message_id(channel))
+                .flatten()
         });
-        PENDING_ACKS.with_borrow_mut(|pending| pending.insert((account, channel), timer));
+        let Some(message_id) = newest else {
+            return;
+        };
+        store.mark_read(channel, message_id);
+        self.queue_sidebar();
+
+        let key = (account, channel);
+        let wait = ACKS.with_borrow(|acks| match acks.get(&key) {
+            None => Some(Duration::ZERO),
+            Some(slot) if slot.waiting.is_some() => None,
+            Some(slot) => Some(ACK_DELAY.saturating_sub(slot.sent_at.elapsed())),
+        });
+        match wait {
+            // One is already waiting; it sends what is read by then.
+            None => {}
+            Some(wait) if wait.is_zero() => self.send_ack(key, http, message_id),
+            Some(wait) => {
+                let app = Rc::downgrade(self);
+                let timer = glib::timeout_add_local_once(wait, move || {
+                    let sent = ACKS.with_borrow_mut(|acks| {
+                        acks.get_mut(&key).map(|slot| {
+                            slot.waiting = None;
+                            slot.sent
+                        })
+                    });
+                    // What was read while the channel was open, never
+                    // messages that came after leaving it.
+                    let read = store.read(|state| {
+                        state.read_states.get(&channel).and_then(|read| read.last_message_id)
+                    });
+                    if let (Some(app), Some(read)) = (app.upgrade(), read)
+                        && Some(read) > sent
+                    {
+                        app.send_ack(key, http, read);
+                    }
+                });
+                ACKS.with_borrow_mut(|acks| {
+                    if let Some(slot) = acks.get_mut(&key) {
+                        slot.waiting = Some(timer);
+                    }
+                });
+            }
+        }
+    }
+
+    fn send_ack(
+        &self,
+        (account, channel): (AccountId, Snowflake),
+        http: kc_http::HttpClient,
+        message_id: Snowflake,
+    ) {
+        ACKS.with_borrow_mut(|acks| {
+            let slot = acks.entry((account, channel)).or_insert(AckSlot {
+                sent_at: std::time::Instant::now(),
+                sent: message_id,
+                waiting: None,
+            });
+            slot.sent_at = std::time::Instant::now();
+            slot.sent = message_id;
+        });
+        let _ = self.cmd_tx.try_send(Command::Ack {
+            http,
+            channel,
+            message_id,
+        });
     }
 
     /// Marks a channel read up to its newest message, locally and on
-    /// Discord, at once (the user asked to).
+    /// Discord, at once (the user asked to: "Mark As Read").
     pub(crate) fn ack_channel_now(self: &Rc<Self>, channel: Snowflake) {
-        let Some((_, http, store)) = self.active() else {
+        let Some((account, http, store)) = self.active() else {
             return;
         };
         let (newest, needed) =
@@ -1162,12 +1198,15 @@ impl AppState {
             return;
         };
         store.mark_read(channel, message_id);
-        let _ = self.cmd_tx.try_send(Command::Ack {
-            http,
-            channel,
-            message_id,
-        });
+        self.send_ack((account, channel), http, message_id);
         self.queue_sidebar();
+    }
+
+    /// Whether the active account has unread messages or mentions in
+    /// `channel`.
+    pub(crate) fn channel_unread(&self, channel: Snowflake) -> bool {
+        self.with_session(|session| session.store.read(|state| unread(state, channel)))
+            .unwrap_or(false)
     }
 
     /// Ids of the channels currently listed in the sidebar, in order.

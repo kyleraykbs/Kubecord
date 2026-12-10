@@ -11,6 +11,8 @@ use kc_core::Snowflake;
 
 use crate::settings::{CustomStatus, GuildFolder};
 
+/// `PreloadedUserSettings.inbox` (`InboxSettings`).
+const INBOX: u64 = 2;
 /// `PreloadedUserSettings.status` (`StatusSettings`).
 const STATUS: u64 = 11;
 /// `PreloadedUserSettings.guild_folders` (`GuildFolders`).
@@ -27,6 +29,49 @@ pub struct ProtoSettings {
     /// The whole `StatusSettings` message as Discord sent it, every field
     /// kept, so a status change can send it back whole.
     pub status_settings: Option<StatusSettings>,
+    /// `InboxSettings.current_tab`: the inbox tab last open.
+    pub inbox_tab: Option<InboxTab>,
+}
+
+/// `InboxSettings.current_tab`: which inbox tab is open. The values the web
+/// client sends (capture `07-search`: 7 while on its scheduled messages, then
+/// 1 on Mentions); Kubecord has Mentions and Unreads, and keeps any other
+/// value it reads so as not to lose it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InboxTab {
+    Mentions,
+    Unreads,
+    Other(u64),
+}
+
+impl InboxTab {
+    pub fn number(self) -> u64 {
+        match self {
+            Self::Mentions => 1,
+            Self::Unreads => 2,
+            Self::Other(number) => number,
+        }
+    }
+
+    pub fn from_number(number: u64) -> Self {
+        match number {
+            1 => Self::Mentions,
+            2 => Self::Unreads,
+            other => Self::Other(other),
+        }
+    }
+
+    /// The `settings` value of `PATCH /users/@me/settings-proto/1` that
+    /// switches to this tab, as the web client sends it: only `inbox`, with
+    /// the tab and `viewed_tutorial: true` (`EgQIARAB` for Mentions).
+    pub fn to_settings_base64(self) -> String {
+        let mut inbox = Vec::new();
+        put_varint_field(&mut inbox, 1, self.number());
+        put_varint_field(&mut inbox, 2, 1);
+        let mut settings = Vec::new();
+        put_bytes(&mut settings, INBOX, &inbox);
+        base64::engine::general_purpose::STANDARD.encode(settings)
+    }
 }
 
 /// `PreloadedUserSettings.status` (field 11), every field of it. The web
@@ -452,6 +497,12 @@ pub fn decode(base64: &str, partial: bool, now_ms: u64) -> Option<ProtoSettings>
                 };
             }
             GUILD_FOLDERS => settings.guild_folders = Some(guild_folders(raw)),
+            INBOX => {
+                settings.inbox_tab = fields(raw).into_iter().find_map(|(number, field)| match (number, field) {
+                    (1, Field::Varint(tab)) => Some(InboxTab::from_number(tab)),
+                    _ => None,
+                });
+            }
             _ => {}
         }
     }
@@ -698,5 +749,16 @@ pub(crate) mod tests {
         let encoded = base64::engine::general_purpose::STANDARD.encode(&settings);
         assert!(decode(&encoded, false, 999).unwrap().custom_status.unwrap().is_some());
         assert_eq!(decode(&encoded, false, 1_000).unwrap().custom_status, Some(None));
+    }
+
+    #[test]
+    fn inbox_tab_is_read_and_written_as_the_web_client_does() {
+        // The two bodies the web client sent (capture 07-search).
+        assert_eq!(InboxTab::Mentions.to_settings_base64(), "EgQIARAB");
+        assert_eq!(InboxTab::Other(7).to_settings_base64(), "EgQIBxAB");
+        assert_eq!(InboxTab::Unreads.to_settings_base64(), "EgQIAhAB");
+        let read = decode("EgQIAhAB", true, 0).unwrap();
+        assert_eq!(read.inbox_tab, Some(InboxTab::Unreads));
+        assert_eq!(decode("EgQIBxAB", true, 0).unwrap().inbox_tab, Some(InboxTab::Other(7)));
     }
 }

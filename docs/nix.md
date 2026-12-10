@@ -181,6 +181,7 @@ Kubecord uses when neither the app nor your configuration sets a value.
 | `send_typing` | `true` | Tell others when you are typing. |
 | `auto_idle` | `false` | Show as Idle after 10 minutes away from the app, until you come back (only from Online). |
 | `spellcheck` | `true` | Underline misspelled words in the message box. |
+| `frequent_emoji_count` | `20` | How many of your most used emoji the emoji picker shows at its top (`0` hides the section). |
 | `unload_distant_messages` | `true` | Unload messages far from where you are reading, to save memory (they reload when you scroll back). |
 | `animate_gifs_unfocused` | `false` | Keep GIFs playing while the window is not focused. |
 | `follow_system_scheme` | `true` | Use your system's libadwaita colors and light/dark preference. `false` uses Discord's colors (see `dark_scheme`). |

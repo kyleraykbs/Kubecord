@@ -1,17 +1,29 @@
-//! The inbox: recent messages that mention you, filtered by server, by
-//! whether that server notifies you, and by kind of mention.
+//! The inbox, with Discord's two tabs.
 //!
-//! As the web client asks for them: `GET /users/@me/mentions` 25 at a time
-//! (`before`, `guild_id`, `roles`, `everyone`); `DELETE
-//! /users/@me/mentions/{id}` takes one out. Only fetched when the inbox is
-//! opened or its filters change.
+//! Unreads: the channels with messages you haven't read, newest first, each
+//! with Jump and Mark as Read. Their unread messages show when Kubecord has
+//! them already; otherwise Show Messages fetches the channel's first page,
+//! the same request as opening the channel.
+//!
+//! Mentions: recent messages that mention you, filtered by server, by
+//! whether that server notifies you, and by kind of mention. As the web
+//! client asks for them: `GET /users/@me/mentions` 25 at a time (`before`,
+//! `guild_id`, `roles`, `everyone`); `DELETE /users/@me/mentions/{id}` takes
+//! one out. Only fetched when the tab is shown or its filters change.
+//!
+//! The tab in use is kept in the settings proto (`InboxSettings`), saved a
+//! few seconds after a switch as the web client does (capture `07-search`),
+//! and the inbox opens on it.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
+use std::collections::HashSet;
 use std::rc::Rc;
+use std::time::Duration;
 
 use gtk::prelude::*;
 
 use kc_core::Snowflake;
+use kc_state::settings_proto::InboxTab;
 use kc_state::{Message, State};
 
 use crate::shell::AppState;
@@ -23,6 +35,13 @@ use crate::widgets::{clear_box, empty_state, label};
 const MAX_PAGES: usize = 4;
 /// Enough mentions shown to stop fetching more pages.
 const ENOUGH: usize = 10;
+/// Unread channels listed at most.
+const MAX_UNREAD_CHANNELS: usize = 30;
+/// Unread messages shown at most in one channel's card.
+const MAX_UNREAD_MESSAGES: usize = 5;
+/// How long after a tab switch the tab is saved. The web client saved it
+/// about 6 s after switching (capture `07-search`).
+const SAVE_TAB_AFTER: Duration = Duration::from_secs(5);
 
 /// Which servers' mentions are shown, by whether they notify you.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -59,6 +78,10 @@ impl Default for Filters {
 thread_local! {
     /// The filters, kept between openings.
     static FILTERS: RefCell<Filters> = RefCell::new(Filters::default());
+    /// A tab save waiting out [`SAVE_TAB_AFTER`]; a newer switch replaces it.
+    static PENDING_TAB_SAVE: RefCell<Option<gtk::glib::SourceId>> = const { RefCell::new(None) };
+    /// The tab last saved this session (the settings proto's until then).
+    static SAVED_TAB: Cell<Option<InboxTab>> = const { Cell::new(None) };
 }
 
 /// A section's heading in the filter popover.
@@ -107,6 +130,12 @@ fn shown(state: &State, filters: &Filters, message: &Message) -> bool {
 
 /// The inbox while open.
 struct Inbox {
+    /// The Unreads tab's cards.
+    unreads: gtk::Box,
+    /// Channels marked read here, gone from the list before the store knows.
+    marked_read: RefCell<HashSet<Snowflake>>,
+    /// Mentions have been asked for since opening.
+    mentions_loaded: Cell<bool>,
     list: gtk::Box,
     more: gtk::Button,
     popover: gtk::Popover,
@@ -119,7 +148,7 @@ struct Inbox {
 }
 
 impl AppState {
-    /// Opens the inbox under its header button.
+    /// Opens the inbox under its header button, on the tab last used.
     pub(crate) fn show_inbox(self: &Rc<Self>) {
         let popover = gtk::Popover::new();
         popover.set_parent(&self.inbox_button);
@@ -129,7 +158,7 @@ impl AppState {
         content.set_size_request(460, 560);
 
         let header = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-        let title = label("Mentions", &["heading"]);
+        let title = label("Inbox", &["heading"]);
         title.set_xalign(0.0);
         title.set_hexpand(true);
         header.append(&title);
@@ -139,10 +168,28 @@ impl AppState {
         filter.add_css_class("flat");
         header.append(&filter);
         content.append(&header);
+
+        let stack = gtk::Stack::new();
+        stack.set_vexpand(true);
+        let switcher = gtk::StackSwitcher::new();
+        switcher.set_stack(Some(&stack));
+        switcher.set_halign(gtk::Align::Start);
+        switcher.add_css_class("kc-inbox-tabs");
+        content.append(&switcher);
+
+        // Unreads.
+        let unreads = gtk::Box::new(gtk::Orientation::Vertical, 8);
+        let unreads_scroll = gtk::ScrolledWindow::new();
+        unreads_scroll.set_hscrollbar_policy(gtk::PolicyType::Never);
+        unreads_scroll.set_vexpand(true);
+        unreads_scroll.set_child(Some(&unreads));
+        stack.add_titled(&unreads_scroll, Some("unreads"), "Unreads");
+
+        // Mentions.
+        let mentions = gtk::Box::new(gtk::Orientation::Vertical, 8);
         let summary = label("", &["caption", "dim-label"]);
         summary.set_xalign(0.0);
-        content.append(&summary);
-
+        mentions.append(&summary);
         let list = gtk::Box::new(gtk::Orientation::Vertical, 8);
         let more = gtk::Button::with_label("Load More");
         more.add_css_class("flat");
@@ -154,10 +201,16 @@ impl AppState {
         scroll.set_hscrollbar_policy(gtk::PolicyType::Never);
         scroll.set_vexpand(true);
         scroll.set_child(Some(&column));
-        content.append(&scroll);
+        mentions.append(&scroll);
+        stack.add_titled(&mentions, Some("mentions"), "Mentions");
+
+        content.append(&stack);
         popover.set_child(Some(&content));
 
         let inbox = Rc::new(Inbox {
+            unreads,
+            marked_read: RefCell::default(),
+            mentions_loaded: Cell::new(false),
             list,
             more: more.clone(),
             popover: popover.clone(),
@@ -169,21 +222,240 @@ impl AppState {
         let target = inbox.clone();
         more.connect_clicked(move |_| app.load_mentions(&target, false));
 
-        // The filters, in a popover of their own.
+        // The filters, in a popover of their own (Mentions only).
         let refresh: Rc<dyn Fn()> = {
             let (app, inbox, summary) = (self.clone(), inbox.clone(), summary.clone());
             Rc::new(move || {
                 summary.set_text(&app.inbox_summary());
+                inbox.mentions_loaded.set(true);
                 app.load_mentions(&inbox, true);
             })
         };
         filter.set_popover(Some(&self.inbox_filters(refresh.clone())));
-        refresh();
+        summary.set_text(&self.inbox_summary());
+
+        // Open on the tab last used: Mentions when that's what was saved,
+        // Unreads otherwise (Discord's own tabs Kubecord lacks included).
+        let saved = self.saved_inbox_tab();
+        let start = if saved == Some(InboxTab::Mentions) { "mentions" } else { "unreads" };
+        let show = {
+            let (app, inbox, filter) = (self.clone(), inbox.clone(), filter.clone());
+            move |page: &str| {
+                let on_mentions = page == "mentions";
+                filter.set_visible(on_mentions);
+                if on_mentions {
+                    if !inbox.mentions_loaded.replace(true) {
+                        app.load_mentions(&inbox, true);
+                    }
+                } else {
+                    app.render_unreads(&inbox);
+                }
+            }
+        };
+        stack.set_visible_child_name(start);
+        show(start);
+        {
+            let app = self.clone();
+            stack.connect_visible_child_name_notify(move |stack| {
+                let page = stack.visible_child_name().map(|name| name.to_string()).unwrap_or_default();
+                show(&page);
+                app.save_inbox_tab_soon(if page == "mentions" { InboxTab::Mentions } else { InboxTab::Unreads });
+            });
+        }
 
         if std::env::var_os("KUBECORD_DEMO").is_some() {
             popover.set_autohide(false);
         }
         popover.popup();
+    }
+
+    /// The tab saved this session, else the one the settings proto holds.
+    fn saved_inbox_tab(&self) -> Option<InboxTab> {
+        SAVED_TAB.get().or_else(|| {
+            self.with_session(|session| session.store.read(|state| state.inbox_tab)).flatten()
+        })
+    }
+
+    /// Saves `tab` after [`SAVE_TAB_AFTER`], if it is still the tab then and
+    /// isn't the one saved already.
+    fn save_inbox_tab_soon(self: &Rc<Self>, tab: InboxTab) {
+        if let Some(pending) = PENDING_TAB_SAVE.with_borrow_mut(Option::take) {
+            pending.remove();
+        }
+        let app = self.clone();
+        let source = gtk::glib::timeout_add_local_once(SAVE_TAB_AFTER, move || {
+            PENDING_TAB_SAVE.with_borrow_mut(|pending| *pending = None);
+            if app.saved_inbox_tab() == Some(tab) {
+                return;
+            }
+            let Some((_, http, _)) = app.active() else {
+                return;
+            };
+            SAVED_TAB.set(Some(tab));
+            spawn_local(&app, async move { http.set_inbox_tab(tab).await }, |_, result| {
+                if let Err(error) = result {
+                    tracing::debug!(%error, "could not save the inbox tab");
+                }
+            });
+        });
+        PENDING_TAB_SAVE.with_borrow_mut(|pending| *pending = Some(source));
+    }
+
+    /// The unread channels, newest first: those the sidebar marks unread
+    /// (unread and not muted, or with a mention), minus any marked read here.
+    fn unread_channels(&self, inbox: &Inbox, state: &State) -> Vec<Snowflake> {
+        let marked = inbox.marked_read.borrow();
+        let mut channels: Vec<(Snowflake, Snowflake)> = state
+            .channels
+            .values()
+            .filter(|channel| !marked.contains(&channel.id) && state.unread(channel.id))
+            .filter_map(|channel| Some((state.last_message_id(channel.id)?, channel.id)))
+            .collect();
+        channels.sort_unstable_by(|a, b| b.cmp(a));
+        channels.into_iter().take(MAX_UNREAD_CHANNELS).map(|(_, id)| id).collect()
+    }
+
+    /// Draws the Unreads tab.
+    fn render_unreads(self: &Rc<Self>, inbox: &Rc<Inbox>) {
+        clear_box(&inbox.unreads);
+        let Some((_, _, store)) = self.active() else {
+            return;
+        };
+        store.read(|state| {
+            let channels = self.unread_channels(inbox, state);
+            if channels.is_empty() {
+                inbox.unreads.append(&empty_state(
+                    "mail-inbox-symbolic",
+                    "All Caught Up",
+                    "Nothing unread.",
+                ));
+            }
+            for channel in channels {
+                inbox.unreads.append(&self.unread_card(inbox, channel, state));
+            }
+        });
+    }
+
+    /// One unread channel: where it is, Jump and Mark as Read, and its
+    /// unread messages (or Show Messages when Kubecord has none of them).
+    fn unread_card(self: &Rc<Self>, inbox: &Rc<Inbox>, channel_id: Snowflake, state: &State) -> gtk::Widget {
+        let channel = state.channels.get(&channel_id);
+        let guild = channel.and_then(|channel| channel.guild_id);
+        let card = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        card.add_css_class("card");
+        let top = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        top.set_margin_top(6);
+        top.set_margin_start(10);
+        top.set_margin_end(6);
+        let place = match (channel, guild.and_then(|guild| state.guilds.get(&guild))) {
+            (Some(channel), Some(guild)) => format!("#{} · {}", state.channel_title(channel), guild.name),
+            (Some(channel), None) => state.channel_title(channel),
+            _ => "Unknown channel".to_owned(),
+        };
+        let heading = label(&place, &["caption-heading"]);
+        heading.set_xalign(0.0);
+        heading.set_hexpand(true);
+        heading.set_ellipsize(gtk::pango::EllipsizeMode::End);
+        top.append(&heading);
+        let mentions = state.mention_count(channel_id);
+        if mentions > 0 {
+            let badge = label(&mentions.to_string(), &["kc-badge"]);
+            badge.set_valign(gtk::Align::Center);
+            top.append(&badge);
+        }
+
+        let read_up_to = state.read_states.get(&channel_id).and_then(|read| read.last_message_id);
+        let unread: Vec<Message> = state
+            .messages(channel_id)
+            .into_iter()
+            .filter(|message| read_up_to.is_none_or(|read| message.id > read))
+            .collect();
+        let first_unread = unread.first().map(|message| message.id);
+
+        let jump = gtk::Button::with_label("Jump");
+        jump.add_css_class("flat");
+        {
+            let (app, popover) = (self.clone(), inbox.popover.clone());
+            jump.connect_clicked(move |_| {
+                popover.popdown();
+                match first_unread {
+                    Some(message) => app.jump_to_result(channel_id, message),
+                    None => {
+                        let channel = app
+                            .active()
+                            .and_then(|(_, _, store)| store.read(|state| state.channels.get(&channel_id).cloned()));
+                        if let Some(channel) = channel {
+                            app.open_channel(channel);
+                        }
+                    }
+                }
+            });
+        }
+        top.append(&jump);
+        let read = gtk::Button::from_icon_name("object-select-symbolic");
+        read.add_css_class("flat");
+        read.set_tooltip_text(Some("Mark as Read"));
+        {
+            let (app, target) = (self.clone(), inbox.clone());
+            read.connect_clicked(move |_| {
+                app.ack_channel_now(channel_id);
+                target.marked_read.borrow_mut().insert(channel_id);
+                app.render_unreads(&target);
+            });
+        }
+        top.append(&read);
+        card.append(&top);
+
+        let body = gtk::Box::new(gtk::Orientation::Vertical, 4);
+        body.set_margin_top(4);
+        body.set_margin_bottom(8);
+        body.set_margin_start(8);
+        body.set_margin_end(8);
+        if unread.is_empty() {
+            let show = gtk::Button::with_label("Show Messages");
+            show.add_css_class("flat");
+            show.set_halign(gtk::Align::Start);
+            let (app, target) = (self.clone(), inbox.clone());
+            show.connect_clicked(move |button| {
+                button.set_sensitive(false);
+                app.fetch_unread_messages(&target, channel_id);
+            });
+            body.append(&show);
+        } else {
+            let skip = unread.len().saturating_sub(MAX_UNREAD_MESSAGES);
+            if skip > 0 {
+                let older = label(&format!("{skip} earlier unread messages"), &["caption", "dim-label"]);
+                older.set_xalign(0.0);
+                body.append(&older);
+            }
+            for message in &unread[skip..] {
+                body.append(&self.message_body(message, true, guild, state));
+            }
+        }
+        card.append(&body);
+        card.upcast()
+    }
+
+    /// Fetches a channel's first page, as opening the channel does, so its
+    /// card can show the unread messages, then redraws the tab.
+    fn fetch_unread_messages(self: &Rc<Self>, inbox: &Rc<Inbox>, channel_id: Snowflake) {
+        let Some((_, http, store)) = self.active() else {
+            return;
+        };
+        let inbox = inbox.clone();
+        spawn_local(
+            self,
+            async move { http.messages(channel_id, 10, None).await },
+            move |app, result| match result {
+                Ok(messages) => {
+                    store.load_history(channel_id, messages);
+                    if inbox.popover.is_visible() {
+                        app.render_unreads(&inbox);
+                    }
+                }
+                Err(error) => app.set_status(&format!("Could not load the messages: {error}")),
+            },
+        );
     }
 
     /// "All servers · notified only · no @everyone".
@@ -229,38 +501,76 @@ impl AppState {
                     .read(|state| state.ordered_guilds().into_iter().map(|guild| (guild.id, guild.name.clone())).collect())
             })
             .unwrap_or_default();
-        let mut names = vec!["All Servers".to_owned()];
-        names.extend(guilds.iter().map(|(_, name)| name.clone()));
         let open_guild = self
             .with_session(|session| {
                 let channel = session.selected_channel?;
                 session.store.read(|state| state.channels.get(&channel).and_then(|channel| channel.guild_id))
             })
             .flatten();
-        let server = gtk::DropDown::from_strings(&names.iter().map(String::as_str).collect::<Vec<_>>());
-        server.set_enable_search(true);
-        let selected = filters
-            .guild
-            .and_then(|guild| guilds.iter().position(|(id, _)| *id == guild))
-            .map_or(0, |index| index + 1);
-        server.set_selected(selected as u32);
-        content.append(&server);
+        // The servers in the popover itself, with a search box: a drop-down
+        // here would be a third popover deep, which GTK lets go of badly
+        // (clicking outside stopped closing the inbox).
+        let search = gtk::SearchEntry::new();
+        search.set_placeholder_text(Some("Search servers"));
+        content.append(&search);
+        let servers = gtk::ListBox::new();
+        servers.add_css_class("navigation-sidebar");
+        servers.set_selection_mode(gtk::SelectionMode::Single);
+        let mut rows = vec![(None, "All Servers".to_owned())];
+        rows.extend(guilds.iter().map(|(id, name)| (Some(*id), name.clone())));
+        for (_, name) in &rows {
+            let row = label(name, &[]);
+            row.set_xalign(0.0);
+            row.set_ellipsize(gtk::pango::EllipsizeMode::End);
+            row.set_margin_top(4);
+            row.set_margin_bottom(4);
+            row.set_margin_start(6);
+            servers.append(&row);
+        }
+        let chosen = rows.iter().position(|(id, _)| *id == filters.guild).unwrap_or(0);
+        if let Some(row) = servers.row_at_index(chosen as i32) {
+            servers.select_row(Some(&row));
+        }
+        {
+            let (search, names) = (search.clone(), rows.iter().map(|(_, name)| name.to_lowercase()).collect::<Vec<_>>());
+            servers.set_filter_func(move |row| {
+                let query = search.text().to_lowercase();
+                query.is_empty() || names.get(row.index() as usize).is_some_and(|name| name.contains(&query))
+            });
+        }
+        {
+            let servers = servers.clone();
+            search.connect_search_changed(move |_| servers.invalidate_filter());
+        }
+        let list_scroll = gtk::ScrolledWindow::new();
+        list_scroll.set_hscrollbar_policy(gtk::PolicyType::Never);
+        list_scroll.set_max_content_height(200);
+        list_scroll.set_propagate_natural_height(true);
+        list_scroll.set_child(Some(&servers));
+        content.append(&list_scroll);
         if let Some(open) = open_guild {
             let this = gtk::Button::with_label("This Server");
             this.add_css_class("flat");
-            let (server, guilds) = (server.clone(), guilds.clone());
+            let (servers, rows) = (servers.clone(), rows.clone());
             this.connect_clicked(move |_| {
-                if let Some(index) = guilds.iter().position(|(id, _)| *id == open) {
-                    server.set_selected(index as u32 + 1);
+                if let Some(index) = rows.iter().position(|(id, _)| *id == Some(open))
+                    && let Some(row) = servers.row_at_index(index as i32)
+                {
+                    servers.select_row(Some(&row));
                 }
             });
             content.append(&this);
         }
         {
             let changed = changed.clone();
-            server.connect_selected_notify(move |server| {
-                let index = server.selected() as usize;
-                let guild = index.checked_sub(1).and_then(|index| guilds.get(index)).map(|(id, _)| *id);
+            servers.connect_row_selected(move |_, row| {
+                let Some(row) = row else {
+                    return;
+                };
+                let guild = rows.get(row.index() as usize).and_then(|(id, _)| *id);
+                if FILTERS.with_borrow(|filters| filters.guild) == guild {
+                    return;
+                }
                 FILTERS.with_borrow_mut(|filters| filters.guild = guild);
                 changed();
             });

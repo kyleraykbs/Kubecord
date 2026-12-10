@@ -47,7 +47,18 @@ pub(crate) struct DemoCall {
 pub(crate) struct Popout {
     window: gtk::Window,
     picture: gtk::Picture,
+    /// For a stream: its key, and the corner that shows who is watching.
+    viewers: Option<(String, gtk::Box)>,
 }
+
+/// Someone watching a stream, as its tile shows them.
+struct Viewer {
+    name: String,
+    avatar: String,
+}
+
+/// The most viewers shown by face; more make the last a "+N".
+const MAX_VIEWER_FACES: usize = 3;
 
 impl Popout {
     pub(crate) fn close(self) {
@@ -63,6 +74,9 @@ struct CallContext {
     /// Whose stream we are tuned into.
     watching: Option<Snowflake>,
     speaking: std::collections::HashSet<Snowflake>,
+    /// The call's server (none in a DM call) and channel, which name its
+    /// streams; the channel is unknown for the demo call.
+    place: Option<(Option<Snowflake>, Snowflake)>,
 }
 
 /// What a tile shows.
@@ -546,6 +560,7 @@ impl AppState {
             joined,
             watching,
             speaking: self.speaking.borrow().clone(),
+            place: channel_id.map(|channel_id| (guild_of_call, channel_id)),
         };
         // The enlarged tile, if it still shows a picture (or is about to).
         let focused = self.focused_video.get().filter(|(user, is_stream)| {
@@ -782,15 +797,37 @@ impl AppState {
                 centred(&children).upcast()
             }
         };
+        // A stream not being watched shows its still, dimmed, behind the
+        // button: what is on it, before joining or tuning in.
+        let content = match (&face, call.place) {
+            (Face::NotWatching, Some((guild, channel))) => {
+                let still = gtk::Picture::new();
+                still.set_content_fit(gtk::ContentFit::Cover);
+                still.set_can_shrink(true);
+                still.add_css_class("kc-stream-still");
+                let key = crate::session::stream_key(guild, channel, user_id);
+                self.fill_stream_preview(&key, &still, || {});
+                let layered = gtk::Overlay::new();
+                layered.set_child(Some(&still));
+                layered.add_overlay(&content);
+                layered.upcast()
+            }
+            _ => content,
+        };
         tile.set_child(Some(&content));
 
-        // -- name, bottom left -------------------------------------------
+        // -- along the bottom: name, members toggle, viewers -------------
+        // One row, so a long name gives way (ellipsized) instead of running
+        // under the toggle or the viewers' faces.
+        let bottom = gtk::CenterBox::new();
+        bottom.set_valign(gtk::Align::End);
+        bottom.set_margin_start(6);
+        bottom.set_margin_end(6);
+        bottom.set_margin_bottom(6);
         let name = gtk::Box::new(gtk::Orientation::Horizontal, 5);
         name.add_css_class("kc-tile-name");
         name.set_halign(gtk::Align::Start);
         name.set_valign(gtk::Align::End);
-        name.set_margin_start(6);
-        name.set_margin_bottom(6);
         name.set_margin_end(6);
         let small_icon = |icon: &str, tooltip: &str| {
             let image = gtk::Image::from_icon_name(icon);
@@ -835,7 +872,23 @@ impl AppState {
                 name.append(&icon);
             }
         }
-        tile.add_overlay(&name);
+        bottom.set_start_widget(Some(&name));
+        // Who is watching a stream, bottom right, as the web client shows
+        // them: a few faces, all of them named on hover.
+        if is_stream && let Some((guild, channel)) = call.place {
+            let viewers =
+                self.stream_viewers(&crate::session::stream_key(guild, channel, user_id));
+            let size = match role {
+                Role::Mini => 18,
+                Role::Grid => 24,
+                Role::Stage(_) => 28,
+            };
+            if let Some(faces) = self.viewer_faces(&viewers, size) {
+                faces.set_margin_start(6);
+                bottom.set_end_widget(Some(&faces));
+            }
+        }
+        tile.add_overlay(&bottom);
 
         if is_stream && !stage {
             let live = gtk::Label::new(Some("LIVE"));
@@ -935,13 +988,12 @@ impl AppState {
             }));
             toggle.set_halign(gtk::Align::Center);
             toggle.set_valign(gtk::Align::End);
-            toggle.set_margin_bottom(6);
             let app = self.clone();
             toggle.connect_clicked(move |_| {
                 app.members_hidden.set(!app.members_hidden.get());
                 app.refresh_voice_view();
             });
-            tile.add_overlay(&toggle);
+            bottom.set_center_widget(Some(&toggle));
         }
 
         // Clicking a picture enlarges it (or, enlarged, puts it back); an
@@ -974,6 +1026,99 @@ impl AppState {
     pub(crate) fn set_focused_video(self: &Rc<Self>, value: Option<(Snowflake, bool)>) {
         self.focused_video.set(value);
         self.refresh_voice_view();
+    }
+
+    // -- who is watching a stream ---------------------------------------
+
+    /// The people watching a stream (its STREAM_UPDATE `viewer_ids`), as
+    /// far as the cache knows them, its owner left out.
+    fn stream_viewers(&self, stream_key: &str) -> Vec<Viewer> {
+        let Some((guild, _, owner)) = crate::session::stream_key_target(stream_key) else {
+            return Vec::new();
+        };
+        self.with_session(|session| {
+            session.store.read(|state| {
+                let Some(stream) = state.streams.get(stream_key) else {
+                    return Vec::new();
+                };
+                stream
+                    .viewer_ids
+                    .iter()
+                    .filter(|id| **id != owner)
+                    .filter_map(|id| state.users.get(id))
+                    .map(|user| {
+                        let avatar = guild
+                            .and_then(|guild| {
+                                let hash = state.member(guild, user.id)?.avatar.clone()?;
+                                Some(cdn::member_avatar(guild, user.id, &hash, 64))
+                            })
+                            .unwrap_or_else(|| cdn::user_avatar(user.id, user.avatar.as_deref(), 64));
+                        Viewer {
+                            name: state.display_name(guild, user),
+                            avatar,
+                        }
+                    })
+                    .collect()
+            })
+        })
+        .unwrap_or_default()
+    }
+
+    /// A few overlapping faces of the people watching, the last a "+N" when
+    /// there are more, everyone named in the tooltip; `None` when nobody is.
+    fn viewer_faces(&self, viewers: &[Viewer], size: i32) -> Option<gtk::Widget> {
+        if viewers.is_empty() {
+            return None;
+        }
+        let shown = viewers.len().min(MAX_VIEWER_FACES);
+        let step = size - size / 3;
+        let faces = gtk::Fixed::new();
+        faces.add_css_class("kc-viewers");
+        faces.set_size_request(size + step * (shown as i32 - 1), size);
+        faces.set_halign(gtk::Align::End);
+        faces.set_valign(gtk::Align::End);
+        for (index, viewer) in viewers.iter().take(shown).enumerate() {
+            let x = f64::from(step * index as i32);
+            if index + 1 == shown && viewers.len() > shown {
+                let more = gtk::Label::new(Some(&format!("+{}", viewers.len() - shown + 1)));
+                more.add_css_class("kc-viewers-more");
+                more.set_size_request(size, size);
+                faces.put(&more, x, 0.0);
+            } else {
+                let face = self.images.avatar(size, &viewer.name, Some(&viewer.avatar));
+                faces.put(&face, x, 0.0);
+            }
+        }
+        let names: Vec<&str> = viewers.iter().map(|viewer| viewer.name.as_str()).collect();
+        faces.set_tooltip_text(Some(&format!("Watching\n{}", names.join("\n"))));
+        Some(faces.upcast())
+    }
+
+    /// A stream's viewers changed: its tile and its window show the new
+    /// faces.
+    pub(crate) fn stream_viewers_changed(self: &Rc<Self>, stream_key: &str) {
+        let popouts: Vec<gtk::Box> = self
+            .popouts
+            .borrow()
+            .values()
+            .filter_map(|popout| popout.viewers.as_ref())
+            .filter(|(key, _)| key == stream_key)
+            .map(|(_, corner)| corner.clone())
+            .collect();
+        if !popouts.is_empty() {
+            let viewers = self.stream_viewers(stream_key);
+            for corner in popouts {
+                clear_box(&corner);
+                if let Some(faces) = self.viewer_faces(&viewers, 32) {
+                    corner.append(&faces);
+                }
+            }
+        }
+        let shown = self.with_session(|session| session.selected_channel).flatten();
+        let channel = crate::session::stream_key_target(stream_key).map(|(_, channel, _)| channel);
+        if shown.is_some() && shown == channel {
+            self.refresh_voice_view();
+        }
     }
 
     // -- videos in their own windows -------------------------------------
@@ -1045,6 +1190,24 @@ impl AppState {
             controls.append(&stop);
         }
         view.add_overlay(&controls);
+        // A stream's viewers, bottom right, kept current by
+        // `stream_viewers_changed`.
+        let place = self
+            .with_session(|session| session.voice.as_ref().map(|voice| (voice.guild_id, voice.channel_id)))
+            .flatten();
+        let viewers = place.filter(|_| is_stream).map(|(guild, channel)| {
+            let stream_key = crate::session::stream_key(guild, channel, user_id);
+            let corner = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+            corner.set_halign(gtk::Align::End);
+            corner.set_valign(gtk::Align::End);
+            corner.set_margin_end(12);
+            corner.set_margin_bottom(12);
+            if let Some(faces) = self.viewer_faces(&self.stream_viewers(&stream_key), 32) {
+                corner.append(&faces);
+            }
+            view.add_overlay(&corner);
+            (stream_key, corner)
+        });
         let window = gtk::Window::builder()
             .title(title)
             .default_width(960)
@@ -1091,6 +1254,7 @@ impl AppState {
             Popout {
                 window: window.clone(),
                 picture,
+                viewers,
             },
         );
         if self.focused_video.get() == Some((key.1, key.2)) {

@@ -272,16 +272,13 @@ fn files_input(
             });
         };
         if several {
-            dialog.open_multiple(window.as_ref(), gtk::gio::Cancellable::NONE, move |result| {
-                if let Ok(list) = result {
-                    let chosen = (0..list.n_items())
-                        .filter_map(|index| list.item(index).and_downcast::<gtk::gio::File>())
-                        .collect();
+            crate::file_picker::open_multiple(&dialog, window.as_ref(), move |result| {
+                if let Ok(chosen) = result {
                     done(chosen);
                 }
             });
         } else {
-            dialog.open(window.as_ref(), gtk::gio::Cancellable::NONE, move |result| {
+            crate::file_picker::open(&dialog, window.as_ref(), move |result| {
                 if let Ok(file) = result {
                     done(vec![file]);
                 }

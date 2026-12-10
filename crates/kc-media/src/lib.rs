@@ -13,6 +13,7 @@ pub mod processing;
 pub mod receive;
 pub mod share_audio;
 pub mod sound;
+pub mod thumbnail;
 pub mod video;
 pub mod voice_message;
 

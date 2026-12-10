@@ -989,6 +989,23 @@ impl HttpClient {
         Self::parse(value, StatusCode::OK)
     }
 
+    /// Moves channels: each one's new position, and its new category when
+    /// it changes (`Some(None)` takes it out of any). Needs Manage Channels.
+    pub async fn reorder_channels(
+        &self,
+        guild_id: Snowflake,
+        moves: &[ChannelMove],
+    ) -> Result<()> {
+        self.request_json_reason(
+            Method::PATCH,
+            &format!("/guilds/{guild_id}/channels"),
+            Some(&channel_moves_body(moves)),
+            None,
+        )
+        .await?;
+        Ok(())
+    }
+
     pub async fn delete_channel(&self, channel_id: Snowflake) -> Result<()> {
         self.request_json_reason(
             Method::DELETE,
@@ -1494,6 +1511,15 @@ impl HttpClient {
         Ok(())
     }
 
+    /// Saves which inbox tab is open, as the web client does a few seconds
+    /// after a switch: `PATCH /users/@me/settings-proto/1` with only the
+    /// inbox settings (capture `07-search`).
+    pub async fn set_inbox_tab(&self, tab: kc_state::settings_proto::InboxTab) -> Result<()> {
+        self.patch("/users/@me/settings-proto/1", json!({ "settings": tab.to_settings_base64() }))
+            .await?;
+        Ok(())
+    }
+
     // -- messages --------------------------------------------------------
 
     pub async fn messages(
@@ -1902,6 +1928,40 @@ impl HttpClient {
     pub async fn reject_message_request(&self, channel_id: Snowflake) -> Result<()> {
         self.request_json(Method::DELETE, &format!("/channels/{channel_id}/recipients/@me"), None)
             .await?;
+        Ok(())
+    }
+
+    /// Where a Go Live stream's latest preview still is (a CDN URL). Needs
+    /// Connect in the stream's channel, not being in the call. As the web
+    /// client asks: the key percent-encoded, and `version` the time in
+    /// milliseconds.
+    pub async fn stream_preview(&self, stream_key: &str) -> Result<String> {
+        let version = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |since| since.as_millis() as u64);
+        let body = self
+            .get(&format!("/streams/{}/preview?version={version}", percent_encode(stream_key)))
+            .await?;
+        body["url"]
+            .as_str()
+            .map(str::to_owned)
+            .ok_or_else(|| Error::Other("Discord returned no stream preview".to_owned()))
+    }
+
+    /// Sets the preview still of our own Go Live stream: a JPEG, sent as a
+    /// data URL in `thumbnail` as the web client does (512×288, about once
+    /// a minute at most; Discord answers more often with 429).
+    pub async fn upload_stream_preview(&self, stream_key: &str, jpeg: &[u8]) -> Result<()> {
+        use base64::Engine;
+        let thumbnail = format!(
+            "data:image/jpeg;base64,{}",
+            base64::engine::general_purpose::STANDARD.encode(jpeg)
+        );
+        self.post(
+            &format!("/streams/{}/preview", percent_encode(stream_key)),
+            json!({ "thumbnail": thumbnail }),
+        )
+        .await?;
         Ok(())
     }
 
@@ -3572,6 +3632,33 @@ fn invite_body(validate: Option<&str>, max_age: u32, max_uses: u32) -> Value {
 
 fn ban_body(delete_message_seconds: u32) -> Value {
     json!({ "delete_message_seconds": delete_message_seconds.min(604_800) })
+}
+
+/// One channel's place after a drag in the channel list.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChannelMove {
+    pub id: Snowflake,
+    pub position: i32,
+    /// The new category, when it changes (`Some(None)`: none).
+    pub parent: Option<Option<Snowflake>>,
+}
+
+/// A channel keeps its own permissions when it changes category
+/// (`lock_permissions: false`), as the web client sends it.
+fn channel_moves_body(moves: &[ChannelMove]) -> Value {
+    Value::Array(
+        moves
+            .iter()
+            .map(|entry| {
+                let mut item = json!({ "id": entry.id.to_string(), "position": entry.position });
+                if let Some(parent) = entry.parent {
+                    item["parent_id"] = parent.map_or(Value::Null, |id| Value::String(id.to_string()));
+                    item["lock_permissions"] = Value::Bool(false);
+                }
+                item
+            })
+            .collect(),
+    )
 }
 
 fn positions_body(positions: &[(Snowflake, i32)]) -> Value {

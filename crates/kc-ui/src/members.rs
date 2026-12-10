@@ -633,6 +633,7 @@ impl AppState {
                         popover.popdown();
                     }
                 }),
+                None,
             );
         });
         status_row.append(&emoji_button);
@@ -971,9 +972,7 @@ impl AppState {
         let pending = pending.clone();
         let preview = preview.clone();
         let name = name.to_owned();
-        dialog.open(
-            Some(&self.window),
-            gtk::gio::Cancellable::NONE,
+        crate::file_picker::open(&dialog, Some(&self.window),
             move |result| {
                 let Some(path) = result.ok().and_then(|file| file.path()) else {
                     return;

@@ -12,6 +12,20 @@ use crate::settings::GuildEntry;
 use crate::state::State;
 use crate::user::User;
 
+/// What is going on in a server's voice channels, for the badge on its rail
+/// icon. Ordered least to most: the badge shows the most.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum VoiceActivity {
+    /// Someone is in a voice channel.
+    Voice,
+    /// Someone has their camera on.
+    Video,
+    /// Someone is streaming (Go Live).
+    Screen,
+    /// A stage is live.
+    Stage,
+}
+
 /// A category and the channels under it, in sidebar order. The first section
 /// of a guild has no category and holds the channels outside any category.
 #[derive(Clone, Debug)]
@@ -546,6 +560,58 @@ impl State {
             })
             .filter_map(|state| self.users.get(&state.user_id).cloned())
             .collect()
+    }
+
+    /// What a server's rail icon shows about its voice channels when the
+    /// account is not in one of them, as the web client works it out: a
+    /// live stage anyone may see, else the busiest thing someone is doing
+    /// in a voice channel the account can see (streaming, then camera, then
+    /// just talking). A muted server, muted channels, the AFK channel and
+    /// blocked people are left out; stage channels count only by their
+    /// stage being live.
+    pub fn guild_voice_activity(&self, guild_id: Snowflake) -> Option<VoiceActivity> {
+        if self.guild_muted(guild_id) {
+            return None;
+        }
+        let guild = self.guilds.get(&guild_id)?;
+        if guild
+            .stage_instances
+            .iter()
+            .any(|stage| self.can(stage.channel_id, permissions::VIEW_CHANNEL))
+        {
+            return Some(VoiceActivity::Stage);
+        }
+        let mut busiest = None;
+        for voice in self.voice_states.values() {
+            if voice.guild_id != Some(guild_id) || self.is_blocked(voice.user_id) {
+                continue;
+            }
+            let Some(channel_id) = voice.channel_id else {
+                continue;
+            };
+            let counts = Some(channel_id) != guild.afk_channel_id
+                && self
+                    .channels
+                    .get(&channel_id)
+                    .is_some_and(|channel| channel.kind != ChannelType::GuildStageVoice)
+                && self.can(channel_id, permissions::VIEW_CHANNEL)
+                && !self.is_muted(channel_id);
+            if !counts {
+                continue;
+            }
+            let activity = if voice.self_stream {
+                VoiceActivity::Screen
+            } else if voice.self_video {
+                VoiceActivity::Video
+            } else {
+                VoiceActivity::Voice
+            };
+            busiest = busiest.max(Some(activity));
+            if activity == VoiceActivity::Screen {
+                break;
+            }
+        }
+        busiest
     }
 
     pub fn guild_voice_states(&self, guild_id: Snowflake) -> Vec<&VoiceState> {

@@ -117,6 +117,18 @@ headerbar.kc-chat-header,
 .kc-pane-members {
     box-shadow: inset 1px 0 alpha(@window_fg_color, 0.1);
 }
+/* The chat pane has two top bars (the header and a banner), so libadwaita
+   gives it "collapse spacing": 3px above and below the bars, and a 40px
+   header. The line above is drawn at the header's bottom edge, so 3px of
+   that spacing fell below the line and the header's contents sat 6px from
+   the top but 2px from the line. The header takes the whole height instead. */
+toolbarview.kc-pane-chat > .top-bar .collapse-spacing {
+    padding-top: 0;
+    padding-bottom: 0;
+}
+toolbarview.kc-pane-chat > .top-bar .collapse-spacing headerbar.kc-chat-header {
+    min-height: 46px;
+}
 .kc-rail {
     background-color: @headerbar_shade_color;
     background-color: color-mix(in srgb, @window_bg_color 92%, black);
@@ -149,9 +161,43 @@ headerbar.kc-chat-header,
     background-color: @window_fg_color;
 }
 
+/* The inbox's tabs, as Discord draws them: words, the open one underlined. */
+.kc-inbox-tabs > button {
+    background: none;
+    box-shadow: none;
+    border-radius: 0;
+    padding: 4px 10px;
+    color: alpha(@window_fg_color, 0.6);
+}
+.kc-inbox-tabs > button:hover {
+    color: @window_fg_color;
+}
+.kc-inbox-tabs > button:checked {
+    color: @window_fg_color;
+    box-shadow: inset 0 -2px @accent_color;
+}
+
 .kc-folder {
     border-radius: 18px;
     background-color: alpha(@window_fg_color, 0.07);
+}
+
+/* A server's voice badge, top right of its icon, as the web client draws
+   it: a small speaker (camera, screen, stage) in a round chip, cut out of
+   the icon by a ring the colour of the rail; green while you're in the call. */
+.kc-voice-badge {
+    min-width: 18px;
+    min-height: 18px;
+    border-radius: 9px;
+    color: white;
+    background-color: #4e5058;
+    box-shadow: 0 0 0 3px color-mix(in srgb, @window_bg_color 92%, black);
+}
+.kc-folder .kc-voice-badge {
+    box-shadow: 0 0 0 3px color-mix(in srgb, color-mix(in srgb, @window_bg_color 92%, black) 93%, @window_fg_color);
+}
+.kc-voice-badge.kc-voice-badge-connected {
+    background-color: #23a55a;
 }
 
 .kc-badge {
@@ -186,6 +232,33 @@ headerbar.kc-chat-header,
 
 .kc-channel:not(.kc-unread):not(.kc-selected) label.kc-channel-name {
     opacity: 0.72;
+}
+
+/* Channel list drag and drop: where the dragged row will land. */
+.kc-drop-above {
+    box-shadow: inset 0 2px 0 @accent_bg_color;
+}
+.kc-drop-below {
+    box-shadow: inset 0 -2px 0 @accent_bg_color;
+}
+.kc-drop-into {
+    background-color: alpha(@accent_bg_color, 0.25);
+}
+.kc-dragging {
+    opacity: 0.4;
+}
+/* What the pointer carries while dragging in the channel list. */
+.kc-drag-card {
+    margin: 12px;
+    padding: 8px 14px 8px 8px;
+    border-radius: 12px;
+    background-color: @popover_bg_color;
+    color: @popover_fg_color;
+    border: 1px solid alpha(@window_fg_color, 0.12);
+    box-shadow: 0 4px 14px alpha(black, 0.35);
+}
+.kc-drag-card-title {
+    font-weight: 700;
 }
 
 .kc-category {
@@ -1114,6 +1187,32 @@ image.kc-server-muted {
     min-height: 0;
     padding: 2px 10px;
     font-size: 0.85em;
+}
+
+/* A Go Live preview: beside a LIVE row, and behind an unwatched stream tile. */
+.kc-stream-preview > contents {
+    padding: 6px;
+}
+.kc-stream-preview-frame {
+    border-radius: 6px;
+    background-color: black;
+}
+/* Who is watching a stream: overlapping faces, each ringed so the one
+   under it stays readable. */
+.kc-viewers avatar,
+.kc-viewers-more {
+    border-radius: 9999px;
+    box-shadow: 0 0 0 2px rgba(0, 0, 0, 0.75);
+}
+.kc-viewers-more {
+    background-color: rgba(0, 0, 0, 0.7);
+    color: white;
+    font-size: 0.72em;
+    font-weight: 700;
+}
+
+.kc-stream-still {
+    opacity: 0.45;
 }
 
 .kc-voice-row avatar {

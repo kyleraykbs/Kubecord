@@ -12,6 +12,8 @@
 //! - `voice-people`: the page of a voice channel others are in.
 //! - `voice-joined`: in a voice channel, muted and deafened, with the call
 //!   controls showing over the call.
+//! - `stream-viewers`: you and Ada live, with people watching each stream
+//!   (their faces on the stream tiles), and the rail's voice badge.
 //! - `stream-menu`: watching Ada's screen share; her user menu (saved like
 //!   the other menus) offers Stop Watching and a Stream Volume slider.
 //! - `mod-menu`, `mod-menu-higher`, `mod-move`: the user menu (saved to
@@ -89,7 +91,9 @@
 //! - `voice-messages`: a voice message, and recording one from a test tone.
 //! - `stickers` (a Lottie sticker, a join to wave at), `sticker-picker`
 //!   (packs from `KUBECORD_DEMO_PACKS`, a saved `/sticker-packs` answer).
-//! - `inbox`: the mentions inbox; `requests` and `request-dm`: message
+//! - `inbox`: the inbox (on Unreads; `KUBECORD_INBOX_TAB=mentions` for
+//!   Mentions with its filter popover open, saved to
+//!   `<screenshot>.filters.png`); `requests` and `request-dm`: message
 //!   requests, and one opened.
 //! - `stage`: a live stage; `soundboard`: in a call with the soundboard open.
 //! - `embed`: your own message with a link preview (hover for its ×).
@@ -739,11 +743,45 @@ impl AppState {
                 let app = self.clone();
                 glib::timeout_add_local_once(Duration::from_millis(2000), move || {
                     app.show_inbox();
+                    let inbox = app.inbox_button.last_child().and_downcast::<gtk::Popover>();
+                    if std::env::var("KUBECORD_INBOX_TAB").as_deref() == Ok("mentions")
+                        && let Some(inbox) = &inbox
+                    {
+                        let mut stack = None;
+                        let mut filter = None;
+                        let mut pending: Vec<gtk::Widget> = inbox.child().into_iter().collect();
+                        while let Some(widget) = pending.pop() {
+                            if let Some(found) = widget.downcast_ref::<gtk::Stack>() {
+                                stack = Some(found.clone());
+                            }
+                            if let Some(found) = widget.downcast_ref::<gtk::MenuButton>() {
+                                filter = Some(found.clone());
+                            }
+                            let mut child = widget.first_child();
+                            while let Some(next) = child {
+                                child = next.next_sibling();
+                                pending.push(next);
+                            }
+                        }
+                        if let Some(stack) = stack {
+                            stack.set_visible_child_name("mentions");
+                        }
+                        if let (Some(filter), Ok(path)) = (filter, std::env::var("KUBECORD_SCREENSHOT")) {
+                            glib::timeout_add_local_once(Duration::from_millis(800), move || {
+                                filter.popup();
+                                let popover = filter.popover();
+                                glib::timeout_add_local_once(Duration::from_millis(1200), move || {
+                                    if let Some(popover) = popover
+                                        && let Err(error) = crate::app::save_window_png(&popover, std::path::Path::new(&format!("{path}.filters.png")))
+                                    {
+                                        eprintln!("demo: could not save the filters: {error}");
+                                    }
+                                });
+                            });
+                        }
+                    }
                     // A popover is its own surface: saved beside the window.
-                    if let (Ok(path), Some(popover)) = (
-                        std::env::var("KUBECORD_SCREENSHOT"),
-                        app.inbox_button.last_child().and_downcast::<gtk::Popover>(),
-                    ) {
+                    if let (Ok(path), Some(popover)) = (std::env::var("KUBECORD_SCREENSHOT"), inbox) {
                         glib::timeout_add_local_once(Duration::from_millis(1500), move || {
                             if let Err(error) = crate::app::save_window_png(&popover, std::path::Path::new(&format!("{path}.popover.png"))) {
                                 eprintln!("demo: could not save the inbox: {error}");
@@ -1180,6 +1218,43 @@ impl AppState {
                 self.render_voice_panel();
                 // The call controls, as hovering the call shows them.
                 self.call_bar.show_now();
+            }
+            "stream-viewers" => {
+                // You and Ada are both live in the Lounge, you in the call:
+                // five people watch yours (two faces, then "+3"), Grace
+                // watches Ada's.
+                // The rail's server shows the green voice badge.
+                for (user, stream) in [(ME, true), (ADA, true), (GRACE, false)] {
+                    store.apply(
+                        "VOICE_STATE_UPDATE",
+                        &json!({"user_id": user.to_string(), "channel_id": LOUNGE.to_string(),
+                                "guild_id": GUILD.to_string(), "session_id": "x",
+                                "self_stream": stream}),
+                    );
+                }
+                let viewers = |owner: u64, ids: &[&str]| {
+                    json!({"stream_key": format!("guild:{GUILD}:{LOUNGE}:{owner}"),
+                           "channel_id": LOUNGE.to_string(), "viewer_ids": ids, "paused": false})
+                };
+                store.apply("STREAM_UPDATE", &viewers(ME, &["2", "3", "4", "20", "21"]));
+                store.apply("STREAM_UPDATE", &viewers(ADA, &["3"]));
+                self.with_session_mut(|session| {
+                    session.voice = Some(VoiceUiState {
+                        guild_id: Some(Snowflake::new(GUILD)),
+                        channel_id: Snowflake::new(LOUNGE),
+                        muted: false,
+                        deafened: false,
+                        camera: false,
+                        streaming: true,
+                        watching: None,
+                        since: std::time::Instant::now(),
+                    });
+                });
+                if let Some(lounge) = channel(LOUNGE) {
+                    self.open_channel(lounge);
+                }
+                self.render_voice_panel();
+                self.queue_sidebar();
             }
             "stream-menu" => {
                 // Ada is screen-sharing and you are watching her: her user
@@ -2318,6 +2393,71 @@ impl AppState {
                             let path = format!("{path}.menu.png");
                             let _ =
                                 crate::app::save_window_png(&popover, std::path::Path::new(&path));
+                        });
+                    }
+                });
+            }
+            "emoji-frequent" | "emoji-complete" | "emoji-react" => {
+                // The emoji picker (Frequently Used from the config dir's
+                // emoji_usage.json; KUBECORD_EMOJI_SEARCH types a search),
+                // saved to `<screenshot>.menu.png`; `emoji-react` shows the
+                // Add Reaction picker instead, and `emoji-complete` types `:`
+                // and the search in the composer and saves the suggestions.
+                self.open_channel(general);
+                let search = std::env::var("KUBECORD_EMOJI_SEARCH").unwrap_or_default();
+                let app = self.clone();
+                let complete = mode == "emoji-complete";
+                let react = mode == "emoji-react";
+                glib::timeout_add_local_once(Duration::from_millis(1200), move || {
+                    let popover: gtk::Popover = if complete {
+                        app.composer.buffer().set_text(&format!(":{search}"));
+                        app.completion.clone()
+                    } else if react {
+                        // The Add Reaction picker, hung off the attach button.
+                        let popover = app.reaction_picker();
+                        popover.set_autohide(false);
+                        popover.set_parent(&app.attach_button);
+                        popover.popup();
+                        popover
+                    } else {
+                        let Some(popover) = app.emoji_button.popover() else {
+                            return;
+                        };
+                        // Without a real click the compositor may refuse
+                        // the popover's grab: no auto-hide.
+                        popover.set_autohide(false);
+                        app.emoji_button.popup();
+                        if !search.is_empty() {
+                            glib::timeout_add_local_once(Duration::from_millis(1000), {
+                                let popover = popover.clone();
+                                move || {
+                                    let mut next = Some(popover.upcast::<gtk::Widget>());
+                                    let mut stack = Vec::new();
+                                    while let Some(widget) = next.take().or_else(|| stack.pop()) {
+                                        if let Some(entry) = widget.downcast_ref::<gtk::SearchEntry>()
+                                            && entry.is_mapped()
+                                        {
+                                            entry.set_text(&search);
+                                            break;
+                                        }
+                                        let mut child = widget.first_child();
+                                        while let Some(found) = child {
+                                            child = found.next_sibling();
+                                            stack.push(found);
+                                        }
+                                    }
+                                }
+                            });
+                        }
+                        popover
+                    };
+                    popover.set_autohide(false);
+                    if let Ok(path) = std::env::var("KUBECORD_SCREENSHOT") {
+                        glib::timeout_add_local_once(Duration::from_millis(2500), move || {
+                            let path = format!("{path}.menu.png");
+                            if let Err(error) = crate::app::save_window_png(&popover, std::path::Path::new(&path)) {
+                                eprintln!("demo: could not save the emoji popover: {error}");
+                            }
                         });
                     }
                 });

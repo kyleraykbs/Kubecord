@@ -308,6 +308,8 @@ pub struct State {
     /// (READY, USER_SETTINGS_PROTO_UPDATE): a status change sends it back
     /// whole, echoing what did not change.
     pub status_settings: crate::settings_proto::StatusSettings,
+    /// The inbox tab last open, as the settings proto keeps it.
+    pub inbox_tab: Option<crate::settings_proto::InboxTab>,
     /// When the call in each occupied voice channel (or DM) began.
     pub call_starts: HashMap<Snowflake, CallStart>,
 }
@@ -1076,6 +1078,9 @@ impl State {
         }
         if let Some(custom) = settings.custom_status {
             self.custom_status = custom;
+        }
+        if let Some(tab) = settings.inbox_tab {
+            self.inbox_tab = Some(tab);
         }
         if let Some(status) = settings.status_settings {
             if partial {
@@ -2765,6 +2770,56 @@ mod tests {
             assert_eq!(states.len(), 1);
             assert_eq!(states[0].channel_id, Some(Snowflake(12)));
         });
+    }
+
+    #[test]
+    fn rail_voice_badge_follows_the_web_client() {
+        use crate::VoiceActivity;
+        let store = Store::new();
+        store.apply("READY", &ready_fixture());
+        // A voice channel the account cannot see, and a stage channel.
+        store.apply(
+            "CHANNEL_CREATE",
+            &json!({"id": "66", "type": 2, "guild_id": "50", "name": "hidden",
+                    "permission_overwrites": [{"id": "50", "type": 0, "allow": "0", "deny": "1024"}]}),
+        );
+        store.apply(
+            "CHANNEL_CREATE",
+            &json!({"id": "67", "type": 13, "guild_id": "50", "name": "stage"}),
+        );
+        let activity = |store: &Store, guild: u64| {
+            store.read(|state| state.guild_voice_activity(Snowflake(guild)))
+        };
+        let join = |user: &str, channel: &str, extra: Value| {
+            let mut voice = json!({"guild_id": "50", "channel_id": channel, "user_id": user});
+            for (key, value) in extra.as_object().unwrap() {
+                voice[key] = value.clone();
+            }
+            store.apply("VOICE_STATE_UPDATE", &voice);
+        };
+        assert_eq!(activity(&store, 50), None);
+        // Blocked people, hidden channels and stage audiences do not count.
+        join("3", "62", json!({}));
+        join("4", "66", json!({"self_stream": true}));
+        join("5", "67", json!({}));
+        assert_eq!(activity(&store, 50), None);
+        join("2", "62", json!({}));
+        assert_eq!(activity(&store, 50), Some(VoiceActivity::Voice));
+        join("6", "62", json!({"self_video": true}));
+        assert_eq!(activity(&store, 50), Some(VoiceActivity::Video));
+        join("7", "62", json!({"self_stream": true}));
+        assert_eq!(activity(&store, 50), Some(VoiceActivity::Screen));
+        store.apply(
+            "STAGE_INSTANCE_CREATE",
+            &json!({"id": "91", "guild_id": "50", "channel_id": "67", "topic": "Talk"}),
+        );
+        assert_eq!(activity(&store, 50), Some(VoiceActivity::Stage));
+        // A muted server shows nothing.
+        store.apply(
+            "VOICE_STATE_UPDATE",
+            &json!({"guild_id": "80", "channel_id": "81", "user_id": "2"}),
+        );
+        assert_eq!(activity(&store, 80), None);
     }
 
     fn ready_fixture() -> Value {

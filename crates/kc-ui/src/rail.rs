@@ -6,7 +6,7 @@ use gtk::prelude::*;
 
 use kc_core::Snowflake;
 use kc_http::cdn;
-use kc_state::{Channel, GuildEntry};
+use kc_state::{Channel, ChannelType, GuildEntry, State, VoiceActivity};
 
 use crate::shell::AppState;
 use crate::widgets::{badge, clear_box, first_icon, hex_color};
@@ -21,6 +21,15 @@ struct GuildItem {
     icon: Option<String>,
     unread: bool,
     mentions: u32,
+    voice: Option<RailVoice>,
+}
+
+/// The badge in the top-right corner of a server's icon: what is going on
+/// in its voice channels, green when the account is in one of them.
+#[derive(Clone, Copy, Hash, PartialEq, Eq)]
+struct RailVoice {
+    activity: VoiceActivity,
+    connected: bool,
 }
 
 #[derive(Hash)]
@@ -37,6 +46,10 @@ enum RailEntry {
 impl AppState {
     pub(crate) fn render_guilds(self: &Rc<Self>) {
         let snapshot = self.with_session(|session| {
+            let own_call = session
+                .voice
+                .as_ref()
+                .map(|voice| (voice.guild_id, voice.channel_id));
             session.store.read(|state| {
                 let item = |id: Snowflake| -> Option<GuildItem> {
                     let guild = state.guilds.get(&id)?;
@@ -54,6 +67,7 @@ impl AppState {
                             .map(|hash| cdn::guild_icon(id, hash, ICON as u32 * 2)),
                         unread,
                         mentions,
+                        voice: rail_voice(state, id, own_call),
                     })
                 };
                 let entries: Vec<RailEntry> = state
@@ -145,7 +159,7 @@ impl AppState {
         home.set_tooltip_text(Some("Direct Messages"));
         let app = self.clone();
         home.connect_clicked(move |_| app.open_home());
-        self.guild_box.append(&rail_slot(&home, dm_mode, false, 0));
+        self.guild_box.append(&rail_slot(&home, dm_mode, false, 0, None));
 
         for (channel, title, icon, count) in unread_dms {
             let button = gtk::Button::new();
@@ -156,7 +170,7 @@ impl AppState {
             let app = self.clone();
             button.connect_clicked(move |_| app.open_channel(channel.clone()));
             self.guild_box
-                .append(&rail_slot(&button, false, true, count));
+                .append(&rail_slot(&button, false, true, count, None));
         }
 
         let separator = gtk::Separator::new(gtk::Orientation::Horizontal);
@@ -173,7 +187,7 @@ impl AppState {
         add.set_tooltip_text(Some("Add a Server"));
         let app = self.clone();
         add.connect_clicked(move |_| app.add_server_dialog());
-        self.guild_box.append(&rail_slot(&add, false, false, 0));
+        self.guild_box.append(&rail_slot(&add, false, false, 0, None));
 
         // Forget cached tiles for servers no longer present, so the cache
         // does not grow without bound.
@@ -204,6 +218,11 @@ impl AppState {
                     let open = open_folders.contains(&id);
                     let unread = guilds.iter().any(|guild| guild.unread);
                     let mentions: u32 = guilds.iter().map(|guild| guild.mentions).sum();
+                    // A closed folder shows only the call the account is in.
+                    let voice = guilds
+                        .iter()
+                        .filter_map(|guild| guild.voice)
+                        .find(|voice| voice.connected);
                     let contains_selected =
                         !dm_mode && guilds.iter().any(|guild| selected_guild == Some(guild.id));
 
@@ -252,7 +271,7 @@ impl AppState {
                         group.add_css_class("kc-folder");
                         group.set_margin_start(4);
                         group.set_margin_end(4);
-                        group.append(&rail_slot(&folder, false, false, 0));
+                        group.append(&rail_slot(&folder, false, false, 0, None));
                         for guild in &guilds {
                             let selected = !dm_mode && selected_guild == Some(guild.id);
                             group.append(&self.cached_guild_slot(guild, selected));
@@ -264,6 +283,7 @@ impl AppState {
                             contains_selected,
                             unread,
                             mentions,
+                            voice,
                         ));
                     }
                 }
@@ -282,6 +302,7 @@ impl AppState {
         guild.icon.hash(&mut hasher);
         guild.unread.hash(&mut hasher);
         guild.mentions.hash(&mut hasher);
+        guild.voice.hash(&mut hasher);
         selected.hash(&mut hasher);
         let key = hasher.finish();
         if let Some((cached_key, overlay)) = self.guild_slots.borrow().get(&guild.id)
@@ -332,7 +353,7 @@ impl AppState {
         });
         button.add_controller(menu);
 
-        rail_slot(&button, selected, guild.unread, guild.mentions)
+        rail_slot(&button, selected, guild.unread, guild.mentions, guild.voice)
     }
 
     /// Acknowledges the newest message of every unread channel in a guild.
@@ -365,9 +386,88 @@ impl AppState {
     }
 }
 
+/// The voice badge for a server. In the server whose call the account is
+/// in, it describes that call (as the web client does: a stage, our own
+/// stream, anyone's camera, else just voice); elsewhere it is what other
+/// people are doing ([`State::guild_voice_activity`]).
+fn rail_voice(
+    state: &State,
+    guild_id: Snowflake,
+    own_call: Option<(Option<Snowflake>, Snowflake)>,
+) -> Option<RailVoice> {
+    if let Some((Some(guild), channel_id)) = own_call
+        && guild == guild_id
+    {
+        // Our stream once Discord has it, not the moment the button is hit.
+        let streaming = state
+            .my_id()
+            .and_then(|me| state.voice_states.get(&(Some(guild), me)))
+            .is_some_and(|voice| voice.self_stream);
+        let stage = state
+            .channels
+            .get(&channel_id)
+            .is_some_and(|channel| channel.kind == ChannelType::GuildStageVoice);
+        let video = state
+            .voice_states
+            .values()
+            .any(|voice| voice.channel_id == Some(channel_id) && voice.self_video);
+        let activity = if stage {
+            VoiceActivity::Stage
+        } else if streaming {
+            VoiceActivity::Screen
+        } else if video {
+            VoiceActivity::Video
+        } else {
+            VoiceActivity::Voice
+        };
+        return Some(RailVoice {
+            activity,
+            connected: true,
+        });
+    }
+    state
+        .guild_voice_activity(guild_id)
+        .map(|activity| RailVoice {
+            activity,
+            connected: false,
+        })
+}
+
+fn voice_badge(voice: RailVoice) -> gtk::Widget {
+    let icons: &[&str] = match voice.activity {
+        VoiceActivity::Voice => &["audio-volume-high-symbolic"],
+        VoiceActivity::Video => &["camera-web-symbolic", "camera-video-symbolic"],
+        VoiceActivity::Screen => &["video-display-symbolic"],
+        VoiceActivity::Stage => &["microphone-sensitivity-high-symbolic", "audio-input-microphone-symbolic"],
+    };
+    let image = gtk::Image::from_icon_name(first_icon(icons));
+    image.set_pixel_size(10);
+    let badge = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    badge.add_css_class("kc-voice-badge");
+    if voice.connected {
+        badge.add_css_class("kc-voice-badge-connected");
+    }
+    badge.append(&image);
+    image.set_hexpand(true);
+    image.set_halign(gtk::Align::Center);
+    badge.set_halign(gtk::Align::End);
+    badge.set_valign(gtk::Align::Start);
+    badge.set_margin_end(8);
+    // Clicks go to the server button under it.
+    badge.set_can_target(false);
+    badge.upcast()
+}
+
 /// Centres a rail button and decorates it with the selection/unread pill on
-/// the left edge and the mention badge in the corner.
-fn rail_slot(button: &gtk::Button, selected: bool, unread: bool, mentions: u32) -> gtk::Overlay {
+/// the left edge, the voice badge in the top corner and the mention badge in
+/// the bottom one.
+fn rail_slot(
+    button: &gtk::Button,
+    selected: bool,
+    unread: bool,
+    mentions: u32,
+    voice: Option<RailVoice>,
+) -> gtk::Overlay {
     button.set_halign(gtk::Align::Center);
     let slot = gtk::Overlay::new();
     slot.set_child(Some(button));
@@ -384,6 +484,9 @@ fn rail_slot(button: &gtk::Button, selected: bool, unread: bool, mentions: u32) 
         let count = badge(mentions);
         count.set_margin_end(8);
         slot.add_overlay(&count);
+    }
+    if let Some(voice) = voice {
+        slot.add_overlay(&voice_badge(voice));
     }
     slot
 }

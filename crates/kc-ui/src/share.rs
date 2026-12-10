@@ -1144,7 +1144,7 @@ impl AppState {
         dialog.set_initial_name(Some(&format!("{stem}.{extension}")));
         let app = self.clone();
         let extension = extension.to_owned();
-        dialog.save(Some(&self.window), gtk::gio::Cancellable::NONE, move |result| {
+        crate::file_picker::save(&dialog, Some(&self.window), move |result| {
             let Ok(file) = result else {
                 return;
             };

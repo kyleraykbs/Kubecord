@@ -106,11 +106,13 @@ All from captures unless marked. "Context" is the decoded
 
 | Action | Requests |
 | --- | --- |
-| Open a channel | `GET /channels/{id}/messages?limit=10`; the channel is marked read 3 s later (`POST …/messages/{id}/ack` `{"token": null, "last_viewed": N}`), cancelled if you leave first. Mark As Read acks at once. |
+| Open a channel | `GET /channels/{id}/messages?limit=10`; the channel is marked read (`POST …/messages/{id}/ack` `{"token": null, "last_viewed": N}`). **Differs:** the web client waits 3 s and cancels if you leave first; Kubecord acks at once on opening, then at most every 3 s while messages keep arriving. Mark As Read (channels, DMs, groups) acks at once. |
 | Scroll back | `?before={id}&limit=20`. |
 | Jump to a message | `?limit=30&around={id}`. |
 | Mark a server read | `POST /read-states/ack-bulk`. |
-| Mentions inbox | `GET /users/@me/mentions?limit=25&roles=true&everyone=true`; removing one `DELETE /users/@me/mentions/{id}`. |
+| Mentions inbox | `GET /users/@me/mentions?limit=25&roles=true&everyone=true`, when the Mentions tab is shown; removing one `DELETE /users/@me/mentions/{id}`. |
+| Switching inbox tabs | About 5 s after the switch, `PATCH /users/@me/settings-proto/1` with only the inbox settings (`EgQIARAB` for Mentions), as the web client saved it; the inbox opens on the saved tab. |
+| Unreads inbox | Built from the read states Kubecord has, so opening it sends nothing. Show Messages on a channel sends the same request as opening that channel (`?limit=10`). No capture of the web client's Unreads tab yet, so how it loads its messages isn't compared. |
 | Search | Server or DM search with the website's parameter names and order. |
 
 ### Messages

@@ -882,9 +882,7 @@ impl AppState {
         dialog.set_filters(Some(&filters));
         let app = self.clone();
         let panel = panel.clone();
-        dialog.open(
-            Some(&self.window),
-            gtk::gio::Cancellable::NONE,
+        crate::file_picker::open(&dialog, Some(&self.window),
             move |result| {
                 let Some(path) = result.ok().and_then(|file| file.path()) else {
                     return;

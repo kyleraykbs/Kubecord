@@ -27,7 +27,7 @@ pub use message::{
     Attachment, Embed, EmbedField, EmbedMedia, ActivityInstanceRef, Message, MessageApplication, MessageEdit, MessageReference, Poll, PollAnswer, PollCount, PollMedia, PollResults, Reaction, ReactionEmoji,
     SendState, StickerItem,
 };
-pub use queries::ChannelSection;
+pub use queries::{ChannelSection, VoiceActivity};
 pub use settings::{CustomStatus, GuildEntry, GuildFolder, GuildSettings, ReadState};
 pub use state::{CallStart, MessageBuffer, State, Store, StoreEvent, set_unload_distant};
 pub use user::User;

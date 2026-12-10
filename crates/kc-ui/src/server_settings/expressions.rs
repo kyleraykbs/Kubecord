@@ -55,7 +55,7 @@ fn pick_file(window: &impl IsA<gtk::Window>, title: &str, types: &[(&str, &str)]
     let filters = gtk::gio::ListStore::new::<gtk::FileFilter>();
     filters.append(&filter);
     dialog.set_filters(Some(&filters));
-    dialog.open(Some(window), gtk::gio::Cancellable::NONE, move |result| {
+    crate::file_picker::open(&dialog, Some(window), move |result| {
         if let Some(path) = result.ok().and_then(|file| file.path()) {
             picked(path);
         }

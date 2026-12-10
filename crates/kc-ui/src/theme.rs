@@ -104,7 +104,10 @@ window.kc-main-window .kc-pane-friends {{ background-color: {chat}; box-shadow: 
    nothing at all is painted behind the form and its text. */
 window.kc-main-window toolbarview.kc-login {{ background-color: {chat}; }}
 window.kc-main-window .kc-pane-members {{ background-color: {members}; }}
-{user_bar}{composer}window.kc-main-window .kc-pane-chat,
+{user_bar}{composer}/* The message hover toolbar: opaque, it too becomes an opaque region with
+   a stray 1px line drawn above it, as the message box did (see `composer`). */
+window.kc-main-window .kc-toolbar {{ background-color: color-mix(in srgb, @popover_bg_color 99%, transparent); }}
+window.kc-main-window .kc-pane-chat,
 window.kc-main-window .kc-chat-header,
 window.kc-main-window .kc-chat-header:backdrop,
 window.kc-main-window .kc-pane-sidebar headerbar,
@@ -760,6 +763,8 @@ mod tests {
         // The message box stays (just short of) solid, so it is not the
         // window's opaque region.
         assert!(see.contains(".kc-composer { background-color: color-mix(in srgb, #222327 99%, transparent); }"));
+        assert!(see.contains(".kc-toolbar { background-color: color-mix(in srgb, @popover_bg_color 99%, transparent); }"));
+        assert!(transparency_css(80, None).contains(".kc-toolbar { background-color: color-mix(in srgb, @popover_bg_color 99%, transparent); }"));
         assert!(!transparency_css(80, None).contains(".kc-composer"));
         assert!(see.contains("toolbarview.kc-login { background-color: color-mix(in srgb, #1a1a1e 80%, transparent); }"));
         assert!(transparency_css(80, None).contains("toolbarview.kc-login { background-color: color-mix(in srgb, @window_bg_color 80%, transparent); }"));

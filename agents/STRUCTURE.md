@@ -49,6 +49,8 @@ each module below adds an `impl AppState` block for one part of the window.
 | `images.rs` | async image cache (memory + `$XDG_CACHE_HOME/kubecord/images`), WebP decoding, file downloads for playback |
 | `player.rs` | inline GIF-style video (`gifv`) playback: muted looping playbin → `gtk4paintablesink`, run only while visible and focused |
 | `voice.rs` | voice channel view (participant tiles, speaking ring), double-click-to-join |
+| `stream_preview.rs` | Go Live preview stills (`GET /streams/{key}/preview`): hover popover on LIVE rows, behind unwatched stream tiles |
+| `file_picker.rs` | `FileDialog` wrappers that fall back to GTK's in-process chooser when the portal can't show one |
 | `style.rs` / `widgets.rs` | application CSS and shared widget builders |
 
 `kc-state` keeps the reducer in `state.rs` and every read-only view the UI

@@ -77,6 +77,19 @@ impl Source {
         })
     }
 
+    /// The picture as a pixbuf.
+    pub(crate) fn pixbuf(&self) -> Pixbuf {
+        Pixbuf::from_bytes(
+            &self.pixels,
+            Colorspace::Rgb,
+            self.alpha,
+            8,
+            self.width,
+            self.height,
+            self.rowstride,
+        )
+    }
+
     pub(crate) fn size(&self) -> (u32, u32) {
         (self.width as u32, self.height as u32)
     }

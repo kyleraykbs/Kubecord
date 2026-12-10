@@ -2083,6 +2083,9 @@ impl AppState {
         let Some((_, http, _)) = self.active() else {
             return;
         };
+        if add {
+            crate::emoji_usage::record_reaction(&emoji);
+        }
         self.spawn(
             async move {
                 if add {
@@ -2101,6 +2104,43 @@ impl AppState {
         );
     }
 
+    /// The emoji picker the toolbar's Add Reaction opens, built once (the
+    /// Standard page is large) and moved to whichever message asked; it
+    /// reacts to the message in [`REACTION_TARGET`].
+    pub(crate) fn reaction_picker(self: &Rc<Self>) -> gtk::Popover {
+        if let Some(picker) = REACTION_PICKER.with_borrow(Clone::clone) {
+            return picker;
+        }
+        let popover_slot: Rc<std::cell::RefCell<Option<gtk::glib::WeakRef<gtk::Popover>>>> = Rc::default();
+        let react = {
+            let app = self.clone();
+            let slot = popover_slot.clone();
+            Rc::new(move |emoji: String| {
+                if let Some((channel_id, message_id)) = REACTION_TARGET.get() {
+                    app.toggle_reaction(channel_id, message_id, emoji, true, "Message Reaction Picker");
+                }
+                if let Some(popover) = slot.borrow().as_ref().and_then(|weak| weak.upgrade()) {
+                    popover.popdown();
+                }
+            })
+        };
+        let standard = react.clone();
+        let popover = self.emoji_picker(
+            Rc::new(move |emoji: &str| standard(emoji.to_owned())),
+            Rc::new(move |id, name: &str, _animated| react(format!("{name}:{id}"))),
+        );
+        *popover_slot.borrow_mut() = Some(popover.downgrade());
+        let app = self.clone();
+        popover.connect_closed(move |popover| {
+            popover.unparent();
+            REACTION_TARGET.set(None);
+            app.hover.borrow_mut().menu_open = false;
+            app.schedule_toolbar_hide();
+        });
+        REACTION_PICKER.with_borrow_mut(|slot| *slot = Some(popover.clone()));
+        popover
+    }
+
     /// Fills the floating toolbar with the actions for `message`.
     fn fill_toolbar(self: &Rc<Self>, message: &Message, state: &State) {
         let toolbar = &self.toolbar;
@@ -2115,20 +2155,13 @@ impl AppState {
             let react = icon_button("face-smile-symbolic", "Add Reaction");
             let app = self.clone();
             react.connect_clicked(move |button| {
-                let chooser = gtk::EmojiChooser::new();
-                chooser.set_parent(button);
-                let target = app.clone();
-                chooser.connect_emoji_picked(move |_, emoji| {
-                    target.toggle_reaction(channel_id, message_id, emoji.to_owned(), true, "Message Reaction Picker");
-                });
-                let target = app.clone();
-                chooser.connect_closed(move |chooser| {
+                let chooser = app.reaction_picker();
+                REACTION_TARGET.set(Some((channel_id, message_id)));
+                if chooser.parent().is_some() {
                     chooser.unparent();
-                    target.hover.borrow_mut().menu_open = false;
-                    target.schedule_toolbar_hide();
-                });
+                }
+                chooser.set_parent(button);
                 app.hover.borrow_mut().menu_open = true;
-                app.ask_top_emojis();
                 chooser.popup();
             });
             toolbar.append(&react);
@@ -2780,4 +2813,11 @@ mod page_tests {
         assert_eq!(initial_page(4000), 30);
         assert_eq!(scroll_page(500), 20);
     }
+}
+
+thread_local! {
+    /// The Add Reaction picker, once built.
+    static REACTION_PICKER: std::cell::RefCell<Option<gtk::Popover>> = const { std::cell::RefCell::new(None) };
+    /// The `(channel, message)` the open reaction picker reacts to.
+    static REACTION_TARGET: std::cell::Cell<Option<(Snowflake, Snowflake)>> = const { std::cell::Cell::new(None) };
 }

@@ -742,6 +742,29 @@ impl AppState {
         gifs.add(&unfocused);
         page.append(&gifs);
 
+        let emoji = adw::PreferencesGroup::new();
+        emoji.set_title("Emoji");
+        let frequent = adw::SpinRow::with_range(0.0, f64::from(crate::composer::FREQUENT_EMOJI_MAX), 1.0);
+        frequent.set_title("Frequently Used Emoji");
+        mark_declared(&frequent, "frequent_emoji_count");
+        frequent.set_subtitle(
+            "How many of your most used emoji the emoji picker shows at its top. 0 hides them. Searching and :name: suggestions put your most used first either way.",
+        );
+        frequent.set_subtitle_lines(0);
+        frequent.set_digits(0);
+        frequent.set_value(f64::from(
+            self.capture.borrow().frequent_emoji_count.min(crate::composer::FREQUENT_EMOJI_MAX),
+        ));
+        let app = self.clone();
+        frequent.connect_value_notify(move |row| {
+            let value = row.value().round().clamp(0.0, f64::from(crate::composer::FREQUENT_EMOJI_MAX)) as u32;
+            if app.capture.borrow().frequent_emoji_count != value {
+                app.update_prefs(|prefs| prefs.frequent_emoji_count = value);
+            }
+        });
+        emoji.add(&frequent);
+        page.append(&emoji);
+
         page.append(&self.spelling_group());
         page
     }
@@ -2185,6 +2208,7 @@ impl AppState {
         self_preview.connect_active_notify(move |row| app.set_self_preview(row.is_active()));
         preview_group.add(&self_preview);
         page.append(&preview_group);
+        page.append(&self.stream_preview_group());
 
         page.append(&self.stream_quality_section());
         page

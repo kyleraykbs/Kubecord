@@ -2035,7 +2035,11 @@ impl AppState {
                     self.render_voice_panel();
                 }
             }
+            UiEvent::StreamPreview { account, key, jpeg } => {
+                self.own_stream_preview(account, key, jpeg);
+            }
             UiEvent::StreamStopped { account } => {
+                self.own_stream_ended(account);
                 let stopped = {
                     let mut model = self.model.borrow_mut();
                     if let Some(session) = model.sessions.get_mut(&account)
@@ -2287,7 +2291,10 @@ impl AppState {
                 self.queue_sidebar();
                 self.render_user_bar();
             }
-            StoreEvent::StreamUpdated(key) => self.sounds_stream_changed(&key),
+            StoreEvent::StreamUpdated(key) => {
+                self.sounds_stream_changed(&key);
+                self.stream_viewers_changed(&key);
+            }
             StoreEvent::VoiceServerUpdated { .. }
             | StoreEvent::BansUpdated(_)
             | StoreEvent::CommandsChanged(_) => {}
@@ -2328,6 +2335,7 @@ fn event_label(event: &UiEvent) -> &'static str {
         UiEvent::Interaction { .. } => "interaction",
         UiEvent::StreamStarted { .. } => "stream-started",
         UiEvent::StreamStopped { .. } => "stream-stopped",
+        UiEvent::StreamPreview { .. } => "stream-preview",
         UiEvent::StreamError { .. } => "stream-error",
         UiEvent::VideoStarted { .. } => "video-started",
         UiEvent::VideoStopped { .. } => "video-stopped",

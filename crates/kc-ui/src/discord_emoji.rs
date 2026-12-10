@@ -118,7 +118,7 @@ pub(crate) enum Segment {
 
 /// Splits `text` into plain runs and emoji Discord draws, using `known` to
 /// tell which sequences have art (the longest match wins).
-fn split_with(text: &str, known: &dyn Fn(&str) -> bool) -> Vec<Segment> {
+pub(crate) fn split_with(text: &str, known: &dyn Fn(&str) -> bool) -> Vec<Segment> {
     let chars: Vec<(usize, char)> = text.char_indices().collect();
     let mut out = Vec::new();
     let mut plain_start = 0;

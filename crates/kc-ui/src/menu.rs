@@ -90,8 +90,9 @@ impl AppState {
         self: &Rc<Self>,
         widget: &impl IsA<gtk::Widget>,
         user_id: Snowflake,
+        channel_id: Snowflake,
     ) {
-        self.attach_user_menu_at(widget, user_id, None, "DMUserContextMenu");
+        self.attach_user_menu_at(widget, user_id, None, "DMUserContextMenu", Some(channel_id));
     }
 
     /// Like [`Self::attach_user_menu`], but acts on `guild` rather than the
@@ -103,7 +104,7 @@ impl AppState {
         user_id: Snowflake,
         guild: Option<Snowflake>,
     ) {
-        self.attach_user_menu_at(widget, user_id, guild, "ContextMenu");
+        self.attach_user_menu_at(widget, user_id, guild, "ContextMenu", None);
     }
 
     fn attach_user_menu_at(
@@ -112,6 +113,7 @@ impl AppState {
         user_id: Snowflake,
         guild: Option<Snowflake>,
         location: &'static str,
+        dm: Option<Snowflake>,
     ) {
         let gesture = gtk::GestureClick::new();
         gesture.set_button(gdk::BUTTON_SECONDARY);
@@ -120,7 +122,7 @@ impl AppState {
         gesture.connect_pressed(move |gesture, _, x, y| {
             gesture.set_state(gtk::EventSequenceState::Claimed);
             if let Some(anchor) = anchor.upgrade() {
-                app.show_user_menu_at(user_id, &anchor, x, y, guild, location);
+                app.show_user_menu_at(user_id, &anchor, x, y, guild, location, dm);
             }
         });
         widget.add_controller(gesture);
@@ -184,13 +186,15 @@ impl AppState {
         y: f64,
         guild: Option<Snowflake>,
     ) -> Option<gtk::Popover> {
-        self.show_user_menu_at(user_id, anchor, x, y, guild, "ContextMenu")
+        self.show_user_menu_at(user_id, anchor, x, y, guild, "ContextMenu", None)
     }
 
     /// The user menu, with `location` the place the web client reports for
     /// the relationship changes made from it (`ContextMenu`, or
     /// `DMUserContextMenu` from a DM's row). A friend request sent from it
-    /// is always `ContextMenu` (capture `09-relationships`).
+    /// is always `ContextMenu` (capture `09-relationships`). `dm`, the DM
+    /// row's channel, adds "Mark As Read" while it has unread messages.
+    #[allow(clippy::too_many_arguments)]
     fn show_user_menu_at(
         self: &Rc<Self>,
         user_id: Snowflake,
@@ -199,6 +203,7 @@ impl AppState {
         y: f64,
         guild: Option<Snowflake>,
         location: &'static str,
+        dm: Option<Snowflake>,
     ) -> Option<gtk::Popover> {
         let (account, _, _) = self.active()?;
         let account_user = self
@@ -237,6 +242,12 @@ impl AppState {
             }
         };
 
+        if let Some(channel) = dm
+            && self.channel_unread(channel)
+        {
+            add("Mark As Read", false, Box::new(move |app| app.ack_channel_now(channel)), self);
+            separator();
+        }
         let anchor_weak = anchor.downgrade();
         add(
             "Profile",

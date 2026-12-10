@@ -14,7 +14,7 @@ pub mod search;
 
 pub use client::{
     AvatarEdit, Ban, CaptchaAnswer, ChannelEdit, FAVORITE_GIF_FORMAT_IMAGE,
-    FAVORITE_GIF_FORMAT_VIDEO, Gif, GifCategory, HttpClient, Invite, InviteChannel, MemberEdit,
+    FAVORITE_GIF_FORMAT_VIDEO, Gif, GifCategory, ChannelMove, HttpClient, Invite, InviteChannel, MemberEdit,
     CommunityChange, NewPoll, Outgoing, RoleEdit, SearchPage, ServerProfileEdit, image_data_uri,
 };
 pub use commands::{

@@ -868,7 +868,7 @@ impl AppState {
         let dialog = gtk::FileDialog::new();
         dialog.set_title(&format!("Choose a File for {option}"));
         let app = self.clone();
-        dialog.open(Some(&self.window), gtk::gio::Cancellable::NONE, move |result| {
+        crate::file_picker::open(&dialog, Some(&self.window), move |result| {
             let Ok(file) = result else {
                 return;
             };

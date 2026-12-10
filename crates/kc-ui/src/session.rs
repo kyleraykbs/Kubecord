@@ -261,6 +261,8 @@ pub enum VoiceCommand {
         audio: Option<AudioShare>,
     },
     StopStream,
+    /// Grab a still of our Go Live for its preview now.
+    RefreshStreamPreview,
     /// Tune into the stream of someone in the current voice channel.
     WatchStream {
         user_id: Snowflake,
@@ -463,6 +465,10 @@ pub enum Command {
     StopStream {
         account: AccountId,
     },
+    /// Send a fresh still of our Go Live as its preview now.
+    RefreshStreamPreview {
+        account: AccountId,
+    },
     WatchStream {
         account: AccountId,
         user_id: Snowflake,
@@ -565,6 +571,13 @@ pub enum UiEvent {
     },
     StreamStopped {
         account: AccountId,
+    },
+    /// A still of our Go Live (`key`), as a preview-sized JPEG, for the
+    /// interface to upload (or to send its own picture instead).
+    StreamPreview {
+        account: AccountId,
+        key: String,
+        jpeg: Vec<u8>,
     },
     StreamError {
         account: AccountId,
@@ -821,6 +834,9 @@ async fn run_command(command: Command, ui: async_channel::Sender<UiEvent>) {
         }
         Command::StopStream { account } => {
             forward_voice(account, VoiceCommand::StopStream, ui).await;
+        }
+        Command::RefreshStreamPreview { account } => {
+            forward_voice(account, VoiceCommand::RefreshStreamPreview, ui).await;
         }
         Command::WatchStream { account, user_id } => {
             forward_voice(account, VoiceCommand::WatchStream { user_id }, ui).await;
@@ -1456,6 +1472,98 @@ struct StreamConnection {
     source: Option<VideoSource>,
     audio: Option<ScreenAudio>,
     key: String,
+    /// Takes the stills for the stream's preview. Shared with the
+    /// capture's frame callback; carried with the capture.
+    preview: Arc<PreviewGrab>,
+}
+
+/// How soon after a Go Live is ready its first preview is taken; the web
+/// client sends one two or three seconds in.
+const PREVIEW_FIRST: Duration = Duration::from_secs(3);
+/// How often the preview is replaced while the stream runs.
+const PREVIEW_EVERY: Duration = Duration::from_secs(300);
+/// The next try after a still could not be had (no capture yet, say).
+const PREVIEW_RETRY: Duration = Duration::from_secs(10);
+/// How long a still waits for the keyframe it asked for.
+const PREVIEW_KEYFRAME_WAIT: Duration = Duration::from_secs(10);
+
+/// Our Go Live's preview stills. When one is wanted, the next keyframe the
+/// encoder makes is kept (one is asked for); it holds the SPS and PPS, so
+/// it decodes on its own.
+#[derive(Default)]
+struct PreviewGrab {
+    wanted: AtomicBool,
+    keyframe: Mutex<Option<Vec<u8>>>,
+    ready: tokio::sync::Notify,
+    /// Take a still now rather than at the next turn.
+    refresh: Arc<tokio::sync::Notify>,
+    /// Its task runs (it outlives reconnects of the stream).
+    running: AtomicBool,
+}
+
+impl PreviewGrab {
+    /// Called with every encoded frame; cheap unless a still is wanted.
+    fn offer(&self, frame: &[u8]) {
+        if self.wanted.load(Ordering::Relaxed)
+            && is_keyframe(frame)
+            && self.wanted.swap(false, Ordering::AcqRel)
+        {
+            if let Ok(mut kept) = self.keyframe.lock() {
+                *kept = Some(frame.to_vec());
+            }
+            self.ready.notify_one();
+        }
+    }
+}
+
+/// Takes our stream's preview stills (soon after it starts, then every few
+/// minutes, or when asked) and hands them to the interface. Ends once the
+/// stream and its capture are gone.
+async fn take_stream_previews(
+    grab: std::sync::Weak<PreviewGrab>,
+    refresh: Arc<tokio::sync::Notify>,
+    key: String,
+    account: AccountId,
+    control: mpsc::UnboundedSender<VoiceControl>,
+    ui: async_channel::Sender<UiEvent>,
+) {
+    let mut wait = PREVIEW_FIRST;
+    loop {
+        tokio::select! {
+            () = tokio::time::sleep(wait) => {}
+            () = refresh.notified() => {}
+        }
+        let Some(current) = grab.upgrade() else {
+            return;
+        };
+        current.wanted.store(true, Ordering::Release);
+        if control.send(VoiceControl::GrabPreview).is_err() {
+            return;
+        }
+        let arrived = tokio::time::timeout(PREVIEW_KEYFRAME_WAIT, current.ready.notified()).await;
+        let keyframe = current.keyframe.lock().ok().and_then(|mut kept| kept.take());
+        drop(current);
+        let Some(keyframe) = keyframe.filter(|_| arrived.is_ok()) else {
+            debug!("no keyframe for the stream preview yet");
+            wait = PREVIEW_RETRY;
+            continue;
+        };
+        let jpeg = tokio::task::spawn_blocking(move || kc_media::thumbnail::keyframe_jpeg(&keyframe)).await;
+        match jpeg {
+            Ok(Ok(jpeg)) => {
+                wait = PREVIEW_EVERY;
+                let event = UiEvent::StreamPreview { account, key: key.clone(), jpeg };
+                if ui.send(event).await.is_err() {
+                    return;
+                }
+            }
+            Ok(Err(error)) => {
+                warn!(%error, "stream preview still failed");
+                wait = PREVIEW_RETRY;
+            }
+            Err(_) => return,
+        }
+    }
 }
 
 /// Signals from a voice connection's consumer task back to the account loop.
@@ -1498,6 +1606,8 @@ enum VoiceControl {
     ForceKeyframe {
         generation: u64,
     },
+    /// A preview still is wanted: ask the stream's encoder for a keyframe.
+    GrabPreview,
     ForceCameraKeyframe {
         generation: u64,
     },
@@ -1692,6 +1802,16 @@ async fn handle_voice_control(
                 if let Some(source) = &connection.source {
                     source.force_keyframe();
                 }
+                if !connection.preview.running.swap(true, Ordering::AcqRel) {
+                    tokio::spawn(take_stream_previews(
+                        Arc::downgrade(&connection.preview),
+                        connection.preview.refresh.clone(),
+                        connection.key.clone(),
+                        account,
+                        control_tx.clone(),
+                        ui.clone(),
+                    ));
+                }
                 voice.streaming = true;
                 let _ = ui.send(UiEvent::StreamStarted { account }).await;
             }
@@ -1814,6 +1934,13 @@ async fn handle_voice_control(
         VoiceControl::ForceKeyframe { generation } => {
             if generation == voice.stream_generation
                 && let Some(connection) = &voice.stream_connection
+                && let Some(source) = &connection.source
+            {
+                source.force_keyframe();
+            }
+        }
+        VoiceControl::GrabPreview => {
+            if let Some(connection) = &voice.stream_connection
                 && let Some(source) = &connection.source
             {
                 source.force_keyframe();
@@ -1960,7 +2087,7 @@ fn stream_key_owner(key: &str) -> Option<Snowflake> {
 
 /// Builds a stream key: `guild:{guild}:{channel}:{owner}` in a guild, or
 /// `call:{channel}:{owner}` in a DM or group-DM call.
-fn stream_key(guild_id: Option<Snowflake>, channel_id: Snowflake, owner: Snowflake) -> String {
+pub(crate) fn stream_key(guild_id: Option<Snowflake>, channel_id: Snowflake, owner: Snowflake) -> String {
     match guild_id {
         Some(guild_id) => format!("guild:{guild_id}:{channel_id}:{owner}"),
         None => format!("call:{channel_id}:{owner}"),
@@ -1969,7 +2096,7 @@ fn stream_key(guild_id: Option<Snowflake>, channel_id: Snowflake, owner: Snowfla
 
 /// Splits a stream key into `(guild, channel, owner)`. The guild is absent for
 /// DM calls.
-fn stream_key_target(key: &str) -> Option<(Option<Snowflake>, Snowflake, Snowflake)> {
+pub(crate) fn stream_key_target(key: &str) -> Option<(Option<Snowflake>, Snowflake, Snowflake)> {
     let mut parts = key.split(':');
     match parts.next()? {
         "guild" => {
@@ -2201,15 +2328,16 @@ async fn connect_stream(
                 }
                 None => (new_handle, None),
             };
-            let (source, audio) = carried
-                .map(|carried| (carried.source, carried.audio))
-                .unwrap_or((None, None));
+            let (source, audio, preview) = carried
+                .map(|carried| (carried.source, carried.audio, carried.preview))
+                .unwrap_or_default();
             let carrying = source.is_some();
             voice.stream_connection = Some(StreamConnection {
                 handle: handle.clone(),
                 source,
                 audio,
                 key,
+                preview: preview.clone(),
             });
 
             // Readiness enables the video track and tells the UI.
@@ -2306,6 +2434,7 @@ async fn connect_stream(
             let last_frame = Arc::new(Mutex::new(Instant::now()));
             let stream_preview =
                 LocalPreview::new(account, voice.self_user_id, true, source_ui.clone());
+            let still = preview;
             tokio::spawn(async move {
                 let result = if let Some((access, node_id)) = camera_source {
                     access
@@ -2315,6 +2444,7 @@ async fn connect_stream(
                             let video_delay = video_delay.clone();
                             let last_frame = last_frame.clone();
                             let mut preview = stream_preview;
+                            let still = still.clone();
                             VideoSource::camera_portal(
                                 camera,
                                 video_settings.clone(),
@@ -2330,6 +2460,7 @@ async fn connect_stream(
                                         *last = Instant::now();
                                     }
                                     preview.push(&frame.data);
+                                    still.offer(&frame.data);
                                     video_delay.send(frame.data, frame.duration_ms);
                                 },
                             )
@@ -2343,6 +2474,7 @@ async fn connect_stream(
                         let video_delay = video_delay.clone();
                         let last_frame = last_frame.clone();
                         let mut preview = stream_preview;
+                        let still = still.clone();
                         move |frame: EncodedFrame| {
                             if let Ok(mut last) = last_frame.lock() {
                                 let gap = last.elapsed();
@@ -2362,6 +2494,7 @@ async fn connect_stream(
                                 );
                             }
                             preview.push(&frame.data);
+                            still.offer(&frame.data);
                             video_delay.send(frame.data, frame.duration_ms);
                         }
                     };
@@ -3272,6 +3405,11 @@ async fn apply_voice_command(
         }
         VoiceCommand::StopStream => {
             stop_stream(voice, account, ui, true).await;
+        }
+        VoiceCommand::RefreshStreamPreview => {
+            if let Some(connection) = &voice.stream_connection {
+                connection.preview.refresh.notify_one();
+            }
         }
         VoiceCommand::WatchStream { user_id } => {
             let Some(connection) = &voice.connection else {
