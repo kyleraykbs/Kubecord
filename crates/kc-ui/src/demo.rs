@@ -12,6 +12,7 @@
 //! - `voice-people`: the page of a voice channel others are in.
 //! - `voice-joined`: in a voice channel, muted and deafened, with the call
 //!   controls showing over the call.
+//! - `mobile`: Ada online on her phone only (a phone for a dot).
 //! - `logging-in`: the account connected but not yet sent by Discord
 //!   (user bar spinner, the notice, the Friends page waiting).
 //! - `rail`: more servers, two of them folders (one closed, one open).
@@ -1223,6 +1224,18 @@ impl AppState {
                 self.render_voice_panel();
                 // The call controls, as hovering the call shows them.
                 self.call_bar.show_now();
+            }
+            "mobile" => {
+                // Ada on her phone only (a phone for a dot), Grace on both
+                // (a dot), in the member list.
+                for (user, devices) in [("2", json!({"mobile": "online"})), ("3", json!({"mobile": "online", "desktop": "online"}))] {
+                    store.apply(
+                        "PRESENCE_UPDATE",
+                        &json!({"user": {"id": user}, "guild_id": GUILD.to_string(), "status": "online",
+                                "activities": [], "client_status": devices}),
+                    );
+                }
+                self.open_channel(general);
             }
             "rail" | "rail-sorted" => {
                 // More servers, in folders: "Games" (red, closed, three

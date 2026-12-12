@@ -145,6 +145,21 @@ pub fn badge(count: u32) -> gtk::Label {
 pub fn status_dot(status: &str) -> gtk::Box {
     let dot = gtk::Box::new(gtk::Orientation::Horizontal, 0);
     dot.add_css_class("kc-status-dot");
+    // Online on a phone only: a green phone, as Discord draws it.
+    if status == "online-mobile" {
+        // A phone drawn as Discord does: a green rounded body with a dark
+        // screen, its cutout ring following the rounded rectangle.
+        dot.add_css_class("kc-status-mobile");
+        let screen = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        screen.add_css_class("kc-phone-screen");
+        screen.set_hexpand(true);
+        screen.set_vexpand(true);
+        dot.append(&screen);
+        dot.set_halign(gtk::Align::End);
+        dot.set_valign(gtk::Align::End);
+        dot.set_tooltip_text(Some(status_label(status)));
+        return dot;
+    }
     dot.add_css_class(match status {
         "online" => "kc-status-online",
         "idle" => "kc-status-idle",
@@ -160,6 +175,7 @@ pub fn status_dot(status: &str) -> gtk::Box {
 pub fn status_label(status: &str) -> &'static str {
     match status {
         "online" => "Online",
+        "online-mobile" => "Online on Mobile",
         "idle" => "Idle",
         "dnd" => "Do Not Disturb",
         "invisible" => "Invisible",

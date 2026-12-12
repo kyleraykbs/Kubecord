@@ -522,6 +522,25 @@ impl State {
 
     /// `online`, `idle`, `dnd` or `offline`. The account's own status comes
     /// from its sessions; the gateway never sends it a presence for itself.
+    /// The status their avatar's dot shows: [`State::status_of`], except
+    /// `online-mobile` when they are online on a phone only (a phone is
+    /// drawn instead of the dot).
+    pub fn dot_status(&self, user_id: Snowflake) -> String {
+        let status = self.status_of(user_id);
+        let mobile = self.my_id() != Some(user_id)
+            && status == "online"
+            && self.presences.get(&user_id).is_some_and(Presence::on_mobile);
+        if mobile { "online-mobile".to_owned() } else { status.to_owned() }
+    }
+
+    /// The kinds of client someone is on now (`desktop`, `mobile`, `web`).
+    pub fn devices_of(&self, user_id: Snowflake) -> Vec<String> {
+        self.presences
+            .get(&user_id)
+            .map(|presence| presence.devices().into_iter().map(str::to_owned).collect())
+            .unwrap_or_default()
+    }
+
     pub fn status_of(&self, user_id: Snowflake) -> &str {
         if self.my_id() == Some(user_id) {
             return match self.status.as_deref() {

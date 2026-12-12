@@ -334,6 +334,10 @@ pub struct Presence {
     pub status: Option<String>,
     #[serde(default)]
     pub activities: Vec<serde_json::Value>,
+    /// Their status on each kind of client they are signed in on
+    /// (`desktop`, `mobile`, `web`, `embedded`/`vr`), from `client_status`.
+    #[serde(default)]
+    pub client_status: std::collections::BTreeMap<String, String>,
 }
 
 impl Presence {
@@ -353,7 +357,36 @@ impl Presence {
             user_id,
             status: value["status"].as_str().map(str::to_owned),
             activities: value["activities"].as_array().cloned().unwrap_or_default(),
+            client_status: value["client_status"]
+                .as_object()
+                .map(|devices| {
+                    devices
+                        .iter()
+                        .filter_map(|(device, status)| Some((device.clone(), status.as_str()?.to_owned())))
+                        .collect()
+                })
+                .unwrap_or_default(),
         })
+    }
+
+    /// Online on a phone and not on a computer: shown with a phone instead
+    /// of the green dot, as the web client does (`isMobileOnline`: mobile
+    /// online, desktop and VR not).
+    pub fn on_mobile(&self) -> bool {
+        let online = |device: &str| self.client_status.get(device).map(String::as_str) == Some("online");
+        online("mobile") && !online("desktop") && !online("vr") && !online("embedded")
+    }
+
+    /// The kinds of client they are on now (not offline), in a fixed order.
+    pub fn devices(&self) -> Vec<&str> {
+        ["desktop", "mobile", "web", "embedded", "vr"]
+            .into_iter()
+            .filter(|device| {
+                self.client_status
+                    .get(*device)
+                    .is_some_and(|status| status != "offline")
+            })
+            .collect()
     }
 
     /// `online`, `idle`, `dnd` or `offline`.
@@ -510,6 +543,7 @@ mod tests {
             user_id: Snowflake(1),
             status: Some("online".to_owned()),
             activities: activities.as_array().cloned().unwrap_or_default(),
+            client_status: Default::default(),
         };
         // A server emoji keeps its id; it has no text form.
         let custom = presence(serde_json::json!([{"type": 4, "state": "in the lab",

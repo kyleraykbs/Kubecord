@@ -2776,6 +2776,32 @@ mod tests {
     }
 
     #[test]
+    fn a_phone_only_presence_shows_as_mobile() {
+        let store = Store::new();
+        store.apply("READY", &ready_fixture());
+        let presence = |devices: Value| {
+            json!({"user": {"id": "2"}, "status": "online", "activities": [], "client_status": devices})
+        };
+        store.apply("PRESENCE_UPDATE", &presence(json!({"mobile": "online"})));
+        store.read(|state| {
+            assert_eq!(state.dot_status(Snowflake(2)), "online-mobile");
+            assert_eq!(state.devices_of(Snowflake(2)), ["mobile"]);
+        });
+        // Also on a computer: the dot, as Discord shows it.
+        store.apply("PRESENCE_UPDATE", &presence(json!({"mobile": "online", "desktop": "online"})));
+        store.read(|state| {
+            assert_eq!(state.dot_status(Snowflake(2)), "online");
+            assert_eq!(state.devices_of(Snowflake(2)), ["desktop", "mobile"]);
+        });
+        // Idle on a phone keeps the idle moon.
+        store.apply(
+            "PRESENCE_UPDATE",
+            &json!({"user": {"id": "2"}, "status": "idle", "activities": [], "client_status": {"mobile": "idle"}}),
+        );
+        store.read(|state| assert_eq!(state.dot_status(Snowflake(2)), "idle"));
+    }
+
+    #[test]
     fn rail_voice_badge_follows_the_web_client() {
         use crate::VoiceActivity;
         let store = Store::new();

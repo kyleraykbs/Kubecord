@@ -78,6 +78,90 @@ struct Model {
     note: String,
     /// How a bot's app can be added, once the profile has said.
     install: Option<crate::add_app::Install>,
+    /// The kinds of client they are on now (`desktop`, `mobile`, `web`).
+    devices: Vec<String>,
+    /// Their linked accounts, once the profile has said.
+    connections: Vec<Connection>,
+}
+
+/// An account linked to their profile (`connected_accounts`).
+#[derive(Clone, Debug, PartialEq)]
+struct Connection {
+    kind: String,
+    id: String,
+    name: String,
+    verified: bool,
+}
+
+impl Connection {
+    fn from_value(value: &Value) -> Option<Self> {
+        Some(Self {
+            kind: value["type"].as_str()?.to_owned(),
+            id: value["id"].as_str().unwrap_or_default().to_owned(),
+            name: value["name"].as_str()?.to_owned(),
+            verified: value["verified"].as_bool().unwrap_or(false),
+        })
+    }
+
+    /// The service's name, as Discord shows it.
+    fn service(&self) -> String {
+        match self.kind.as_str() {
+            "battlenet" => "Battle.net".to_owned(),
+            "bluesky" => "Bluesky".to_owned(),
+            "bungie" => "Bungie.net".to_owned(),
+            "crunchyroll" => "Crunchyroll".to_owned(),
+            "domain" => "Domain".to_owned(),
+            "ebay" => "eBay".to_owned(),
+            "epicgames" => "Epic Games".to_owned(),
+            "facebook" => "Facebook".to_owned(),
+            "github" => "GitHub".to_owned(),
+            "instagram" => "Instagram".to_owned(),
+            "leagueoflegends" => "League of Legends".to_owned(),
+            "mastodon" => "Mastodon".to_owned(),
+            "paypal" => "PayPal".to_owned(),
+            "playstation" | "playstation-stg" => "PlayStation".to_owned(),
+            "reddit" => "Reddit".to_owned(),
+            "riotgames" => "Riot Games".to_owned(),
+            "roblox" => "Roblox".to_owned(),
+            "spotify" => "Spotify".to_owned(),
+            "steam" => "Steam".to_owned(),
+            "tiktok" => "TikTok".to_owned(),
+            "twitch" => "Twitch".to_owned(),
+            "twitter" => "X".to_owned(),
+            "xbox" => "Xbox".to_owned(),
+            "youtube" => "YouTube".to_owned(),
+            other => {
+                let mut name = other.to_owned();
+                if let Some(first) = name.get_mut(..1) {
+                    first.make_ascii_uppercase();
+                }
+                name
+            }
+        }
+    }
+
+    /// Their page on the service, where it has one Kubecord can name.
+    fn url(&self) -> Option<String> {
+        let name = &self.name;
+        let id = &self.id;
+        Some(match self.kind.as_str() {
+            "github" => format!("https://github.com/{name}"),
+            "twitch" => format!("https://www.twitch.tv/{name}"),
+            "reddit" => format!("https://www.reddit.com/user/{name}"),
+            "steam" => format!("https://steamcommunity.com/profiles/{id}"),
+            "youtube" => format!("https://www.youtube.com/channel/{id}"),
+            "spotify" => format!("https://open.spotify.com/user/{id}"),
+            "twitter" => format!("https://x.com/{name}"),
+            "bluesky" => format!("https://bsky.app/profile/{name}"),
+            "tiktok" => format!("https://www.tiktok.com/@{name}"),
+            "domain" => format!("https://{name}"),
+            "mastodon" => {
+                let (user, server) = name.trim_start_matches('@').split_once('@')?;
+                format!("https://{server}/@{user}")
+            }
+            _ => return None,
+        })
+    }
 }
 
 impl Model {
@@ -408,12 +492,12 @@ impl AppState {
                 global_name: user.display_name().to_owned(),
                 server_nick: member.and_then(|member| member.nick.clone()),
                 friend_nick: relationship.and_then(|relationship| relationship.nickname.clone()),
-                status: state.status_of(user_id).to_owned(),
+                status: state.dot_status(user_id),
                 status_text: status_line
                     .as_ref()
                     .map(|line| line.text.clone())
                     .filter(|text| !text.is_empty())
-                    .unwrap_or_else(|| status_label(state.status_of(user_id)).to_owned()),
+                    .unwrap_or_else(|| status_label(&state.dot_status(user_id)).to_owned()),
                 status_emoji: status_line.and_then(|line| line.emoji),
                 is_me: me == Some(user_id),
                 bot: user.bot == Some(true),
@@ -441,6 +525,8 @@ impl AppState {
                 },
                 note: String::new(),
                 install: None,
+                devices: state.devices_of(user_id),
+                connections: Vec::new(),
             })
         })
     }
@@ -605,6 +691,27 @@ impl Profile {
         let handle = wrapped(&handle, &["caption"]);
         handle.set_selectable(true);
         body.append(&handle);
+        // Where they are signed in right now.
+        if !model.devices.is_empty() && model.status != "offline" {
+            let devices = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+            devices.add_css_class("kc-profile-devices");
+            for device in &model.devices {
+                let (icons, name): (&[&str], &str) = match device.as_str() {
+                    "desktop" => (&["computer-symbolic", "video-display-symbolic"], "Desktop"),
+                    "mobile" => (&["phone-symbolic", "phone-apple-iphone-symbolic"], "Mobile"),
+                    "web" => (&["web-browser-symbolic", "applications-internet-symbolic"], "Web"),
+                    _ => (&["input-gaming-symbolic"], "Console"),
+                };
+                let item = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+                let icon = gtk::Image::from_icon_name(crate::widgets::first_icon(icons));
+                icon.set_pixel_size(14);
+                item.append(&icon);
+                item.append(&gtk::Label::new(Some(name)));
+                item.set_tooltip_text(Some(&format!("Online on {name}")));
+                devices.append(&item);
+            }
+            body.append(&devices);
+        }
         if model.bot {
             let tag = gtk::Label::new(Some("APP"));
             tag.add_css_class("kc-tag");
@@ -686,6 +793,47 @@ impl Profile {
                 wrap.append(&chip);
             }
             body.append(&wrap);
+        }
+
+        if !model.connections.is_empty() {
+            body.append(&heading("Connections"));
+            let list = gtk::Box::new(gtk::Orientation::Vertical, 4);
+            for connection in &model.connections {
+                let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+                row.add_css_class("kc-connection");
+                let service = gtk::Label::new(Some(&connection.service()));
+                service.add_css_class("dim-label");
+                service.add_css_class("caption");
+                service.set_width_chars(10);
+                service.set_xalign(0.0);
+                row.append(&service);
+                let name = gtk::Label::new(Some(&connection.name));
+                name.set_xalign(0.0);
+                name.set_hexpand(true);
+                name.set_ellipsize(gtk::pango::EllipsizeMode::End);
+                name.set_selectable(true);
+                row.append(&name);
+                if connection.verified {
+                    let check = gtk::Image::from_icon_name("emblem-ok-symbolic");
+                    check.set_pixel_size(14);
+                    check.add_css_class("kc-connection-verified");
+                    check.set_tooltip_text(Some("Verified"));
+                    row.append(&check);
+                }
+                if let Some(url) = connection.url() {
+                    let open = gtk::Button::from_icon_name("adw-external-link-symbolic");
+                    open.add_css_class("flat");
+                    open.add_css_class("circular");
+                    open.set_tooltip_text(Some(&format!("Open on {}", connection.service())));
+                    let window = self.app.window.clone();
+                    open.connect_clicked(move |_| {
+                        crate::widgets::open_uri(Some(window.upcast_ref()), &url);
+                    });
+                    row.append(&open);
+                }
+                list.append(&row);
+            }
+            body.append(&list);
         }
 
         if !model.is_me {
@@ -1218,6 +1366,10 @@ impl Profile {
                     .get("application")
                     .and_then(crate::add_app::Install::from_profile);
             }
+            model.connections = data["connected_accounts"]
+                .as_array()
+                .map(|accounts| accounts.iter().filter_map(Connection::from_value).collect())
+                .unwrap_or_default();
             if let Some(note) = text_at(data, "/notes/note").or_else(|| text_at(data, "/note/note"))
             {
                 model.note = note.to_owned();
@@ -1249,7 +1401,7 @@ impl Profile {
                             .to_owned();
                         let (status, detail) = store.read(|state| {
                             (
-                                state.status_of(id).to_owned(),
+                                state.dot_status(id),
                                 state.presence(id).and_then(|presence| presence.summary()),
                             )
                         });
@@ -1493,6 +1645,12 @@ mod tests {
         });
         assert_eq!(text_at(&data, "/guild_member_profile/bio"), None);
         assert_eq!(text_at(&data, "/user_profile/bio"), Some("global bio"));
+        let github = Connection::from_value(&json!({"type": "github", "id": "1", "name": "octo", "verified": true})).unwrap();
+        assert_eq!((github.service(), github.url().as_deref()), ("GitHub".to_owned(), Some("https://github.com/octo")));
+        let mastodon = Connection::from_value(&json!({"type": "mastodon", "id": "2", "name": "@kyle@example.social"})).unwrap();
+        assert_eq!(mastodon.url().as_deref(), Some("https://example.social/@kyle"));
+        let unknown = Connection::from_value(&json!({"type": "newthing", "id": "3", "name": "x"})).unwrap();
+        assert_eq!((unknown.service(), unknown.url()), ("Newthing".to_owned(), None));
         assert_eq!(color_at(&data, "/user_profile"), Some(0x445566));
         assert_eq!(color_at(&data, "/guild_member_profile"), None);
         assert_eq!(number_at(&data, "/user/accent_color"), Some(0x112233));

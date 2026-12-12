@@ -1131,3 +1131,19 @@ Left (low / uncertain, noted for the user): login Cancel during an in-flight req
   (`WAITING_ACCOUNTS`) start when it is READY, after 10 s, or when one of
   them is picked in the account menu. Before, all started at once in saved
   order. Demo: `KUBECORD_DEMO=logging-in`.
+
+## Mobile indicator, devices and connections in profiles (2026-12-12)
+
+- `Presence.client_status` (desktop/mobile/web/embedded/vr → status) is kept
+  from PRESENCE_UPDATE, member-list items and READY presences. The web
+  client's `isMobileOnline`: mobile online and desktop and VR not; then the
+  dot is a phone. `State::dot_status` returns `online-mobile` for that and
+  every avatar dot (friends, members, DMs, profiles) uses it; `status_dot`
+  draws a green phone for it, `status_label` says "Online on Mobile".
+- Profiles: a device line (Desktop/Mobile/Web icons) under the handle while
+  not offline (`State::devices_of`), and a Connections section from the
+  profile response's `connected_accounts` (service name, account name,
+  verified check, an open-page button for services with a known URL form:
+  GitHub, Twitch, Reddit, Steam, YouTube, Spotify, X, Bluesky, TikTok,
+  domains, Mastodon). Generic icons, no brand logos.
+  Demo: `KUBECORD_DEMO=mobile`.

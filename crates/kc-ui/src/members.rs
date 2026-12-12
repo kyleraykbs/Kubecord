@@ -322,7 +322,7 @@ impl AppState {
                         name: state.display_name(guild, user),
                         avatar: cdn::user_avatar(id, user.avatar.as_deref(), 64),
                         color: guild.and_then(|guild| state.member_color(guild, id)),
-                        status: state.status_of(id).to_owned(),
+                        status: state.dot_status(id),
                         summary: state.presence(id).and_then(|presence| presence.status_line()),
                         bot: user.bot == Some(true),
                     })

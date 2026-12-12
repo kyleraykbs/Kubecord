@@ -218,7 +218,7 @@ impl AppState {
                                         .as_deref()
                                         .map(|hash| cdn::channel_icon(channel.id, hash, 64)),
                                 },
-                                status: recipient.map(|user| state.status_of(user.id).to_owned()),
+                                status: recipient.map(|user| state.dot_status(user.id)),
                                 unread: state.unread(channel.id),
                                 mentions: state.mention_count(channel.id),
                                 channel: channel.clone(),

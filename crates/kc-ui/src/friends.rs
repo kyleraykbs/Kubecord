@@ -52,7 +52,7 @@ impl AppState {
                             name: state.display_name(None, user),
                             username: user.username.clone(),
                             avatar: cdn::user_avatar(user.id, user.avatar.as_deref(), 80),
-                            status: state.status_of(user.id).to_owned(),
+                            status: state.dot_status(user.id),
                             summary: state
                                 .presence(user.id)
                                 .and_then(|presence| presence.summary()),

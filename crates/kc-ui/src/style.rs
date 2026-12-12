@@ -208,6 +208,21 @@ toolbarview.kc-pane-chat > .top-bar .collapse-spacing headerbar.kc-chat-header {
     padding: 10px 12px;
 }
 
+/* A profile's devices and linked accounts. */
+.kc-profile-devices {
+    margin-top: 2px;
+    color: alpha(currentColor, 0.75);
+    font-size: 0.9em;
+}
+.kc-connection {
+    padding: 4px 8px;
+    border-radius: 8px;
+    background-color: alpha(@window_fg_color, 0.05);
+}
+.kc-connection-verified {
+    color: @accent_color;
+}
+
 /* Hovering a server: its name and who is in voice. */
 .kc-guild-hover {
     padding: 4px 2px;
@@ -391,6 +406,25 @@ toolbarview.kc-pane-chat > .top-bar .collapse-spacing headerbar.kc-chat-header {
     min-height: 10px;
     border-radius: 7px;
     box-shadow: 0 0 0 2px @window_bg_color;
+}
+
+/* Online on a phone only: a green phone in place of the dot, bigger than
+   it, with a dark screen; the ring round it (the cutout in the avatar)
+   is a rounded rectangle too. */
+.kc-status-dot.kc-status-mobile {
+    min-width: 11px;
+    min-height: 16px;
+    padding: 2px 2px 4px 2px;
+    border-radius: 3px;
+    background-color: @success_bg_color;
+}
+.kc-phone-screen {
+    border-radius: 1px;
+    background-color: @window_bg_color;
+}
+.kc-userbar .kc-status-dot.kc-status-mobile {
+    min-width: 12px;
+    min-height: 18px;
 }
 
 .kc-status-online { background-color: @success_bg_color; }
