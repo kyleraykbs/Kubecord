@@ -270,6 +270,106 @@ impl StatusSettings {
     }
 }
 
+/// How often something was used, as Discord's `FrecencyItem` records it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FrecencyUse {
+    /// Times used, ever.
+    pub total: u32,
+    /// When it was used lately, in milliseconds since the epoch.
+    pub recent: Vec<u64>,
+}
+
+/// `FrecencyUserSettings.guild_and_channel_frecency` (field 12 of the
+/// settings from `GET /users/@me/settings-proto/2`): how often each server
+/// and channel was opened, on any of the account's clients, keyed by id.
+pub fn guild_and_channel_frecency(base64: &str) -> std::collections::HashMap<Snowflake, FrecencyUse> {
+    let mut uses = std::collections::HashMap::new();
+    let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(base64.trim()) else {
+        return uses;
+    };
+    for (number, field) in fields(&bytes) {
+        let (12, Field::Bytes(frecency)) = (number, field) else {
+            continue;
+        };
+        // `map<fixed64, FrecencyItem> guild_and_channels = 1`.
+        for (number, field) in fields(frecency) {
+            let (1, Field::Bytes(entry)) = (number, field) else {
+                continue;
+            };
+            let mut key = None;
+            let mut item = FrecencyUse::default();
+            for (number, field) in fields(entry) {
+                match (number, field) {
+                    (1, Field::Fixed64(id)) => key = Some(Snowflake(id)),
+                    (2, Field::Bytes(value)) => {
+                        for (number, field) in fields(value) {
+                            match (number, field) {
+                                (1, Field::Varint(total)) => item.total = total as u32,
+                                (2, Field::Varint(at)) => item.recent.push(at),
+                                (2, Field::Bytes(packed)) => {
+                                    let mut pos = 0;
+                                    while let Some(at) = varint(packed, &mut pos) {
+                                        item.recent.push(at);
+                                    }
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            if let Some(key) = key {
+                uses.insert(key, item);
+            }
+        }
+    }
+    uses
+}
+
+/// The `settings` value of `PATCH /users/@me/settings-proto/1` that saves
+/// the server list, as the web client writes it after a drag
+/// (`updateAsync("guildFolders")`): `GuildFolders.folders` only, one entry
+/// per rail item. A server on its own is an entry with just its id; a
+/// folder carries its id, and its colour and name when it has them.
+pub fn guild_folders_to_settings_base64(folders: &[GuildFolder]) -> String {
+    let mut list = Vec::new();
+    for folder in folders {
+        let mut entry = Vec::new();
+        if !folder.guild_ids.is_empty() {
+            let ids: Vec<u8> = folder
+                .guild_ids
+                .iter()
+                .flat_map(|id| id.get().to_le_bytes())
+                .collect();
+            put_bytes(&mut entry, 1, &ids);
+        }
+        if let Some(id) = folder.id {
+            let mut wrapper = Vec::new();
+            if id != 0 {
+                put_varint_field(&mut wrapper, 1, id as u64);
+            }
+            put_bytes(&mut entry, 2, &wrapper);
+        }
+        if let Some(name) = folder.name.as_deref().filter(|name| !name.is_empty()) {
+            let mut wrapper = Vec::new();
+            put_bytes(&mut wrapper, 1, name.as_bytes());
+            put_bytes(&mut entry, 3, &wrapper);
+        }
+        if let Some(color) = folder.color {
+            let mut wrapper = Vec::new();
+            if color != 0 {
+                put_varint_field(&mut wrapper, 1, u64::from(color));
+            }
+            put_bytes(&mut entry, 4, &wrapper);
+        }
+        put_bytes(&mut list, 1, &entry);
+    }
+    let mut settings = Vec::new();
+    put_bytes(&mut settings, GUILD_FOLDERS, &list);
+    base64::engine::general_purpose::STANDARD.encode(settings)
+}
+
 fn put_varint(out: &mut Vec<u8>, mut value: u64) {
     loop {
         let byte = (value & 0x7f) as u8;
@@ -595,6 +695,46 @@ pub(crate) mod tests {
         assert_eq!(folders[0].color, Some(0x5865f2));
         assert_eq!(folders[0].guild_ids, vec![Snowflake(10), Snowflake(11)]);
         assert!(folders[0].is_folder() && !folders[1].is_folder());
+    }
+
+    #[test]
+    fn the_server_list_saves_as_it_reads() {
+        let folders = decode(&sample(), false, 0).unwrap().guild_folders.unwrap();
+        let encoded = guild_folders_to_settings_base64(&folders);
+        assert_eq!(decode(&encoded, true, 0).unwrap().guild_folders, Some(folders));
+        // A loose server is only its id: settings 14 { folders 1 { ids 1 } }.
+        let loose = [GuildFolder { guild_ids: vec![Snowflake(1)], ..GuildFolder::default() }];
+        assert_eq!(
+            b64(&guild_folders_to_settings_base64(&loose)),
+            [0x72, 0x0c, 0x0a, 0x0a, 0x0a, 0x08, 1, 0, 0, 0, 0, 0, 0, 0]
+        );
+    }
+
+    #[test]
+    fn server_usage_is_read_from_the_frecency_settings() {
+        // FrecencyItem { total_uses: 5, recent_uses: [1000, 2000] (packed) }.
+        let mut item = Vec::new();
+        varint_into(&mut item, 1 << 3);
+        varint_into(&mut item, 5);
+        let mut packed = Vec::new();
+        varint_into(&mut packed, 1000);
+        varint_into(&mut packed, 2000);
+        message(&mut item, 2, &packed);
+        // Map entry { key: fixed64 42, value: item }.
+        let mut entry = Vec::new();
+        tag(&mut entry, 1, 1);
+        entry.extend_from_slice(&42u64.to_le_bytes());
+        message(&mut entry, 2, &item);
+        let mut frecency = Vec::new();
+        message(&mut frecency, 1, &entry);
+        let mut settings = Vec::new();
+        message(&mut settings, 12, &frecency);
+        let encoded = base64::engine::general_purpose::STANDARD.encode(&settings);
+        let uses = guild_and_channel_frecency(&encoded);
+        assert_eq!(
+            uses.get(&Snowflake(42)),
+            Some(&FrecencyUse { total: 5, recent: vec![1000, 2000] })
+        );
     }
 
     #[test]

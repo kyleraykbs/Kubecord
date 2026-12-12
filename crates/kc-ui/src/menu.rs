@@ -140,7 +140,10 @@ impl AppState {
             let voice = session.voice.as_ref();
             let watching = voice.and_then(|voice| voice.watching) == Some(user_id);
             session.store.read(|state| {
-                let user = state.users.get(&user_id)?;
+                // Someone known only by id (a voice channel occupant whose
+                // member Discord has not sent yet) still gets the menu;
+                // `show_user_menu_at` asks for the member meanwhile.
+                let user = state.users.get(&user_id);
                 let in_voice = voice.is_some_and(|voice| {
                     state
                         .voice_states
@@ -153,7 +156,7 @@ impl AppState {
                     .any(|vs| vs.user_id == user_id && vs.self_stream);
                 Some(UserContext {
                     is_me: account_user == Some(user_id),
-                    bot: user.bot == Some(true),
+                    bot: user.is_some_and(|user| user.bot == Some(true)),
                     relationship: state.relationships.get(&user_id).map(|r| r.kind),
                     guild,
                     in_voice,
@@ -210,6 +213,17 @@ impl AppState {
             .with_session(|session| session.user.as_ref().map(|u| u.id))
             .flatten();
         let ctx = self.user_context(account_user, user_id, guild)?;
+        // Not known yet: ask for the member, as the web client does, so
+        // the next menu (and the voice list) has their name and roles.
+        let unknown = self
+            .with_session(|session| session.store.read(|state| !state.users.contains_key(&user_id)))
+            .unwrap_or(false);
+        if unknown
+            && let Some(guild) = ctx.guild
+            && let Some(gateway) = crate::session::gateway(account)
+        {
+            gateway.request_members(guild, &[user_id]);
+        }
 
         let popover = gtk::Popover::new();
         self.anchor_popover(&popover, anchor, x, y);
@@ -324,6 +338,7 @@ impl AppState {
             if ctx.streaming {
                 menu.append(&self.stream_volume_control(account, user_id));
             }
+            menu.append(&self.soundboard_volume_control(user_id));
             let muted = self
                 .user_volumes
                 .borrow()
@@ -514,6 +529,21 @@ impl AppState {
         })
     }
 
+    /// A slider for how loud the soundboard sounds someone plays are here.
+    fn soundboard_volume_control(self: &Rc<Self>, user_id: Snowflake) -> gtk::Box {
+        let start = self
+            .soundboard_volumes
+            .borrow()
+            .get(&user_id)
+            .copied()
+            .unwrap_or(1.0);
+        let app = self.clone();
+        self.playback_slider("Soundboard Volume", start, move |volume| {
+            app.soundboard_volumes.borrow_mut().insert(user_id, volume as f32);
+            app.save_volumes_soon();
+        })
+    }
+
     /// Builds one playback-volume slider: `start` is the current value
     /// (1.0 = unchanged); `on_change` is called with the new fraction. The
     /// top is the boost allowed in Settings → Features.
@@ -528,11 +558,13 @@ impl AppState {
         row.set_margin_end(8);
         row.set_margin_top(4);
         row.append(&label(caption, &["caption", "dim-label"]));
-        let most = f64::from(self.capture.borrow().volume_boost_cap) * 100.0;
+        // The slider moves on Discord's perceptual curve; `start` and what
+        // `on_change` gets are gains (1.0 = unchanged).
+        let most = (crate::volumes::gain_to_slider(f64::from(self.capture.borrow().volume_boost_cap)) * 100.0).round();
         let scale = gtk::Scale::with_range(gtk::Orientation::Horizontal, 0.0, most, 1.0);
         scale.set_hexpand(true);
         scale.set_draw_value(false);
-        let current = (f64::from(start) * 100.0).clamp(0.0, most);
+        let current = (crate::volumes::gain_to_slider(f64::from(start)) * 100.0).clamp(0.0, most).round();
         scale.set_value(current);
         let percent = gtk::Label::new(Some(&format!("{current:.0}%")));
         percent.add_css_class("caption");
@@ -548,7 +580,7 @@ impl AppState {
             shown.set_label(&format!("{:.0}%", scale.value()));
         });
         scale.connect_value_changed(move |scale| {
-            on_change(scale.value() / 100.0);
+            on_change(crate::volumes::slider_to_gain(scale.value() / 100.0));
         });
         row.append(&scale);
         row.append(&percent);

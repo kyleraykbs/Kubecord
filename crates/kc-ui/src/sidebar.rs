@@ -928,6 +928,7 @@ impl AppState {
     }
 
     pub(crate) fn select_guild(self: &Rc<Self>, guild_id: Snowflake) {
+        self.note_server_opened(guild_id);
         // The web client asks for the server's voice channel statuses as it
         // opens one.
         if let Some((account, _, _)) = self.active()

@@ -1520,6 +1520,29 @@ impl HttpClient {
         Ok(())
     }
 
+    /// How often each server and channel was opened, on any of the
+    /// account's clients: `guild_and_channel_frecency` of `GET
+    /// /users/@me/settings-proto/2` (which the web client fetches at login).
+    pub async fn guild_frecency(
+        &self,
+    ) -> Result<std::collections::HashMap<Snowflake, kc_state::settings_proto::FrecencyUse>> {
+        let value = self.get("/users/@me/settings-proto/2").await?;
+        Ok(value["settings"]
+            .as_str()
+            .map(kc_state::settings_proto::guild_and_channel_frecency)
+            .unwrap_or_default())
+    }
+
+    /// Saves the server list (order and folders), as the web client does
+    /// when a drag in it ends: `PATCH /users/@me/settings-proto/1` with only
+    /// `guild_folders`, the whole list.
+    pub async fn set_guild_folders(&self, folders: &[kc_state::GuildFolder]) -> Result<()> {
+        let settings = kc_state::settings_proto::guild_folders_to_settings_base64(folders);
+        self.patch("/users/@me/settings-proto/1", json!({ "settings": settings }))
+            .await?;
+        Ok(())
+    }
+
     // -- messages --------------------------------------------------------
 
     pub async fn messages(

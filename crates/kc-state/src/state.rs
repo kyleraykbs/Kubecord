@@ -213,6 +213,8 @@ pub enum StoreEvent {
         user_id: Snowflake,
         sound_id: Snowflake,
         volume: f64,
+        /// The sound's emoji, shown over the player while it plays.
+        emoji: Option<crate::guild::StatusEmoji>,
     },
     GuildAdded(Snowflake),
     GuildUpdated(Snowflake),
@@ -693,6 +695,7 @@ impl State {
                         user_id,
                         sound_id,
                         volume: data["sound_volume"].as_f64().unwrap_or(1.0),
+                        emoji: crate::guild::StatusEmoji::from_json(&data["emoji"]),
                     });
                 }
             }

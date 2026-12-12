@@ -168,6 +168,12 @@ pub struct CapturePreferences {
     /// Our Go Live's preview (what people see hovering it) is the picture
     /// chosen in Settings rather than a still of the stream.
     pub custom_stream_preview: bool,
+    /// Keep the server list sorted by how often each server is used, pinned
+    /// servers first (Settings → Server List).
+    pub auto_sort_servers: bool,
+    /// How loud soundboard sounds play here (1.0 = as sent), before each
+    /// person's own soundboard volume.
+    pub soundboard_volume: f32,
     /// Show Discord's captchas in kubecord instead of sending the user to
     /// the browser.
     pub captcha_in_app: bool,
@@ -371,6 +377,8 @@ impl Default for CapturePreferences {
             sidebar_width: SIDEBAR_WIDTH,
             always_preview: false,
             custom_stream_preview: false,
+            auto_sort_servers: false,
+            soundboard_volume: 1.0,
             captcha_in_app: true,
             safety_limits: true,
             send_typing: true,

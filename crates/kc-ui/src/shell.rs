@@ -147,6 +147,9 @@ pub(crate) struct AppState {
     /// Remembered per-user stream (screen-share sound) playback volumes
     /// (1.0 = unchanged), kept apart from their voice.
     pub stream_volumes: RefCell<HashMap<Snowflake, f32>>,
+    /// Remembered per-user soundboard volumes (1.0 = unchanged): how loud
+    /// the sounds each person plays are here.
+    pub soundboard_volumes: RefCell<HashMap<Snowflake, f32>>,
     /// The last voice channel clicked and when, to recognise double-clicks.
     pub last_channel_click: Cell<Option<(Snowflake, std::time::Instant)>>,
     /// The once-a-second tick of the call timer, while in a call.
@@ -1004,6 +1007,7 @@ impl AppState {
             sounds: Default::default(),
             user_volumes: RefCell::new(saved_volumes.users()),
             stream_volumes: RefCell::new(saved_volumes.streams()),
+            soundboard_volumes: RefCell::new(saved_volumes.soundboard()),
             last_channel_click: Cell::new(None),
             call_timer: RefCell::new(None),
             typing_label,

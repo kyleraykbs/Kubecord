@@ -470,6 +470,98 @@ mod tests {
         assert_eq!(gate.automatic_threshold(), AUTO_MIN_DB);
     }
 
+    /// The level of three seconds of steady white noise after `chain`, in
+    /// dBFS, over its last second (suppressors take a moment to learn).
+    fn noise_after(chain: &str) -> f32 {
+        use gstreamer::prelude::*;
+        gst::init().unwrap();
+        let line = format!(
+            "audiotestsrc wave=white-noise volume=0.03 num-buffers=300 samplesperbuffer=480 \
+             ! audioconvert ! audioresample ! {CAPTURE_CAPS}{chain} \
+             ! appsink name=sink sync=false"
+        );
+        let pipeline = gst::parse::launch(&line).unwrap().downcast::<gst::Pipeline>().unwrap();
+        let sink = pipeline
+            .by_name("sink")
+            .unwrap()
+            .downcast::<gstreamer_app::AppSink>()
+            .unwrap();
+        pipeline.set_state(gst::State::Playing).unwrap();
+        let mut samples: Vec<i16> = Vec::new();
+        while let Some(sample) = sink.try_pull_sample(gst::ClockTime::from_seconds(5)) {
+            let buffer = sample.buffer().unwrap();
+            let map = buffer.map_readable().unwrap();
+            samples.extend(map.as_slice().as_chunks::<2>().0.iter().map(|b| i16::from_le_bytes(*b)));
+        }
+        pipeline.set_state(gst::State::Null).unwrap();
+        let last_second = 48_000 * 2;
+        level_db(&samples[samples.len().saturating_sub(last_second)..])
+    }
+
+    /// Measures what each suppression does to steady noise. Run by hand
+    /// (`cargo test -p kc-media noise_is_suppressed -- --ignored --nocapture`).
+    #[test]
+    #[ignore = "measures the GStreamer plugins; run by hand"]
+    fn noise_is_suppressed() {
+        let installed = |name: &str| element_available(name);
+        let plain = noise_after("");
+        for strength in [NoiseSuppression::Standard, NoiseSuppression::Strong] {
+            let processing = VoiceProcessing { noise_suppression: strength, ..VoiceProcessing::default() };
+            let line = chain(&processing, false, &installed);
+            let after = noise_after(&line);
+            println!("{strength:?}: {plain:.1} dB -> {after:.1} dB ({line})");
+            assert!(after < plain - 6.0, "{strength:?} took {plain:.1} dB only to {after:.1} dB");
+        }
+    }
+
+    /// The far end's sound played through the probe, heard again by the
+    /// "microphone" 40 ms later and quieter (the speakers), with or without
+    /// echo cancellation: its level over the last second.
+    ///
+    /// As of GStreamer 1.26.11 this measures no cancellation at all (also
+    /// with delay-agnostic, extended-filter, mono, or the echo as loud as
+    /// the original); see agents/NOTES.md.
+    fn echo_after(cancel: bool) -> f32 {
+        use gstreamer::prelude::*;
+        gst::init().unwrap();
+        let line = format!(
+            "audiotestsrc is-live=true wave=pink-noise volume=0.2 num-buffers=400 samplesperbuffer=480 \
+             ! audioconvert ! audioresample ! {CAPTURE_CAPS} ! tee name=t \
+             t. ! queue ! webrtcechoprobe name={ECHO_PROBE} ! fakesink sync=true \
+             t. ! queue min-threshold-time=40000000 max-size-time=0 max-size-buffers=0 max-size-bytes=0 \
+                ! volume volume=0.3 ! identity ts-offset=40000000 \
+                ! webrtcdsp probe={ECHO_PROBE} echo-cancel={cancel} noise-suppression=false \
+                  gain-control=false high-pass-filter=true \
+                ! audioconvert ! {CAPTURE_CAPS} ! appsink name=sink sync=false",
+        );
+        let pipeline = gst::parse::launch(&line).unwrap().downcast::<gst::Pipeline>().unwrap();
+        let sink = pipeline
+            .by_name("sink")
+            .unwrap()
+            .downcast::<gstreamer_app::AppSink>()
+            .unwrap();
+        pipeline.set_state(gst::State::Playing).unwrap();
+        let mut samples: Vec<i16> = Vec::new();
+        while let Some(sample) = sink.try_pull_sample(gst::ClockTime::from_seconds(5)) {
+            let buffer = sample.buffer().unwrap();
+            let map = buffer.map_readable().unwrap();
+            samples.extend(map.as_slice().as_chunks::<2>().0.iter().map(|b| i16::from_le_bytes(*b)));
+        }
+        pipeline.set_state(gst::State::Null).unwrap();
+        level_db(&samples[samples.len().saturating_sub(48_000 * 2)..])
+    }
+
+    /// Measures echo cancellation on a simulated echo. Run by hand
+    /// (`cargo test -p kc-media echo_is_cancelled -- --ignored --nocapture`).
+    #[test]
+    #[ignore = "measures the GStreamer plugins in real time; run by hand"]
+    fn echo_is_cancelled() {
+        let heard = echo_after(false);
+        let cancelled = echo_after(true);
+        println!("echo: {heard:.1} dB -> {cancelled:.1} dB");
+        assert!(cancelled < heard - 10.0, "echo only went from {heard:.1} to {cancelled:.1} dB");
+    }
+
     #[test]
     fn chain_holds_only_what_is_asked_for_and_installed() {
         let everything = |_: &str| true;

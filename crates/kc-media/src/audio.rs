@@ -539,8 +539,13 @@ impl VoiceAudio {
     }
 
     /// Queues one Opus packet received from a participant.
-    pub fn push_remote(&self, user_id: u64, sequence: u16, opus: &[u8]) {
-        self.remote.push(user_id, sequence, opus);
+    pub fn push_remote(&self, user_id: u64, ssrc: u32, sequence: u16, opus: &[u8]) {
+        self.remote.push(user_id, ssrc, sequence, opus);
+    }
+
+    /// Logs the remote streams that had trouble since the last call.
+    pub fn log_receive_trouble(&self) {
+        self.remote.log_trouble();
     }
 
     /// Forgets a participant who left the call.

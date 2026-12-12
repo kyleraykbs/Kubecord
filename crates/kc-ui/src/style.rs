@@ -177,9 +177,58 @@ toolbarview.kc-pane-chat > .top-bar .collapse-spacing headerbar.kc-chat-header {
     box-shadow: inset 0 -2px @accent_color;
 }
 
+/* A closed folder, as Discord draws it: its servers' icons, two by two,
+   on a tile of the folder's colour (blurple when it has none). */
+.kc-folder-closed {
+    border-radius: 16px;
+    background-color: alpha(#5865f2, 0.4);
+}
+.kc-folder-swatch {
+    border-radius: 12px;
+}
+/* A server's pin while sorting by use: shown on hover, always when pinned. */
+.kc-pin {
+    min-width: 18px;
+    min-height: 18px;
+    padding: 0;
+    border-radius: 9px;
+    color: white;
+    background-color: #4e5058;
+    box-shadow: 0 0 0 3px color-mix(in srgb, @window_bg_color 92%, black);
+    opacity: 0;
+    transition: opacity 120ms ease;
+}
+.kc-rail-slot:hover .kc-pin,
+.kc-pin.kc-pinned {
+    opacity: 1;
+}
+.kc-pin.kc-pinned {
+    background-color: @accent_bg_color;
+}
+.kc-rail-order {
+    color: alpha(@window_fg_color, 0.6);
+}
+
+/* Drops in the rail: a line above or below the icon, or a ring round it
+   for "make a folder" / "put in this folder". */
+.kc-rail-slot.kc-drop-above {
+    box-shadow: inset 0 3px 0 @accent_bg_color;
+}
+.kc-rail-slot.kc-drop-below {
+    box-shadow: inset 0 -3px 0 @accent_bg_color;
+}
+.kc-rail-slot.kc-drop-into {
+    background-color: transparent;
+}
+.kc-rail-slot.kc-drop-into .kc-rail-button {
+    box-shadow: 0 0 0 3px @accent_bg_color;
+}
+
 .kc-folder {
     border-radius: 18px;
     background-color: alpha(@window_fg_color, 0.07);
+    /* Room under the last server, as at the top above the header. */
+    padding-bottom: 8px;
 }
 
 /* A server's voice badge, top right of its icon, as the web client draws
@@ -1225,6 +1274,30 @@ image.kc-server-muted {
 
 .kc-voice-row.kc-speaking avatar {
     box-shadow: 0 0 0 2px @success_bg_color;
+}
+
+/* Playing a soundboard sound: a blurple ring, and the sound's emoji
+   popping up over the avatar. */
+.kc-voice-row.kc-soundboard avatar,
+.kc-stage-person.kc-soundboard avatar {
+    box-shadow: 0 0 0 2px #5865f2;
+}
+.kc-tile.kc-soundboard {
+    outline-color: #5865f2;
+}
+.kc-soundboard-emoji > contents {
+    background: none;
+    box-shadow: none;
+    border: none;
+    padding: 0;
+    animation: kc-soundboard-pop 260ms ease-out;
+}
+.kc-soundboard-emoji-text {
+    font-size: 1.6em;
+}
+@keyframes kc-soundboard-pop {
+    from { opacity: 0; transform: translateY(8px) scale(0.6); }
+    to { opacity: 1; transform: none; }
 }
 
 .kc-voice-row.kc-speaking .kc-voice-name {

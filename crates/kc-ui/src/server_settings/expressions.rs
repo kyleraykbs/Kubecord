@@ -540,7 +540,7 @@ impl AppState {
             play.set_valign(gtk::Align::Center);
             play.set_tooltip_text(Some("Hear It"));
             let (app, id, volume) = (self.clone(), sound.sound_id, sound.volume);
-            play.connect_clicked(move |_| app.play_soundboard_here(id, volume));
+            play.connect_clicked(move |_| app.play_soundboard_here(id, volume, None));
             row.add_prefix(&play);
 
             let edit = gtk::Button::from_icon_name("document-edit-symbolic");

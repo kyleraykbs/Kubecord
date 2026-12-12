@@ -180,6 +180,7 @@ Kubecord uses when neither the app nor your configuration sets a value.
 | `use_24_hour_time` | `false` | Show times on a 24-hour clock (`17:58`) instead of `5:58 PM`. |
 | `send_typing` | `true` | Tell others when you are typing. |
 | `auto_idle` | `false` | Show as Idle after 10 minutes away from the app, until you come back (only from Online). |
+| `auto_sort_servers` | `false` | Keep the server list sorted by how often you use each server (pinned servers first); the order is saved to Discord. |
 | `spellcheck` | `true` | Underline misspelled words in the message box. |
 | `frequent_emoji_count` | `20` | How many of your most used emoji the emoji picker shows at its top (`0` hides the section). |
 | `unload_distant_messages` | `true` | Unload messages far from where you are reading, to save memory (they reload when you scroll back). |
@@ -233,6 +234,7 @@ Kubecord uses when neither the app nor your configuration sets a value.
 | `auto_gain_control` | `false` | Even out your microphone's loudness. |
 | `auto_input_sensitivity` | `true` | Let Kubecord decide what is speech; `false` uses `input_threshold_db`. |
 | `input_threshold_db` | `-50.0` | Microphone sound quieter than this (dBFS, `-100` to `0`) is not sent. |
+| `soundboard_volume` | `1.0` | How loud soundboard sounds play, `0.0` to `1.0` (each person's own soundboard volume applies on top). |
 | `volume_boost_cap` | `3` | The most one person's volume can be turned up, as a multiple (`1` to `5`). |
 | `playback_buffer_ms` | `60` | Other people's sound collected before it starts playing, in ms: `20`, `40`, `60`, `80`, `100`, `150` or `200`. |
 | `late_sound_wait_ms` | `40` | How long playback waits for late sound instead of skipping it, in ms: `0` (don't wait), `40`, `100` or `200`. |
@@ -246,6 +248,7 @@ Kubecord uses when neither the app nor your configuration sets a value.
 | `camera` | `""` | The camera to use, by name; `""` to ask each time. |
 | `camera_format` | `0` | Camera capture format: `0` automatic, `1` MJPEG, `2` raw. |
 | `always_preview` | `false` | Start the camera preview as soon as the camera popup opens. |
+| `custom_stream_preview` | `false` | Your Go Live's preview is the picture chosen in Settings → Video instead of a still of the stream. |
 | `self_preview` | `true` | Show your own camera and stream in the call. |
 | `share_source` | `0` | What the screen-share picker offers: `0` screens and windows, `1` screens, `2` windows. |
 | `share_audio` | `1` | A stream's sound: `0` none, `1` everything playing (except Kubecord), `2` one program, `3` a node for a patchbay. |

@@ -141,8 +141,47 @@ pub struct ReceiveStats {
     pub frames_with_voice: u64,
 }
 
-/// One remote participant's audio.
+impl ReceiveStats {
+    fn plus(self, other: Self) -> Self {
+        Self {
+            packets: self.packets + other.packets,
+            late: self.late + other.late,
+            recovered: self.recovered + other.recovered,
+            concealed: self.concealed + other.concealed,
+            skipped: self.skipped + other.skipped,
+            undecodable: self.undecodable + other.undecodable,
+            frames_with_voice: self.frames_with_voice + other.frames_with_voice,
+        }
+    }
+}
+
+/// [`Depths`] for a speaker whose packets are `packet_ms` long: the target
+/// and the most waiting are times, so longer packets mean fewer of them.
+fn depths_for(depths: Depths, packet_ms: u32) -> Depths {
+    if packet_ms == PACKET_MS || packet_ms == 0 {
+        return depths;
+    }
+    let packets = |count: usize| (count * PACKET_MS as usize).div_ceil(packet_ms as usize).max(1);
+    let target = packets(depths.target);
+    Depths {
+        target,
+        max: packets(depths.max).max(target + 2),
+        ..depths
+    }
+}
+
+/// One remote audio stream (one SSRC): a person's voice, or their stream's
+/// sound. A person can have more than one at once (two devices, or an old
+/// stream still arriving after a reconnect); each needs its own buffer and
+/// decoder, as their sequence numbers have nothing to do with each other.
 struct Speaker {
+    /// What happened to this stream's packets (for the log), and what was
+    /// last reported.
+    stats: ReceiveStats,
+    reported: ReceiveStats,
+    /// The length of this stream's packets, in ms (20 unless it says
+    /// otherwise).
+    packet_ms: u32,
     decoder: Decoder,
     /// Waiting packets by extended sequence number.
     packets: BTreeMap<u32, Vec<u8>>,
@@ -168,6 +207,9 @@ struct Speaker {
 impl Speaker {
     fn new() -> Result<Self> {
         Ok(Self {
+            stats: ReceiveStats::default(),
+            reported: ReceiveStats::default(),
+            packet_ms: PACKET_MS,
             // A stereo decoder plays mono packets on both channels.
             decoder: Decoder::new(SAMPLE_RATE, Channels::Stereo)
                 .map_err(|error| Error::Message(format!("opus decoder: {error}")))?,
@@ -204,6 +246,13 @@ impl Speaker {
         if opus.is_empty() {
             return;
         }
+        if let Ok(samples) = opus2::packet::get_nb_samples(opus, SAMPLE_RATE) {
+            let ms = (samples * 1000 / SAMPLE_RATE as usize) as u32;
+            if (5..=120).contains(&ms) {
+                self.packet_ms = ms;
+            }
+        }
+        let depths = depths_for(depths, self.packet_ms);
         if let Some((newest, _)) = self.newest
             && i32::from(sequence.wrapping_sub(newest) as i16).abs() > RESTART_JUMP
         {
@@ -336,6 +385,7 @@ impl Speaker {
     /// Adds this speaker's next 20 ms to `output`. Returns whether it had
     /// audio to contribute.
     fn mix_into(&mut self, output: &mut [i32], depths: Depths, stats: &mut ReceiveStats) -> bool {
+        let depths = depths_for(depths, self.packet_ms);
         self.drain_excess(depths, stats);
         while self.pcm.len() < FRAME_INTERLEAVED {
             if !self.decode_next(depths, stats) {
@@ -382,7 +432,10 @@ impl Speaker {
 
 /// Every speaker in a call, mixed into one stream.
 struct Mixer {
-    speakers: HashMap<u64, Speaker>,
+    /// By mixer key (a person, or their stream) and SSRC.
+    speakers: HashMap<(u64, u32), Speaker>,
+    /// Volume by mixer key, for streams that start later too.
+    volumes: HashMap<u64, f32>,
     master: f32,
     depths: Depths,
     stats: ReceiveStats,
@@ -392,19 +445,57 @@ impl Mixer {
     fn new() -> Self {
         Self {
             speakers: HashMap::new(),
+            volumes: HashMap::new(),
             master: 1.0,
             depths: Buffering::DEFAULT.into(),
             stats: ReceiveStats::default(),
         }
     }
 
+    #[cfg(test)]
     fn push(&mut self, user_id: u64, sequence: u16, opus: &[u8]) -> Result<()> {
-        let speaker = match self.speakers.entry(user_id) {
+        self.push_from(user_id, 0, sequence, opus)
+    }
+
+    fn push_from(&mut self, user_id: u64, ssrc: u32, sequence: u16, opus: &[u8]) -> Result<()> {
+        let speaker = match self.speakers.entry((user_id, ssrc)) {
             Entry::Occupied(entry) => entry.into_mut(),
-            Entry::Vacant(entry) => entry.insert(Speaker::new()?),
+            Entry::Vacant(entry) => {
+                let mut speaker = Speaker::new()?;
+                speaker.volume = self.volumes.get(&user_id).copied().unwrap_or(1.0);
+                entry.insert(speaker)
+            }
         };
-        speaker.push(sequence, opus, self.depths, &mut self.stats);
+        let mut local = std::mem::take(&mut speaker.stats);
+        let before = local;
+        speaker.push(sequence, opus, self.depths, &mut local);
+        speaker.stats = local;
+        self.stats = self.stats.plus(difference(local, before));
         Ok(())
+    }
+
+    fn set_volume(&mut self, user_id: u64, volume: f32) {
+        self.volumes.insert(user_id, volume);
+        for ((user, _), speaker) in &mut self.speakers {
+            if *user == user_id {
+                speaker.volume = volume;
+            }
+        }
+    }
+
+    /// Streams that have had trouble since they were last reported: their
+    /// key, SSRC, packet length, and what happened.
+    fn troubled(&mut self) -> Vec<(u64, u32, u32, ReceiveStats)> {
+        let mut out = Vec::new();
+        for ((user, ssrc), speaker) in &mut self.speakers {
+            let new = difference(speaker.stats, speaker.reported);
+            let trouble = new.late + new.concealed + new.skipped + new.undecodable;
+            if trouble > 0 || (speaker.reported.packets == 0 && speaker.packet_ms != PACKET_MS) {
+                speaker.reported = speaker.stats;
+                out.push((*user, *ssrc, speaker.packet_ms, new));
+            }
+        }
+        out
     }
 
     /// The next 20 ms of everyone, as interleaved stereo.
@@ -412,7 +503,11 @@ impl Mixer {
         let mut sum = vec![0i32; FRAME_INTERLEAVED];
         let mut voiced = false;
         for speaker in self.speakers.values_mut() {
-            voiced |= speaker.mix_into(&mut sum, self.depths, &mut self.stats);
+            let mut local = std::mem::take(&mut speaker.stats);
+            let before = local;
+            voiced |= speaker.mix_into(&mut sum, self.depths, &mut local);
+            speaker.stats = local;
+            self.stats = self.stats.plus(difference(local, before));
         }
         if voiced {
             self.stats.frames_with_voice += 1;
@@ -560,23 +655,42 @@ impl RemoteAudio {
         })
     }
 
-    /// Queues one Opus packet from a participant.
-    pub fn push(&self, user_id: u64, sequence: u16, opus: &[u8]) {
-        if let Err(error) = self.mixer.lock().push(user_id, sequence, opus) {
+    /// Queues one Opus packet from a participant's stream `ssrc`.
+    pub fn push(&self, user_id: u64, ssrc: u32, sequence: u16, opus: &[u8]) {
+        if let Err(error) = self.mixer.lock().push_from(user_id, ssrc, sequence, opus) {
             tracing::warn!(%error, user_id, "could not set up a decoder for remote audio");
         }
     }
 
-    /// Forgets a participant who left.
+    /// Forgets a participant who left (all their streams).
     pub fn remove(&self, user_id: u64) {
-        self.mixer.lock().speakers.remove(&user_id);
+        let mut mixer = self.mixer.lock();
+        mixer.speakers.retain(|(user, _), _| *user != user_id);
+        mixer.volumes.remove(&user_id);
     }
 
     /// Volume of one participant, from silent to `MAX_USER_VOLUME` times
     /// normal. The mix is clipped, not wrapped, when a boost overdrives it.
     pub fn set_volume(&self, user_id: u64, volume: f32) {
-        if let Some(speaker) = self.mixer.lock().speakers.get_mut(&user_id) {
-            speaker.volume = volume.clamp(0.0, MAX_USER_VOLUME);
+        self.mixer.lock().set_volume(user_id, volume.clamp(0.0, MAX_USER_VOLUME));
+    }
+
+    /// Logs the streams that had trouble since the last call: late or lost
+    /// packets, invented sound, skips, or packets that are not 20 ms.
+    pub fn log_trouble(&self) {
+        for (user_id, ssrc, packet_ms, new) in self.mixer.lock().troubled() {
+            tracing::info!(
+                user_id,
+                ssrc,
+                packet_ms,
+                packets = new.packets,
+                late = new.late,
+                lost_recovered = new.recovered,
+                concealed = new.concealed,
+                skipped = new.skipped,
+                undecodable = new.undecodable,
+                "someone's sound had trouble"
+            );
         }
     }
 
@@ -587,6 +701,19 @@ impl RemoteAudio {
 
     pub fn stats(&self) -> ReceiveStats {
         self.mixer.lock().stats
+    }
+}
+
+/// What happened between two snapshots of the counters.
+fn difference(now: ReceiveStats, before: ReceiveStats) -> ReceiveStats {
+    ReceiveStats {
+        packets: now.packets - before.packets,
+        late: now.late - before.late,
+        recovered: now.recovered - before.recovered,
+        concealed: now.concealed - before.concealed,
+        skipped: now.skipped - before.skipped,
+        undecodable: now.undecodable - before.undecodable,
+        frames_with_voice: now.frames_with_voice - before.frames_with_voice,
     }
 }
 
@@ -737,7 +864,7 @@ mod tests {
         for (index, packet) in packets.iter().enumerate() {
             mixer.push(1, index as u16, packet).unwrap();
         }
-        let speaker = &mixer.speakers[&1];
+        let speaker = &mixer.speakers[&(1, 0)];
         assert!(speaker.packets.len() <= mixer.depths.max);
         assert!(mixer.stats.skipped > 0);
         // What is left is the newest audio.
@@ -759,7 +886,7 @@ mod tests {
         for _ in 0..3 {
             mixer.mix();
         }
-        assert!(mixer.speakers[&1].packets.is_empty());
+        assert!(mixer.speakers[&(1, 0)].packets.is_empty());
         let mut voiced = 0;
         for (index, packet) in packets.iter().enumerate().skip(3) {
             if index % 4 == 0 {
@@ -879,7 +1006,7 @@ mod tests {
             mixer.push(1, index as u16, packet).unwrap();
             mixer.mix();
         }
-        assert_eq!(mixer.speakers[&1].packets.len(), 10);
+        assert_eq!(mixer.speakers[&(1, 0)].packets.len(), 10);
         assert_eq!(mixer.stats.skipped, 0);
     }
 
@@ -894,10 +1021,10 @@ mod tests {
         for _ in 0..12 {
             mixer.mix();
         }
-        assert!(mixer.speakers[&1].next.is_none());
+        assert!(mixer.speakers[&(1, 0)].next.is_none());
         mixer.push(1, 2, &packets[2]).unwrap();
         assert_eq!(mixer.stats.late, 1);
-        assert!(mixer.speakers[&1].packets.is_empty());
+        assert!(mixer.speakers[&(1, 0)].packets.is_empty());
     }
 
     #[test]
@@ -914,7 +1041,7 @@ mod tests {
             mixer.mix();
         }
         // The next arrival brings it to the target depth at the next pull.
-        let depth = mixer.speakers[&1].packets.len() + 1;
+        let depth = mixer.speakers[&(1, 0)].packets.len() + 1;
         assert_eq!(depth, mixer.depths.target, "{:?}", mixer.stats);
         assert_eq!(mixer.stats.skipped, 8);
         assert_eq!(mixer.stats.concealed + mixer.stats.late, 0);
@@ -948,6 +1075,25 @@ mod tests {
     }
 
     #[test]
+    fn two_streams_from_one_person_do_not_break_each_other() {
+        // Someone on two devices (or an old stream still arriving after a
+        // reconnect): two SSRCs, unrelated sequence numbers, one person.
+        // Merged into one buffer, every packet of one looked like a gap or
+        // a late packet in the other, and the gaps were filled with
+        // invented sound: robotic, slowed speech on a steady beat.
+        let packets = tone_packets(40, false);
+        let mut mixer = Mixer::new();
+        for (index, packet) in packets.iter().enumerate() {
+            mixer.push_from(1, 111, 100 + index as u16, packet).unwrap();
+            mixer.push_from(1, 222, 9_000 + index as u16, packet).unwrap();
+            mixer.mix();
+        }
+        assert_eq!(mixer.stats.late, 0);
+        assert_eq!(mixer.stats.concealed, 0);
+        assert_eq!(mixer.speakers.len(), 2);
+    }
+
+    #[test]
     fn voice_and_stream_keys_hold_independent_volumes() {
         // A person's voice and their shared stream sound ride separate mixer
         // keys (the UI derives one from the other), so each keeps its own
@@ -961,14 +1107,14 @@ mod tests {
             mixer.push(STREAM, index as u16, packet).unwrap();
         }
         // Setting one key's volume must not change the other's.
-        mixer.speakers.get_mut(&VOICE).unwrap().volume = 0.25;
-        mixer.speakers.get_mut(&STREAM).unwrap().volume = 2.0;
-        assert_eq!(mixer.speakers[&VOICE].volume, 0.25);
-        assert_eq!(mixer.speakers[&STREAM].volume, 2.0);
+        mixer.set_volume(VOICE, 0.25);
+        mixer.set_volume(STREAM, 2.0);
+        assert_eq!(mixer.speakers[&(VOICE, 0)].volume, 0.25);
+        assert_eq!(mixer.speakers[&(STREAM, 0)].volume, 2.0);
 
         // Silence the stream: the voice is still heard.
-        mixer.speakers.get_mut(&STREAM).unwrap().volume = 0.0;
-        mixer.speakers.get_mut(&VOICE).unwrap().volume = 1.0;
+        mixer.set_volume(STREAM, 0.0);
+        mixer.set_volume(VOICE, 1.0);
         assert!((0..6).any(|_| loud(&mixer.mix())));
     }
 

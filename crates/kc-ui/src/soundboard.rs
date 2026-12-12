@@ -25,7 +25,7 @@ thread_local! {
     /// Discord's sounds, fetched the first time the soundboard opens.
     static DEFAULTS: RefCell<Option<Rc<Vec<SoundboardSound>>>> = const { RefCell::new(None) };
     /// Sounds playing here (kept so they play to the end).
-    static PLAYING: RefCell<Vec<kc_media::sound::Sound>> = const { RefCell::new(Vec::new()) };
+    static PLAYING: RefCell<Vec<Rc<kc_media::sound::Sound>>> = const { RefCell::new(Vec::new()) };
 }
 
 fn sound_url(sound_id: Snowflake) -> String {
@@ -38,17 +38,32 @@ pub(crate) fn demo_defaults(sounds: Vec<SoundboardSound>) {
 }
 
 impl AppState {
-    /// Plays a soundboard sound here, at `volume` (0.0-1.0).
-    pub(crate) fn play_soundboard_here(self: &Rc<Self>, sound_id: Snowflake, volume: f64) {
+    /// Plays a soundboard sound here at the sound's own `volume` (0.0-1.0),
+    /// times the Soundboard Volume setting and, when `player` is given,
+    /// that person's own soundboard volume; their effect lasts as long as
+    /// it plays.
+    pub(crate) fn play_soundboard_here(self: &Rc<Self>, sound_id: Snowflake, volume: f64, player: Option<Snowflake>) {
+        let mine = f64::from(self.capture.borrow().soundboard_volume);
+        let theirs = player
+            .and_then(|user| self.soundboard_volumes.borrow().get(&user).copied())
+            .map_or(1.0, f64::from);
+        let volume = volume.clamp(0.0, 1.0) * mine * theirs;
+        let app = Rc::downgrade(self);
         self.images.file(&sound_url(sound_id), "mp3", move |path| {
             let Some(path) = path else {
                 return;
             };
-            match kc_media::sound::play(&path, volume.clamp(0.0, 1.0), false) {
-                Ok(sound) => PLAYING.with_borrow_mut(|playing| {
-                    playing.retain(|sound| !sound.finished());
-                    playing.push(sound);
-                }),
+            match kc_media::sound::play(&path, volume, false) {
+                Ok(sound) => {
+                    let sound = Rc::new(sound);
+                    PLAYING.with_borrow_mut(|playing| {
+                        playing.retain(|sound| !sound.finished());
+                        playing.push(sound.clone());
+                    });
+                    if let (Some(user), Some(app)) = (player, app.upgrade()) {
+                        app.soundboard_sound_started(user, sound);
+                    }
+                }
                 Err(error) => tracing::warn!(%error, "soundboard sound did not play"),
             }
         });
@@ -56,17 +71,34 @@ impl AppState {
 
     /// Someone played a sound in a voice channel: heard if we are in it,
     /// not deafened, and it wasn't us (we heard ours already).
-    pub(crate) fn soundboard_played(self: &Rc<Self>, channel_id: Snowflake, user_id: Snowflake, sound_id: Snowflake, volume: f64) {
-        let hear = self
+    pub(crate) fn soundboard_played(
+        self: &Rc<Self>,
+        channel_id: Snowflake,
+        user_id: Snowflake,
+        sound_id: Snowflake,
+        volume: f64,
+        emoji: Option<kc_state::StatusEmoji>,
+    ) {
+        let Some((hear, mine)) = self
             .with_session(|session| {
-                let voice = session.voice.as_ref()?;
                 let me = session.user.as_ref()?.id;
-                Some(voice.channel_id == channel_id && !voice.deafened && user_id != me)
+                let hear = session
+                    .voice
+                    .as_ref()
+                    .is_some_and(|voice| voice.channel_id == channel_id && !voice.deafened);
+                Some((hear && user_id != me, user_id == me))
             })
             .flatten()
-            .unwrap_or(false);
+        else {
+            return;
+        };
+        // Ours already shows (and played) from the moment we played it.
+        if mine {
+            return;
+        }
+        self.show_soundboard_effect(user_id, emoji, hear);
         if hear {
-            self.play_soundboard_here(sound_id, volume);
+            self.play_soundboard_here(sound_id, volume, Some(user_id));
         }
     }
 
@@ -249,7 +281,7 @@ impl AppState {
         let preview = gtk::GestureClick::new();
         preview.set_button(3);
         let (app, id, volume) = (self.clone(), sound.sound_id, sound.volume);
-        preview.connect_pressed(move |_, _, _, _| app.play_soundboard_here(id, volume));
+        preview.connect_pressed(move |_, _, _, _| app.play_soundboard_here(id, volume, None));
         button.add_controller(preview);
         button.upcast()
     }
@@ -258,7 +290,21 @@ impl AppState {
         let Some((_, http, _)) = self.active() else {
             return;
         };
-        self.play_soundboard_here(sound.sound_id, sound.volume);
+        // Shown on us, as others see it, while it plays here.
+        let me = self.with_session(|session| session.user.as_ref().map(|user| user.id)).flatten();
+        if let Some(me) = me {
+            let emoji = match (sound.emoji_id, sound.emoji_name.clone()) {
+                (Some(id), name) => Some(kc_state::StatusEmoji::Custom {
+                    id,
+                    name: name.unwrap_or_default(),
+                    animated: false,
+                }),
+                (None, Some(name)) => Some(kc_state::StatusEmoji::Unicode(name)),
+                (None, None) => None,
+            };
+            self.show_soundboard_effect(me, emoji, true);
+        }
+        self.play_soundboard_here(sound.sound_id, sound.volume, me);
         let sound = sound.clone();
         spawn_local(self, async move { http.send_soundboard_sound(channel_id, &sound).await }, |app, result| {
             if let Err(error) = result {

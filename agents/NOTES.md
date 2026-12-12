@@ -907,3 +907,105 @@ Left (low / uncertain, noted for the user): login Cancel during an in-flight req
   stream tiles (one CenterBox row with the name and members toggle, so they
   never overlap) and of a popped-out stream window; `stream_viewers_changed`
   refreshes both. Demo: `KUBECORD_DEMO=stream-viewers`.
+
+## Server rail drag and drop, folders, window size (2026-12-10)
+
+- Web client (SortedGuildStore): GUILD_MOVE_BY_ID {sourceId, targetId,
+  moveToBelow, combine}. Combine onto a top-level server makes a folder
+  (random 32-bit id, `Math.floor(2**32*Math.random())`), onto a folder adds
+  to it; folders never go in folders; emptied folders vanish. On drag end it
+  saves `guild_folders` whole (`updateAsync("guildFolders")`, folders only:
+  loose servers as id-less entries, folders with id/name/colour wrappers).
+  Kubecord: `rail_drag.rs` (`drop_for` zones: top/bottom quarter above/below,
+  middle joins; `plan_rail_move`), `settings_proto::guild_folders_to_settings_base64`,
+  `HttpClient::set_guild_folders` (one PATCH settings-proto/1 per drop,
+  optimistic; a failed save restores the old list).
+- Folders: closed = 2×2 server icons on a tile of the folder colour (40%),
+  right-click Folder Settings (name, Discord's colour choices) / Mark Folder
+  As Read / Ungroup Folder. Demo: `KUBECORD_DEMO=rail`.
+- Discord also tracks per-server usage itself: FrecencyUserSettings
+  (settings-proto/2) field 12 `guild_and_channel_frecency`, a map of id →
+  FrecencyItem. Candidate source for sorting the rail by use.
+- Window: first launch 1280×800 fitted to 85% of the screen; size and
+  maximized state remembered in `<data>/window.json` (`window_size.rs`),
+  not written by demo/screenshot runs.
+
+## Server list sorted by use, pins; voice right-click (2026-12-10)
+
+- Settings → Server List (`servers` page; `auto_sort_servers`) and a cog
+  under + in the rail. `server_sort.rs`: score = Discord frecency formula
+  (age-weighted recent uses: 100/70/50/30/10 at 3/15/30/45/80 days, times
+  total / count) over Discord's `guild_and_channel_frecency` (one GET of
+  settings-proto/2 per account per run, while sorting is on) plus servers
+  opened here (`server_sort.json`, with the pins). Scores bucketed by
+  log₁.₂₅ so near-equal servers don't swap. Folders rank by their best
+  server and keep their inside order.
+- Pins (per account, `guild:`/`folder:` keys): pinned items first in their
+  dragged order, the rest sorted; a drop next to a pinned item pins, next to
+  an unpinned one unpins; a folder made on a pinned server is pinned.
+- Re-sorts on window focus-out. Saves: user actions (drag, pin, Sort Now)
+  debounce 1.5 s into one PATCH; automatic re-sorts at most every 10 min
+  (`rail_drag::SaveQueue`). Demo: `KUBECORD_DEMO=rail-sorted`.
+- Right-click on a voice occupant sometimes did nothing: `user_context`
+  bailed when the user wasn't in `state.users` (voice states can arrive
+  without `member.user`; opening the member list loaded them, which is why
+  it "fixed itself"). The menu now opens regardless and asks for the member
+  (op 8 by id) when unknown.
+
+## Noise suppression works; GStreamer echo cancellation measures nothing (2026-12-10)
+
+- Kubecord's mic processing is in-process GStreamer (`processing::chain`:
+  `webrtcdsp`, `audiornnoise`), so it never shows as PipeWire nodes. The
+  installed build has all three elements; logs show `microphone pipeline
+  rebuilt processed=true`, and the processed audio is what is sent.
+- Measured (`cargo test -p kc-media noise_is_suppressed -- --ignored
+  --nocapture`): steady white noise −35.2 dB → −47.8 (Standard, webrtcdsp)
+  and → −47.4 (Strong, RNNoise).
+- Echo (`echo_is_cancelled`, same flags): pink noise through
+  `webrtcechoprobe`, fed back 40 ms later at 0.3 gain into `webrtcdsp
+  echo-cancel=true`: −42.6 → −42.6 dB, i.e. nothing. Also nothing with
+  delay-agnostic, extended-filter, mono, unattenuated, or without the
+  timestamp offset. Read the 1.28 source (probe stores running-time PTS,
+  dsp reads by capture PTS + probe latency, `set_stream_delay_ms(delay)`);
+  no obvious misuse found. Call playback always carries the probe
+  (`RemoteAudio::start` → `Output::start_with(.., true)`).
+- PipeWire's own `libpipewire-module-echo-cancel` (+ `libspa-aec-webrtc`)
+  is installed on NixOS; candidate replacement that also shows in patchbays.
+- Settings → Voice already has Mic Test: the processed mic (suppression and
+  sensitivity gate, no echo cancellation since nothing plays) played back.
+
+## Volume sliders on Discord's curve (2026-12-11)
+
+- Web client (module with `perceptualToAmplitude`/`amplitudeToPerceptual`,
+  t = 100): slider p → gain: p<1 ? p^2.8 : 10^((p−1)·6/20); the user volume
+  slider shows `M(stored)` and stores `w(slider)`, i.e. Discord stores the
+  gain (0–200, played at /100). `volumes::{slider_to_gain, gain_to_slider}`;
+  `menu::playback_slider` moves on the curve, volumes.json still holds
+  gains. Boost caps (gain 1–5×) top the slider at 100/200/259/300/333%.
+- The "right-click on voice tiles often does nothing" relay (kyle-b4) is the
+  uncached-user bail fixed the day before (same `attach_user_menu`); no
+  overlay or gesture in voice.rs/call_bar.rs catches secondary clicks, and
+  speaking does not rebuild the call view.
+
+## Soundboard effects and volumes; incoming audio per SSRC (2026-12-12)
+
+- VOICE_CHANNEL_EFFECT_SEND carries `emoji {id,name,animated}`,
+  `animation_type/id`, `sound_volume`, `name` (web client handler). The
+  store event now passes the emoji. `soundboard_effect.rs`: blurple ring
+  (`.kc-soundboard`) + emoji popover over the avatar on the person's voice
+  row and call tile, re-applied on a 150 ms tick (rows/tiles are rebuilt),
+  ended when the sound here finishes (unheard: 3 s; cap 8 s).
+- Volumes: Settings → Sounds → Soundboard Volume (`soundboard_volume`,
+  gain, Discord curve) × per-person "Soundboard Volume" in the user menu
+  (`volumes.json` `soundboard`) × the sound's own volume. `sound::play`
+  now allows gain up to 2.0.
+- A friend sounded "lagging on a steady interval, robotic, slow motion"
+  only to us: the mixer keyed jitter buffers by user, dropping the SSRC, so
+  two streams from one person (two devices / a stale SSRC) shared one
+  buffer and decoder; each clash read as a gap or late packet and was
+  concealed. Speakers are now keyed (mixer key, SSRC); volumes follow the
+  key. Depths are scaled to each stream's packet length
+  (`opus packet get_nb_samples`), so 40/60 ms packets do not multiply the
+  delay. `RemoteAudio::log_trouble` logs per-SSRC late/concealed/skipped
+  every 5 s when any happened ("someone's sound had trouble").
+- Settings dialog: 90% of the window, following resizes and maximize.

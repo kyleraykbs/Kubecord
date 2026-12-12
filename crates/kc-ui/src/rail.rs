@@ -3,15 +3,24 @@
 use std::rc::Rc;
 
 use gtk::prelude::*;
+use libadwaita as adw;
+use libadwaita::prelude::*;
 
 use kc_core::Snowflake;
 use kc_http::cdn;
 use kc_state::{Channel, ChannelType, GuildEntry, State, VoiceActivity};
 
+use crate::rail_drag::RailItem;
 use crate::shell::AppState;
 use crate::widgets::{badge, clear_box, first_icon, hex_color};
 
 const ICON: i32 = 48;
+
+/// The colours a folder can have (Discord's choices); the first is the
+/// default, saved as no colour.
+const FOLDER_COLORS: [u32; 10] = [
+    0x5865f2, 0x3498db, 0x1abc9c, 0x2ecc71, 0xf1c40f, 0xe67e22, 0xe74c3c, 0xe91e63, 0x9b59b6, 0x95a5a6,
+];
 
 /// What the rail needs to draw one guild.
 #[derive(Hash)]
@@ -22,6 +31,8 @@ struct GuildItem {
     unread: bool,
     mentions: u32,
     voice: Option<RailVoice>,
+    /// While sorting by use, a top-level server's pin: pinned or not.
+    pin: Option<bool>,
 }
 
 /// The badge in the top-right corner of a server's icon: what is going on
@@ -40,11 +51,20 @@ enum RailEntry {
         name: Option<String>,
         color: Option<u32>,
         guilds: Vec<GuildItem>,
+        /// While sorting by use: pinned or not.
+        pin: Option<bool>,
     },
 }
 
 impl AppState {
     pub(crate) fn render_guilds(self: &Rc<Self>) {
+        // Sorting by use: pins to draw, and Discord's record to fetch once.
+        let sorting = self.auto_sort_servers();
+        let pins = if sorting { self.server_pins() } else { Default::default() };
+        if sorting {
+            self.ensure_server_usage();
+        }
+        let pin_of = |item: RailItem| sorting.then(|| pins.contains(&item));
         let snapshot = self.with_session(|session| {
             let own_call = session
                 .voice
@@ -68,13 +88,17 @@ impl AppState {
                         unread,
                         mentions,
                         voice: rail_voice(state, id, own_call),
+                        pin: None,
                     })
                 };
                 let entries: Vec<RailEntry> = state
                     .guild_entries()
                     .into_iter()
                     .filter_map(|entry| match entry {
-                        GuildEntry::Guild(id) => item(id).map(RailEntry::Guild),
+                        GuildEntry::Guild(id) => item(id).map(|mut guild| {
+                            guild.pin = pin_of(RailItem::Guild(id));
+                            RailEntry::Guild(guild)
+                        }),
                         GuildEntry::Folder {
                             id,
                             name,
@@ -85,6 +109,7 @@ impl AppState {
                             name,
                             color,
                             guilds: guild_ids.into_iter().filter_map(item).collect(),
+                            pin: pin_of(RailItem::Folder(id)),
                         }),
                     })
                     .collect();
@@ -189,6 +214,17 @@ impl AppState {
         add.connect_clicked(move |_| app.add_server_dialog());
         self.guild_box.append(&rail_slot(&add, false, false, 0, None));
 
+        // How the list is ordered: Settings → Server List.
+        let order = gtk::Button::new();
+        order.add_css_class("kc-rail-button");
+        order.add_css_class("flat");
+        order.add_css_class("kc-rail-order");
+        order.set_icon_name("emblem-system-symbolic");
+        order.set_tooltip_text(Some("Server List Settings"));
+        let app = self.clone();
+        order.connect_clicked(move |_| app.show_settings_page("servers"));
+        self.guild_box.append(&rail_slot(&order, false, false, 0, None));
+
         // Forget cached tiles for servers no longer present, so the cache
         // does not grow without bound.
         let present: std::collections::HashSet<Snowflake> = entries
@@ -202,7 +238,18 @@ impl AppState {
             .borrow_mut()
             .retain(|id, _| present.contains(id));
 
+        // While sorting, a line between the pinned items and the rest.
+        let any_pinned = entries.iter().any(|entry| entry_pin(entry) == Some(true));
+        let mut divided = false;
         for entry in entries {
+            if any_pinned && !divided && entry_pin(&entry) == Some(false) {
+                divided = true;
+                let line = gtk::Separator::new(gtk::Orientation::Horizontal);
+                line.set_margin_start(24);
+                line.set_margin_end(24);
+                line.set_tooltip_text(Some("Pinned above; sorted by use below"));
+                self.guild_box.append(&line);
+            }
             match entry {
                 RailEntry::Guild(guild) => {
                     let selected = !dm_mode && selected_guild == Some(guild.id);
@@ -214,6 +261,7 @@ impl AppState {
                     name,
                     color,
                     guilds,
+                    pin,
                 } => {
                     let open = open_folders.contains(&id);
                     let unread = guilds.iter().any(|guild| guild.unread);
@@ -226,44 +274,7 @@ impl AppState {
                     let contains_selected =
                         !dm_mode && guilds.iter().any(|guild| selected_guild == Some(guild.id));
 
-                    let folder = gtk::Button::new();
-                    folder.add_css_class("kc-rail-button");
-                    folder.add_css_class("flat");
-                    let image = gtk::Image::from_icon_name(if open {
-                        "folder-open-symbolic"
-                    } else {
-                        "folder-symbolic"
-                    });
-                    image.set_pixel_size(24);
-                    if let Some(color) = color.filter(|color| *color != 0) {
-                        // Tint the glyph with the folder colour.
-                        let provider = gtk::CssProvider::new();
-                        provider
-                            .load_from_string(&format!("image {{ color: {}; }}", hex_color(color)));
-                        #[allow(deprecated)]
-                        image
-                            .style_context()
-                            .add_provider(&provider, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
-                    }
-                    folder.set_child(Some(&image));
-                    let tooltip = name.unwrap_or_else(|| {
-                        guilds
-                            .iter()
-                            .map(|guild| guild.name.as_str())
-                            .collect::<Vec<_>>()
-                            .join(", ")
-                    });
-                    folder.set_tooltip_text(Some(&tooltip));
-                    let app = self.clone();
-                    folder.connect_clicked(move |_| {
-                        app.with_session_mut(|session| {
-                            if !session.open_folders.remove(&id) {
-                                session.open_folders.insert(id);
-                            }
-                        });
-                        app.render_guilds();
-                    });
-
+                    let folder = self.folder_button(id, name.as_deref(), color, &guilds, open);
                     if open {
                         // The folder background is inset from the rail edges;
                         // the pills of its guilds sit just inside it.
@@ -271,20 +282,24 @@ impl AppState {
                         group.add_css_class("kc-folder");
                         group.set_margin_start(4);
                         group.set_margin_end(4);
-                        group.append(&rail_slot(&folder, false, false, 0, None));
+                        let header = rail_slot(&folder, false, false, 0, None);
+                        self.attach_rail_drop(&header, RailItem::Folder(id), true);
+                        if let Some(pinned) = pin {
+                            self.add_pin(&header, RailItem::Folder(id), pinned);
+                        }
+                        group.append(&header);
                         for guild in &guilds {
                             let selected = !dm_mode && selected_guild == Some(guild.id);
                             group.append(&self.cached_guild_slot(guild, selected));
                         }
                         self.guild_box.append(&group);
                     } else {
-                        self.guild_box.append(&rail_slot(
-                            &folder,
-                            contains_selected,
-                            unread,
-                            mentions,
-                            voice,
-                        ));
+                        let slot = rail_slot(&folder, contains_selected, unread, mentions, voice);
+                        self.attach_rail_drop(&slot, RailItem::Folder(id), false);
+                        if let Some(pinned) = pin {
+                            self.add_pin(&slot, RailItem::Folder(id), pinned);
+                        }
+                        self.guild_box.append(&slot);
                     }
                 }
             }
@@ -303,6 +318,7 @@ impl AppState {
         guild.unread.hash(&mut hasher);
         guild.mentions.hash(&mut hasher);
         guild.voice.hash(&mut hasher);
+        guild.pin.hash(&mut hasher);
         selected.hash(&mut hasher);
         let key = hasher.finish();
         if let Some((cached_key, overlay)) = self.guild_slots.borrow().get(&guild.id)
@@ -353,7 +369,281 @@ impl AppState {
         });
         button.add_controller(menu);
 
-        rail_slot(&button, selected, guild.unread, guild.mentions, guild.voice)
+        let card_name = guild.name.clone();
+        let card_icon = guild.icon.clone();
+        let images = self.images.clone();
+        self.attach_rail_drag(&button, RailItem::Guild(id), move || {
+            let avatar = images.avatar(32, &card_name, card_icon.as_deref());
+            crate::channel_drag::drag_card(avatar.upcast(), &card_name).upcast()
+        });
+        let slot = rail_slot(&button, selected, guild.unread, guild.mentions, guild.voice);
+        self.attach_rail_drop(&slot, RailItem::Guild(id), false);
+        if let Some(pinned) = guild.pin {
+            self.add_pin(&slot, RailItem::Guild(id), pinned);
+        }
+        slot
+    }
+
+    /// The pin in a top-level item's top-left corner while sorting by use:
+    /// always shown when pinned, on hover when not. Pinned items stay at
+    /// the top, in the order they are dragged to.
+    fn add_pin(self: &Rc<Self>, slot: &gtk::Overlay, item: RailItem, pinned: bool) {
+        let pin = gtk::Button::new();
+        let image = gtk::Image::from_icon_name(crate::widgets::first_icon(&["view-pin-symbolic", "pin-symbolic"]));
+        image.set_pixel_size(10);
+        pin.set_child(Some(&image));
+        pin.add_css_class("kc-pin");
+        if pinned {
+            pin.add_css_class("kc-pinned");
+        }
+        pin.set_halign(gtk::Align::Start);
+        pin.set_valign(gtk::Align::Start);
+        pin.set_margin_start(6);
+        pin.set_tooltip_text(Some(if pinned { "Unpin" } else { "Pin to the Top" }));
+        let app = self.clone();
+        pin.connect_clicked(move |_| app.toggle_server_pin(item));
+        slot.add_overlay(&pin);
+    }
+
+    /// A folder's button: open, its glyph in the folder's colour; closed, up
+    /// to four of its servers' icons in a tile of that colour, as Discord
+    /// draws it. Click opens or closes it, right-click offers its settings,
+    /// and it can be dragged.
+    fn folder_button(
+        self: &Rc<Self>,
+        id: i64,
+        name: Option<&str>,
+        color: Option<u32>,
+        guilds: &[GuildItem],
+        open: bool,
+    ) -> gtk::Button {
+        let folder = gtk::Button::new();
+        folder.add_css_class("kc-rail-button");
+        folder.add_css_class("flat");
+        let color = color.filter(|color| *color != 0);
+        let tint = |widget: &gtk::Widget, css: String| {
+            let provider = gtk::CssProvider::new();
+            provider.load_from_string(&css);
+            #[allow(deprecated)]
+            widget
+                .style_context()
+                .add_provider(&provider, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
+        };
+        if open {
+            let image = gtk::Image::from_icon_name("folder-open-symbolic");
+            image.set_pixel_size(24);
+            if let Some(color) = color {
+                tint(image.upcast_ref(), format!("image {{ color: {}; }}", hex_color(color)));
+            }
+            folder.set_child(Some(&image));
+        } else {
+            let tile = gtk::Grid::new();
+            tile.add_css_class("kc-folder-tile");
+            tile.set_row_spacing(4);
+            tile.set_column_spacing(4);
+            tile.set_halign(gtk::Align::Center);
+            tile.set_valign(gtk::Align::Center);
+            for (index, guild) in guilds.iter().take(4).enumerate() {
+                let icon = self.images.avatar(16, &guild.name, guild.icon.as_deref());
+                tile.attach(&icon, (index % 2) as i32, (index / 2) as i32, 1, 1);
+            }
+            let frame = gtk::Box::new(gtk::Orientation::Vertical, 0);
+            frame.add_css_class("kc-folder-closed");
+            frame.set_size_request(ICON, ICON);
+            tile.set_vexpand(true);
+            frame.append(&tile);
+            if let Some(color) = color {
+                tint(
+                    frame.upcast_ref(),
+                    format!("box {{ background-color: alpha({}, 0.4); }}", hex_color(color)),
+                );
+            }
+            folder.set_child(Some(&frame));
+        }
+        let tooltip = name.map(str::to_owned).unwrap_or_else(|| {
+            guilds
+                .iter()
+                .map(|guild| guild.name.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        });
+        folder.set_tooltip_text(Some(&tooltip));
+        let app = self.clone();
+        folder.connect_clicked(move |_| {
+            app.with_session_mut(|session| {
+                if !session.open_folders.remove(&id) {
+                    session.open_folders.insert(id);
+                }
+            });
+            app.render_guilds();
+        });
+
+        // Right-click: its settings, ungrouping it, marking it read.
+        let menu = gtk::GestureClick::new();
+        menu.set_button(gtk::gdk::BUTTON_SECONDARY);
+        let app = self.clone();
+        let anchor = folder.clone();
+        let guild_ids: Vec<Snowflake> = guilds.iter().map(|guild| guild.id).collect();
+        menu.connect_pressed(move |_, _, _, _| {
+            let popover = gtk::Popover::new();
+            popover.set_parent(&anchor);
+            let column = gtk::Box::new(gtk::Orientation::Vertical, 0);
+            let item = |label: &str, action: Box<dyn Fn()>| {
+                let button = gtk::Button::with_label(label);
+                button.add_css_class("flat");
+                button.child().and_downcast::<gtk::Label>().inspect(|label| label.set_xalign(0.0));
+                let inner = popover.clone();
+                button.connect_clicked(move |_| {
+                    inner.popdown();
+                    action();
+                });
+                column.append(&button);
+            };
+            let settings = app.clone();
+            item("Folder Settings", Box::new(move || settings.folder_settings_dialog(id)));
+            let read = app.clone();
+            let ids = guild_ids.clone();
+            item(
+                "Mark Folder As Read",
+                Box::new(move || {
+                    for guild in &ids {
+                        read.mark_guild_read(*guild);
+                    }
+                }),
+            );
+            let ungroup = app.clone();
+            item("Ungroup Folder", Box::new(move || ungroup.ungroup_folder(id)));
+            popover.set_child(Some(&column));
+            popover.connect_closed(|popover| popover.unparent());
+            popover.popup();
+        });
+        folder.add_controller(menu);
+
+        let card_name = tooltip;
+        self.attach_rail_drag(&folder, RailItem::Folder(id), move || {
+            let image = gtk::Image::from_icon_name("folder-symbolic");
+            image.set_pixel_size(24);
+            crate::channel_drag::drag_card(image.upcast(), &card_name).upcast()
+        });
+        folder
+    }
+
+    /// Changes a folder's name and colour.
+    fn folder_settings_dialog(self: &Rc<Self>, id: i64) {
+        let Some((name, color)) = self.rail_folder(id) else {
+            return;
+        };
+        let dialog = adw::AlertDialog::new(Some("Folder Settings"), None);
+        dialog.add_responses(&[("cancel", "Cancel"), ("save", "Done")]);
+        dialog.set_response_appearance("save", adw::ResponseAppearance::Suggested);
+        dialog.set_default_response(Some("save"));
+        dialog.set_close_response("cancel");
+        let fields = gtk::Box::new(gtk::Orientation::Vertical, 8);
+        let entry = gtk::Entry::new();
+        entry.set_placeholder_text(Some("Folder name"));
+        entry.set_max_length(32);
+        entry.set_text(name.as_deref().unwrap_or_default());
+        entry.set_activates_default(true);
+        fields.append(&gtk::Label::builder().label("Name").xalign(0.0).css_classes(["heading"]).build());
+        fields.append(&entry);
+        fields.append(&gtk::Label::builder().label("Colour").xalign(0.0).css_classes(["heading"]).build());
+        let swatches = gtk::FlowBox::new();
+        swatches.set_selection_mode(gtk::SelectionMode::Single);
+        swatches.set_max_children_per_line(10);
+        swatches.set_min_children_per_line(5);
+        let chosen = Rc::new(std::cell::Cell::new(color.filter(|color| *color != 0)));
+        for (index, swatch) in FOLDER_COLORS.iter().enumerate() {
+            let dot = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+            dot.add_css_class("kc-folder-swatch");
+            dot.set_size_request(24, 24);
+            if index == 0 {
+                dot.set_tooltip_text(Some("Default"));
+            }
+            let provider = gtk::CssProvider::new();
+            provider.load_from_string(&format!("box {{ background-color: {}; }}", hex_color(*swatch)));
+            #[allow(deprecated)]
+            dot.style_context()
+                .add_provider(&provider, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
+            swatches.insert(&dot, -1);
+            let is_chosen = match chosen.get() {
+                None => index == 0,
+                Some(color) => color == *swatch,
+            };
+            if is_chosen && let Some(child) = swatches.child_at_index(index as i32) {
+                swatches.select_child(&child);
+            }
+        }
+        let picked = chosen.clone();
+        swatches.connect_selected_children_changed(move |swatches| {
+            if let Some(child) = swatches.selected_children().first() {
+                let index = child.index().max(0) as usize;
+                picked.set((index > 0).then(|| FOLDER_COLORS[index]));
+            }
+        });
+        fields.append(&swatches);
+        dialog.set_extra_child(Some(&fields));
+        let app = self.clone();
+        dialog.connect_response(None, move |_, response| {
+            if response != "save" {
+                return;
+            }
+            let name = entry.text().trim().to_owned();
+            let name = (!name.is_empty()).then_some(name);
+            let color = chosen.get();
+            app.change_folders(|folders| {
+                let folder = folders.iter_mut().find(|folder| folder.id == Some(id))?;
+                if folder.name == name && folder.color.filter(|c| *c != 0) == color {
+                    return None;
+                }
+                folder.name = name;
+                folder.color = color;
+                Some(())
+            });
+        });
+        dialog.present(Some(&self.window));
+    }
+
+    /// Takes a folder's servers out of it, where it was.
+    fn ungroup_folder(self: &Rc<Self>, id: i64) {
+        self.change_folders(|folders| {
+            let index = folders.iter().position(|folder| folder.id == Some(id))?;
+            let folder = folders.remove(index);
+            for (offset, guild) in folder.guild_ids.into_iter().enumerate() {
+                folders.insert(
+                    index + offset,
+                    kc_state::GuildFolder {
+                        guild_ids: vec![guild],
+                        ..kc_state::GuildFolder::default()
+                    },
+                );
+            }
+            Some(())
+        });
+    }
+
+    /// A folder's name and colour, as the rail has them.
+    fn rail_folder(&self, id: i64) -> Option<(Option<String>, Option<u32>)> {
+        self.with_session(|session| {
+            session.store.read(|state| {
+                state.guild_entries().into_iter().find_map(|entry| match entry {
+                    GuildEntry::Folder { id: folder, name, color, .. } if folder == id => Some((name, color)),
+                    _ => None,
+                })
+            })
+        })
+        .flatten()
+    }
+
+    /// Edits the saved server list with `change` and saves it, unless it
+    /// returns `None` (nothing changed).
+    fn change_folders(self: &Rc<Self>, change: impl FnOnce(&mut Vec<kc_state::GuildFolder>) -> Option<()>) {
+        let entries = self
+            .with_session(|session| session.store.read(|state| state.guild_entries()))
+            .unwrap_or_default();
+        let mut folders = crate::rail_drag::as_saved(&entries);
+        if change(&mut folders).is_some() {
+            self.save_guild_folders(folders);
+        }
     }
 
     /// Acknowledges the newest message of every unread channel in a guild.
@@ -383,6 +673,14 @@ impl AppState {
                 app.set_status(&format!("Could not mark as read: {error}"));
             }
         });
+    }
+}
+
+/// An entry's pin, while sorting by use.
+fn entry_pin(entry: &RailEntry) -> Option<bool> {
+    match entry {
+        RailEntry::Guild(guild) => guild.pin,
+        RailEntry::Folder { pin, .. } => *pin,
     }
 }
 

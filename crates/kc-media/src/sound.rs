@@ -77,7 +77,8 @@ pub fn play_on(path: &Path, volume: f64, looping: bool, sink: gst::Element) -> R
         .map_err(|error| Error::Message(format!("sound path: {error}")))?;
     let playbin = gst::ElementFactory::make("playbin")
         .property("uri", uri.as_str())
-        .property("volume", volume.clamp(0.0, 1.0))
+        // Up to twice as loud: a soundboard sound turned up for someone.
+        .property("volume", volume.clamp(0.0, 2.0))
         .property("audio-sink", &sink)
         .build()
         .map_err(|error| Error::Message(format!("playbin: {error}")))?;

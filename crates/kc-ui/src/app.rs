@@ -118,23 +118,28 @@ pub fn run() -> glib::ExitCode {
                 AccountStore::default()
             }
         };
+        // As it was last closed (the first time: 1280×800, fitted to the
+        // screen). Development aid: `KUBECORD_WINDOW_WIDTH` and
+        // `KUBECORD_WINDOW_HEIGHT` size the window for a screenshot.
+        let ((width, height), maximized) = crate::window_size::initial();
+        let sized_by_env = std::env::var_os("KUBECORD_WINDOW_WIDTH").is_some()
+            || std::env::var_os("KUBECORD_WINDOW_HEIGHT").is_some();
         let window = adw::ApplicationWindow::builder()
             .application(app)
             .title("Kubecord")
-            // Development aid: `KUBECORD_WINDOW_WIDTH` and
-            // `KUBECORD_WINDOW_HEIGHT` size the window for a screenshot.
             .default_width(
                 std::env::var("KUBECORD_WINDOW_WIDTH")
                     .ok()
                     .and_then(|width| width.parse().ok())
-                    .unwrap_or(1100),
+                    .unwrap_or(width),
             )
             .default_height(
                 std::env::var("KUBECORD_WINDOW_HEIGHT")
                     .ok()
                     .and_then(|height| height.parse().ok())
-                    .unwrap_or(720),
+                    .unwrap_or(height),
             )
+            .maximized(maximized && !sized_by_env)
             .build();
         let state = AppState::new(
             window,
@@ -144,6 +149,7 @@ pub fn run() -> glib::ExitCode {
             ui_tx_for_ui.clone(),
         );
         state.connect_signals();
+        state.install_server_sort();
         state.install_notification_actions(app);
 
         let receiver = ui_rx_slot
@@ -789,9 +795,17 @@ impl AppState {
         // dropped connection times out.
         let app = self.clone();
         let leaving = Rc::new(std::cell::Cell::new(false));
+        let remember_size = std::env::var_os("KUBECORD_WINDOW_WIDTH").is_none()
+            && std::env::var_os("KUBECORD_WINDOW_HEIGHT").is_none()
+            && std::env::var_os("KUBECORD_SCREENSHOT").is_none()
+            && std::env::var_os("KUBECORD_DEMO").is_none()
+            && std::env::var_os("KUBECORD_VIDEO_DEMO").is_none();
         self.window.connect_close_request(move |window| {
             // What was being typed, written before anything else.
             crate::drafts::save_now();
+            if remember_size && !leaving.get() {
+                crate::window_size::remember(window);
+            }
             app.close_popouts();
             app.close_aux_windows();
             if leaving.get() {
@@ -2276,8 +2290,8 @@ impl AppState {
                     }
                 }
             }
-            StoreEvent::SoundboardPlayed { channel_id, user_id, sound_id, volume } => {
-                self.soundboard_played(channel_id, user_id, sound_id, volume);
+            StoreEvent::SoundboardPlayed { channel_id, user_id, sound_id, volume, emoji } => {
+                self.soundboard_played(channel_id, user_id, sound_id, volume, emoji);
             }
             StoreEvent::VoiceStateUpdated { .. } => {
                 self.sync_stage_suppression();

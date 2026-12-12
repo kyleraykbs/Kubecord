@@ -2714,6 +2714,8 @@ fn spawn_voice_events(
                             debug!(?stats, "voice playback");
                             reported = stats;
                         }
+                        // Who sounded wrong, and why: in the log, always.
+                        audio.log_receive_trouble();
                     }
                     continue;
                 }
@@ -2722,12 +2724,13 @@ fn spawn_voice_events(
             match event {
                 VoiceEvent::Audio {
                     user_id,
+                    ssrc,
                     opus,
                     sequence,
                     ..
                 } => {
                     if let Some(audio) = &audio {
-                        audio.push_remote(user_id.get(), sequence, &opus);
+                        audio.push_remote(user_id.get(), ssrc, sequence, &opus);
                     }
                 }
                 VoiceEvent::ClientDisconnect { user_id } => {
@@ -3544,13 +3547,14 @@ async fn maybe_start_watch(
                         // The stream's own sound (a shared application).
                         VoiceEvent::Audio {
                             user_id,
+                            ssrc,
                             opus,
                             sequence,
                             ..
                         } => {
                             if let Some(audio) = &audio {
                                 let key = stream_audio_key(user_id);
-                                audio.push_remote(key, sequence, &opus);
+                                audio.push_remote(key, ssrc, sequence, &opus);
                                 if let Some(volume) = volume_pending.take() {
                                     audio.set_volume(key, volume);
                                 }

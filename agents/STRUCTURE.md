@@ -50,6 +50,9 @@ each module below adds an `impl AppState` block for one part of the window.
 | `player.rs` | inline GIF-style video (`gifv`) playback: muted looping playbin → `gtk4paintablesink`, run only while visible and focused |
 | `voice.rs` | voice channel view (participant tiles, speaking ring), double-click-to-join |
 | `stream_preview.rs` | Go Live preview stills (`GET /streams/{key}/preview`): hover popover on LIVE rows, behind unwatched stream tiles |
+| `rail_drag.rs` | Server rail drag and drop: move servers/folders, make and join folders; saves `guild_folders` |
+| `server_sort.rs` | Server list kept sorted by use (Discord frecency + local opens), pins; Settings → Server List |
+| `window_size.rs` | Main window's first size (fitted to the screen) and remembering it (`window.json`) |
 | `file_picker.rs` | `FileDialog` wrappers that fall back to GTK's in-process chooser when the portal can't show one |
 | `style.rs` / `widgets.rs` | application CSS and shared widget builders |
 

@@ -12,6 +12,8 @@
 //! - `voice-people`: the page of a voice channel others are in.
 //! - `voice-joined`: in a voice channel, muted and deafened, with the call
 //!   controls showing over the call.
+//! - `rail`: more servers, two of them folders (one closed, one open).
+//!   `rail-sorted`: the same, sorted by use with two items pinned.
 //! - `stream-viewers`: you and Ada live, with people watching each stream
 //!   (their faces on the stream tiles), and the rail's voice badge.
 //! - `stream-menu`: watching Ada's screen share; her user menu (saved like
@@ -1218,6 +1220,48 @@ impl AppState {
                 self.render_voice_panel();
                 // The call controls, as hovering the call shows them.
                 self.call_bar.show_now();
+            }
+            "rail" | "rail-sorted" => {
+                // More servers, in folders: "Games" (red, closed, three
+                // servers), an unnamed open folder of two, and two loose.
+                let names = ["Rust", "Gaming Night", "Speedrun", "Minecraft", "Art Club", "NixOS", "Music"];
+                for (index, name) in names.iter().enumerate() {
+                    let id = 510 + index as u64;
+                    store.apply(
+                        "GUILD_CREATE",
+                        &json!({"id": id.to_string(), "name": name, "channels": [],
+                                "roles": [], "joined_at": "2024-01-01T00:00:00+00:00"}),
+                    );
+                }
+                let folder = |id: Option<i64>, name: Option<&str>, color: Option<u32>, ids: &[u64]| kc_state::GuildFolder {
+                    id,
+                    name: name.map(str::to_owned),
+                    color,
+                    guild_ids: ids.iter().map(|id| Snowflake::new(*id)).collect(),
+                };
+                store.write(|state| {
+                    state.guild_folders = vec![
+                        folder(None, None, None, &[GUILD]),
+                        folder(Some(7), Some("Games"), Some(0xe74c3c), &[511, 512, 513]),
+                        folder(None, None, None, &[510]),
+                        folder(Some(8), None, None, &[514, 515]),
+                        folder(None, None, None, &[516]),
+                    ];
+                });
+                self.with_session_mut(|session| {
+                    session.open_folders.insert(8);
+                });
+                if mode == "rail-sorted" {
+                    // Sorting by use on, Music and the open folder pinned,
+                    // Art Club drawn hovered (its pin showing).
+                    self.update_prefs(|prefs| prefs.auto_sort_servers = true);
+                    self.set_server_pins(&std::collections::HashSet::from([
+                        crate::rail_drag::RailItem::Guild(Snowflake::new(516)),
+                        crate::rail_drag::RailItem::Folder(8),
+                    ]));
+                    self.sort_servers(true);
+                }
+                self.render_guilds();
             }
             "stream-viewers" => {
                 // You and Ada are both live in the Lounge, you in the call:

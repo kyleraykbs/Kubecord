@@ -36,7 +36,7 @@ const METER_BLOCKS: f64 = 40.0;
 
 /// The pages, in order: name, title, icon. Each one is a tab in the list
 /// on the left.
-const PAGES: [(&str, &str, &str); 10] = [
+const PAGES: [(&str, &str, &str); 11] = [
     ("account", "My Account", "avatar-default-symbolic"),
     ("voice", "Voice", "audio-input-microphone-symbolic"),
     ("video", "Video", "camera-web-symbolic"),
@@ -47,6 +47,7 @@ const PAGES: [(&str, &str, &str); 10] = [
     ),
     ("sounds", "Sounds", "audio-volume-high-symbolic"),
     ("chat", "Chat", "chat-message-new-symbolic"),
+    ("servers", "Server List", "view-grid-symbolic"),
     ("logger", "Message Logger", "document-open-recent-symbolic"),
     ("theming", "Theming", "applications-graphics-symbolic"),
     ("mods", "Activity Mods", "applications-games-symbolic"),
@@ -128,13 +129,44 @@ impl AppState {
     pub(crate) fn show_settings_page(self: &Rc<Self>, page: &str) {
         let dialog = adw::Dialog::new();
         dialog.set_title("Settings");
-        dialog.set_content_width(960);
-        dialog.set_content_height(
-            std::env::var("KUBECORD_WINDOW_HEIGHT")
-                .ok()
-                .and_then(|height| height.parse::<i32>().ok())
-                .map_or(700, |height| height - 20),
-        );
+        // Most of the window, whatever its size, and following it when it
+        // is resized while Settings is open.
+        let fit = |window: &adw::ApplicationWindow, dialog: &adw::Dialog| {
+            let (width, height) = (window.width(), window.height());
+            let (width, height) = if width > 0 && height > 0 {
+                (width, height)
+            } else {
+                window.default_size()
+            };
+            dialog.set_content_width(((f64::from(width) * 0.9) as i32).clamp(360, 1600));
+            dialog.set_content_height(((f64::from(height) * 0.9) as i32).clamp(400, 1200));
+        };
+        fit(&self.window, &dialog);
+        let following = dialog.downgrade();
+        let follow = move |window: &adw::ApplicationWindow| {
+            if let Some(dialog) = following.upgrade() {
+                fit(window, &dialog);
+            }
+        };
+        let follow = std::rc::Rc::new(follow);
+        let on_width = follow.clone();
+        let width_watch = self.window.connect_default_width_notify(move |window| on_width(window));
+        let on_height = follow.clone();
+        let height_watch = self.window.connect_default_height_notify(move |window| on_height(window));
+        let on_max = follow;
+        let max_watch = self.window.connect_maximized_notify(move |window| {
+            // The new size is known once the window has been laid out.
+            let window = window.clone();
+            let on_max = on_max.clone();
+            glib::idle_add_local_once(move || on_max(&window));
+        });
+        let window = self.window.clone();
+        let watches = RefCell::new(Some([width_watch, height_watch, max_watch]));
+        dialog.connect_closed(move |_| {
+            for watch in watches.take().into_iter().flatten() {
+                window.disconnect(watch);
+            }
+        });
         // Required with a breakpoint: the size it may shrink to.
         dialog.set_width_request(360);
         dialog.set_height_request(400);
@@ -159,6 +191,7 @@ impl AppState {
                 "voice" => self.voice_page(&panel),
                 "video" => self.video_page(&panel, &camera_frame, &screen_frame, &camera_dropdown),
                 "chat" => self.chat_page(),
+                "servers" => self.servers_page(),
                 "notifications" => self.notifications_page(),
                 "sounds" => self.sounds_page(),
                 "theming" => self.theming_page(),
@@ -535,6 +568,32 @@ impl AppState {
         });
         volume_row.add_suffix(&volume);
         general.add(&volume_row);
+
+        // Soundboard sounds others (and you) play, on Discord's volume
+        // curve; each person's own soundboard volume is in their menu.
+        let board_row = adw::ActionRow::builder()
+            .title("Soundboard Volume")
+            .subtitle("How loud soundboard sounds play here. Each person's right-click menu has their own Soundboard Volume as well.")
+            .subtitle_lines(0)
+            .build();
+        mark_declared(&board_row, "soundboard_volume");
+        let board = gtk::Scale::with_range(gtk::Orientation::Horizontal, 0.0, 100.0, 1.0);
+        board.set_value(
+            (crate::volumes::gain_to_slider(f64::from(self.capture.borrow().soundboard_volume)) * 100.0).round(),
+        );
+        board.set_draw_value(true);
+        board.set_value_pos(gtk::PositionType::Right);
+        board.set_format_value_func(|_, value| format!("{value:.0}%"));
+        board.set_hexpand(true);
+        board.set_width_request(220);
+        board.set_valign(gtk::Align::Center);
+        let app = self.clone();
+        board.connect_value_changed(move |scale| {
+            let gain = crate::volumes::slider_to_gain(scale.value() / 100.0) as f32;
+            app.update_prefs(|prefs| prefs.soundboard_volume = gain);
+        });
+        board_row.add_suffix(&board);
+        general.add(&board_row);
         page.append(&general);
 
         let source = adw::PreferencesGroup::new();
@@ -652,6 +711,56 @@ impl AppState {
     }
 
     // -- chat ----------------------------------------------------------------
+
+    /// How the server list is ordered.
+    fn servers_page(self: &Rc<Self>) -> gtk::Box {
+        let page = page_box();
+        page.append(&section_title("Server List"));
+
+        let order = adw::PreferencesGroup::new();
+        order.set_title("Order");
+        order.set_description(Some(
+            "Drag servers in the list to move them. Drop one on another to make a folder; right-click a folder to name or colour it.",
+        ));
+        let keep = adw::SwitchRow::new();
+        keep.set_title("Keep Sorted by Use");
+        mark_declared(&keep, "auto_sort_servers");
+        keep.set_subtitle(
+            "The servers you open most go to the top, from Discord's record of the servers you open on any device and what you open here. \
+             Each server gets a pin while this is on: pinned servers stay first, in the order you drag them. \
+             The list re-sorts when you leave the window, and the order is saved to Discord at most every 10 minutes.",
+        );
+        keep.set_subtitle_lines(0);
+        keep.set_active(self.capture.borrow().auto_sort_servers);
+        let app = self.clone();
+        keep.connect_active_notify(move |row| {
+            app.update_prefs(|prefs| prefs.auto_sort_servers = row.is_active());
+            if row.is_active() {
+                app.ensure_server_usage();
+                app.sort_servers(true);
+            } else {
+                app.render_guilds();
+            }
+        });
+        order.add(&keep);
+
+        let now = adw::ActionRow::new();
+        now.set_title("Sort Now");
+        now.set_subtitle("Put the list in order of use once, pinned servers first while sorting is on.");
+        now.set_subtitle_lines(0);
+        let sort = gtk::Button::with_label("Sort");
+        sort.set_valign(gtk::Align::Center);
+        let app = self.clone();
+        sort.connect_clicked(move |_| {
+            app.ensure_server_usage();
+            app.sort_servers(true);
+        });
+        now.add_suffix(&sort);
+        now.set_activatable_widget(Some(&sort));
+        order.add(&now);
+        page.append(&order);
+        page
+    }
 
     /// How messages look and what others see of your typing.
     fn chat_page(self: &Rc<Self>) -> gtk::Box {
@@ -863,14 +972,17 @@ impl AppState {
     fn volume_boost_row(self: &Rc<Self>) -> adw::ComboRow {
         let names: Vec<String> = crate::settings::VOLUME_BOOST_CAPS
             .iter()
-            .map(|times| format!("{times}×"))
+            .map(|times| {
+                let top = crate::volumes::gain_to_slider(f64::from(*times)) * 100.0;
+                format!("{times}× (slider to {top:.0}%)")
+            })
             .collect();
         let names: Vec<&str> = names.iter().map(String::as_str).collect();
         let boost = adw::ComboRow::new();
         boost.set_title("Maximum User Volume");
         mark_declared(&boost, "volume_boost_cap");
         boost.set_subtitle(
-            "How far the User Volume slider in a person's right-click menu goes: 3× is up to 300%. Above 1× makes quiet people louder; very high settings can distort people who are already loud.",
+            "How loud the User Volume slider in a person's right-click menu can make them: 2× is Discord's own top (200% on the slider). The slider follows Discord's curve, so its lower half fades out the way your ears expect. Very high settings can distort people who are already loud.",
         );
         boost.set_subtitle_lines(0);
         boost.set_model(Some(&gtk::StringList::new(&names)));
