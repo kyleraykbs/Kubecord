@@ -37,6 +37,7 @@ mod search;
 mod components;
 mod composer;
 mod upload_compress;
+mod connection_icons;
 mod content;
 mod declared;
 mod decorations;

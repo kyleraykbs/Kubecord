@@ -1421,6 +1421,14 @@ impl HttpClient {
         (fetched.elapsed() < PROFILE_KEEP).then(|| profile.clone())
     }
 
+    /// Keeps `profile` as if just fetched for `user_id` (in `guild_id`):
+    /// the offline demo shows a profile this way, without asking Discord.
+    pub fn seed_profile(&self, user_id: Snowflake, guild_id: Option<Snowflake>, profile: Value) {
+        if let Ok(mut cache) = self.profiles.lock() {
+            cache.insert((user_id, guild_id), (std::time::Instant::now(), profile));
+        }
+    }
+
     /// Forgets the kept profiles of `user_id` (after it changed).
     pub fn forget_profile(&self, user_id: Snowflake) {
         if let Ok(mut cache) = self.profiles.lock() {

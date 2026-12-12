@@ -214,13 +214,51 @@ toolbarview.kc-pane-chat > .top-bar .collapse-spacing headerbar.kc-chat-header {
     color: alpha(currentColor, 0.75);
     font-size: 0.9em;
 }
-.kc-connection {
-    padding: 4px 8px;
-    border-radius: 8px;
+/* Linked accounts: cards two to a row, the service's logo on a soft tile,
+   lifting a little under the pointer, an open (or copy) mark fading in. */
+flowbox.kc-connections > flowboxchild {
+    padding: 0;
+    background: none;
+}
+.kc-connection-card {
+    padding: 10px 12px 10px 10px;
+    border-radius: 12px;
     background-color: alpha(@window_fg_color, 0.05);
+    box-shadow: none;
+    transition: background-color 150ms ease, box-shadow 150ms ease;
+}
+.kc-connection-card:hover {
+    background-color: alpha(@window_fg_color, 0.09);
+    box-shadow: 0 2px 10px alpha(black, 0.18);
+}
+.kc-connection-card:active {
+    background-color: alpha(@window_fg_color, 0.12);
+}
+.kc-connection-card:focus-visible {
+    outline: 2px solid alpha(@accent_color, 0.8);
+    outline-offset: -2px;
+}
+.kc-connection-logo {
+    min-width: 36px;
+    min-height: 36px;
+    border-radius: 10px;
+    background-color: alpha(@window_fg_color, 0.07);
+}
+.kc-connection-name {
+    font-weight: 700;
 }
 .kc-connection-verified {
     color: @accent_color;
+}
+.kc-connection-go {
+    margin: -4px -6px 0 0;
+    opacity: 0;
+    transition: opacity 150ms ease;
+}
+.kc-connection-card:hover .kc-connection-go,
+.kc-connection-card:focus-visible .kc-connection-go,
+.kc-connection-go.kc-copied {
+    opacity: 0.75;
 }
 
 /* Hovering a server: its name and who is in voice. */
@@ -419,7 +457,7 @@ toolbarview.kc-pane-chat > .top-bar .collapse-spacing headerbar.kc-chat-header {
     background-color: @success_bg_color;
 }
 .kc-phone-screen {
-    border-radius: 1px;
+    border-radius: 2px;
     background-color: @window_bg_color;
 }
 .kc-userbar .kc-status-dot.kc-status-mobile {
@@ -1318,6 +1356,18 @@ image.kc-server-muted {
     border-radius: 16px;
     margin: 0 3px 3px 0;
     box-shadow: 0 0 0 5px mix(@window_bg_color, @window_fg_color, 0.07);
+}
+
+/* On a phone: a phone the size of that dot, not a squashed square. */
+.kc-profile-status .kc-status-dot.kc-status-mobile {
+    min-width: 16px;
+    min-height: 24px;
+    padding: 4px 4px 7px 4px;
+    border-radius: 5px;
+}
+.kc-profile-status .kc-phone-screen {
+    border-radius: 2px;
+    background-color: mix(@window_bg_color, @window_fg_color, 0.07);
 }
 
 .kc-status-bubble {

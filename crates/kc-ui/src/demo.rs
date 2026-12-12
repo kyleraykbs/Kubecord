@@ -12,6 +12,7 @@
 //! - `voice-people`: the page of a voice channel others are in.
 //! - `voice-joined`: in a voice channel, muted and deafened, with the call
 //!   controls showing over the call.
+//! - `profile`: Ada's profile with her devices and linked accounts.
 //! - `mobile`: Ada online on her phone only (a phone for a dot).
 //! - `logging-in`: the account connected but not yet sent by Discord
 //!   (user bar spinner, the notice, the Friends page waiting).
@@ -1224,6 +1225,58 @@ impl AppState {
                 self.render_voice_panel();
                 // The call controls, as hovering the call shows them.
                 self.call_bar.show_now();
+            }
+            "profile" => {
+                // Ada's profile: on her phone and the web (the phone for a
+                // dot, "Mobile, Web" under her name), a bio, and linked
+                // accounts (made up; the demo asks Discord for nothing).
+                store.apply(
+                    "PRESENCE_UPDATE",
+                    &json!({"user": {"id": "2"}, "guild_id": GUILD.to_string(), "status": "online",
+                            "activities": [], "client_status": {"mobile": "online", "web": "online"}}),
+                );
+                let profile = json!({
+                    "user": {"id": "2", "username": "ada", "global_name": "Ada"},
+                    "user_profile": {"bio": "Counting engines since 1843.", "pronouns": "she/her"},
+                    "connected_accounts": [
+                        {"type": "github", "id": "1", "name": "ada-lovelace", "verified": true},
+                        {"type": "steam", "id": "76561198000000000", "name": "AnalyticalAda", "verified": true},
+                        {"type": "spotify", "id": "adal", "name": "Ada", "verified": true},
+                        {"type": "mastodon", "id": "3", "name": "@ada@example.social", "verified": false},
+                        {"type": "xbox", "id": "4", "name": "Enchantress", "verified": true}
+                    ],
+                    "mutual_guilds": [], "mutual_friends": []
+                });
+                if let Some((_, http, _)) = self.active() {
+                    for guild in [None, Some(Snowflake::new(GUILD))] {
+                        http.seed_profile(Snowflake::new(ADA), guild, profile.clone());
+                    }
+                }
+                self.open_channel(general);
+                let app = self.clone();
+                glib::timeout_add_local_once(Duration::from_millis(1200), move || {
+                    let anchor = app.window.clone().upcast::<gtk::Widget>();
+                    app.show_profile(Snowflake::new(ADA), &anchor);
+                    // `KUBECORD_DEMO_SCROLL`: the card scrolled to its end
+                    // (Connections) for the screenshot.
+                    if std::env::var_os("KUBECORD_DEMO_SCROLL").is_some() {
+                        let window = app.window.clone();
+                        glib::timeout_add_local_once(Duration::from_millis(1500), move || {
+                            fn scroll_all(widget: &gtk::Widget) {
+                                if let Some(scroll) = widget.downcast_ref::<gtk::ScrolledWindow>() {
+                                    let adjustment = scroll.vadjustment();
+                                    adjustment.set_value(adjustment.upper());
+                                }
+                                let mut child = widget.first_child();
+                                while let Some(current) = child {
+                                    scroll_all(&current);
+                                    child = current.next_sibling();
+                                }
+                            }
+                            scroll_all(window.upcast_ref());
+                        });
+                    }
+                });
             }
             "mobile" => {
                 // Ada on her phone only (a phone for a dot), Grace on both

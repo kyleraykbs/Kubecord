@@ -1147,3 +1147,24 @@ Left (low / uncertain, noted for the user): login Cancel during an in-flight req
   GitHub, Twitch, Reddit, Steam, YouTube, Spotify, X, Bluesky, TikTok,
   domains, Mastodon). Generic icons, no brand logos.
   Demo: `KUBECORD_DEMO=mobile`.
+
+## Connection logos and cards (2026-12-12)
+
+- Logos are Discord's own, discovered like the sounds: the main web bundle
+  (`web.*.js`) has the platform list (`type:…GITHUB,name:"GitHub",…,
+  icon:{…lightSVG:n(514003),darkSVG:n(911272)…}`) and the icon modules
+  (`911272(e){"use strict";e.exports="/assets/<hash>.svg"}`); all 31
+  services resolved from the captured bundle. `connection_icons.rs` keeps a
+  manifest and the SVGs in `~/.cache/kubecord/connections/`, fetched on
+  first need (darkSVG on dark themes, as the web client picks); a generic
+  icon shows until then. Keys normalise `EPIC_GAMES`/`amazon-music` to
+  alphanumerics.
+- Profile Connections: a two-column `gtk::Grid` (homogeneous; a FlowBox
+  fell to one column because the widest card's natural width set them
+  all); cards are buttons (logo tile 36 px, bold name ellipsized with the
+  full name in the tooltip, verified check, service caption, open/copy
+  mark floating in the corner on hover/focus). Click opens the page, or
+  copies the name and shows a check for a moment.
+- Demo: `KUBECORD_DEMO=profile` (seeds a made-up profile via
+  `HttpClient::seed_profile`), `KUBECORD_DEMO_SCROLL=1` to scroll to the
+  end; the logos need the network (public discord.com assets).

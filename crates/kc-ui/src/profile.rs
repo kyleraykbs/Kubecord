@@ -106,7 +106,11 @@ impl Connection {
     /// The service's name, as Discord shows it.
     fn service(&self) -> String {
         match self.kind.as_str() {
+            "amazon-music" => "Amazon Music".to_owned(),
             "battlenet" => "Battle.net".to_owned(),
+            "letterboxd" => "Letterboxd".to_owned(),
+            "samsung" => "Samsung Galaxy".to_owned(),
+            "skype" => "Skype".to_owned(),
             "bluesky" => "Bluesky".to_owned(),
             "bungie" => "Bungie.net".to_owned(),
             "crunchyroll" => "Crunchyroll".to_owned(),
@@ -797,43 +801,7 @@ impl Profile {
 
         if !model.connections.is_empty() {
             body.append(&heading("Connections"));
-            let list = gtk::Box::new(gtk::Orientation::Vertical, 4);
-            for connection in &model.connections {
-                let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-                row.add_css_class("kc-connection");
-                let service = gtk::Label::new(Some(&connection.service()));
-                service.add_css_class("dim-label");
-                service.add_css_class("caption");
-                service.set_width_chars(10);
-                service.set_xalign(0.0);
-                row.append(&service);
-                let name = gtk::Label::new(Some(&connection.name));
-                name.set_xalign(0.0);
-                name.set_hexpand(true);
-                name.set_ellipsize(gtk::pango::EllipsizeMode::End);
-                name.set_selectable(true);
-                row.append(&name);
-                if connection.verified {
-                    let check = gtk::Image::from_icon_name("emblem-ok-symbolic");
-                    check.set_pixel_size(14);
-                    check.add_css_class("kc-connection-verified");
-                    check.set_tooltip_text(Some("Verified"));
-                    row.append(&check);
-                }
-                if let Some(url) = connection.url() {
-                    let open = gtk::Button::from_icon_name("adw-external-link-symbolic");
-                    open.add_css_class("flat");
-                    open.add_css_class("circular");
-                    open.set_tooltip_text(Some(&format!("Open on {}", connection.service())));
-                    let window = self.app.window.clone();
-                    open.connect_clicked(move |_| {
-                        crate::widgets::open_uri(Some(window.upcast_ref()), &url);
-                    });
-                    row.append(&open);
-                }
-                list.append(&row);
-            }
-            body.append(&list);
+            body.append(&self.connection_grid(&model.connections));
         }
 
         if !model.is_me {
@@ -1500,6 +1468,120 @@ impl Profile {
             });
             servers.append(&row);
         }
+    }
+
+    /// Their linked accounts as a grid of cards, two to a row: the
+    /// service's logo, the account (and Discord's check when verified),
+    /// the service. A card opens the account's page; one with no page
+    /// copies the account's name.
+    fn connection_grid(self: &Rc<Self>, connections: &[Connection]) -> gtk::Grid {
+        // Two equal columns: each card half the profile's width, its name
+        // cut short with "…" (in full in the tooltip) rather than widening it.
+        let grid = gtk::Grid::new();
+        grid.add_css_class("kc-connections");
+        grid.set_column_homogeneous(true);
+        grid.set_column_spacing(8);
+        grid.set_row_spacing(8);
+        for (index, connection) in connections.iter().enumerate() {
+            let card = self.connection_card(connection);
+            card.set_hexpand(true);
+            grid.attach(&card, (index % 2) as i32, (index / 2) as i32, 1, 1);
+        }
+        grid
+    }
+
+    fn connection_card(self: &Rc<Self>, connection: &Connection) -> gtk::Button {
+        let service = connection.service();
+        let card = gtk::Button::new();
+        card.add_css_class("kc-connection-card");
+
+        let logo = gtk::Image::from_icon_name(match connection.kind.as_str() {
+            "domain" => "web-browser-symbolic",
+            _ => "applications-internet-symbolic",
+        });
+        logo.set_pixel_size(22);
+        self.app.connection_logo(&connection.kind, &logo);
+        // A fixed square tile, the logo centred in it.
+        let tile = gtk::CenterBox::new();
+        tile.add_css_class("kc-connection-logo");
+        tile.set_size_request(36, 36);
+        tile.set_hexpand(false);
+        tile.set_halign(gtk::Align::Start);
+        tile.set_valign(gtk::Align::Center);
+        tile.set_center_widget(Some(&logo));
+
+        let name = gtk::Label::new(Some(&connection.name));
+        name.add_css_class("kc-connection-name");
+        name.set_xalign(0.0);
+        name.set_ellipsize(gtk::pango::EllipsizeMode::End);
+        // The grid's half-width decides how much shows; long names end
+        // in "…".
+        name.set_tooltip_text(Some(&connection.name));
+        let name_row = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+        name_row.append(&name);
+        if connection.verified {
+            let check = gtk::Image::from_icon_name("emblem-ok-symbolic");
+            check.set_pixel_size(12);
+            check.add_css_class("kc-connection-verified");
+            check.set_tooltip_text(Some("Verified"));
+            name_row.append(&check);
+        }
+        let kind = gtk::Label::new(Some(&service));
+        kind.add_css_class("caption");
+        kind.add_css_class("dim-label");
+        kind.set_xalign(0.0);
+        let text = gtk::Box::new(gtk::Orientation::Vertical, 1);
+        text.set_valign(gtk::Align::Center);
+        text.set_hexpand(true);
+        text.append(&name_row);
+        text.append(&kind);
+
+        let url = connection.url();
+        let go = gtk::Image::from_icon_name(if url.is_some() {
+            "adw-external-link-symbolic"
+        } else {
+            "edit-copy-symbolic"
+        });
+        go.set_pixel_size(12);
+        go.add_css_class("kc-connection-go");
+        // Floats in the corner, taking no room from the name.
+        go.set_halign(gtk::Align::End);
+        go.set_valign(gtk::Align::Start);
+        go.set_can_target(false);
+
+        let row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+        row.append(&tile);
+        row.append(&text);
+        let layers = gtk::Overlay::new();
+        layers.set_child(Some(&row));
+        layers.add_overlay(&go);
+        card.set_child(Some(&layers));
+
+        match url {
+            Some(url) => {
+                card.set_tooltip_text(Some(&format!("Open {} on {service}", connection.name)));
+                let window = self.app.window.clone();
+                card.connect_clicked(move |_| {
+                    crate::widgets::open_uri(Some(window.upcast_ref()), &url);
+                });
+            }
+            None => {
+                card.set_tooltip_text(Some(&format!("Copy {}", connection.name)));
+                let text = connection.name.clone();
+                card.connect_clicked(move |card| {
+                    card.clipboard().set_text(&text);
+                    // A check for a moment: copied.
+                    go.set_icon_name(Some("object-select-symbolic"));
+                    go.add_css_class("kc-copied");
+                    let go = go.clone();
+                    glib::timeout_add_local_once(std::time::Duration::from_millis(1400), move || {
+                        go.set_icon_name(Some("edit-copy-symbolic"));
+                        go.remove_css_class("kc-copied");
+                    });
+                });
+            }
+        }
+        card
     }
 
     fn mutual_row(&self, mutual: &Mutual) -> gtk::Button {
