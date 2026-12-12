@@ -325,9 +325,14 @@ The smaller differences are listed in
 - **Stage channels**: speakers and audience, raising your hand, and for
   moderators starting the stage, setting its topic and inviting people up.
 - **Soundboard**: Discord's sounds and your servers', played to the call (and
-  heard when others play them), with right-click to preview.
+  heard when others play them), with right-click to preview. Whoever plays one
+  gets a blue ring and its emoji; there's a soundboard volume and one per person.
 - **Voice processing**: noise suppression, echo cancellation, automatic gain and
-  input sensitivity.
+  input sensitivity, plus your microphone's bitrate and loss protection for a
+  weak connection.
+- **Stream previews**: hover someone's live stream to see it without joining,
+  see who's watching yours, and pick the preview of your own (a still of the
+  stream, or a picture of your choice).
 - **Call controls**: a bar over the call while you point at it, a timer for
   how long you've been in, and per-user volumes remembered.
 - **Activities**: Discord's Activities (its golf game, chess, Wordle, …).
@@ -381,6 +386,13 @@ The smaller differences are listed in
   and uploading a server's emoji, stickers and sounds.
 
 ### Servers
+- **Server list**: drag servers to reorder them, drop one on another to make a
+  folder, and name and colour folders. Or keep the list sorted by how often you
+  use each server, with pins for the ones you want on top.
+- **Voice at a glance**: a badge on servers where people are in voice, and who's
+  there when you hover.
+- **Drag and drop**: reorder channels and categories, and move people between
+  voice channels.
 - **Create or join**: make a server (optionally a Community server from the
   start) or join one by invite.
 - **Community**: turn an existing server into a Community server (or back),
@@ -391,7 +403,9 @@ The smaller differences are listed in
 
 ### Profiles
 - **Your profile**: edit it, including status, notes and bio.
-- **Other people's profiles**: view anyone's, with their status, bio and notes.
+- **Other people's profiles**: view anyone's, with their status, bio and notes,
+  the devices they're on (a phone replaces the status dot for people on
+  mobile), and their linked accounts with each service's logo.
 - **Mutuals**: friends and servers you share.
 - **Activities**: basic activity support.
 

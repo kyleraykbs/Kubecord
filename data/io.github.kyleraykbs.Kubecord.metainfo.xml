@@ -89,6 +89,37 @@
   </keywords>
 
   <releases>
+    <release version="2.1.0" date="2026-12-12">
+      <description>
+        <p>New:</p>
+        <ul>
+          <li>Stream previews: hover a live stream to see it without joining, and choose the preview of your own stream</li>
+          <li>See who is watching your stream, and a voice badge on servers where people are talking, with who is there when you hover</li>
+          <li>Drag servers to reorder them, make folders by dropping one on another, and name and colour folders</li>
+          <li>Keep the server list sorted by how often you use each server, with pins for the ones you want on top</li>
+          <li>Drag channels and categories to reorder them, and drag people into another voice channel</li>
+          <li>Soundboard: whoever plays a sound gets a blue ring and its emoji, with a soundboard volume and one per person</li>
+          <li>Your microphone's bitrate and loss protection, for a weak connection</li>
+          <li>Echo cancellation that works, using WebRTC's audio processing directly</li>
+          <li>A phone in place of the status dot for people on mobile, and profiles that show their devices and linked accounts with each service's logo</li>
+          <li>Redesigned right-click menus, settings and Edit Profile, with an Animations switch</li>
+        </ul>
+        <p>Better:</p>
+        <ul>
+          <li>Settings opens about twenty times faster</li>
+          <li>Volume sliders follow Discord's curve, so low volumes sound low</li>
+          <li>Clear logging-in states, and the account you look at connects first</li>
+          <li>The window opens at a sensible size and remembers it</li>
+          <li>See-through mode treats every surface alike, in both themes</li>
+        </ul>
+        <p>Fixed:</p>
+        <ul>
+          <li>People whose app numbers its voice packets oddly no longer sound robotic and slowed down</li>
+          <li>Right-clicking someone in a call opens their menu every time</li>
+          <li>Upload a File works where the desktop's file chooser does not</li>
+        </ul>
+      </description>
+    </release>
     <release version="2.0.0" date="2026-12-03">
       <description>
         <p>Safer to use:</p>
