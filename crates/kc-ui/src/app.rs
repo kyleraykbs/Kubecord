@@ -1862,6 +1862,12 @@ impl AppState {
                                 .get(&channel_id)
                                 .and_then(|channel| channel.guild_id)
                         });
+                        // The microphone follows the channel's bitrate unless
+                        // one is chosen (DM calls: Discord's 64 kbps).
+                        let bitrate = session.store.read(|state| {
+                            state.channels.get(&channel_id).and_then(|channel| channel.bitrate)
+                        });
+                        kc_media::audio::set_channel_bitrate(bitrate.unwrap_or(64_000));
                         let (muted, deafened, camera, streaming) = session
                             .voice
                             .as_ref()

@@ -1012,7 +1012,12 @@ impl AppState {
         if focusable || !is_stream {
             tile.set_cursor_from_name(Some("pointer"));
         }
-        self.attach_user_menu(&tile, user_id);
+        // A stream's tile is about the stream; a person's, about them.
+        if is_stream {
+            self.attach_stream_menu(&tile, user_id);
+        } else {
+            self.attach_user_menu(&tile, user_id);
+        }
 
         if !is_stream {
             self.voice_tiles
@@ -1422,7 +1427,10 @@ impl AppState {
     pub(crate) fn show_speaking(&self, user_id: Snowflake, speaking: bool) {
         let tiles = self.voice_tiles.borrow();
         let rows = self.voice_rows.borrow();
-        for widget in [tiles.get(&user_id), rows.get(&user_id)]
+        // You, also on your own avatar in the user bar.
+        let me = self.with_session(|session| session.user.as_ref().map(|user| user.id)).flatten();
+        let own = (me == Some(user_id)).then(|| self.user_avatar.clone().upcast::<gtk::Widget>());
+        for widget in [tiles.get(&user_id), rows.get(&user_id), own.as_ref()]
             .into_iter()
             .flatten()
         {

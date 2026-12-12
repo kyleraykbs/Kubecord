@@ -64,8 +64,13 @@ impl Capture {
     /// Starts the microphone. It follows the processing settings and the
     /// chosen device while it runs, rebuilding its pipeline when they
     /// change.
-    pub fn start(on_frame: impl FnMut(Vec<i16>) + Send + 'static) -> Result<Self> {
-        Self::start_rebuilding(Box::new(microphone_line), on_frame)
+    pub fn start(mut on_frame: impl FnMut(Vec<i16>) + Send + 'static) -> Result<Self> {
+        Self::start_rebuilding(Box::new(microphone_line), move |mut frame: Vec<i16>| {
+            // Echo, noise and gain, when Kubecord does them itself.
+            #[cfg(feature = "webrtc-apm")]
+            crate::apm::capture(&mut frame);
+            on_frame(frame)
+        })
     }
 
     /// Starts the pipeline `line` makes, and makes it again whenever
@@ -449,6 +454,48 @@ pub struct VoiceAudio {
     _capture: Capture,
 }
 
+/// How the microphone is sent: settings for a weak connection.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Sending {
+    /// Bitrate in kbps; 0 follows the voice channel's own, as Discord does.
+    pub bitrate_kbps: u32,
+    /// How much loss the encoder plans for, in percent: it puts that much
+    /// recovery data in each packet, so listeners can rebuild packets that
+    /// never arrive. 0 turns the recovery data off.
+    pub loss_percent: u32,
+}
+
+impl Sending {
+    pub const DEFAULT: Self = Self {
+        bitrate_kbps: 0,
+        loss_percent: 10,
+    };
+}
+
+static SENDING: parking_lot::RwLock<Sending> = parking_lot::RwLock::new(Sending::DEFAULT);
+/// The voice channel's bitrate, in bits per second.
+static CHANNEL_BITRATE: AtomicU32 = AtomicU32::new(64_000);
+
+/// Sets how the microphone is sent; a call follows from its next frame.
+pub fn set_sending(sending: Sending) {
+    *SENDING.write() = sending;
+}
+
+/// The bitrate of the voice channel being joined (bits per second).
+pub fn set_channel_bitrate(bits: u32) {
+    CHANNEL_BITRATE.store(bits, Ordering::Relaxed);
+}
+
+/// The encoder settings now: bitrate (bits per second) and loss percent.
+fn sending_now() -> (i32, i32) {
+    let sending = *SENDING.read();
+    let bits = match sending.bitrate_kbps {
+        0 => CHANNEL_BITRATE.load(Ordering::Relaxed),
+        kbps => kbps * 1000,
+    };
+    (bits.clamp(8_000, 384_000) as i32, sending.loss_percent.min(100) as i32)
+}
+
 impl VoiceAudio {
     /// `on_speaking` is called, from the capture thread, when the local user
     /// starts or stops speaking.
@@ -458,11 +505,9 @@ impl VoiceAudio {
             Encoder::new(SAMPLE_RATE, Channels::Stereo, Application::Voip)
                 .map_err(|error| Error::Message(format!("opus encoder: {error}")))?,
         ));
-        if let Some(mut encoder) = encoder.try_lock() {
-            let _ = encoder.set_bitrate(opus2::Bitrate::Bits(64_000));
-            let _ = encoder.set_inband_fec(true);
-            let _ = encoder.set_packet_loss_perc(10);
-        }
+        // Set from the Sending settings on the first frame, and again when
+        // they change.
+        let mut applied: Option<(i32, i32)> = None;
 
         let mic_enabled = Arc::new(AtomicBool::new(true));
         let capture_enabled = mic_enabled.clone();
@@ -502,6 +547,15 @@ impl VoiceAudio {
                 on_speaking(true);
             }
             let mut encoder = encoder.lock();
+            let wanted = sending_now();
+            if applied != Some(wanted) {
+                let (bits, loss) = wanted;
+                let _ = encoder.set_bitrate(opus2::Bitrate::Bits(bits));
+                let _ = encoder.set_inband_fec(loss > 0);
+                let _ = encoder.set_packet_loss_perc(loss);
+                tracing::info!(bits, loss, "microphone encoder set");
+                applied = Some(wanted);
+            }
             match encoder.encode_vec(&frame, 4000) {
                 Ok(packet) => {
                     if first_packet.swap(false, Ordering::Relaxed) {
@@ -539,8 +593,8 @@ impl VoiceAudio {
     }
 
     /// Queues one Opus packet received from a participant.
-    pub fn push_remote(&self, user_id: u64, ssrc: u32, sequence: u16, opus: &[u8]) {
-        self.remote.push(user_id, ssrc, sequence, opus);
+    pub fn push_remote(&self, user_id: u64, ssrc: u32, sequence: u16, timestamp: u32, opus: &[u8]) {
+        self.remote.push(user_id, ssrc, sequence, timestamp, opus);
     }
 
     /// Logs the remote streams that had trouble since the last call.

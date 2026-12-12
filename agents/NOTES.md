@@ -1009,3 +1009,54 @@ Left (low / uncertain, noted for the user): login Cancel during an in-flight req
   delay. `RemoteAudio::log_trouble` logs per-SSRC late/concealed/skipped
   every 5 s when any happened ("someone's sound had trouble").
 - Settings dialog: 90% of the window, following resizes and maximize.
+
+## Incoming voice timed by RTP timestamp, not sequence (2026-12-12)
+
+- The real cause of the one "robotic, slow motion on a steady beat" friend
+  (user 802195191007281153): his client's RTP sequence numbers do not step
+  by one per 20 ms packet (`odd_sequence` ≈ 80–90% of packets: timestamp
+  advanced exactly one packet length while the sequence did not advance by
+  one). Arrival was steady (longest gap 40–60 ms in speech). By sequence,
+  every skipped number read as a loss: FEC/concealment filled it, two frames
+  played per real packet, the backlog overflowed (`skipped` 80–160 per 5 s).
+- `Speaker::push` now places a packet by `timestamp / (packet_ms·48)` on the
+  16-bit counter the buffer extends (wraps every ~24.8 h as a restart).
+  After: skipped 0, recovered ~0, concealed only at speech ends. Discord's
+  clients (NetEq) time by timestamp, which is why only we heard it.
+- The trouble line also has `longest_gap_ms` and `odd_sequence`.
+
+## In-app WebRTC audio processing (feature `webrtc-apm`, on in the flake)
+
+- `kc-media/src/apm.rs`: one `webrtc_audio_processing::Processor` (crate
+  2.1 → system webrtc-audio-processing-2), mono, 10 ms frames. Render =
+  the call mixer's output frame (`RemoteAudio::start`), capture = each mic
+  frame (`Capture::start`). Echo (AEC3, delay estimated by the library),
+  Standard NS (Moderate; High when Strong but RNNoise missing) and auto gain
+  (GainController2). With the feature, `processing::chain` leaves out
+  `webrtcdsp`; RNNoise (Strong) stays in GStreamer.
+- Measured (`cargo test -p kc-media --features webrtc-apm --test
+  webrtc_apm_echo -- --nocapture`): simulated echo −28.8 → −46.9 dB, vs
+  0 dB through `webrtcdsp`. Not yet tried in a real call.
+
+## Settings/menus round (2026-12-12)
+
+- Voice → Connection is now tabs (gtk::StackSwitcher; adw::InlineViewSwitcher
+  was suspected of breaking the layout, but the real culprit was the banner
+  below): "Your Mic" (default) = `send_bitrate_kbps` (0 = the voice channel's
+  `bitrate`, set on VoiceJoined via `audio::set_channel_bitrate`) and
+  `send_loss_percent` (Opus in-band FEC + packet_loss_perc, default 10),
+  applied live by the mic encode loop; "Hearing Others" = the four buffer
+  settings.
+- Nix banner: per page, only where that page has Nix-marked rows
+  (`declared_on` counts badges under the page), plus "N declarative" by the
+  close button. An `adw::Banner` inside a stack page blanked every page
+  (negative width allocations); a plain label is used.
+- Stream tiles get a stream-only menu (`attach_stream_menu`: Watch / Stop
+  Watching + Stream Volume / Pop Out); the person menu shows Stream Volume
+  only while watching.
+- Soundboard emoji sits in the middle of call cards (overlay), popover
+  above smaller avatars; your user-bar avatar gets the speaking and
+  soundboard rings.
+- Server icons: custom tooltip (`guild_hover`): name + faces of people in
+  its viewable non-AFK voice channels, FlowBox of 24 px avatars, 8 a row,
+  +N past 24. Not checked on screen (hover can't be scripted in the demo).

@@ -22,6 +22,12 @@ serde_json.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 tracing.workspace = true
+# WebRTC's audio processing (echo cancellation, noise suppression, gain),
+# linked from the system library (webrtc-audio-processing-2).
+webrtc-audio-processing = { version = "2.1", optional = true }
+
+[features]
+webrtc-apm = ["dep:webrtc-audio-processing"]
 
 [build-dependencies]
 pkg-config = "0.3"

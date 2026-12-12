@@ -199,16 +199,35 @@ impl AppState {
                 "mods" => self.activity_mods_page(),
                 _ => self.advanced_page(),
             };
-            pages.add_named(&page_scroll(&content), Some(name));
+            // Settings declared in Nix on this page: a banner over it
+            // saying what that means (pages without any have none).
+            let page = gtk::Box::new(gtk::Orientation::Vertical, 0);
+            let here = declared_on(&content);
+            if here > 0
+                && let Some((_, from, _)) = declared_summary()
+            {
+                page.append(&page_banner(here, from));
+            }
+            let scroll = page_scroll(&content);
+            scroll.set_vexpand(true);
+            page.append(&scroll);
+            pages.add_named(&page, Some(name));
         }
 
         let content_view = adw::ToolbarView::new();
-        content_view.add_top_bar(&adw::HeaderBar::new());
-        // Settings declared in Nix: what they are, and that changing them
-        // here lasts only until the next start.
-        if let Some(banner) = declared_banner() {
-            content_view.add_top_bar(&banner);
+        let header = adw::HeaderBar::new();
+        // All of them, small, by the close button.
+        if let Some((count, from, keys)) = declared_summary() {
+            let tag = gtk::Label::new(Some(&format!("{count} declarative")));
+            tag.add_css_class("kc-nix-count");
+            tag.set_valign(gtk::Align::Center);
+            tag.set_tooltip_text(Some(&format!(
+                "Set by {from}: {}. You can change them here; they go back when Kubecord restarts.",
+                keys.join(", ")
+            )));
+            header.pack_end(&tag);
         }
+        content_view.add_top_bar(&header);
         content_view.set_content(Some(&pages));
         let content_page = adw::NavigationPage::new(&content_view, "My Account");
 
@@ -1930,7 +1949,7 @@ impl AppState {
 
         page.append(&self.sensitivity_group(panel));
         page.append(&self.processing_group());
-        page.append(&self.playback_group());
+        page.append(&self.connection_section());
 
         let people = adw::PreferencesGroup::new();
         people.set_title("Other People");
@@ -2055,13 +2074,87 @@ impl AppState {
     /// How other people's sound is buffered before it plays: the trade
     /// between delay and sound that holds up when the network or this
     /// computer is uneven.
+    /// Connection: how your microphone is sent (the first tab) and how
+    /// other people's sound is held before it plays.
+    fn connection_section(self: &Rc<Self>) -> gtk::Box {
+        let section = gtk::Box::new(gtk::Orientation::Vertical, 12);
+        let heading = gtk::Label::new(Some("Connection"));
+        heading.add_css_class("heading");
+        heading.set_xalign(0.0);
+        section.append(&heading);
+        let tabs = gtk::Stack::new();
+        tabs.set_vhomogeneous(false);
+        tabs.set_transition_type(gtk::StackTransitionType::Crossfade);
+        tabs.add_titled(&self.sending_group(), Some("mic"), "Your Mic");
+        tabs.add_titled(&self.playback_group(), Some("others"), "Hearing Others");
+        tabs.set_visible_child_name("mic");
+        let switcher = gtk::StackSwitcher::new();
+        switcher.set_stack(Some(&tabs));
+        switcher.set_halign(gtk::Align::Start);
+        section.append(&switcher);
+        section.append(&tabs);
+        section
+    }
+
+    /// How your microphone is sent, for a weak or overloaded connection.
+    fn sending_group(self: &Rc<Self>) -> adw::PreferencesGroup {
+        use crate::settings::{SEND_BITRATES_KBPS, SEND_LOSS_PERCENT};
+        let current = self.capture.borrow().clone();
+        let group = adw::PreferencesGroup::new();
+        group.set_description(Some(
+            "How your voice is sent. If others say you cut out or sound robotic, raise Loss Protection first; if your upload is slow or busy, lower the Bitrate. Changes apply at once, also in a call.",
+        ));
+        let bitrate = self.playback_choice_row(
+            "Bitrate",
+            "send_bitrate_kbps",
+            "How much data your voice uses. Lower sends less on a slow or busy connection, at some cost to clarity. Default: the voice channel's own, as Discord does.",
+            &SEND_BITRATES_KBPS,
+            |kbps| match kbps {
+                0 => "Channel's".to_owned(),
+                kbps => format!("{kbps} kbps"),
+            },
+            current.send_bitrate_kbps,
+            |prefs, kbps| prefs.send_bitrate_kbps = kbps,
+        );
+        group.add(&bitrate);
+        let loss = self.playback_choice_row(
+            "Loss Protection",
+            "send_loss_percent",
+            "Puts recovery data in each packet so listeners can rebuild ones your connection loses, planned for this much loss. More protects better and leaves a little less for the voice itself. Default 10%.",
+            &SEND_LOSS_PERCENT,
+            |percent| match percent {
+                0 => "Off".to_owned(),
+                percent => format!("{percent}%"),
+            },
+            current.send_loss_percent,
+            |prefs, percent| prefs.send_loss_percent = percent,
+        );
+        group.add(&loss);
+        let reset = gtk::Button::with_label("Reset");
+        reset.add_css_class("flat");
+        reset.set_valign(gtk::Align::Center);
+        reset.set_tooltip_text(Some("Puts these back to their defaults."));
+        let defaults = kc_media::audio::Sending::DEFAULT;
+        reset.connect_clicked(move |_| {
+            for (row, values, value) in [
+                (&bitrate, &SEND_BITRATES_KBPS[..], defaults.bitrate_kbps),
+                (&loss, &SEND_LOSS_PERCENT[..], defaults.loss_percent),
+            ] {
+                if let Some(index) = values.iter().position(|v| *v == value) {
+                    row.set_selected(index as u32);
+                }
+            }
+        });
+        group.set_header_suffix(Some(&reset));
+        group
+    }
+
     fn playback_group(self: &Rc<Self>) -> adw::PreferencesGroup {
         use crate::settings::{
             LATE_SOUND_WAITS_MS, PLAYBACK_BUFFERS_MS, PLAYBACK_MAX_MS, PLAYBACK_SETTLE_MS,
         };
         let current = self.capture.borrow().clone();
         let group = adw::PreferencesGroup::new();
-        group.set_title("Hearing Others");
         group.set_description(Some(
             "How other people's sound is held before it plays. If people sound robotic or choppy while your computer is busy, raise Starting Buffer or Wait for Late Sound; lower them for less delay on a fast, quiet machine. Changes apply at once, also in a call.",
         ));
@@ -2766,7 +2859,8 @@ fn note_declared_changes(before: &serde_json::Value, after: &serde_json::Value) 
 
 /// The banner at the top of the settings window when Nix declares any
 /// settings.
-fn declared_banner() -> Option<adw::Banner> {
+/// The settings Nix declares: how many, who sets them, and their names.
+fn declared_summary() -> Option<(usize, &'static str, Vec<String>)> {
     let declared = crate::declared::all();
     if declared.is_empty() {
         return None;
@@ -2783,15 +2877,36 @@ fn declared_banner() -> Option<adw::Banner> {
     } else {
         "NixOS and Home Manager"
     };
-    let banner = adw::Banner::new(&format!(
-        "{} {} set by {from} (marked Nix). Changes to {} last until Kubecord restarts.",
-        keys.len(),
-        if keys.len() == 1 { "setting is" } else { "settings are" },
-        if keys.len() == 1 { "it" } else { "them" },
-    ));
-    banner.set_revealed(true);
-    banner.set_tooltip_text(Some(&keys.join(", ")));
-    Some(banner)
+    Some((keys.len(), from, keys))
+}
+
+/// How many Nix-marked settings `page` shows.
+fn declared_on(page: &impl IsA<gtk::Widget>) -> usize {
+    DECLARED_MARKS.with_borrow(|marks| {
+        marks
+            .iter()
+            .filter_map(|(_, badge)| badge.upgrade())
+            .filter(|badge| badge.is_ancestor(page))
+            .count()
+    })
+}
+
+/// The banner over a page with `count` settings set by `from`. (A plain
+/// label: an `adw::Banner` inside a page broke the width of every page in
+/// the stack.)
+fn page_banner(count: usize, from: &str) -> gtk::Widget {
+    let label = gtk::Label::new(Some(&format!(
+        "{count} {} on this page {} set by {from} (marked Nix). Changes to {} last until Kubecord restarts.",
+        if count == 1 { "setting" } else { "settings" },
+        if count == 1 { "is" } else { "are" },
+        if count == 1 { "it" } else { "them" },
+    )));
+    label.set_wrap(true);
+    label.set_wrap_mode(gtk::pango::WrapMode::WordChar);
+    label.set_justify(gtk::Justification::Center);
+    label.set_max_width_chars(60);
+    label.add_css_class("kc-nix-banner");
+    label.upcast()
 }
 
 fn page_box() -> gtk::Box {

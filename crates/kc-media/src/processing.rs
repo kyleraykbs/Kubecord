@@ -168,7 +168,11 @@ pub(crate) fn chain(
     let rnnoise = processing.noise_suppression == NoiseSuppression::Strong && available("audiornnoise");
     let webrtc_noise = processing.noise_suppression == NoiseSuppression::Standard
         || (processing.noise_suppression == NoiseSuppression::Strong && !rnnoise);
-    if (echo || webrtc_noise || processing.auto_gain) && available("webrtcdsp") {
+    // Built with WebRTC's processing called directly, Kubecord does echo,
+    // the standard suppression and gain itself (`apm`): only RNNoise stays.
+    let direct = cfg!(feature = "webrtc-apm");
+    if direct {
+    } else if (echo || webrtc_noise || processing.auto_gain) && available("webrtcdsp") {
         chain.push_str(&format!(
             " ! webrtcdsp name=dsp probe={ECHO_PROBE} echo-cancel={echo} \
              noise-suppression={webrtc_noise} gain-control={} high-pass-filter=true \
@@ -563,6 +567,26 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "webrtc-apm")]
+    fn with_direct_processing_only_rnnoise_stays_in_gstreamer() {
+        let everything = |_: &str| true;
+        for processing in [
+            VoiceProcessing { echo_cancellation: true, ..VoiceProcessing::default() },
+            VoiceProcessing { noise_suppression: NoiseSuppression::Standard, ..VoiceProcessing::default() },
+            VoiceProcessing { auto_gain: true, ..VoiceProcessing::default() },
+        ] {
+            assert_eq!(chain(&processing, true, &everything), "", "{processing:?}");
+        }
+        let strong = VoiceProcessing {
+            noise_suppression: NoiseSuppression::Strong,
+            ..VoiceProcessing::default()
+        };
+        let line = chain(&strong, true, &everything);
+        assert!(line.contains("audiornnoise") && !line.contains("webrtcdsp"), "{line}");
+    }
+
+    #[test]
+    #[cfg(not(feature = "webrtc-apm"))]
     fn chain_holds_only_what_is_asked_for_and_installed() {
         let everything = |_: &str| true;
         let off = VoiceProcessing::default();
@@ -601,6 +625,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(not(feature = "webrtc-apm"))]
     fn strong_suppression_falls_back_to_webrtc_without_rnnoise() {
         let strong = VoiceProcessing {
             noise_suppression: NoiseSuppression::Strong,

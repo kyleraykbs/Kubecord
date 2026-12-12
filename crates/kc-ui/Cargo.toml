@@ -54,3 +54,6 @@ syntect = { version = "5.3.0", default-features = false, features = ["default-fa
 captcha = ["dep:webkit6"]
 # Run Discord Activities (Wordle, Watch Together, …) in a WebKitGTK view.
 activities = ["dep:webkit6"]
+# Echo cancellation, noise suppression and gain from WebRTC's audio
+# processing called directly (needs webrtc-audio-processing-2).
+webrtc-apm = ["kc-media/webrtc-apm"]

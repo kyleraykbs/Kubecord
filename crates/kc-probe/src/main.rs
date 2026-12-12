@@ -597,7 +597,7 @@ async fn playback_test() -> Result<()> {
             dropped += 1;
             continue;
         }
-        remote.push(1, 0, index as u16, &packet);
+        remote.push(1, 0, index as u16, index as u32 * 960, &packet);
     }
     tokio::time::sleep(std::time::Duration::from_millis(700)).await;
 
@@ -1068,9 +1068,9 @@ async fn voice(
                             }
                         }
                     }
-                    Some(VoiceEvent::Audio { user_id, ssrc, opus, sequence, .. }) => {
+                    Some(VoiceEvent::Audio { user_id, ssrc, opus, sequence, timestamp }) => {
                         if let Some(audio) = &audio {
-                            audio.push_remote(user_id.get(), ssrc, sequence, &opus);
+                            audio.push_remote(user_id.get(), ssrc, sequence, timestamp, &opus);
                         }
                     }
                     Some(VoiceEvent::Video { user_id, frame, keyframe, .. }) => {

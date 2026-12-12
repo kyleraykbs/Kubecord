@@ -249,6 +249,19 @@
   {
     "type": "archive",
     "archive-type": "tar-gzip",
+    "url": "https://static.crates.io/crates/autotools/autotools-0.2.7.crate",
+    "sha256": "ef941527c41b0fc0dd48511a8154cd5fc7e29200a0ff8b7203c5d777dbc795cf",
+    "dest": "cargo/vendor/autotools-0.2.7"
+  },
+  {
+    "type": "inline",
+    "contents": "{\"package\": \"ef941527c41b0fc0dd48511a8154cd5fc7e29200a0ff8b7203c5d777dbc795cf\", \"files\": {}}",
+    "dest": "cargo/vendor/autotools-0.2.7",
+    "dest-filename": ".cargo-checksum.json"
+  },
+  {
+    "type": "archive",
+    "archive-type": "tar-gzip",
     "url": "https://static.crates.io/crates/base16ct/base16ct-0.2.0.crate",
     "sha256": "4c7f02d4ea65f2c1853089ffd8d2787bdbc63de2f0d29dedbcf8ccdfa0ccd4cf",
     "dest": "cargo/vendor/base16ct-0.2.0"
@@ -3733,6 +3746,19 @@
   {
     "type": "archive",
     "archive-type": "tar-gzip",
+    "url": "https://static.crates.io/crates/prettyplease/prettyplease-0.2.37.crate",
+    "sha256": "479ca8adacdd7ce8f1fb39ce9ecccbfe93a3f1344b3d0d97f20bc0196208f62b",
+    "dest": "cargo/vendor/prettyplease-0.2.37"
+  },
+  {
+    "type": "inline",
+    "contents": "{\"package\": \"479ca8adacdd7ce8f1fb39ce9ecccbfe93a3f1344b3d0d97f20bc0196208f62b\", \"files\": {}}",
+    "dest": "cargo/vendor/prettyplease-0.2.37",
+    "dest-filename": ".cargo-checksum.json"
+  },
+  {
+    "type": "archive",
+    "archive-type": "tar-gzip",
     "url": "https://static.crates.io/crates/primeorder/primeorder-0.13.6.crate",
     "sha256": "353e1ca18966c16d9deb1c69278edbc5f194139612772bd9537af60ac231e1e6",
     "dest": "cargo/vendor/primeorder-0.13.6"
@@ -5652,6 +5678,45 @@
     "type": "inline",
     "contents": "{\"package\": \"236078ce03ff041bf87904c8257e6a9b0e9e0f957267c15f9c1756aadcf02581\", \"files\": {}}",
     "dest": "cargo/vendor/webkit6-sys-0.6.0",
+    "dest-filename": ".cargo-checksum.json"
+  },
+  {
+    "type": "archive",
+    "archive-type": "tar-gzip",
+    "url": "https://static.crates.io/crates/webrtc-audio-processing/webrtc-audio-processing-2.1.0.crate",
+    "sha256": "190c57ced88d6307ba91778c245265a99f99d900a9239c87a1b15142330c9f7e",
+    "dest": "cargo/vendor/webrtc-audio-processing-2.1.0"
+  },
+  {
+    "type": "inline",
+    "contents": "{\"package\": \"190c57ced88d6307ba91778c245265a99f99d900a9239c87a1b15142330c9f7e\", \"files\": {}}",
+    "dest": "cargo/vendor/webrtc-audio-processing-2.1.0",
+    "dest-filename": ".cargo-checksum.json"
+  },
+  {
+    "type": "archive",
+    "archive-type": "tar-gzip",
+    "url": "https://static.crates.io/crates/webrtc-audio-processing-config/webrtc-audio-processing-config-2.1.0.crate",
+    "sha256": "142cbc598e3dcf1a71e90109b6169ca9ce28ec1910bf74eef30f3c420ce850a4",
+    "dest": "cargo/vendor/webrtc-audio-processing-config-2.1.0"
+  },
+  {
+    "type": "inline",
+    "contents": "{\"package\": \"142cbc598e3dcf1a71e90109b6169ca9ce28ec1910bf74eef30f3c420ce850a4\", \"files\": {}}",
+    "dest": "cargo/vendor/webrtc-audio-processing-config-2.1.0",
+    "dest-filename": ".cargo-checksum.json"
+  },
+  {
+    "type": "archive",
+    "archive-type": "tar-gzip",
+    "url": "https://static.crates.io/crates/webrtc-audio-processing-sys/webrtc-audio-processing-sys-2.1.0.crate",
+    "sha256": "f8f6c2b4b20a03b165378172f0dbe23c49b2630b70091026589afbe04e79cd3e",
+    "dest": "cargo/vendor/webrtc-audio-processing-sys-2.1.0"
+  },
+  {
+    "type": "inline",
+    "contents": "{\"package\": \"f8f6c2b4b20a03b165378172f0dbe23c49b2630b70091026589afbe04e79cd3e\", \"files\": {}}",
+    "dest": "cargo/vendor/webrtc-audio-processing-sys-2.1.0",
     "dest-filename": ".cargo-checksum.json"
   },
   {

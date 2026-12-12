@@ -14,6 +14,8 @@ pub mod receive;
 pub mod share_audio;
 pub mod sound;
 pub mod thumbnail;
+#[cfg(feature = "webrtc-apm")]
+mod apm;
 pub mod video;
 pub mod voice_message;
 

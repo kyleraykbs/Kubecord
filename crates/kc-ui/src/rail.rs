@@ -342,9 +342,16 @@ impl AppState {
             &guild.name,
             guild.icon.as_deref(),
         )));
-        button.set_tooltip_text(Some(&guild.name));
+        // Hovered: its name, and who is in its voice channels.
+        button.set_has_tooltip(true);
         let app = self.clone();
         let id = guild.id;
+        let name = guild.name.clone();
+        button.connect_query_tooltip(move |_, _, _, _, tooltip| {
+            tooltip.set_custom(Some(&app.guild_hover(id, &name)));
+            true
+        });
+        let app = self.clone();
         button.connect_clicked(move |_| app.select_guild(id));
 
         // Right-click: mark the whole server read.
@@ -403,6 +410,78 @@ impl AppState {
         let app = self.clone();
         pin.connect_clicked(move |_| app.toggle_server_pin(item));
         slot.add_overlay(&pin);
+    }
+
+    /// The panel shown hovering a server: its name, then the faces of the
+    /// people in its voice channels (that you can see), wrapping in rows.
+    fn guild_hover(&self, guild_id: Snowflake, name: &str) -> gtk::Widget {
+        const MOST: usize = 24;
+        let panel = gtk::Box::new(gtk::Orientation::Vertical, 6);
+        panel.add_css_class("kc-guild-hover");
+        let title = gtk::Label::new(Some(name));
+        title.add_css_class("heading");
+        title.set_xalign(0.0);
+        title.set_wrap(true);
+        title.set_max_width_chars(28);
+        panel.append(&title);
+        let people: Vec<(String, String)> = self
+            .with_session(|session| {
+                session.store.read(|state| {
+                    let afk = state.guilds.get(&guild_id).and_then(|guild| guild.afk_channel_id);
+                    let mut people: Vec<(String, String)> = state
+                        .voice_states
+                        .values()
+                        .filter(|voice| voice.guild_id == Some(guild_id))
+                        .filter(|voice| !state.is_blocked(voice.user_id))
+                        .filter(|voice| {
+                            voice.channel_id.is_some_and(|channel| {
+                                Some(channel) != afk
+                                    && state.can(channel, kc_state::permissions::VIEW_CHANNEL)
+                            })
+                        })
+                        .filter_map(|voice| {
+                            let user = state.users.get(&voice.user_id)?;
+                            let avatar = state
+                                .member(guild_id, user.id)
+                                .and_then(|member| member.avatar.clone())
+                                .map(|hash| cdn::member_avatar(guild_id, user.id, &hash, 64))
+                                .unwrap_or_else(|| cdn::user_avatar(user.id, user.avatar.as_deref(), 64));
+                            Some((state.display_name(Some(guild_id), user), avatar))
+                        })
+                        .collect();
+                    people.sort_by_key(|(name, _)| name.to_lowercase());
+                    people
+                })
+            })
+            .unwrap_or_default();
+        if !people.is_empty() {
+            let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+            let speaker = gtk::Image::from_icon_name("audio-volume-high-symbolic");
+            speaker.add_css_class("dim-label");
+            speaker.set_valign(gtk::Align::Start);
+            speaker.set_margin_top(4);
+            row.append(&speaker);
+            let faces = gtk::FlowBox::new();
+            faces.set_selection_mode(gtk::SelectionMode::None);
+            faces.set_max_children_per_line(8);
+            faces.set_min_children_per_line(1);
+            faces.set_column_spacing(4);
+            faces.set_row_spacing(4);
+            faces.set_homogeneous(true);
+            for (name, avatar) in people.iter().take(MOST) {
+                let face = self.images.avatar(24, name, Some(avatar));
+                face.set_tooltip_text(Some(name));
+                faces.insert(&face, -1);
+            }
+            if people.len() > MOST {
+                let more = gtk::Label::new(Some(&format!("+{}", people.len() - MOST)));
+                more.add_css_class("dim-label");
+                faces.insert(&more, -1);
+            }
+            row.append(&faces);
+            panel.append(&row);
+        }
+        panel.upcast()
     }
 
     /// A folder's button: open, its glyph in the folder's colour; closed, up

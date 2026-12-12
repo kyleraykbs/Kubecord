@@ -35,9 +35,9 @@ struct Effect {
     /// The sound playing here, once it started; `heard` says one is coming.
     sound: Option<Rc<kc_media::sound::Sound>>,
     heard: bool,
-    /// The widgets wearing it, with the emoji popover on each (held, so a
-    /// redrawn-away row can have its popover taken off before it goes).
-    shown: Vec<(gtk::Widget, Option<gtk::Popover>)>,
+    /// The widgets wearing it, with the emoji on each (held, so a
+    /// redrawn-away row can have it taken off before it goes).
+    shown: Vec<(gtk::Widget, Option<Emoji>)>,
 }
 
 impl Effect {
@@ -60,10 +60,25 @@ thread_local! {
     static TICKING: Cell<bool> = const { Cell::new(false) };
 }
 
-fn take_off(widget: &gtk::Widget, popover: Option<gtk::Popover>) {
-    if let Some(popover) = popover {
-        popover.popdown();
-        popover.unparent();
+/// Where the emoji is: over a call card's middle (on the avatar), or
+/// popped up above a smaller avatar.
+enum Emoji {
+    OnCard(gtk::Widget),
+    Above(gtk::Popover),
+}
+
+fn take_off(widget: &gtk::Widget, emoji: Option<Emoji>) {
+    match emoji {
+        Some(Emoji::Above(popover)) => {
+            popover.popdown();
+            popover.unparent();
+        }
+        Some(Emoji::OnCard(child)) => {
+            if let Some(card) = widget.downcast_ref::<gtk::Overlay>() {
+                card.remove_overlay(&child);
+            }
+        }
+        None => {}
     }
     widget.remove_css_class("kc-soundboard");
 }
@@ -146,6 +161,8 @@ impl AppState {
     fn follow_soundboard_effects(&self) {
         let rows = self.voice_rows.borrow().clone();
         let tiles = self.voice_tiles.borrow().clone();
+        let me = self.with_session(|session| session.user.as_ref().map(|user| user.id)).flatten();
+        let own: gtk::Widget = self.user_avatar.clone().upcast();
         ACTIVE.with_borrow_mut(|active| {
             active.retain(|_, effect| {
                 if effect.over() {
@@ -162,12 +179,26 @@ impl AppState {
                     take_off(&widget, popover);
                 }
                 effect.shown = kept;
-                for widget in [rows.get(user), tiles.get(user)].into_iter().flatten() {
+                let mine = (me == Some(*user)).then_some(&own);
+                for widget in [rows.get(user), tiles.get(user), mine].into_iter().flatten() {
                     if widget.root().is_none() || effect.shown.iter().any(|(shown, _)| shown == widget) {
                         continue;
                     }
                     widget.add_css_class("kc-soundboard");
                     let popover = effect.emoji.as_ref().map(|emoji| {
+                        // A call card: in its middle, over the avatar.
+                        if let Some(card) = widget.downcast_ref::<gtk::Overlay>()
+                            && widget.has_css_class("kc-tile")
+                        {
+                            let size = if card.width() > 220 { 56 } else { 36 };
+                            let child = emoji_widget(self, emoji, size);
+                            child.add_css_class("kc-soundboard-on-card");
+                            child.set_halign(gtk::Align::Center);
+                            child.set_valign(gtk::Align::Center);
+                            child.set_can_target(false);
+                            card.add_overlay(&child);
+                            return Emoji::OnCard(child);
+                        }
                         let anchor = avatar_in(widget).unwrap_or_else(|| widget.clone());
                         let size = if anchor.width() > 60 { 40 } else { 24 };
                         let popover = gtk::Popover::new();
@@ -182,7 +213,7 @@ impl AppState {
                         if anchor.is_mapped() {
                             popover.popup();
                         }
-                        popover
+                        Emoji::Above(popover)
                     });
                     effect.shown.push((widget.clone(), popover));
                 }

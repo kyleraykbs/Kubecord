@@ -137,6 +137,9 @@ pub struct ReceiveStats {
     pub skipped: u64,
     /// Packets the decoder rejected.
     pub undecodable: u64,
+    /// Packets whose sequence number did not follow the previous one's
+    /// although their timestamp did (a sender numbering oddly).
+    pub odd_sequence: u64,
     /// 20 ms frames handed to the sound device with at least one speaker.
     pub frames_with_voice: u64,
 }
@@ -150,6 +153,7 @@ impl ReceiveStats {
             concealed: self.concealed + other.concealed,
             skipped: self.skipped + other.skipped,
             undecodable: self.undecodable + other.undecodable,
+            odd_sequence: self.odd_sequence + other.odd_sequence,
             frames_with_voice: self.frames_with_voice + other.frames_with_voice,
         }
     }
@@ -182,6 +186,13 @@ struct Speaker {
     /// The length of this stream's packets, in ms (20 unless it says
     /// otherwise).
     packet_ms: u32,
+    /// When its last packet arrived, and the longest wait between two
+    /// packets since the last report (a pause in speech counts too, so
+    /// only gaps inside speech, under 2 s, are kept).
+    last_arrival: Option<std::time::Instant>,
+    longest_gap_ms: u32,
+    /// The previous packet's RTP sequence number and timestamp.
+    previous: Option<(u16, u32)>,
     decoder: Decoder,
     /// Waiting packets by extended sequence number.
     packets: BTreeMap<u32, Vec<u8>>,
@@ -210,6 +221,9 @@ impl Speaker {
             stats: ReceiveStats::default(),
             reported: ReceiveStats::default(),
             packet_ms: PACKET_MS,
+            last_arrival: None,
+            longest_gap_ms: 0,
+            previous: None,
             // A stereo decoder plays mono packets on both channels.
             decoder: Decoder::new(SAMPLE_RATE, Channels::Stereo)
                 .map_err(|error| Error::Message(format!("opus decoder: {error}")))?,
@@ -242,10 +256,23 @@ impl Speaker {
         value
     }
 
-    fn push(&mut self, sequence: u16, opus: &[u8], depths: Depths, stats: &mut ReceiveStats) {
+    /// Queues a packet. Its place in the stream comes from its RTP
+    /// `timestamp` (the audio clock, one step per packet length), not its
+    /// sequence number: a sender that numbers its packets oddly (some skip
+    /// numbers) otherwise looks as if it lost every other packet, and its
+    /// speech plays stretched, with invented sound in the gaps.
+    fn push(&mut self, sequence: u16, timestamp: u32, opus: &[u8], depths: Depths, stats: &mut ReceiveStats) {
         if opus.is_empty() {
             return;
         }
+        let now = std::time::Instant::now();
+        if let Some(last) = self.last_arrival {
+            let gap = now.duration_since(last).as_millis() as u32;
+            if gap < 2000 {
+                self.longest_gap_ms = self.longest_gap_ms.max(gap);
+            }
+        }
+        self.last_arrival = Some(now);
         if let Ok(samples) = opus2::packet::get_nb_samples(opus, SAMPLE_RATE) {
             let ms = (samples * 1000 / SAMPLE_RATE as usize) as u32;
             if (5..=120).contains(&ms) {
@@ -253,6 +280,17 @@ impl Speaker {
             }
         }
         let depths = depths_for(depths, self.packet_ms);
+        let step = (self.packet_ms * SAMPLE_RATE / 1000).max(1);
+        if let Some((last_sequence, last_timestamp)) = self.previous
+            && timestamp.wrapping_sub(last_timestamp) == step
+            && sequence.wrapping_sub(last_sequence) != 1
+        {
+            stats.odd_sequence += 1;
+        }
+        self.previous = Some((sequence, timestamp));
+        // The packet's slot: its timestamp counted in packet lengths, on
+        // the 16-bit counter the buffer extends.
+        let sequence = ((timestamp / step) & 0xFFFF) as u16;
         if let Some((newest, _)) = self.newest
             && i32::from(sequence.wrapping_sub(newest) as i16).abs() > RESTART_JUMP
         {
@@ -454,10 +492,11 @@ impl Mixer {
 
     #[cfg(test)]
     fn push(&mut self, user_id: u64, sequence: u16, opus: &[u8]) -> Result<()> {
-        self.push_from(user_id, 0, sequence, opus)
+        // A well-behaved sender: one 20 ms step of timestamp per number.
+        self.push_from(user_id, 0, sequence, u32::from(sequence) * 960, opus)
     }
 
-    fn push_from(&mut self, user_id: u64, ssrc: u32, sequence: u16, opus: &[u8]) -> Result<()> {
+    fn push_from(&mut self, user_id: u64, ssrc: u32, sequence: u16, timestamp: u32, opus: &[u8]) -> Result<()> {
         let speaker = match self.speakers.entry((user_id, ssrc)) {
             Entry::Occupied(entry) => entry.into_mut(),
             Entry::Vacant(entry) => {
@@ -468,7 +507,7 @@ impl Mixer {
         };
         let mut local = std::mem::take(&mut speaker.stats);
         let before = local;
-        speaker.push(sequence, opus, self.depths, &mut local);
+        speaker.push(sequence, timestamp, opus, self.depths, &mut local);
         speaker.stats = local;
         self.stats = self.stats.plus(difference(local, before));
         Ok(())
@@ -485,15 +524,16 @@ impl Mixer {
 
     /// Streams that have had trouble since they were last reported: their
     /// key, SSRC, packet length, and what happened.
-    fn troubled(&mut self) -> Vec<(u64, u32, u32, ReceiveStats)> {
+    fn troubled(&mut self) -> Vec<(u64, u32, u32, u32, ReceiveStats)> {
         let mut out = Vec::new();
         for ((user, ssrc), speaker) in &mut self.speakers {
             let new = difference(speaker.stats, speaker.reported);
-            let trouble = new.late + new.concealed + new.skipped + new.undecodable;
+            let trouble = new.late + new.concealed + new.skipped + new.undecodable + new.odd_sequence;
             if trouble > 0 || (speaker.reported.packets == 0 && speaker.packet_ms != PACKET_MS) {
                 speaker.reported = speaker.stats;
-                out.push((*user, *ssrc, speaker.packet_ms, new));
+                out.push((*user, *ssrc, speaker.packet_ms, speaker.longest_gap_ms, new));
             }
+            speaker.longest_gap_ms = 0;
         }
         out
     }
@@ -645,7 +685,11 @@ impl RemoteAudio {
                 let mut mixer = source.lock();
                 // A settings change applies from the next frame.
                 mixer.depths = buffering().into();
-                mixer.mix()
+                let frame = mixer.mix();
+                // What echo cancellation listens for in the microphone.
+                #[cfg(feature = "webrtc-apm")]
+                crate::apm::render(&frame);
+                frame
             },
             true,
         )?;
@@ -656,8 +700,8 @@ impl RemoteAudio {
     }
 
     /// Queues one Opus packet from a participant's stream `ssrc`.
-    pub fn push(&self, user_id: u64, ssrc: u32, sequence: u16, opus: &[u8]) {
-        if let Err(error) = self.mixer.lock().push_from(user_id, ssrc, sequence, opus) {
+    pub fn push(&self, user_id: u64, ssrc: u32, sequence: u16, timestamp: u32, opus: &[u8]) {
+        if let Err(error) = self.mixer.lock().push_from(user_id, ssrc, sequence, timestamp, opus) {
             tracing::warn!(%error, user_id, "could not set up a decoder for remote audio");
         }
     }
@@ -678,17 +722,19 @@ impl RemoteAudio {
     /// Logs the streams that had trouble since the last call: late or lost
     /// packets, invented sound, skips, or packets that are not 20 ms.
     pub fn log_trouble(&self) {
-        for (user_id, ssrc, packet_ms, new) in self.mixer.lock().troubled() {
+        for (user_id, ssrc, packet_ms, longest_gap_ms, new) in self.mixer.lock().troubled() {
             tracing::info!(
                 user_id,
                 ssrc,
                 packet_ms,
+                longest_gap_ms,
                 packets = new.packets,
                 late = new.late,
                 lost_recovered = new.recovered,
                 concealed = new.concealed,
                 skipped = new.skipped,
                 undecodable = new.undecodable,
+                odd_sequence = new.odd_sequence,
                 "someone's sound had trouble"
             );
         }
@@ -713,6 +759,7 @@ fn difference(now: ReceiveStats, before: ReceiveStats) -> ReceiveStats {
         concealed: now.concealed - before.concealed,
         skipped: now.skipped - before.skipped,
         undecodable: now.undecodable - before.undecodable,
+        odd_sequence: now.odd_sequence - before.odd_sequence,
         frames_with_voice: now.frames_with_voice - before.frames_with_voice,
     }
 }
@@ -1075,6 +1122,24 @@ mod tests {
     }
 
     #[test]
+    fn odd_sequence_numbers_play_by_their_timestamps() {
+        // A sender whose sequence numbers go up by two per 20 ms packet,
+        // with timestamps a packet length apart. By sequence number every
+        // other packet looked lost: speech played stretched, robotic, in
+        // slow motion, and the backlog overflowed.
+        let packets = tone_packets(60, false);
+        let mut mixer = Mixer::new();
+        for (index, packet) in packets.iter().enumerate() {
+            mixer.push_from(1, 5, (index * 2) as u16, 50_000 + index as u32 * 960, packet).unwrap();
+            mixer.mix();
+        }
+        assert_eq!(mixer.stats.concealed, 0, "{:?}", mixer.stats);
+        assert_eq!(mixer.stats.recovered, 0);
+        assert_eq!(mixer.stats.skipped, 0);
+        assert!(mixer.stats.odd_sequence > 50);
+    }
+
+    #[test]
     fn two_streams_from_one_person_do_not_break_each_other() {
         // Someone on two devices (or an old stream still arriving after a
         // reconnect): two SSRCs, unrelated sequence numbers, one person.
@@ -1084,8 +1149,8 @@ mod tests {
         let packets = tone_packets(40, false);
         let mut mixer = Mixer::new();
         for (index, packet) in packets.iter().enumerate() {
-            mixer.push_from(1, 111, 100 + index as u16, packet).unwrap();
-            mixer.push_from(1, 222, 9_000 + index as u16, packet).unwrap();
+            mixer.push_from(1, 111, 100 + index as u16, (100 + index as u32) * 960, packet).unwrap();
+            mixer.push_from(1, 222, 9_000 + index as u16, (7 + index as u32) * 960, packet).unwrap();
             mixer.mix();
         }
         assert_eq!(mixer.stats.late, 0);

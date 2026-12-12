@@ -2727,10 +2727,10 @@ fn spawn_voice_events(
                     ssrc,
                     opus,
                     sequence,
-                    ..
+                    timestamp,
                 } => {
                     if let Some(audio) = &audio {
-                        audio.push_remote(user_id.get(), ssrc, sequence, &opus);
+                        audio.push_remote(user_id.get(), ssrc, sequence, timestamp, &opus);
                     }
                 }
                 VoiceEvent::ClientDisconnect { user_id } => {
@@ -3550,11 +3550,11 @@ async fn maybe_start_watch(
                             ssrc,
                             opus,
                             sequence,
-                            ..
+                            timestamp,
                         } => {
                             if let Some(audio) = &audio {
                                 let key = stream_audio_key(user_id);
-                                audio.push_remote(key, ssrc, sequence, &opus);
+                                audio.push_remote(key, ssrc, sequence, timestamp, &opus);
                                 if let Some(volume) = volume_pending.take() {
                                     audio.set_volume(key, volume);
                                 }

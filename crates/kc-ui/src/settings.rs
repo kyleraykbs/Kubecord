@@ -79,6 +79,11 @@ pub const LOSS_KEYFRAME_SPACINGS_MS: [u32; 4] = [500, 1000, 2000, 3000];
 pub const PLAYBACK_BUFFERS_MS: [u32; 7] = [20, 40, 60, 80, 100, 150, 200];
 /// The most sound that may wait before playback skips ahead, in ms.
 pub const PLAYBACK_MAX_MS: [u32; 4] = [200, 300, 500, 1000];
+/// Microphone bitrates offered, in kbps (0: the voice channel's own).
+pub const SEND_BITRATES_KBPS: [u32; 7] = [0, 24, 32, 48, 64, 96, 128];
+/// Loss the microphone's encoder can plan for, in percent (0: no recovery
+/// data).
+pub const SEND_LOSS_PERCENT: [u32; 5] = [0, 10, 20, 30, 50];
 /// How long playback waits for a late packet, in ms (0: it doesn't).
 pub const LATE_SOUND_WAITS_MS: [u32; 4] = [0, 40, 100, 200];
 /// How long playback must be steady before extra delay is shed, in ms (0:
@@ -174,6 +179,10 @@ pub struct CapturePreferences {
     /// How loud soundboard sounds play here (1.0 = as sent), before each
     /// person's own soundboard volume.
     pub soundboard_volume: f32,
+    /// Microphone bitrate in kbps; 0 follows the voice channel's.
+    pub send_bitrate_kbps: u32,
+    /// Loss the microphone's encoder plans for (recovery data), percent.
+    pub send_loss_percent: u32,
     /// Show Discord's captchas in kubecord instead of sending the user to
     /// the browser.
     pub captcha_in_app: bool,
@@ -379,6 +388,8 @@ impl Default for CapturePreferences {
             custom_stream_preview: false,
             auto_sort_servers: false,
             soundboard_volume: 1.0,
+            send_bitrate_kbps: 0,
+            send_loss_percent: 10,
             captcha_in_app: true,
             safety_limits: true,
             send_typing: true,
@@ -608,6 +619,10 @@ impl CapturePreferences {
     /// Pushes the chosen devices and volumes into the media pipelines.
     pub fn apply_devices(&self) {
         kc_media::processing::set(self.voice_processing());
+        kc_media::audio::set_sending(kc_media::audio::Sending {
+            bitrate_kbps: self.send_bitrate_kbps,
+            loss_percent: self.send_loss_percent,
+        });
         kc_media::receive::set_buffering(self.playback_buffering());
         kc_media::devices::set_input_device(
             (!self.input_device.is_empty()).then(|| self.input_device.clone()),
@@ -749,6 +764,15 @@ impl CapturePreferences {
         }
         if !VOLUME_BOOST_CAPS.contains(&self.volume_boost_cap) {
             self.volume_boost_cap = 3;
+        }
+        if !SEND_BITRATES_KBPS.contains(&self.send_bitrate_kbps) {
+            self.send_bitrate_kbps = 0;
+        }
+        if !SEND_LOSS_PERCENT.contains(&self.send_loss_percent) {
+            self.send_loss_percent = 10;
+        }
+        if !self.soundboard_volume.is_finite() || !(0.0..=1.0).contains(&self.soundboard_volume) {
+            self.soundboard_volume = 1.0;
         }
         if !self.sound_volume.is_finite() || !(0.0..=1.0).contains(&self.sound_volume) {
             self.sound_volume = 0.6;

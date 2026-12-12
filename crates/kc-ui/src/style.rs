@@ -177,6 +177,11 @@ toolbarview.kc-pane-chat > .top-bar .collapse-spacing headerbar.kc-chat-header {
     box-shadow: inset 0 -2px @accent_color;
 }
 
+/* Hovering a server: its name and who is in voice. */
+.kc-guild-hover {
+    padding: 4px 2px;
+}
+
 /* A closed folder, as Discord draws it: its servers' icons, two by two,
    on a tile of the folder's colour (blurple when it has none). */
 .kc-folder-closed {
@@ -222,6 +227,23 @@ toolbarview.kc-pane-chat > .top-bar .collapse-spacing headerbar.kc-chat-header {
 }
 .kc-rail-slot.kc-drop-into .kc-rail-button {
     box-shadow: 0 0 0 3px @accent_bg_color;
+}
+
+/* Over a Settings page with Nix-set settings. */
+.kc-nix-banner {
+    padding: 8px 16px;
+    background-color: alpha(@window_fg_color, 0.06);
+    color: alpha(@window_fg_color, 0.85);
+}
+
+/* "N declarative" by the Settings close button. */
+.kc-nix-count {
+    font-size: 0.8em;
+    font-weight: 600;
+    padding: 2px 8px;
+    border-radius: 9999px;
+    color: alpha(@window_fg_color, 0.7);
+    background-color: alpha(@window_fg_color, 0.08);
 }
 
 .kc-folder {
@@ -1276,6 +1298,15 @@ image.kc-server-muted {
     box-shadow: 0 0 0 2px @success_bg_color;
 }
 
+/* Your own avatar in the user bar: green while you talk, blurple while
+   your soundboard sound plays. */
+avatar.kc-speaking {
+    box-shadow: 0 0 0 2px @success_bg_color;
+}
+avatar.kc-soundboard {
+    box-shadow: 0 0 0 2px #5865f2;
+}
+
 /* Playing a soundboard sound: a blurple ring, and the sound's emoji
    popping up over the avatar. */
 .kc-voice-row.kc-soundboard avatar,
@@ -1291,6 +1322,10 @@ image.kc-server-muted {
     border: none;
     padding: 0;
     animation: kc-soundboard-pop 260ms ease-out;
+}
+.kc-soundboard-on-card {
+    animation: kc-soundboard-pop 260ms ease-out;
+    font-size: 2.6em;
 }
 .kc-soundboard-emoji-text {
     font-size: 1.6em;

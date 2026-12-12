@@ -1,0 +1,182 @@
+//! Echo cancellation, noise suppression and automatic gain from WebRTC's
+//! audio processing, called directly (the `webrtc-apm` feature).
+//!
+//! GStreamer's `webrtcdsp` wraps the same library, but lines the speakers'
+//! sound up with the microphone through timestamps and a probe element,
+//! and on a measured echo it cancelled nothing (see
+//! `processing::tests::echo_is_cancelled`). Here Kubecord hands the library
+//! exactly what it is about to play ([`render`], from the call's mixer)
+//! and every microphone frame ([`capture`]) itself, and the library's own
+//! delay estimation does the rest: the same simulated echo drops by about
+//! 18 dB (`tests/webrtc_apm_echo.rs`).
+//!
+//! One processor serves the whole process, made when first needed and
+//! reconfigured when the settings change. It runs on mono: the microphone
+//! is mono anyway (its two channels are copies), and the call's mix is
+//! downmixed for the canceller to listen to.
+
+use std::sync::Arc;
+
+use parking_lot::Mutex;
+use webrtc_audio_processing::{Processor, config};
+
+use crate::processing::{NoiseSuppression, VoiceProcessing};
+
+const RATE: u32 = 48_000;
+/// Samples per channel in the library's 10 ms frame.
+const HALF: usize = 480;
+
+struct Apm {
+    /// `None` while the settings ask for nothing.
+    processor: Option<Arc<Processor>>,
+    /// The settings it was set up for: (noise, echo, gain).
+    settings: (NoiseSuppression, bool, bool),
+    /// Kept across settings that ask for nothing, to be reused.
+    spare: Option<Arc<Processor>>,
+}
+
+static APM: Mutex<Option<Apm>> = Mutex::new(None);
+
+/// What the library is asked to do for `settings`: `None` when nothing.
+fn config_for(settings: &VoiceProcessing) -> Option<config::Config> {
+    // Strong suppression is RNNoise, in the capture pipeline; the library's
+    // own stands in only where RNNoise is missing.
+    let rnnoise = settings.noise_suppression == NoiseSuppression::Strong
+        && crate::processing::element_available("audiornnoise");
+    let noise = match settings.noise_suppression {
+        NoiseSuppression::Off => None,
+        NoiseSuppression::Standard => Some(config::NoiseSuppressionLevel::Moderate),
+        NoiseSuppression::Strong if rnnoise => None,
+        NoiseSuppression::Strong => Some(config::NoiseSuppressionLevel::High),
+    };
+    if !settings.echo_cancellation && noise.is_none() && !settings.auto_gain {
+        return None;
+    }
+    Some(config::Config {
+        high_pass_filter: Some(config::HighPassFilter::default()),
+        echo_canceller: settings.echo_cancellation.then(config::EchoCanceller::default),
+        noise_suppression: noise.map(|level| config::NoiseSuppression {
+            level,
+            ..Default::default()
+        }),
+        gain_controller: settings
+            .auto_gain
+            .then(|| config::GainController::GainController2(Default::default())),
+        ..Default::default()
+    })
+}
+
+/// The processor for the current settings, if they ask for any. Set up
+/// again only when the settings that matter to it change.
+fn processor() -> Option<Arc<Processor>> {
+    let settings = crate::processing::current();
+    let key = (settings.noise_suppression, settings.echo_cancellation, settings.auto_gain);
+    let mut apm = APM.lock();
+    if let Some(current) = apm.as_ref()
+        && current.settings == key
+    {
+        return current.processor.clone();
+    }
+    let spare = apm.take().and_then(|old| old.processor.or(old.spare));
+    let processor = match config_for(&settings) {
+        None => None,
+        Some(config) => {
+            let processor = match spare.clone() {
+                Some(processor) => Some(processor),
+                None => match Processor::new(RATE) {
+                    Ok(processor) => Some(Arc::new(processor)),
+                    Err(error) => {
+                        tracing::warn!(?error, "WebRTC audio processing could not start");
+                        None
+                    }
+                },
+            };
+            if let Some(processor) = &processor {
+                processor.set_config(config);
+            }
+            processor
+        }
+    };
+    tracing::info!(
+        echo = settings.echo_cancellation,
+        noise = ?settings.noise_suppression,
+        gain = settings.auto_gain,
+        running = processor.is_some(),
+        "WebRTC audio processing set up"
+    );
+    *apm = Some(Apm {
+        processor: processor.clone(),
+        settings: key,
+        spare,
+    });
+    processor
+}
+
+/// A 20 ms interleaved stereo frame of the call, as it is about to play:
+/// what echo cancellation listens for in the microphone.
+pub(crate) fn render(frame: &[i16]) {
+    let Some(processor) = processor() else {
+        return;
+    };
+    if !crate::processing::current().echo_cancellation {
+        return;
+    }
+    for half in frame.as_chunks::<{ HALF * 2 }>().0 {
+        let mut mono: Vec<f32> = half
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|[left, right]| (f32::from(*left) + f32::from(*right)) / 65_536.0)
+            .collect();
+        if let Err(error) = processor.analyze_render_frame([&mut mono[..]]) {
+            tracing::debug!(?error, "echo reference rejected");
+        }
+    }
+}
+
+/// Processes a 20 ms interleaved stereo microphone frame in place.
+pub(crate) fn capture(frame: &mut [i16]) {
+    let Some(processor) = processor() else {
+        return;
+    };
+    for half in frame.as_chunks_mut::<{ HALF * 2 }>().0 {
+        let mut mono: Vec<f32> = half
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|[left, _]| f32::from(*left) / 32_768.0)
+            .collect();
+        if let Err(error) = processor.process_capture_frame([&mut mono[..]]) {
+            tracing::debug!(?error, "microphone frame not processed");
+            continue;
+        }
+        for (pair, sample) in half.as_chunks_mut::<2>().0.iter_mut().zip(mono) {
+            let value = (sample * 32_768.0).clamp(f32::from(i16::MIN), f32::from(i16::MAX)) as i16;
+            *pair = [value, value];
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_what_is_asked_for_is_configured() {
+        let off = VoiceProcessing::default();
+        assert!(config_for(&off).is_none());
+        let echo = VoiceProcessing {
+            echo_cancellation: true,
+            ..VoiceProcessing::default()
+        };
+        let config = config_for(&echo).unwrap();
+        assert!(config.echo_canceller.is_some());
+        assert!(config.noise_suppression.is_none());
+        assert!(config.gain_controller.is_none());
+        let standard = VoiceProcessing {
+            noise_suppression: NoiseSuppression::Standard,
+            ..VoiceProcessing::default()
+        };
+        assert!(config_for(&standard).unwrap().noise_suppression.is_some());
+    }
+}

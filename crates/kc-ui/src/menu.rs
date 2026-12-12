@@ -332,10 +332,10 @@ impl AppState {
         if ctx.in_voice && !ctx.is_me {
             separator();
             menu.append(&self.volume_control(account, user_id));
-            // A second slider for their shared stream's sound, offered while
-            // they are screen-sharing (their stream rides a separate mixer
-            // entry from their voice).
-            if ctx.streaming {
+            // A second slider for their shared stream's sound, while it is
+            // being watched (their stream rides a separate mixer entry from
+            // their voice).
+            if ctx.streaming && ctx.watching {
                 menu.append(&self.stream_volume_control(account, user_id));
             }
             menu.append(&self.soundboard_volume_control(user_id));
@@ -489,6 +489,91 @@ impl AppState {
         popover.set_child(Some(&menu));
         popover.popup();
         Some(popover)
+    }
+
+    /// The right-click menu of someone's stream (its tile): only what
+    /// concerns the stream. Watching it: its volume and Stop Watching; not:
+    /// Watch Stream; its picture can go into a window of its own and back.
+    pub(crate) fn attach_stream_menu(self: &Rc<Self>, widget: &impl IsA<gtk::Widget>, user_id: Snowflake) {
+        let gesture = gtk::GestureClick::new();
+        gesture.set_button(gdk::BUTTON_SECONDARY);
+        let app = self.clone();
+        let anchor = widget.clone().upcast::<gtk::Widget>().downgrade();
+        gesture.connect_pressed(move |gesture, _, x, y| {
+            gesture.set_state(gtk::EventSequenceState::Claimed);
+            if let Some(anchor) = anchor.upgrade() {
+                app.show_stream_menu(user_id, &anchor, x, y);
+            }
+        });
+        widget.add_controller(gesture);
+    }
+
+    fn show_stream_menu(self: &Rc<Self>, user_id: Snowflake, anchor: &gtk::Widget, x: f64, y: f64) {
+        let Some((account, _, _)) = self.active() else {
+            return;
+        };
+        let (me, watching) = self
+            .with_session(|session| {
+                (
+                    session.user.as_ref().map(|user| user.id) == Some(user_id),
+                    session.voice.as_ref().and_then(|voice| voice.watching) == Some(user_id),
+                )
+            })
+            .unwrap_or((false, false));
+        let popover = gtk::Popover::new();
+        self.anchor_popover(&popover, anchor, x, y);
+        let menu = gtk::Box::new(gtk::Orientation::Vertical, 2);
+        menu.add_css_class("kc-menu");
+        menu.set_width_request(200);
+        let add = |text: &str, action: MenuAction| {
+            let button = menu_item(text, false);
+            let popover = popover.clone();
+            let app = self.clone();
+            button.connect_clicked(move |_| {
+                popover.popdown();
+                action(&app);
+            });
+            menu.append(&button);
+        };
+        if !me {
+            if watching {
+                menu.append(&self.stream_volume_control(account, user_id));
+                add(
+                    "Stop Watching",
+                    Box::new(move |app| {
+                        let _ = app.cmd_tx.try_send(Command::StopWatching { account });
+                    }),
+                );
+            } else {
+                add(
+                    "Watch Stream",
+                    Box::new(move |app| {
+                        let _ = app.cmd_tx.try_send(Command::WatchStream { account, user_id });
+                    }),
+                );
+            }
+        }
+        let key = (account, user_id, true);
+        if self.videos.borrow().contains_key(&key) {
+            if self.popouts.borrow().contains_key(&key) {
+                add("Pop Stream Back In", Box::new(move |app| app.pop_in_video(key)));
+            } else {
+                let title = self
+                    .with_session(|session| {
+                        session.store.read(|state| {
+                            state.users.get(&user_id).map(|user| format!("{}'s stream", user.display_name()))
+                        })
+                    })
+                    .flatten()
+                    .unwrap_or_else(|| "Stream".to_owned());
+                add("Pop Out Stream", Box::new(move |app| app.pop_out_video(key, &title)));
+            }
+        }
+        if menu.first_child().is_none() {
+            return;
+        }
+        popover.set_child(Some(&menu));
+        popover.popup();
     }
 
     /// A labelled slider for one person's local voice playback volume, from

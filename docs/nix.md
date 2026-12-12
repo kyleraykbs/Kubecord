@@ -239,6 +239,8 @@ Kubecord uses when neither the app nor your configuration sets a value.
 | `playback_buffer_ms` | `60` | Other people's sound collected before it starts playing, in ms: `20`, `40`, `60`, `80`, `100`, `150` or `200`. |
 | `late_sound_wait_ms` | `40` | How long playback waits for late sound instead of skipping it, in ms: `0` (don't wait), `40`, `100` or `200`. |
 | `playback_settle_ms` | `2000` | How long sound must arrive steadily before delay added by waiting is shed again, in ms: `1000`, `2000`, `5000`, `10000` or `0` (never). |
+| `send_bitrate_kbps` | `0` | Your microphone's bitrate in kbps: `0` the voice channel's own, or `24`, `32`, `48`, `64`, `96`, `128`. |
+| `send_loss_percent` | `10` | Loss your microphone's encoder plans for (recovery data in each packet): `0` (off), `10`, `20`, `30` or `50`. |
 | `playback_buffer_max_ms` | `300` | The most sound that may wait before playback skips ahead to catch up, in ms: `200`, `300`, `500` or `1000`. |
 
 ### Camera and screen share

@@ -24,6 +24,7 @@ tracing-subscriber.workspace = true
 default = ["captcha", "activities"]
 captcha = ["kc-ui/captcha"]
 activities = ["kc-ui/activities"]
+webrtc-apm = ["kc-ui/webrtc-apm"]
 
 # `cargo deb -p kubecord`: the Debian package (built on Debian 13; see
 # packaging/deb/build.sh). Libraries the binary links come from `$auto`;

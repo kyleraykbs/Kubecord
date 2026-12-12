@@ -104,6 +104,9 @@
             glib-networking
             # Discord's own (Lottie) stickers.
             rlottie
+            # Echo cancellation, noise suppression and gain (WebRTC's audio
+            # processing, called directly: the `webrtc-apm` feature).
+            webrtc-audio-processing
           ] ++ gstPlugins;
 
           commonArgs = {
@@ -115,6 +118,8 @@
             LIBCLANG_PATH = "${pkgs.llvmPackages.libclang.lib}/lib";
             # CMake is only for the BoringSSL build script, not this package.
             dontUseCmakeConfigure = true;
+            # Echo cancellation through WebRTC's library directly.
+            cargoExtraArgs = "--locked --features webrtc-apm";
           };
 
           # Crane builds the dependencies from a copy of the source with every
