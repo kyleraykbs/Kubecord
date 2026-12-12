@@ -12,6 +12,8 @@
 //! - `voice-people`: the page of a voice channel others are in.
 //! - `voice-joined`: in a voice channel, muted and deafened, with the call
 //!   controls showing over the call.
+//! - `logging-in`: the account connected but not yet sent by Discord
+//!   (user bar spinner, the notice, the Friends page waiting).
 //! - `rail`: more servers, two of them folders (one closed, one open).
 //!   `rail-sorted`: the same, sorted by use with two items pinned.
 //! - `stream-viewers`: you and Ada live, with people watching each stream
@@ -492,7 +494,8 @@ impl AppState {
             token,
             label: Some("Demo".to_owned()),
         });
-        session.connection = ConnState::Ready;
+        // `logging-in`: connected, but Discord has not sent the account yet.
+        session.connection = if mode == "logging-in" { ConnState::Connected } else { ConnState::Ready };
         // Nothing in the demo may reach Discord: requests go nowhere and
         // fail, which also shows how failures look.
         session.http = kc_http::HttpClient::with_base(

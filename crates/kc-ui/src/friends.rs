@@ -125,6 +125,23 @@ impl AppState {
         top.append(&add_row);
         self.friends_box.append(&top);
 
+        // Not logged in yet: the friends list has not arrived, so an empty
+        // one would say nobody is there.
+        let loading = self
+            .with_session(|session| !matches!(session.connection, crate::session::ConnState::Ready))
+            .unwrap_or(false);
+        if rows.is_empty() && loading {
+            let spinner = gtk::Spinner::new();
+            spinner.set_spinning(true);
+            spinner.set_size_request(32, 32);
+            let page = adw::StatusPage::new();
+            page.set_title("Logging In…");
+            page.set_description(Some("Your friends show up once Discord has sent your account."));
+            page.set_child(Some(&spinner));
+            page.set_vexpand(true);
+            self.friends_box.append(&page);
+            return;
+        }
         if rows.is_empty() {
             let (title, description) = match tab {
                 FriendsTab::Online => ("No One Is Online", "Friends who are online appear here."),

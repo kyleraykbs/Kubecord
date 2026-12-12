@@ -147,6 +147,14 @@ impl AppState {
                 (user, status, custom, connection, ready, fallback)
             })
         });
+        // Until the account is in: a spinning arc where the talking ring
+        // goes, and the bar's text says so.
+        let connecting = info.as_ref().is_some_and(|(_, _, _, _, ready, _)| !ready);
+        if connecting {
+            self.user_avatar_slot.add_css_class("kc-connecting");
+        } else {
+            self.user_avatar_slot.remove_css_class("kc-connecting");
+        }
         clear_box(&self.user_status_emoji);
         self.user_status_emoji.set_visible(false);
         let Some((user, status, custom, connection, ready, fallback)) = info else {

@@ -1381,6 +1381,21 @@ image.kc-server-muted {
     border-radius: 9999px;
     transition: border-color 120ms ease;
 }
+/* Connecting or logging in: an arc going round where the talking ring
+   goes (it stands still with Animations off). */
+.kc-user-slot.kc-connecting .kc-user-ring {
+    border-color: alpha(@accent_bg_color, 0.3);
+    border-top-color: @accent_bg_color;
+    animation: kc-spin 900ms linear infinite;
+}
+@keyframes kc-spin {
+    to { transform: rotate(360deg); }
+}
+.kc-account-spinner {
+    min-width: 14px;
+    min-height: 14px;
+}
+
 .kc-user-slot.kc-speaking .kc-user-ring {
     border-color: @success_bg_color;
 }

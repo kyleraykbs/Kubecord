@@ -1117,3 +1117,17 @@ Left (low / uncertain, noted for the user): login Cancel during an in-flight req
   (32/40/128), About Me in a card with a live x/190 count, custom status
   as one EntryRow with the emoji as prefix; server tab: Server ComboRow,
   then the same identity block and rows; empty state when in no servers.
+
+## Login clarity and focused-account-first startup (2026-12-12)
+
+- `ConnState::Connected` (gateway Hello, no READY yet) now reads
+  "Logging in…" (was "Connected"); the top notice says "Logging in as
+  <name>…" in that state too; the Friends page shows a "Logging In…"
+  status page instead of "No One Is Online"; the user-bar avatar gets a
+  spinning accent arc (`.kc-user-slot.kc-connecting`, on the ring overlay)
+  and loses its status dot until READY; account menu rows show a spinner
+  while connecting, logging in, or waiting their turn.
+- Startup: the default/focused account starts alone; the others
+  (`WAITING_ACCOUNTS`) start when it is READY, after 10 s, or when one of
+  them is picked in the account menu. Before, all started at once in saved
+  order. Demo: `KUBECORD_DEMO=logging-in`.

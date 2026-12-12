@@ -958,15 +958,43 @@ impl AppState {
             return;
         }
 
-        for account in &accounts {
-            self.start_account(account.clone());
-        }
         // The default account, if set and still logged in; else the first.
-        let shown = startup_account(&accounts, self.capture.borrow().default_account);
+        // It connects first, alone: the others wait until it is ready (or
+        // ten seconds), so they do not compete with it for the network and
+        // for the work of loading what Discord sends.
+        let shown = startup_account(&accounts, self.capture.borrow().default_account).clone();
+        self.start_account(shown.clone());
         let first = session::account_id(&shown.token);
+        let rest: Vec<Account> = accounts
+            .iter()
+            .filter(|account| account.token != shown.token)
+            .cloned()
+            .collect();
+        if !rest.is_empty() {
+            WAITING_ACCOUNTS.with_borrow_mut(|waiting| *waiting = rest);
+            let app = Rc::downgrade(self);
+            glib::timeout_add_local_once(Duration::from_secs(10), move || {
+                if let Some(app) = app.upgrade() {
+                    app.start_waiting_accounts();
+                }
+            });
+        }
         self.model.borrow_mut().active = Some(first);
         self.stack.set_visible_child_name("chat");
         self.render_all();
+    }
+
+    /// Starts the accounts held back at launch while the focused one
+    /// connected (once; later calls do nothing).
+    pub(crate) fn start_waiting_accounts(self: &Rc<Self>) {
+        let waiting = WAITING_ACCOUNTS.with_borrow_mut(std::mem::take);
+        if waiting.is_empty() {
+            return;
+        }
+        for account in waiting {
+            self.start_account(account);
+        }
+        self.render_account_controls();
     }
 
     /// Creates the per-account session and asks Tokio to start its gateway.
@@ -995,6 +1023,10 @@ impl AppState {
     }
 
     pub(crate) fn switch_account(self: &Rc<Self>, id: AccountId) {
+        // One still held back at launch: everyone may connect now.
+        if !self.model.borrow().sessions.contains_key(&id) {
+            self.start_waiting_accounts();
+        }
         if !self.model.borrow().sessions.contains_key(&id) {
             return;
         }
@@ -1543,13 +1575,22 @@ impl AppState {
             // The bar said Offline while the connection was down.
             self.render_user_bar();
         }
+        // Each account's state shows in the account menu.
+        self.render_account_controls();
     }
 
     /// Shows a banner while the gateway is not connected.
     pub(crate) fn update_connection(&self) {
         let state = self.with_session(|session| session.connection.clone());
+        let name = self
+            .with_session(|session| self.account_name(&session.account))
+            .unwrap_or_default();
+        let logging_in = format!("Logging in as {name}…");
         let (text, button) = match state {
             Some(ConnState::Connecting) => ("Connecting to Discord…", None),
+            // Connected, not yet sent the account: servers, friends and DMs
+            // are still on their way.
+            Some(ConnState::Connected) => (logging_in.as_str(), None),
             Some(ConnState::Disconnected) => ("Disconnected. Reconnecting…", None),
             Some(ConnState::SignedOut) => ("Discord signed this account out.", Some("What Now?")),
             Some(ConnState::Stopped) => (
@@ -1650,6 +1691,26 @@ impl AppState {
             let name = label(&account_name, &[]);
             name.set_hexpand(true);
             row.append(&name);
+            // Still logging in, or waiting its turn at launch: a spinner.
+            let state = self
+                .model
+                .borrow()
+                .sessions
+                .get(&id)
+                .map(|session| session.connection.clone());
+            let busy = match &state {
+                None => Some("Waiting to connect"),
+                Some(ConnState::Connecting) => Some("Connecting…"),
+                Some(ConnState::Connected) => Some("Logging in…"),
+                _ => None,
+            };
+            if let Some(what) = busy {
+                let spinner = gtk::Spinner::new();
+                spinner.set_spinning(true);
+                spinner.set_tooltip_text(Some(what));
+                spinner.add_css_class("kc-account-spinner");
+                row.append(&spinner);
+            }
             if active == Some(id) {
                 row.append(&gtk::Image::from_icon_name("object-select-symbolic"));
             }
@@ -1751,6 +1812,10 @@ impl AppState {
             // dot for good after the first dropped connection.
             UiEvent::Resumed { account } => self.set_connection(account, ConnState::Ready),
             UiEvent::Ready { account, user } => {
+                // The focused account is in: the others may connect now.
+                if self.model.borrow().active == Some(account) {
+                    self.start_waiting_accounts();
+                }
                 let mut save_error = None;
                 {
                     let mut model = self.model.borrow_mut();
@@ -2404,6 +2469,11 @@ fn store_event_label(event: &StoreEvent) -> &'static str {
         StoreEvent::BansUpdated(_) => "store:bans",
         StoreEvent::CommandsChanged(_) => "store:commands",
     }
+}
+
+thread_local! {
+    /// Accounts not yet started at launch, waiting for the focused one.
+    static WAITING_ACCOUNTS: std::cell::RefCell<Vec<Account>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
 /// The account shown at start: the default one if it is still logged in,

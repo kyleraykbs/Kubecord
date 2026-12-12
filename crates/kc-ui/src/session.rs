@@ -56,7 +56,9 @@ impl ConnState {
     pub fn label(&self) -> String {
         match self {
             Self::Connecting => "Connecting…".to_owned(),
-            Self::Connected | Self::Ready => "Connected".to_owned(),
+            // The gateway is open, but Discord has not sent the account yet.
+            Self::Connected => "Logging in…".to_owned(),
+            Self::Ready => "Connected".to_owned(),
             Self::Disconnected | Self::Stopped => "Offline".to_owned(),
             Self::SignedOut => "Signed out".to_owned(),
         }
