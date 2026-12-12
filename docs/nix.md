@@ -180,6 +180,7 @@ Kubecord uses when neither the app nor your configuration sets a value.
 | `use_24_hour_time` | `false` | Show times on a 24-hour clock (`17:58`) instead of `5:58 PM`. |
 | `send_typing` | `true` | Tell others when you are typing. |
 | `auto_idle` | `false` | Show as Idle after 10 minutes away from the app, until you come back (only from Online). |
+| `animations` | `true` | Interface motion (menus, page changes, effects); the system's reduce-motion setting always wins. |
 | `auto_sort_servers` | `false` | Keep the server list sorted by how often you use each server (pinned servers first); the order is saved to Discord. |
 | `spellcheck` | `true` | Underline misspelled words in the message box. |
 | `frequent_emoji_count` | `20` | How many of your most used emoji the emoji picker shows at its top (`0` hides the section). |

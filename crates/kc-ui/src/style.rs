@@ -972,21 +972,66 @@ image.kc-thumbnail {
 }
 
 /* Right-click context menu. */
+/* Right-click menus: rows with a dim icon, grouped by thin dividers,
+   destructive ones in red at the end. */
 .kc-menu {
-    padding: 4px;
+    padding: 6px;
+    min-width: 232px;
 }
 
 .kc-menu button {
-    padding: 5px 10px;
+    padding: 6px 10px;
     min-height: 0;
+    border-radius: 8px;
 }
 
 .kc-menu button label {
     margin: 0;
 }
 
-.kc-menu button.kc-danger label {
+.kc-menu-icon {
+    color: alpha(currentColor, 0.65);
+}
+
+.kc-menu button:hover .kc-menu-icon,
+.kc-menu button:focus-visible .kc-menu-icon {
+    color: currentColor;
+}
+
+.kc-menu button.kc-danger label,
+.kc-menu button.kc-danger .kc-menu-icon {
     color: @error_color;
+}
+
+.kc-menu button.kc-danger:hover {
+    background-color: alpha(@error_color, 0.12);
+}
+
+.kc-menu button:focus-visible {
+    outline: 2px solid alpha(@accent_color, 0.8);
+    outline-offset: -2px;
+}
+
+/* A volume in a menu: icon, slider, value, on one line. */
+.kc-menu-slider {
+    padding: 2px 10px;
+}
+
+.kc-menu-slider scale {
+    padding: 4px 0;
+}
+
+.kc-menu-value {
+    color: alpha(currentColor, 0.7);
+}
+
+/* Menus pop in from where they were opened (off with Animations). */
+popover.kc-popmenu > contents {
+    animation: kc-menu-in 140ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+@keyframes kc-menu-in {
+    from { opacity: 0; transform: scale(0.96); }
+    to { opacity: 1; transform: none; }
 }
 
 /* A friend picked in the group DM picker. */

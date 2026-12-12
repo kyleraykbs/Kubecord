@@ -150,6 +150,8 @@ pub fn run() -> glib::ExitCode {
         );
         state.connect_signals();
         state.install_server_sort();
+        // GTK is up now: the Animations setting can take effect.
+        crate::motion::apply(state.capture.borrow().animations);
         state.install_notification_actions(app);
 
         let receiver = ui_rx_slot

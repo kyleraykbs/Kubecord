@@ -1060,3 +1060,21 @@ Left (low / uncertain, noted for the user): login Cancel during an in-flight req
 - Server icons: custom tooltip (`guild_hover`): name + faces of people in
   its viewable non-AFK voice channels, FlowBox of 24 px avatars, 8 a row,
   +N past 24. Not checked on screen (hover can't be scripted in the demo).
+
+## Settings and menu redesign (2026-12-12)
+
+- Followed anthropics/skills frontend-design: plan first; no imposed palette
+  or typeface (Kubecord follows the system/Stylix or Discord theme and the
+  user's font), so hierarchy, copy and structure carry it.
+- Menus: `menu_item` gives every item an icon from what it does
+  (`menu_icon`, same action same icon), blank when none so text aligns;
+  volumes are one row (icon, slider, value; name in the tooltip); order is
+  profile → voice → stream → apps → moderation → Copy ID → relationships,
+  destructive red last; rounded hover, focus ring; popover pops in
+  (`popover.kc-popmenu`).
+- Settings: page titles hidden (the header names the page); column 900 px;
+  `condense` cuts group descriptions, row subtitles and page intros over
+  110 chars to their first sentence, the full text in the tooltip.
+- Theming → Motion → Animations (`animations`, default on): `motion.rs`
+  sets `gtk-enable-animations` to system && setting, so CSS animations and
+  transitions all follow it and reduce-motion always wins.

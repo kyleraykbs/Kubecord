@@ -199,6 +199,21 @@ impl AppState {
                 "mods" => self.activity_mods_page(),
                 _ => self.advanced_page(),
             };
+            condense(content.upcast_ref());
+            // A page's own introduction (a paragraph straight on the page):
+            // its first sentence, quieter, the rest in its tooltip.
+            let mut child = content.first_child();
+            while let Some(current) = child {
+                if let Some(text) = current.downcast_ref::<gtk::Label>()
+                    && text.wraps()
+                    && let Some(short) = first_sentence(&text.label())
+                {
+                    text.set_tooltip_text(Some(&text.label()));
+                    text.set_label(&short);
+                    text.add_css_class("dim-label");
+                }
+                child = current.next_sibling();
+            }
             // Settings declared in Nix on this page: a banner over it
             // saying what that means (pages without any have none).
             let page = gtk::Box::new(gtk::Orientation::Vertical, 0);
@@ -1355,6 +1370,16 @@ impl AppState {
         let page = page_box();
         page.append(&section_title("Theming"));
 
+        let motion = adw::PreferencesGroup::new();
+        motion.set_title("Motion");
+        motion.add(&self.pref_switch(
+            "Animations",
+            "Menus, pages and effects move as they open and change. Off keeps everything still (your system's reduce-motion setting is always followed).",
+            |prefs| prefs.animations,
+            |prefs, on| prefs.animations = on,
+            "animations",
+        ));
+
         let colors = adw::PreferencesGroup::new();
         colors.set_title("Colors");
         let follow = adw::SwitchRow::new();
@@ -1409,6 +1434,7 @@ impl AppState {
         colors.add(&follow);
         colors.add(&scheme);
         page.append(&colors);
+        page.append(&motion);
 
         // The desktop behind the window, showing through its background.
         let window = adw::PreferencesGroup::new();
@@ -2920,7 +2946,7 @@ fn page_box() -> gtk::Box {
 
 fn page_scroll(page: &gtk::Box) -> gtk::ScrolledWindow {
     let clamp = adw::Clamp::new();
-    clamp.set_maximum_size(760);
+    clamp.set_maximum_size(900);
     clamp.set_child(Some(page));
     let scroll = gtk::ScrolledWindow::new();
     scroll.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
@@ -2944,11 +2970,57 @@ pub(crate) fn dev_scroll(scroll: &gtk::ScrolledWindow) {
     }
 }
 
+/// A page's title. Not shown: the header above the page already names it.
 fn section_title(text: &str) -> gtk::Label {
     let label = gtk::Label::new(Some(text));
     label.set_xalign(0.0);
     label.add_css_class("title-3");
+    label.set_visible(false);
     label
+}
+
+/// The first sentence of `text` (two, when the first is very short), for a
+/// short explanation; `None` when it is short already.
+fn first_sentence(text: &str) -> Option<String> {
+    const LONG: usize = 110;
+    if text.chars().count() <= LONG {
+        return None;
+    }
+    let mut end = 0;
+    for (index, _) in text.match_indices(". ") {
+        end = index + 1;
+        if end >= 40 {
+            break;
+        }
+    }
+    (end > 0 && end < text.len() - 1).then(|| text[..end].to_owned())
+}
+
+/// Shortens long group descriptions and row subtitles in `widget` to their
+/// first sentence, the whole text going to the tooltip: pages read as a
+/// list of settings, not paragraphs, and nothing is lost.
+fn condense(widget: &gtk::Widget) {
+    if let Some(group) = widget.downcast_ref::<adw::PreferencesGroup>()
+        && let Some(description) = group.description()
+        && let Some(short) = first_sentence(&description)
+    {
+        group.set_description(Some(&short));
+        group.set_tooltip_text(Some(&description));
+    }
+    if let Some(row) = widget.downcast_ref::<adw::ActionRow>()
+        && let Some(subtitle) = row.subtitle()
+        && let Some(short) = first_sentence(&subtitle)
+    {
+        row.set_subtitle(&short);
+        if row.tooltip_text().is_none() {
+            row.set_tooltip_text(Some(&subtitle));
+        }
+    }
+    let mut child = widget.first_child();
+    while let Some(current) = child {
+        condense(&current);
+        child = current.next_sibling();
+    }
 }
 
 fn field_label(text: &str) -> gtk::Label {

@@ -33,14 +33,67 @@ struct UserContext {
 
 /// One item of a context menu: a flat button with a left-aligned label,
 /// red when it does something destructive.
+/// The icon an item gets, from what it does (the same action has the same
+/// icon in every menu); `None` leaves an aligned gap.
+fn menu_icon(text: &str) -> Option<&'static str> {
+    let icons: &[&str] = match text {
+        "Profile" => &["avatar-default-symbolic"],
+        "Message" => &["chat-bubbles-text-symbolic", "mail-message-new-symbolic"],
+        "Mention" => &["mail-reply-sender-symbolic"],
+        "Start a Call" => &["call-start-symbolic"],
+        "Mark As Read" | "Mark Folder As Read" => &["mail-read-symbolic", "object-select-symbolic"],
+        "Mute" => &["audio-volume-muted-symbolic"],
+        "Unmute" => &["audio-volume-high-symbolic"],
+        "Watch Stream" => &["video-display-symbolic"],
+        "Stop Watching" => &["media-playback-stop-symbolic"],
+        "Copy User ID" | "Copy Message ID" | "Copy Channel ID" | "Copy Server ID" | "Copy Text" | "Copy Link" => {
+            &["edit-copy-symbolic"]
+        }
+        "Add Friend" | "Accept Friend Request" => &["contact-new-symbolic", "list-add-symbolic"],
+        "Remove Friend" | "Cancel Friend Request" => &["list-remove-symbolic"],
+        "Block" => &["action-unavailable-symbolic", "dialog-error-symbolic"],
+        "Unblock" => &["object-select-symbolic"],
+        "Remove From Group" => &["list-remove-symbolic"],
+        "Folder Settings" => &["emblem-system-symbolic"],
+        "Ungroup Folder" => &["folder-symbolic"],
+        "Reply" => &["mail-reply-sender-symbolic"],
+        "Edit" | "Edit Message" => &["document-edit-symbolic"],
+        "Delete" | "Delete Message" => &["user-trash-symbolic"],
+        "Pin" | "Pin Message" => &["view-pin-symbolic"],
+        text if text.starts_with("Pop ") && text.contains("Back In") => &["view-restore-symbolic"],
+        text if text.starts_with("Pop Out") => &["window-new-symbolic"],
+        text if text.starts_with("Enlarge") || text.starts_with("Focus") => &["view-fullscreen-symbolic"],
+        text if text.starts_with("Kick") => &["system-log-out-symbolic"],
+        text if text.starts_with("Ban") => &["action-unavailable-symbolic"],
+        text if text.starts_with("Timeout") || text.starts_with("Time Out") => &["alarm-symbolic", "preferences-system-time-symbolic"],
+        text if text.starts_with("Move") || text.starts_with("Disconnect") => &["go-jump-symbolic"],
+        "Server Mute" | "Server Unmute" => &["microphone-disabled-symbolic", "microphone-sensitivity-muted-symbolic"],
+        "Server Deafen" | "Server Undeafen" => &["audio-volume-muted-symbolic"],
+        text if text.contains("Nickname") => &["document-edit-symbolic"],
+        text if text.contains("Roles") => &["system-users-symbolic"],
+        _ => return None,
+    };
+    Some(crate::widgets::first_icon(icons))
+}
+
 pub(crate) fn menu_item(text: &str, danger: bool) -> gtk::Button {
     let button = gtk::Button::new();
     button.add_css_class("flat");
+    button.add_css_class("kc-menu-item");
+    let row = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+    let icon = match menu_icon(text) {
+        Some(name) => gtk::Image::from_icon_name(name),
+        None => gtk::Image::new(),
+    };
+    icon.set_pixel_size(16);
+    icon.add_css_class("kc-menu-icon");
+    row.append(&icon);
     let text_label = label(text, &[]);
     text_label.set_xalign(0.0);
     text_label.set_halign(gtk::Align::Start);
     text_label.set_hexpand(true);
-    button.set_child(Some(&text_label));
+    row.append(&text_label);
+    button.set_child(Some(&row));
     if danger {
         button.add_css_class("kc-danger");
     }
@@ -66,6 +119,7 @@ impl AppState {
             .map(|point| (point.x() as f64, point.y() as f64))
             .unwrap_or((x, y));
         popover.set_parent(&parent);
+        popover.add_css_class("kc-popmenu");
         popover.set_has_arrow(false);
         popover.set_halign(gtk::Align::Start);
         popover.set_valign(gtk::Align::Start);
@@ -230,7 +284,6 @@ impl AppState {
 
         let menu = gtk::Box::new(gtk::Orientation::Vertical, 2);
         menu.add_css_class("kc-menu");
-        menu.set_width_request(200);
 
         // Builds a menu item that dismisses the popover, then acts.
         let add = {
@@ -439,6 +492,20 @@ impl AppState {
             );
         }
 
+        // -- always ------------------------------------------------------
+        separator();
+        let anchor_weak = anchor.downgrade();
+        add(
+            "Copy User ID",
+            false,
+            Box::new(move |_| {
+                if let Some(anchor) = anchor_weak.upgrade() {
+                    anchor.clipboard().set_text(&user_id.to_string());
+                }
+            }),
+            self,
+        );
+
         // -- relationships -----------------------------------------------
         if !ctx.is_me && !ctx.bot {
             separator();
@@ -471,20 +538,6 @@ impl AppState {
                 );
             }
         }
-
-        // -- always ------------------------------------------------------
-        separator();
-        let anchor_weak = anchor.downgrade();
-        add(
-            "Copy User ID",
-            false,
-            Box::new(move |_| {
-                if let Some(anchor) = anchor_weak.upgrade() {
-                    anchor.clipboard().set_text(&user_id.to_string());
-                }
-            }),
-            self,
-        );
 
         popover.set_child(Some(&menu));
         popover.popup();
@@ -524,7 +577,6 @@ impl AppState {
         self.anchor_popover(&popover, anchor, x, y);
         let menu = gtk::Box::new(gtk::Orientation::Vertical, 2);
         menu.add_css_class("kc-menu");
-        menu.set_width_request(200);
         let add = |text: &str, action: MenuAction| {
             let button = menu_item(text, false);
             let popover = popover.clone();
@@ -638,11 +690,20 @@ impl AppState {
         start: f32,
         on_change: impl Fn(f64) + 'static,
     ) -> gtk::Box {
-        let row = gtk::Box::new(gtk::Orientation::Vertical, 2);
-        row.set_margin_start(8);
-        row.set_margin_end(8);
-        row.set_margin_top(4);
-        row.append(&label(caption, &["caption", "dim-label"]));
+        // One line: what it is (an icon, named in the tooltip), the slider,
+        // its value.
+        let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        row.add_css_class("kc-menu-slider");
+        row.set_tooltip_text(Some(caption));
+        let icon = gtk::Image::from_icon_name(crate::widgets::first_icon(match caption {
+            "Stream Volume" => &["video-display-symbolic"],
+            "Soundboard Volume" => &["soundboard-symbolic", "audio-x-generic-symbolic"],
+            _ => &["audio-volume-high-symbolic"],
+        }));
+        icon.set_pixel_size(16);
+        icon.add_css_class("kc-menu-icon");
+        icon.set_valign(gtk::Align::Center);
+        row.append(&icon);
         // The slider moves on Discord's perceptual curve; `start` and what
         // `on_change` gets are gains (1.0 = unchanged).
         let most = (crate::volumes::gain_to_slider(f64::from(self.capture.borrow().volume_boost_cap)) * 100.0).round();
@@ -653,8 +714,11 @@ impl AppState {
         scale.set_value(current);
         let percent = gtk::Label::new(Some(&format!("{current:.0}%")));
         percent.add_css_class("caption");
-        percent.add_css_class("dim-label");
-        percent.set_halign(gtk::Align::End);
+        percent.add_css_class("numeric");
+        percent.add_css_class("kc-menu-value");
+        percent.set_width_chars(4);
+        percent.set_xalign(1.0);
+        percent.set_valign(gtk::Align::Center);
         let mut mark = 100.0;
         while mark <= most {
             scale.add_mark(mark, gtk::PositionType::Bottom, None);

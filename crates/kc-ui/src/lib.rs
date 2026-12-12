@@ -27,6 +27,7 @@ mod soundboard;
 mod soundboard_effect;
 mod stage;
 mod stickers;
+mod motion;
 mod rail_drag;
 mod stream_preview;
 mod window_size;
