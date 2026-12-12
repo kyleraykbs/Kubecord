@@ -1429,7 +1429,7 @@ impl AppState {
         let rows = self.voice_rows.borrow();
         // You, also on your own avatar in the user bar.
         let me = self.with_session(|session| session.user.as_ref().map(|user| user.id)).flatten();
-        let own = (me == Some(user_id)).then(|| self.user_avatar.clone().upcast::<gtk::Widget>());
+        let own = (me == Some(user_id)).then(|| self.user_avatar_slot.clone().upcast::<gtk::Widget>());
         for widget in [tiles.get(&user_id), rows.get(&user_id), own.as_ref()]
             .into_iter()
             .flatten()

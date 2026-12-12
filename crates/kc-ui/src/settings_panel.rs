@@ -184,50 +184,81 @@ impl AppState {
 
         let pages = gtk::Stack::new();
         pages.set_transition_type(gtk::StackTransitionType::Crossfade);
+        // Sized by the page showing, not the largest: hidden pages are
+        // never measured.
+        pages.set_hhomogeneous(false);
+        pages.set_vhomogeneous(false);
         let camera_dropdown = gtk::DropDown::from_strings(&["Ask Every Time"]);
-        for (name, _, _) in PAGES {
-            let content = match name {
-                "account" => self.account_page(&dialog),
-                "voice" => self.voice_page(&panel),
-                "video" => self.video_page(&panel, &camera_frame, &screen_frame, &camera_dropdown),
-                "chat" => self.chat_page(),
-                "servers" => self.servers_page(),
-                "notifications" => self.notifications_page(),
-                "sounds" => self.sounds_page(),
-                "theming" => self.theming_page(),
-                "logger" => self.logger_page(),
-                "mods" => self.activity_mods_page(),
-                _ => self.advanced_page(),
-            };
-            condense(content.upcast_ref());
-            // A page's own introduction (a paragraph straight on the page):
-            // its first sentence, quieter, the rest in its tooltip.
-            let mut child = content.first_child();
-            while let Some(current) = child {
-                if let Some(text) = current.downcast_ref::<gtk::Label>()
-                    && text.wraps()
-                    && let Some(short) = first_sentence(&text.label())
-                {
-                    text.set_tooltip_text(Some(&text.label()));
-                    text.set_label(&short);
-                    text.add_css_class("dim-label");
+        // Pages are built when first shown, not all when Settings opens:
+        // each starts as an empty placeholder.
+        let build: Rc<dyn Fn(&str) -> gtk::Box> = {
+            let app = self.clone();
+            let dialog = dialog.clone();
+            let panel = panel.clone();
+            let camera_frame = camera_frame.clone();
+            let screen_frame = screen_frame.clone();
+            let camera_dropdown = camera_dropdown.clone();
+            Rc::new(move |name: &str| {
+                let content = match name {
+                    "account" => app.account_page(&dialog),
+                    "voice" => app.voice_page(&panel),
+                    "video" => app.video_page(&panel, &camera_frame, &screen_frame, &camera_dropdown),
+                    "chat" => app.chat_page(),
+                    "servers" => app.servers_page(),
+                    "notifications" => app.notifications_page(),
+                    "sounds" => app.sounds_page(),
+                    "theming" => app.theming_page(),
+                    "logger" => app.logger_page(),
+                    "mods" => app.activity_mods_page(),
+                    _ => app.advanced_page(),
+                };
+                condense(content.upcast_ref());
+                // A page's own introduction (a paragraph straight on the
+                // page): its first sentence, quieter, the rest in its tooltip.
+                let mut child = content.first_child();
+                while let Some(current) = child {
+                    if let Some(text) = current.downcast_ref::<gtk::Label>()
+                        && text.wraps()
+                        && let Some(short) = first_sentence(&text.label())
+                    {
+                        text.set_tooltip_text(Some(&text.label()));
+                        text.set_label(&short);
+                        text.add_css_class("dim-label");
+                    }
+                    child = current.next_sibling();
                 }
-                child = current.next_sibling();
-            }
-            // Settings declared in Nix on this page: a banner over it
-            // saying what that means (pages without any have none).
-            let page = gtk::Box::new(gtk::Orientation::Vertical, 0);
-            let here = declared_on(&content);
-            if here > 0
-                && let Some((_, from, _)) = declared_summary()
-            {
-                page.append(&page_banner(here, from));
-            }
-            let scroll = page_scroll(&content);
-            scroll.set_vexpand(true);
-            page.append(&scroll);
-            pages.add_named(&page, Some(name));
+                // Settings declared in Nix on this page: a banner over it
+                // saying what that means (pages without any have none).
+                let page = gtk::Box::new(gtk::Orientation::Vertical, 0);
+                let here = declared_on(&content);
+                if here > 0
+                    && let Some((_, from, _)) = declared_summary()
+                {
+                    page.append(&page_banner(here, from));
+                }
+                let scroll = page_scroll(&content);
+                scroll.set_vexpand(true);
+                page.append(&scroll);
+                refresh_declared_marks(&app.capture.borrow());
+                page
+            })
+        };
+        let built: Rc<RefCell<std::collections::HashSet<String>>> = Rc::default();
+        for (name, _, _) in PAGES {
+            pages.add_named(&gtk::Box::new(gtk::Orientation::Vertical, 0), Some(name));
         }
+        let ensure_page: Rc<dyn Fn(&str)> = {
+            let pages = pages.clone();
+            Rc::new(move |name: &str| {
+                if !built.borrow_mut().insert(name.to_owned()) {
+                    return;
+                }
+                if let Some(placeholder) = pages.child_by_name(name) {
+                    pages.remove(&placeholder);
+                }
+                pages.add_named(&build(name), Some(name));
+            })
+        };
 
         let content_view = adw::ToolbarView::new();
         let header = adw::HeaderBar::new();
@@ -300,6 +331,7 @@ impl AppState {
             let Some((name, title, _)) = PAGES.get(row.index() as usize) else {
                 return;
             };
+            ensure_page(name);
             pages.set_visible_child_name(name);
             content_page.set_title(title);
             target_split.set_show_content(true);
@@ -1857,8 +1889,7 @@ impl AppState {
 
         // Voice: devices side by side, volumes under them, then the test.
         page.append(&section_title("Voice Settings"));
-        let inputs = kc_media::devices::inputs();
-        let outputs = kc_media::devices::outputs();
+        let (inputs, outputs) = kc_media::devices::known();
         let (input_names, input_dd) = device_dropdown(
             inputs
                 .iter()

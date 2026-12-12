@@ -162,7 +162,7 @@ impl AppState {
         let rows = self.voice_rows.borrow().clone();
         let tiles = self.voice_tiles.borrow().clone();
         let me = self.with_session(|session| session.user.as_ref().map(|user| user.id)).flatten();
-        let own: gtk::Widget = self.user_avatar.clone().upcast();
+        let own: gtk::Widget = self.user_avatar_slot.clone().upcast();
         ACTIVE.with_borrow_mut(|active| {
             active.retain(|_, effect| {
                 if effect.over() {

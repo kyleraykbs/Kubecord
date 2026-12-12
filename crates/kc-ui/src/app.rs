@@ -103,6 +103,8 @@ pub fn run() -> glib::ExitCode {
             return;
         }
 
+        // The sound devices, listed ahead of the first Settings.
+        kc_media::devices::refresh_known();
         // Decompress the spell-check dictionary off the main thread so the first
         // keystroke does not stall.
         std::thread::spawn(crate::spelling::warm);
@@ -178,15 +180,16 @@ pub fn run() -> glib::ExitCode {
                 }
             }
         });
-        // A watchdog: if the main loop cannot service a 100 ms tick on time,
+        // A watchdog: if the main loop cannot service a 50 ms tick on time,
         // something blocked it. Reports the stall length, so a hitch with no
-        // single slow event (many piling up) is still visible.
+        // single slow event (many piling up) is still visible, and so is a
+        // click that builds too much at once (a 120 ms gap: a ~70 ms stall).
         let mut last_tick = std::time::Instant::now();
-        glib::timeout_add_local(Duration::from_millis(100), move || {
+        glib::timeout_add_local(Duration::from_millis(50), move || {
             let now = std::time::Instant::now();
             let gap = now.duration_since(last_tick);
             last_tick = now;
-            if gap >= Duration::from_millis(250) && crate::logging::diagnostics() {
+            if gap >= Duration::from_millis(120) && crate::logging::diagnostics() {
                 tracing::warn!(millis = gap.as_millis() as u64, "main thread stalled");
             }
             glib::ControlFlow::Continue

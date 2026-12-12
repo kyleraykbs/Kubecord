@@ -159,7 +159,9 @@ impl AppState {
         let mut child = self.user_avatar_slot.first_child();
         while let Some(widget) = child {
             child = widget.next_sibling();
-            if widget != *self.user_avatar.upcast_ref::<gtk::Widget>() {
+            if widget != *self.user_avatar.upcast_ref::<gtk::Widget>()
+                && !widget.has_css_class("kc-user-ring")
+            {
                 self.user_avatar_slot.remove_overlay(&widget);
             }
         }
@@ -533,48 +535,115 @@ impl AppState {
 
         let dialog = adw::Dialog::new();
         dialog.set_title("Edit Profile");
-        dialog.set_content_width(420);
+        dialog.set_content_width(560);
 
-        let outer = gtk::Box::new(gtk::Orientation::Vertical, 8);
-        outer.set_margin_top(12);
-        outer.set_margin_bottom(12);
-        outer.set_margin_start(12);
-        outer.set_margin_end(12);
-
+        // Cancel and Save in the header, the two profiles as its tabs.
         let stack = adw::ViewStack::new();
+        stack.set_vhomogeneous(false);
         let switcher = adw::InlineViewSwitcher::new();
         switcher.set_stack(Some(&stack));
+        let header = adw::HeaderBar::new();
+        header.set_show_start_title_buttons(false);
+        header.set_show_end_title_buttons(false);
+        // The tabs on a row of their own, so their names fit.
+        let tabs = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        tabs.add_css_class("kc-profile-tabs");
         switcher.set_halign(gtk::Align::Center);
-        outer.append(&switcher);
-        outer.append(&stack);
+        switcher.set_hexpand(true);
+        tabs.append(&switcher);
+        let cancel = gtk::Button::with_label("Cancel");
+        let parent = dialog.clone();
+        cancel.connect_clicked(move |_| {
+            parent.close();
+        });
+        header.pack_start(&cancel);
+        let save = gtk::Button::with_label("Save");
+        save.add_css_class("suggested-action");
+        header.pack_end(&save);
+        let toolbar = adw::ToolbarView::new();
+        toolbar.add_top_bar(&header);
+        toolbar.add_top_bar(&tabs);
+        let scroll = gtk::ScrolledWindow::new();
+        scroll.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
+        scroll.set_propagate_natural_height(true);
+        scroll.set_max_content_height(640);
+        scroll.set_child(Some(&stack));
+        toolbar.set_content(Some(&scroll));
+        let page_box = || {
+            let page = gtk::Box::new(gtk::Orientation::Vertical, 18);
+            page.add_css_class("kc-profile-editor");
+            page.set_margin_top(18);
+            page.set_margin_bottom(18);
+            page.set_margin_start(18);
+            page.set_margin_end(18);
+            page
+        };
 
         // -- User (global) profile -------------------------------------
-        let user_page = gtk::Box::new(gtk::Orientation::Vertical, 6);
+        let user_page = page_box();
         let user_avatar = self.avatar_field(current_avatar.as_deref(), &current_name);
+        user_avatar.title.set_label(&current_name);
         user_page.append(&user_avatar.row);
 
-        user_page.append(&label("DISPLAY NAME", &["kc-category"]));
-        let name = gtk::Entry::new();
+        let about = adw::PreferencesGroup::new();
+        let name = adw::EntryRow::new();
+        name.set_title("Display Name");
         name.set_text(&current_name);
-        user_page.append(&name);
+        name.set_max_length(32);
+        let shown_name = user_avatar.title.clone();
+        let fallback_name = current_name.clone();
+        name.connect_changed(move |row| {
+            let text = row.text();
+            shown_name.set_label(if text.trim().is_empty() { &fallback_name } else { text.as_str() });
+        });
+        about.add(&name);
+        let pronouns = adw::EntryRow::new();
+        pronouns.set_title("Pronouns");
+        pronouns.set_max_length(40);
+        let shown_pronouns = user_avatar.subtitle.clone();
+        pronouns.connect_changed(move |row| {
+            let text = row.text();
+            shown_pronouns.set_label(&text);
+            shown_pronouns.set_visible(!text.trim().is_empty());
+        });
+        about.add(&pronouns);
+        user_page.append(&about);
 
-        user_page.append(&label("PRONOUNS", &["kc-category"]));
-        let pronouns = gtk::Entry::new();
-        pronouns.set_placeholder_text(Some("e.g. they/them"));
-        user_page.append(&pronouns);
-
-        user_page.append(&label("ABOUT ME", &["kc-category"]));
+        let bio_group = adw::PreferencesGroup::new();
+        bio_group.set_title("About Me");
         let (bio_view, bio_scroll) = bio_editor();
-        user_page.append(&bio_scroll);
+        bio_scroll.add_css_class("card");
+        bio_scroll.add_css_class("kc-bio-card");
+        let count = gtk::Label::new(Some("0/190"));
+        count.add_css_class("dim-label");
+        count.add_css_class("numeric");
+        count.add_css_class("caption");
+        count.set_valign(gtk::Align::End);
+        let counted = count.clone();
+        bio_view.buffer().connect_changed(move |buffer| {
+            let used = buffer.char_count();
+            counted.set_label(&format!("{used}/190"));
+            if used > 190 {
+                counted.add_css_class("error");
+            } else {
+                counted.remove_css_class("error");
+            }
+        });
+        bio_group.set_header_suffix(Some(&count));
+        bio_group.add(&bio_scroll);
+        user_page.append(&bio_group);
 
-        // Custom status: an emoji (picked from GTK's emoji chooser) and text.
-        // It is the account's, not a server's, and is saved with either tab.
-        user_page.append(&label("CUSTOM STATUS", &["kc-category"]));
-        let status_row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        // Custom status: an emoji (picked from kubecord's emoji picker) and
+        // text. It is the account's, not a server's, and is saved with
+        // either tab.
+        let status_group = adw::PreferencesGroup::new();
+        status_group.set_title("Custom Status");
         let status_emoji: Rc<std::cell::RefCell<Option<StatusEmoji>>> =
             Rc::new(std::cell::RefCell::new(current_status.emoji.clone()));
         let emoji_button = gtk::MenuButton::new();
         emoji_button.set_tooltip_text(Some("Choose an Emoji"));
+        emoji_button.add_css_class("flat");
+        emoji_button.set_valign(gtk::Align::Center);
         let show_emoji = {
             let button = emoji_button.clone();
             let images = self.images.clone();
@@ -636,13 +705,14 @@ impl AppState {
                 None,
             );
         });
-        status_row.append(&emoji_button);
-        let status_text = gtk::Entry::new();
-        status_text.set_placeholder_text(Some("What's happening?"));
+        let status_text = adw::EntryRow::new();
+        status_text.set_title("What's happening?");
+        status_text.set_max_length(128);
         status_text.set_text(&current_status.text);
-        status_text.set_hexpand(true);
-        status_row.append(&status_text);
+        status_text.add_prefix(&emoji_button);
         let clear_status = gtk::Button::from_icon_name("edit-clear-symbolic");
+        clear_status.add_css_class("flat");
+        clear_status.set_valign(gtk::Align::Center);
         clear_status.set_tooltip_text(Some("Clear Custom Status"));
         let cleared = status_emoji.clone();
         let text_field = status_text.clone();
@@ -651,48 +721,69 @@ impl AppState {
             show_emoji(None);
             text_field.set_text("");
         });
-        status_row.append(&clear_status);
-        user_page.append(&status_row);
-        stack.add_titled(&user_page, Some("user"), "User Profile");
+        status_text.add_suffix(&clear_status);
+        status_group.add(&status_text);
+        user_page.append(&status_group);
+        let user_tab = stack.add_titled(&user_page, Some("user"), "User Profile");
+        user_tab.set_icon_name(Some("avatar-default-symbolic"));
 
         // -- Server profile --------------------------------------------
-        let server_page = gtk::Box::new(gtk::Orientation::Vertical, 6);
+        let server_page = page_box();
         let server_avatar = self.avatar_field(None, &current_name);
         // Prefilled per-server fields, by guild index in `guilds`.
-        let server_bio = gtk::Entry::new();
-        let server_pronouns = gtk::Entry::new();
-        let server_nick = gtk::Entry::new();
+        let server_bio = adw::EntryRow::new();
+        let server_pronouns = adw::EntryRow::new();
+        let server_nick = adw::EntryRow::new();
         // The index into `guilds` the picker is on (0 when there is one).
         let chosen = Rc::new(std::cell::Cell::new(0usize));
         // The chosen server's bio and pronouns as shown when it was picked.
         let server_initial: Rc<std::cell::RefCell<(String, String)>> = Rc::default();
         if guilds.is_empty() {
-            let hint = label("Join a server to edit a server profile.", &["dim-label"]);
-            hint.set_margin_top(12);
+            let hint = adw::StatusPage::new();
+            hint.set_icon_name(Some("system-users-symbolic"));
+            hint.set_title("No Servers Yet");
+            hint.set_description(Some("Join a server to give yourself a profile just for it."));
             server_page.append(&hint);
         } else {
-            server_page.append(&label("SERVER", &["kc-category"]));
-            let picker = gtk::DropDown::from_strings(
+            let which = adw::PreferencesGroup::new();
+            let picker = adw::ComboRow::new();
+            picker.set_title("Server");
+            picker.set_model(Some(&gtk::StringList::new(
                 &guilds
                     .iter()
                     .map(|guild| guild.1.as_str())
                     .collect::<Vec<_>>(),
-            );
-            server_page.append(&picker);
+            )));
+            which.add(&picker);
+            server_page.append(&which);
 
+            server_avatar.title.set_label(&current_name);
             server_page.append(&server_avatar.row);
 
-            server_page.append(&label("NICKNAME", &["kc-category"]));
-            server_nick.set_placeholder_text(Some(&current_name));
-            server_page.append(&server_nick);
-
-            server_page.append(&label("PRONOUNS", &["kc-category"]));
-            server_pronouns.set_placeholder_text(Some("e.g. they/them"));
-            server_page.append(&server_pronouns);
-
-            server_page.append(&label("ABOUT ME", &["kc-category"]));
-            server_bio.set_placeholder_text(Some("A bio just for this server"));
-            server_page.append(&server_bio);
+            let fields = adw::PreferencesGroup::new();
+            fields.set_description(Some("Shown in this server instead of your user profile."));
+            server_nick.set_title("Nickname");
+            server_nick.set_max_length(32);
+            let shown_nick = server_avatar.title.clone();
+            let fallback_name = current_name.clone();
+            server_nick.connect_changed(move |row| {
+                let text = row.text();
+                shown_nick.set_label(if text.trim().is_empty() { &fallback_name } else { text.as_str() });
+            });
+            fields.add(&server_nick);
+            server_pronouns.set_title("Pronouns");
+            server_pronouns.set_max_length(40);
+            let shown_server_pronouns = server_avatar.subtitle.clone();
+            server_pronouns.connect_changed(move |row| {
+                let text = row.text();
+                shown_server_pronouns.set_label(&text);
+                shown_server_pronouns.set_visible(!text.trim().is_empty());
+            });
+            fields.add(&server_pronouns);
+            server_bio.set_title("About Me");
+            server_bio.set_max_length(190);
+            fields.add(&server_bio);
+            server_page.append(&fields);
 
             // Keep the chosen index, the shown nickname and the server's
             // bio/pronouns in step with the picker. The web client's profile
@@ -727,24 +818,10 @@ impl AppState {
             update(picker.selected() as usize);
             picker.connect_selected_notify(move |picker| update(picker.selected() as usize));
         }
-        stack.add_titled(&server_page, Some("server"), "Server Profile");
+        let server_tab = stack.add_titled(&server_page, Some("server"), "Server Profile");
+        server_tab.set_icon_name(Some("system-users-symbolic"));
 
-        // -- Shared buttons --------------------------------------------
-        let buttons = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-        buttons.set_halign(gtk::Align::End);
-        buttons.set_margin_top(8);
-        let cancel = gtk::Button::with_label("Cancel");
-        let parent = dialog.clone();
-        cancel.connect_clicked(move |_| {
-            parent.close();
-        });
-        let save = gtk::Button::with_label("Save");
-        save.add_css_class("suggested-action");
-        buttons.append(&cancel);
-        buttons.append(&save);
-        outer.append(&buttons);
-
-        dialog.set_child(Some(&outer));
+        dialog.set_child(Some(&toolbar));
         dialog.present(Some(&self.window));
 
         // Prefill the user profile. The web client's profile settings fetch
@@ -838,8 +915,8 @@ impl AppState {
         self: &Rc<Self>,
         dialog: &adw::Dialog,
         current_name: &str,
-        name: &gtk::Entry,
-        (old_pronouns, pronouns): (&str, &gtk::Entry),
+        name: &adw::EntryRow,
+        (old_pronouns, pronouns): (&str, &adw::EntryRow),
         (old_bio, bio_view): (&str, &gtk::TextView),
         avatar: kc_http::AvatarEdit,
     ) {
@@ -915,30 +992,64 @@ impl AppState {
         );
     }
 
-    /// An avatar preview with Change and Remove buttons. The pending edit is
-    /// read back from `AvatarField::pending` when the dialog is saved.
+    /// The profile's face: the avatar (click it, or Change Avatar, to pick
+    /// a new one) beside the name and pronouns as they will show, updated
+    /// as they are typed. The pending edit is read back from
+    /// `AvatarField::pending` when the dialog is saved.
     fn avatar_field(self: &Rc<Self>, url: Option<&str>, name: &str) -> AvatarField {
         let pending = Rc::new(std::cell::RefCell::new(kc_http::AvatarEdit::Keep));
-        let preview = self.images.avatar(64, name, url);
-        let row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
-        row.set_margin_bottom(4);
-        row.append(&preview);
-        let actions = gtk::Box::new(gtk::Orientation::Vertical, 6);
-        actions.set_valign(gtk::Align::Center);
-        let change = gtk::Button::with_label("Change");
+        let preview = self.images.avatar(88, name, url);
+        let face = gtk::Button::new();
+        face.add_css_class("flat");
+        face.add_css_class("kc-profile-face");
+        face.set_tooltip_text(Some("Change Avatar"));
+        let layers = gtk::Overlay::new();
+        layers.set_child(Some(&preview));
+        let pencil = gtk::Image::from_icon_name("document-edit-symbolic");
+        pencil.add_css_class("kc-profile-face-edit");
+        pencil.set_halign(gtk::Align::End);
+        pencil.set_valign(gtk::Align::End);
+        layers.add_overlay(&pencil);
+        face.set_child(Some(&layers));
+
+        let title = gtk::Label::new(None);
+        title.add_css_class("title-2");
+        title.set_xalign(0.0);
+        title.set_ellipsize(gtk::pango::EllipsizeMode::End);
+        let subtitle = gtk::Label::new(None);
+        subtitle.add_css_class("dim-label");
+        subtitle.set_xalign(0.0);
+        subtitle.set_visible(false);
+        let change = gtk::Button::with_label("Change Avatar");
+        change.add_css_class("pill");
+        change.add_css_class("kc-small-pill");
         let remove = gtk::Button::with_label("Remove");
+        remove.add_css_class("flat");
         remove.add_css_class("kc-danger");
+        let actions = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        actions.set_margin_top(8);
         actions.append(&change);
         actions.append(&remove);
-        row.append(&actions);
+        let side = gtk::Box::new(gtk::Orientation::Vertical, 2);
+        side.set_valign(gtk::Align::Center);
+        side.set_hexpand(true);
+        side.append(&title);
+        side.append(&subtitle);
+        side.append(&actions);
+
+        let row = gtk::Box::new(gtk::Orientation::Horizontal, 18);
+        row.add_css_class("kc-profile-identity");
+        row.append(&face);
+        row.append(&side);
 
         let app = self.clone();
         let pending_pick = pending.clone();
         let preview_pick = preview.clone();
         let name_owned = name.to_owned();
-        change.connect_clicked(move |_| {
-            app.choose_avatar(&pending_pick, &preview_pick, &name_owned);
-        });
+        let pick = Rc::new(move || app.choose_avatar(&pending_pick, &preview_pick, &name_owned));
+        let on_face = pick.clone();
+        face.connect_clicked(move |_| on_face());
+        change.connect_clicked(move |_| pick());
         let pending_remove = pending.clone();
         let preview_remove = preview.clone();
         let name_remove = name.to_owned();
@@ -948,7 +1059,12 @@ impl AppState {
             preview_remove.set_custom_image(gtk::gdk::Paintable::NONE);
             preview_remove.set_text(Some(&name_remove));
         });
-        AvatarField { row, pending }
+        AvatarField {
+            row,
+            pending,
+            title,
+            subtitle,
+        }
     }
 
     /// Picks an image file, keeps it as the pending avatar and previews it.
@@ -1011,6 +1127,9 @@ impl AppState {
 struct AvatarField {
     row: gtk::Box,
     pending: Rc<std::cell::RefCell<kc_http::AvatarEdit>>,
+    /// The name and pronouns shown beside the avatar.
+    title: gtk::Label,
+    subtitle: gtk::Label,
 }
 
 /// The chosen server profile's values, read from the fields on save.

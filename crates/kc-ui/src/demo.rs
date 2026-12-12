@@ -1299,6 +1299,13 @@ impl AppState {
                 }
                 self.render_voice_panel();
                 self.queue_sidebar();
+                // You are talking: your rings (tile, row, user bar) light.
+                let app = self.clone();
+                glib::timeout_add_local_once(Duration::from_millis(1500), move || {
+                    let account = app.model.borrow().active.unwrap_or(0);
+                    app.record_speaking(account, Snowflake::new(ME), true);
+
+                });
             }
             "stream-menu" => {
                 // Ada is screen-sharing and you are watching her: her user

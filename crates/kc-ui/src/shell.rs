@@ -368,8 +368,24 @@ impl AppState {
         // User bar, fixed at the bottom of the sidebar. The avatar and name
         // open the status and account menu.
         let user_avatar = adw::Avatar::new(40, None, true);
+        // Room round it for the speaking ring, which the button around the
+        // account area would otherwise cut off.
+        user_avatar.set_margin_top(3);
+        user_avatar.set_margin_bottom(3);
+        user_avatar.set_margin_start(3);
+        user_avatar.set_margin_end(3);
         let user_avatar_slot = gtk::Overlay::new();
+        user_avatar_slot.add_css_class("kc-user-slot");
         user_avatar_slot.set_child(Some(&user_avatar));
+        // The ring that lights while you talk (or your soundboard sound
+        // plays): a circle of its own over the avatar, as a style on the
+        // avatar inside the account button never showed.
+        let user_ring = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        user_ring.add_css_class("kc-user-ring");
+        user_ring.set_can_target(false);
+        user_ring.set_halign(gtk::Align::Fill);
+        user_ring.set_valign(gtk::Align::Fill);
+        user_avatar_slot.add_overlay(&user_ring);
         // Hug the avatar: stretched to the bar's height, the slot put the
         // status dot below the avatar instead of on its corner.
         user_avatar_slot.set_valign(gtk::Align::Center);

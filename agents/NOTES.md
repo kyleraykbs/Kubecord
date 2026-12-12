@@ -1078,3 +1078,42 @@ Left (low / uncertain, noted for the user): login Cancel during an in-flight req
 - Theming → Motion → Animations (`animations`, default on): `motion.rs`
   sets `gtk-enable-animations` to system && setting, so CSS animations and
   transitions all follow it and reduce-motion always wins.
+
+## Responsiveness audit (2026-12-12)
+
+- Settings opened in ~290 ms (release, demo data): all 11 pages built
+  (~60 ms; Voice 25 ms listing PulseAudio devices twice) and the stack,
+  homogeneous, measured every page. Now pages are built on first selection
+  (placeholders + `ensure_page`), the stack is non-homogeneous, and device
+  lists come from `devices::known()` (cached; refreshed in the background
+  at launch and after each use): ~15 ms to open.
+- Watchdog is a 50 ms tick reporting gaps ≥ 120 ms (was 100/250), so click
+  stalls of ~70 ms+ show with Log Diagnostics on. Clicks are not UiEvents
+  and were invisible to the per-event timing.
+- perf (nixpkgs#perf, `-e cpu-clock:u`, paranoid=2 is enough): the other
+  stalls in demos (startup ~200 ms, first dialog ~350 ms, first Server
+  Settings ~340 ms) are Mesa compiling shaders (`nir_*` in
+  libvulkan_radeon). Demos used a fresh XDG_CACHE_HOME, so an empty Mesa
+  shader cache; with a kept `MESA_SHADER_CACHE_DIR` every later run had no
+  stall ≥ 70 ms at all. GSK_RENDERER=ngl was worse. Use a persistent
+  MESA_SHADER_CACHE_DIR when measuring demos.
+- User-bar avatar ring: a `.kc-user-ring` overlay box on `user_avatar_slot`
+  (style on the avatar inside the account MenuButton never rendered);
+  members.rs keeps it when rebuilding the slot's overlays.
+
+## Transparency surfaces and Edit Profile redesign (2026-12-12)
+
+- Transparent mode: raised surfaces (user bar, message box, `.card` such
+  as the voice panel, hover toolbar, share bar, notices, dark tiles) all
+  use one "raised" opacity, halfway between the pane opacity and solid,
+  capped at 95%, from the same `transparency_css` in both themes (the
+  Discord path had 99% message box and solid cards; the system path left
+  them to the theme). Nothing raised is fully opaque, so no surface
+  becomes the window's opaque region (the 1px-line compositor bug).
+- Edit Profile: header with Cancel/Save, tabs on their own bar under it
+  (in the header they truncated with monospace fonts), identity block
+  (88 px clickable avatar with pencil, name and pronouns updating live,
+  Change Avatar / red Remove), Adwaita EntryRows with Discord's limits
+  (32/40/128), About Me in a card with a live x/190 count, custom status
+  as one EntryRow with the emoji as prefix; server tab: Server ComboRow,
+  then the same identity block and rows; empty state when in no servers.

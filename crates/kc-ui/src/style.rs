@@ -177,6 +177,37 @@ toolbarview.kc-pane-chat > .top-bar .collapse-spacing headerbar.kc-chat-header {
     box-shadow: inset 0 -2px @accent_color;
 }
 
+/* Edit Profile: the tabs under the header, Remove in red, the face
+   (click to change) and its pencil. */
+.kc-profile-tabs {
+    padding: 0 12px 6px;
+}
+.kc-profile-identity button.kc-danger {
+    color: @error_color;
+}
+.kc-profile-face {
+    padding: 0;
+    border-radius: 9999px;
+}
+.kc-profile-face-edit {
+    padding: 6px;
+    border-radius: 9999px;
+    background-color: @accent_bg_color;
+    color: @accent_fg_color;
+    box-shadow: 0 0 0 3px @dialog_bg_color;
+}
+.kc-small-pill {
+    padding: 4px 14px;
+    min-height: 0;
+}
+.kc-bio-card textview,
+.kc-bio-card textview text {
+    background: none;
+}
+.kc-bio-card {
+    padding: 10px 12px;
+}
+
 /* Hovering a server: its name and who is in voice. */
 .kc-guild-hover {
     padding: 4px 2px;
@@ -1345,11 +1376,16 @@ image.kc-server-muted {
 
 /* Your own avatar in the user bar: green while you talk, blurple while
    your soundboard sound plays. */
-avatar.kc-speaking {
-    box-shadow: 0 0 0 2px @success_bg_color;
+.kc-user-ring {
+    border: 3px solid transparent;
+    border-radius: 9999px;
+    transition: border-color 120ms ease;
 }
-avatar.kc-soundboard {
-    box-shadow: 0 0 0 2px #5865f2;
+.kc-user-slot.kc-speaking .kc-user-ring {
+    border-color: @success_bg_color;
+}
+.kc-user-slot.kc-soundboard .kc-user-ring {
+    border-color: #5865f2;
 }
 
 /* Playing a soundboard sound: a blurple ring, and the sound's emoji

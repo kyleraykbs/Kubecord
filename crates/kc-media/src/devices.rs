@@ -83,6 +83,40 @@ pub fn apply_gain(samples: &mut [i16], gain: f32) {
     }
 }
 
+/// The last lists of microphones and speakers, kept so Settings opens at
+/// once: asking PulseAudio/PipeWire takes tens of milliseconds, which the
+/// interface should not wait for.
+static KNOWN: RwLock<Option<(Vec<AudioDevice>, Vec<AudioDevice>)>> = RwLock::new(None);
+
+/// Microphones and speakers as last listed (listed now if never), and a
+/// fresh listing started in the background for next time.
+pub fn known() -> (Vec<AudioDevice>, Vec<AudioDevice>) {
+    let cached = KNOWN.read().ok().and_then(|known| known.clone());
+    let lists = match cached {
+        Some(lists) => lists,
+        None => {
+            let lists = (inputs(), outputs());
+            if let Ok(mut known) = KNOWN.write() {
+                *known = Some(lists.clone());
+            }
+            return lists;
+        }
+    };
+    refresh_known();
+    lists
+}
+
+/// Lists the devices again, off the calling thread (started at launch, so
+/// the first Settings opens with them ready).
+pub fn refresh_known() {
+    std::thread::spawn(|| {
+        let lists = (inputs(), outputs());
+        if let Ok(mut known) = KNOWN.write() {
+            *known = Some(lists);
+        }
+    });
+}
+
 /// Lists microphones (and other input sources).
 pub fn inputs() -> Vec<AudioDevice> {
     enumerate("Audio/Source")

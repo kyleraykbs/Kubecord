@@ -77,6 +77,10 @@ pub(crate) fn transparency_css(opacity: u8, theme: Option<DiscordTheme>) -> Stri
     let opacity = opacity.clamp(1, 100);
     let title_opacity = opacity + (100 - opacity) / 2;
     let see = |color: &str| format!("color-mix(in srgb, {color} {opacity}%, transparent)");
+    // Raised surfaces (message box, cards, bars): a little more solid than
+    // the panes under them, and never fully opaque, in either theme.
+    let raised = (opacity + (100 - opacity) / 2).min(95);
+    let lift = |color: &str| format!("color-mix(in srgb, {color} {raised}%, transparent)");
     let palette = theme.map(Palette::of);
     format!(
         "window.kc-main-window {{ background-color: transparent; }}
@@ -104,9 +108,16 @@ window.kc-main-window .kc-pane-friends {{ background-color: {chat}; box-shadow: 
    nothing at all is painted behind the form and its text. */
 window.kc-main-window toolbarview.kc-login {{ background-color: {chat}; }}
 window.kc-main-window .kc-pane-members {{ background-color: {members}; }}
-{user_bar}{composer}/* The message hover toolbar: opaque, it too becomes an opaque region with
-   a stray 1px line drawn above it, as the message box did (see `composer`). */
-window.kc-main-window .kc-toolbar {{ background-color: color-mix(in srgb, @popover_bg_color 99%, transparent); }}
+/* Raised surfaces: all a little see-through (a fully opaque one also
+   becomes the window's opaque region, and some compositors then draw a
+   stray 1px line above it). */
+window.kc-main-window .kc-userbar {{ background-color: {user_bar}; }}
+window.kc-main-window .kc-composer {{ background-color: {composer}; }}
+window.kc-main-window .card {{ background-color: {card}; }}
+window.kc-main-window .kc-toolbar,
+window.kc-main-window .kc-share-bar {{ background-color: {floating}; }}
+window.kc-main-window .kc-notice {{ background-color: {notice}; }}
+window.kc-main-window .kc-tile.kc-tile-dark {{ background-color: {dark}; }}
 window.kc-main-window .kc-pane-chat,
 window.kc-main-window .kc-chat-header,
 window.kc-main-window .kc-chat-header:backdrop,
@@ -131,20 +142,21 @@ window.kc-main-window .kc-pane-sidebar headerbar:backdrop {{ box-shadow: inset 0
             "color-mix(in srgb, @window_bg_color 92%, black)",
             |p| p.rail
         )),
-        // Over the see-through sidebar a solid bar would stand out alone.
-        user_bar = palette.as_ref().map_or(String::new(), |p| format!(
-            "window.kc-main-window .kc-userbar {{ background-color: {}; }}\n",
-            see(p.user_bar)
+        user_bar = lift(palette.as_ref().map_or(
+            "color-mix(in srgb, @sidebar_bg_color 88%, black)",
+            |p| p.user_bar
         )),
-        // The theme's message box is the one large surface left fully
-        // opaque, so GTK declares it the window's opaque region; some
-        // compositors (seen on europa) then draw the row just above that
-        // region as opaque too, a 1px dark line over the chat. A hair short
-        // of opaque looks the same and declares nothing.
-        composer = palette.as_ref().map_or(String::new(), |p| format!(
-            "window.kc-main-window .kc-composer {{ background-color: color-mix(in srgb, {} 99%, transparent); }}\n",
-            p.input
+        composer = lift(palette.as_ref().map_or(
+            "color-mix(in srgb, @window_bg_color 94%, @window_fg_color)",
+            |p| p.input
         )),
+        card = lift(palette.as_ref().map_or(
+            "color-mix(in srgb, @window_bg_color 95%, @window_fg_color)",
+            |p| p.card
+        )),
+        floating = lift(palette.as_ref().map_or("@popover_bg_color", |p| p.floating)),
+        notice = lift("color-mix(in srgb, @window_bg_color 84%, @window_fg_color)"),
+        dark = lift("black"),
         sidebar = see(palette.as_ref().map_or("@sidebar_bg_color", |p| p.sidebar)),
         members = see(palette.as_ref().map_or("@sidebar_bg_color", |p| p.members)),
         title = palette.as_ref().map_or("@headerbar_bg_color", |p| p.sidebar),
@@ -758,14 +770,18 @@ mod tests {
         assert!(dark.contains("box-shadow: inset 1px 0 rgba(151, 151, 159, 0.12);"));
         assert!(dark.contains(".kc-rail { background-color: #121214; }"));
         let see = transparency_css(80, Some(DiscordTheme::Dark(DiscordDarkTheme::Dark)));
-        assert!(see.contains("#121214 80%") && see.contains(".kc-userbar"));
-        assert!(!transparency_css(80, None).contains(".kc-userbar"));
-        // The message box stays (just short of) solid, so it is not the
-        // window's opaque region.
-        assert!(see.contains(".kc-composer { background-color: color-mix(in srgb, #222327 99%, transparent); }"));
-        assert!(see.contains(".kc-toolbar { background-color: color-mix(in srgb, @popover_bg_color 99%, transparent); }"));
-        assert!(transparency_css(80, None).contains(".kc-toolbar { background-color: color-mix(in srgb, @popover_bg_color 99%, transparent); }"));
-        assert!(!transparency_css(80, None).contains(".kc-composer"));
+        // Raised surfaces: halfway between the panes and solid (90% at 80).
+        assert!(see.contains(".kc-userbar") && see.contains(" 90%, transparent)"));
+        assert!(transparency_css(80, None).contains(".kc-userbar"));
+        // The message box, cards and bars are a little see-through in both
+        // themes, never solid (a solid one becomes the opaque region).
+        assert!(see.contains(".kc-composer { background-color: color-mix(in srgb, #222327 90%, transparent); }"));
+        let system = transparency_css(80, None);
+        assert!(system.contains(".kc-composer { background-color: color-mix(in srgb, color-mix(in srgb, @window_bg_color 94%, @window_fg_color) 90%, transparent); }"));
+        assert!(system.contains(".card { background-color:") && see.contains(".card { background-color:"));
+        assert!(!see.contains(" 99%, transparent)") && !system.contains(" 99%, transparent)"));
+        // Nearly solid panes still leave raised surfaces a touch see-through.
+        assert!(transparency_css(100, None).contains(" 95%, transparent)"));
         assert!(see.contains("toolbarview.kc-login { background-color: color-mix(in srgb, #1a1a1e 80%, transparent); }"));
         assert!(transparency_css(80, None).contains("toolbarview.kc-login { background-color: color-mix(in srgb, @window_bg_color 80%, transparent); }"));
     }
