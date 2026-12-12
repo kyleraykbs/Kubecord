@@ -89,6 +89,14 @@
   </keywords>
 
   <releases>
+    <release version="2.1.1" date="2026-12-12">
+      <description>
+        <p>Fixed:</p>
+        <ul>
+          <li>The phone shown for people on mobile is sized to sit beside the avatar like the status dot</li>
+        </ul>
+      </description>
+    </release>
     <release version="2.1.0" date="2026-12-12">
       <description>
         <p>New:</p>
