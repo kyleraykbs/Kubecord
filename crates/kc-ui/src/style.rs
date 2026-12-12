@@ -450,8 +450,8 @@ flowbox.kc-connections > flowboxchild {
    it, with a dark screen; the ring round it (the cutout in the avatar)
    is a rounded rectangle too. */
 .kc-status-dot.kc-status-mobile {
-    min-width: 6px;
-    min-height: 9px;
+    min-width: 7px;
+    min-height: 10px;
     padding: 2px 2px 3px 2px;
     border-radius: 2px;
     background-color: @success_bg_color;
