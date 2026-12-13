@@ -1427,6 +1427,13 @@ impl AppState {
             |prefs, on| prefs.animations = on,
             "animations",
         ));
+        motion.add(&self.pref_switch(
+            "Smooth Scrolling",
+            "A mouse wheel's steps glide instead of jumping. Touchpads already scroll smoothly. Needs Animations on.",
+            |prefs| prefs.smooth_scrolling,
+            |prefs, on| prefs.smooth_scrolling = on,
+            "smooth_scrolling",
+        ));
 
         let colors = adw::PreferencesGroup::new();
         colors.set_title("Colors");
@@ -3010,6 +3017,7 @@ fn page_scroll(page: &gtk::Box) -> gtk::ScrolledWindow {
     scroll.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
     scroll.set_child(Some(&clamp));
     dev_scroll(&scroll);
+    crate::smooth_scroll::attach(&scroll);
     scroll
 }
 

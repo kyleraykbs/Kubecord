@@ -196,6 +196,7 @@ Kubecord uses when neither the app nor your configuration sets a value.
 | `new_device_alerts` | `true` | Features: alert when a device not seen before logs in to the account. |
 | `media_in_window` | `true` | Features: open pictures, videos and GIFs over the window instead of in a window of their own. |
 | `animations` | `true` | Interface motion (menus, page changes, effects); the system's reduce-motion setting always wins. |
+| `smooth_scrolling` | `true` | A mouse wheel's steps glide instead of jumping (touchpads are untouched); only while `animations` is on. |
 | `auto_sort_servers` | `false` | Keep the server list sorted by how often you use each server (pinned servers first); the order is saved to Discord. |
 | `spellcheck` | `true` | Underline misspelled words in the message box. |
 | `frequent_emoji_count` | `20` | How many of your most used emoji the emoji picker shows at its top (`0` hides the section). |

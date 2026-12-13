@@ -237,7 +237,13 @@ mod tests {
     fn loops_play_until_stopped() {
         let path = temp_file("ring.wav", &tone_wav(&[(440.0, 100)], 0.5));
         let ring = play_on(&path, 0.5, true, fakesink()).unwrap();
+        // Until it has come round once (0.5 s of sound, but a machine busy
+        // building can start the pipeline late), up to 5 s.
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
         std::thread::sleep(Duration::from_millis(600));
+        while !ring.played() && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(50));
+        }
         assert!(!ring.finished(), "a loop ended by itself");
         assert!(ring.played(), "the loop did not come round");
         ring.stop();

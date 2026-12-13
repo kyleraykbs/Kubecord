@@ -91,6 +91,7 @@ mod share;
 mod shell;
 mod sidebar;
 mod slash;
+mod smooth_scroll;
 mod sounds;
 mod spelling;
 mod style;

@@ -70,9 +70,10 @@ pub(crate) struct ChatView {
     pub rows: Vec<RowEntry>,
     /// The view follows new messages while the user is at the bottom.
     pub at_bottom: bool,
-    /// `(upper, value)` of the scroll adjustment before older rows were
-    /// prepended, to restore the reading position afterwards.
-    restore: Option<(f64, f64)>,
+    /// `(upper, value, added)`: the scroll adjustment before older rows
+    /// were prepended, and the height they measure, to restore the reading
+    /// position once the list has grown.
+    restore: Option<(f64, f64, f64)>,
     /// A scroll-back fetch is scheduled for the next idle.
     older_queued: bool,
     /// [`AppState::queue_scroll_settle`] is scheduled for the next idle.
@@ -317,7 +318,24 @@ impl AppState {
         // The content height changes when rows are added and when images
         // finish loading; keep the reading position through both.
         let app = self.clone();
-        adjustment.connect_changed(move |_| app.queue_scroll_settle());
+        adjustment.connect_changed(move |adjustment| {
+            // Older messages just went in above: keep the reading position
+            // now, while the list is being laid out, so the frame drawn
+            // next already shows it. Restored from an idle callback, one
+            // frame showed the view pushed down by the new rows first.
+            // (Only once the new rows have been measured: the height grew.)
+            let restore = {
+                let chat = app.chat.borrow();
+                chat.restore
+                    .filter(|(upper, _, _)| (adjustment.upper() - upper).abs() > 0.5)
+                    .filter(|_| !chat.pin.is_some_and(|(_, until)| std::time::Instant::now() < until))
+            };
+            if let Some((_, value, added)) = restore {
+                app.chat.borrow_mut().restore = None;
+                adjustment.set_value(value + added);
+            }
+            app.queue_scroll_settle();
+        });
 
         // Scrolling by hand (wheel, touchpad, dragging the scrollbar, the
         // keyboard) lets go of a message jumped to.
@@ -385,8 +403,8 @@ impl AppState {
             app.chat.borrow_mut().pin = None;
             let adjustment = app.messages_scroll.vadjustment();
             let restore = app.chat.borrow_mut().restore.take();
-            if let Some((upper, value)) = restore {
-                adjustment.set_value(value + (adjustment.upper() - upper));
+            if let Some((_, value, added)) = restore {
+                adjustment.set_value(value + added);
             } else if app.chat.borrow().at_bottom {
                 adjustment.set_value(adjustment.upper() - adjustment.page_size());
             }
@@ -944,11 +962,52 @@ impl AppState {
         // added at the top.
         self.trim_to_store(channel_id);
         let adjustment = self.messages_scroll.vadjustment();
-        self.chat.borrow_mut().restore = Some((adjustment.upper(), adjustment.value()));
+        // The message at the top of the view, and where it is.
+        let anchor = self.chat.borrow().rows.iter().find_map(|entry| {
+            let bounds = entry.row.compute_bounds(&self.messages_list)?;
+            let y = f64::from(bounds.y());
+            (y + f64::from(bounds.height()) > adjustment.value()).then(|| (entry.row.downgrade(), y))
+        });
         for (offset, entry) in older.iter().enumerate() {
             self.messages_list.insert(&entry.row, offset as i32);
         }
         let count = older.len();
+        // What the new rows take: the view moves down by exactly that, so
+        // the same messages stay put (the list's total growth can differ,
+        // when something else in it settles at the same time).
+        let width = self.messages_list.width();
+        let added: f64 = older
+            .iter()
+            .map(|entry| f64::from(entry.row.measure(gtk::Orientation::Vertical, width).1))
+            .sum();
+        self.chat.borrow_mut().restore = Some((adjustment.upper(), adjustment.value(), added));
+        // For a few frames after, any further move of the message that was
+        // at the top (rows above re-measuring) is taken out of the view as
+        // well. Only its moves: scrolling meanwhile is left alone.
+        if let Some((row, before)) = anchor {
+            let expected = std::cell::Cell::new(before + added);
+            let left = std::cell::Cell::new(10u32);
+            let app = Rc::downgrade(self);
+            self.messages_scroll.add_tick_callback(move |_, _| {
+                let (Some(app), Some(row)) = (app.upgrade(), row.upgrade()) else {
+                    return glib::ControlFlow::Break;
+                };
+                if let Some(bounds) = row.compute_bounds(&app.messages_list) {
+                    let y = f64::from(bounds.y());
+                    // Not laid out with the new rows yet: wait for it.
+                    if (y - before).abs() > 0.5 || added < 0.5 {
+                        let moved = y - expected.get();
+                        if moved.abs() > 0.5 {
+                            let adjustment = app.messages_scroll.vadjustment();
+                            adjustment.set_value(adjustment.value() + moved);
+                        }
+                        expected.set(y);
+                    }
+                }
+                left.set(left.get() - 1);
+                if left.get() == 0 { glib::ControlFlow::Break } else { glib::ControlFlow::Continue }
+            });
+        }
         self.chat.borrow_mut().rows.splice(0..0, older);
         // The previously first row now has a predecessor.
         self.refresh_grouping(channel_id, count);

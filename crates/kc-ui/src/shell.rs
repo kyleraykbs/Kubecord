@@ -254,6 +254,7 @@ impl AppState {
         guild_box.set_margin_bottom(10);
         guild_box.set_valign(gtk::Align::Start);
         let guild_scroll = gtk::ScrolledWindow::new();
+        crate::smooth_scroll::attach(&guild_scroll);
         guild_scroll.set_policy(gtk::PolicyType::Never, gtk::PolicyType::External);
         guild_scroll.set_width_request(72);
         guild_scroll.set_child(Some(&guild_box));
@@ -287,6 +288,7 @@ impl AppState {
         channel_box.set_margin_end(8);
         channel_box.set_valign(gtk::Align::Start);
         let channel_scroll = gtk::ScrolledWindow::new();
+        crate::smooth_scroll::attach(&channel_scroll);
         channel_scroll.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
         channel_scroll.set_vexpand(true);
         channel_scroll.set_child(Some(&channel_box));
@@ -586,6 +588,7 @@ impl AppState {
         messages_column.set_margin_bottom(4);
 
         let messages_scroll = gtk::ScrolledWindow::new();
+        crate::smooth_scroll::attach(&messages_scroll);
         messages_scroll.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
         messages_scroll.set_vexpand(true);
         messages_scroll.set_child(Some(&messages_column));
@@ -610,6 +613,7 @@ impl AppState {
         voice_view.set_margin_start(12);
         voice_view.set_margin_end(12);
         let voice_scroll = gtk::ScrolledWindow::new();
+        crate::smooth_scroll::attach(&voice_scroll);
         voice_scroll.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
         voice_scroll.set_child(Some(&voice_view));
 
@@ -876,6 +880,7 @@ impl AppState {
         members_box.set_margin_end(8);
         members_box.set_valign(gtk::Align::Start);
         let members_scroll = gtk::ScrolledWindow::new();
+        crate::smooth_scroll::attach(&members_scroll);
         members_scroll.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
         members_scroll.set_vexpand(true);
         members_scroll.set_child(Some(&members_box));
@@ -902,6 +907,7 @@ impl AppState {
         friends_clamp.set_maximum_size(760);
         friends_clamp.set_child(Some(&friends_box));
         let friends_scroll = gtk::ScrolledWindow::new();
+        crate::smooth_scroll::attach(&friends_scroll);
         friends_scroll.add_css_class("kc-pane-friends");
         friends_scroll.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
         friends_scroll.set_child(Some(&friends_clamp));

@@ -186,6 +186,8 @@ pub struct CapturePreferences {
     /// Interface motion (menus popping in, page changes, effects). The
     /// system's reduce-motion setting wins when it asks for none.
     pub animations: bool,
+    /// A mouse wheel's steps glide rather than jump (only with motion on).
+    pub smooth_scrolling: bool,
     /// Show Discord's captchas in kubecord instead of sending the user to
     /// the browser.
     pub captcha_in_app: bool,
@@ -439,6 +441,7 @@ impl Default for CapturePreferences {
             send_bitrate_kbps: 0,
             send_loss_percent: 10,
             animations: true,
+            smooth_scrolling: true,
             captcha_in_app: true,
             safety_limits: true,
             send_typing: true,
@@ -693,6 +696,7 @@ impl CapturePreferences {
     /// Pushes the chosen devices and volumes into the media pipelines.
     pub fn apply_devices(&self) {
         crate::motion::apply(self.animations);
+        crate::smooth_scroll::set(self.smooth_scrolling);
         kc_media::processing::set(self.voice_processing());
         kc_media::audio::set_sending(kc_media::audio::Sending {
             bitrate_kbps: self.send_bitrate_kbps,

@@ -16,6 +16,8 @@
 //! - `mobile`: Ada online on her phone only (a phone for a dot).
 //! - `prefs-<page>`: the app's Settings open on that page (`features`, …).
 //! - `dm`: the DM with Ada open.
+//! - `smooth-scroll`: the chat glides up three wheel steps (prints each
+//!   frame's position).
 //! - `dm-scroll`: a long DM scrolled up by hand; prints where the view
 //!   stays every 100 ms.
 //! - `dm-status`: the DM list, Ada with a long custom status;
@@ -2186,6 +2188,23 @@ impl AppState {
                 self.open_channel(general);
                 self.show_settings_page(&page["prefs-".len()..]);
             }
+            // `smooth-scroll`: the chat glides up three wheel steps; prints
+            // where the view is each frame (a run of values, not one jump).
+            "smooth-scroll" => {
+                self.open_channel(general);
+                let app = self.clone();
+                glib::timeout_add_local_once(Duration::from_millis(2500), move || {
+                    let adjustment = app.messages_scroll.vadjustment();
+                    eprintln!("demo: from {:.0}", adjustment.value());
+                    crate::smooth_scroll::glide_by(&app.messages_scroll, -3.0);
+                    let frames = std::cell::Cell::new(0);
+                    app.messages_scroll.add_tick_callback(move |scroll, _| {
+                        eprintln!("demo: frame {} at {:.0}", frames.get(), scroll.vadjustment().value());
+                        frames.set(frames.get() + 1);
+                        if frames.get() < 16 { glib::ControlFlow::Continue } else { glib::ControlFlow::Break }
+                    });
+                });
+            }
             // A DM with Ada open (its header's buttons).
             "dm" => {
                 if let Some(dm) = channel(DM) {
@@ -2216,7 +2235,45 @@ impl AppState {
                     glib::timeout_add_local(Duration::from_millis(100), move || {
                         eprintln!("demo: value {:.0} upper {:.0}", adjustment.value(), adjustment.upper());
                         ticks.set(ticks.get() + 1);
-                        if ticks.get() < 25 { glib::ControlFlow::Continue } else { glib::ControlFlow::Break }
+                        if ticks.get() < 10 { glib::ControlFlow::Continue } else { glib::ControlFlow::Break }
+                    });
+                });
+                // Then a page of older messages arrives, as from scrolling
+                // up: a row on screen must keep its place in every frame.
+                let app = self.clone();
+                let store = store.clone();
+                glib::timeout_add_local_once(Duration::from_millis(4000), move || {
+                    let adjustment = app.messages_scroll.vadjustment();
+                    let Some(row) = app.chat.borrow().rows.iter().find_map(|entry| {
+                        let bounds = entry.row.compute_bounds(&app.messages_list)?;
+                        (f64::from(bounds.y()) > adjustment.value()).then(|| entry.row.clone())
+                    }) else {
+                        return;
+                    };
+                    let place = |row: &gtk::ListBoxRow| {
+                        row.compute_bounds(&app.messages_list)
+                            .map_or(f64::NAN, |bounds| f64::from(bounds.y()) - app.messages_scroll.vadjustment().value())
+                    };
+                    eprintln!("demo: before older: row at {:.0}", place(&row));
+                    let older: Vec<kc_state::Message> = (0..50u64)
+                        .filter_map(|index| {
+                            let id = id_at(1_000_000 - index * 10_000, 200 + index);
+                            let mut value = message(id, 2, &format!("Older DM message {index}"));
+                            value["channel_id"] = json!(DM.to_string());
+                            value.as_object_mut().map(|object| object.remove("guild_id"));
+                            serde_json::from_value(value).ok()
+                        })
+                        .collect();
+                    store.load_history(Snowflake::new(DM), older);
+                    let frames = std::cell::Cell::new(0);
+                    let app2 = app.clone();
+                    app.messages_list.add_tick_callback(move |_, _| {
+                        let y = row
+                            .compute_bounds(&app2.messages_list)
+                            .map_or(f64::NAN, |bounds| f64::from(bounds.y()) - app2.messages_scroll.vadjustment().value());
+                        eprintln!("demo: frame {}: row at {y:.0}", frames.get());
+                        frames.set(frames.get() + 1);
+                        if frames.get() < 15 { glib::ControlFlow::Continue } else { glib::ControlFlow::Break }
                     });
                 });
             }

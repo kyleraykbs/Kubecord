@@ -783,14 +783,22 @@ mod tests {
     }
 
     /// Frames and the loudest frame level seen in `window`.
+    /// Frames received (and the loudest one) over `window`, or longer, up
+    /// to 8 s, until [`ENOUGH`] frames came: a machine busy building (the
+    /// Nix build runs these tests beside everything else) processes audio
+    /// slower than real time, and a fixed window failed there.
     fn collect(
         rx: &std::sync::mpsc::Receiver<Vec<i16>>,
         window: std::time::Duration,
     ) -> (usize, f32) {
-        let deadline = std::time::Instant::now() + window;
+        let started = std::time::Instant::now();
+        let deadline = started + window.max(std::time::Duration::from_secs(8));
         let mut frames = 0;
         let mut loudest = crate::processing::FLOOR_DB;
         while let Some(left) = deadline.checked_duration_since(std::time::Instant::now()) {
+            if frames >= ENOUGH && started.elapsed() >= window {
+                break;
+            }
             let Ok(frame) = rx.recv_timeout(left) else {
                 break;
             };
@@ -800,6 +808,9 @@ mod tests {
         }
         (frames, loudest)
     }
+
+    /// Frames a working capture delivers in the tests' window (20 ms each).
+    const ENOUGH: usize = 40;
 
     #[test]
     fn microphone_processing_passes_audio_and_follows_changes() {
