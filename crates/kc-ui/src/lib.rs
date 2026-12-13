@@ -67,6 +67,7 @@ mod media_proxy;
 mod media_stream;
 mod members;
 mod permissions_view;
+mod person_settings;
 mod hidden_channels;
 mod dm_pins;
 mod menu;

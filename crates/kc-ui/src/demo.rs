@@ -16,6 +16,7 @@
 //! - `mobile`: Ada online on her phone only (a phone for a dot).
 //! - `prefs-<page>`: the app's Settings open on that page (`features`, …).
 //! - `dm`: the DM with Ada open.
+//! - `person-settings`: Ada's settings dialog (the cog on a profile).
 //! - `smooth-scroll`: the chat glides up three wheel steps (prints each
 //!   frame's position).
 //! - `dm-scroll`: a long DM scrolled up by hand; prints where the view
@@ -2203,6 +2204,19 @@ impl AppState {
                         frames.set(frames.get() + 1);
                         if frames.get() < 16 { glib::ControlFlow::Continue } else { glib::ControlFlow::Break }
                     });
+                });
+            }
+            // `person-settings`: Ada's settings dialog (from the cog on her
+            // profile), with her messages kept forever.
+            "person-settings" => {
+                self.open_channel(general);
+                self.set_person_rule(
+                    Snowflake::new(ADA),
+                    Some(crate::logger::KeepPair { text: crate::logger::Keep::Forever, media: crate::logger::Keep::Year }),
+                );
+                let app = self.clone();
+                glib::timeout_add_local_once(Duration::from_millis(1500), move || {
+                    app.show_person_settings(Snowflake::new(ADA), "Ada");
                 });
             }
             // A DM with Ada open (its header's buttons).

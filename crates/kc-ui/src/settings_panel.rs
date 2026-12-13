@@ -1105,7 +1105,7 @@ impl AppState {
         let labels: Vec<&str> = Keep::ALL.iter().map(|keep| keep.label()).collect();
         type Field = fn(&mut LoggerPrefs) -> &mut KeepPair;
         type CleanUp = fn(&mut Collect) -> &mut bool;
-        let rows: [(&str, &str, Field, CleanUp); 5] = [
+        let rows: [(&str, &str, Field, CleanUp); 6] = [
             (
                 "Channels You're Viewing",
                 "Messages in the channel open in Kubecord.",
@@ -1136,6 +1136,12 @@ impl AppState {
                 |prefs| &mut prefs.pinned_dms,
                 |collect| &mut collect.pinned,
             ),
+            (
+                "People in Pinned DMs",
+                "Their messages in servers: kept at least this long.",
+                |prefs| &mut prefs.pinned_people,
+                |collect| &mut collect.pinned,
+            ),
         ];
         for (title, subtitle, field, clean_up) in rows {
             let row = adw::ActionRow::new();
@@ -1144,6 +1150,7 @@ impl AppState {
                 "Messages That Would Notify" => ("notifying", "notifying"),
                 "Pinned Servers" => ("pinned_servers", "pinned"),
                 "Pinned DMs" => ("pinned_dms", "pinned"),
+                "People in Pinned DMs" => ("pinned_people", "pinned"),
                 _ => ("other", "other"),
             };
             mark_declared_keys(&row, &[&format!("logger.{kind}"), &format!("logger.collect.{collect}")]);
@@ -1204,6 +1211,54 @@ impl AppState {
             keep.add(&row);
         }
         page.append(&keep);
+
+        // People with their own times (set from the cog on their profile).
+        let people = adw::PreferencesGroup::new();
+        people.set_title("People");
+        people.set_description(Some(
+            "People whose messages have their own times, set with the cog on their profile. These win over the rules above.",
+        ));
+        let rules: Vec<(String, crate::logger::KeepPair)> =
+            self.capture.borrow().logger_people.iter().map(|(id, rule)| (id.clone(), *rule)).collect();
+        if rules.is_empty() {
+            let row = adw::ActionRow::new();
+            row.set_title("No one yet");
+            row.add_css_class("dim-label");
+            people.add(&row);
+        }
+        for (id, rule) in rules {
+            let Ok(user) = id.parse::<kc_core::Snowflake>() else { continue };
+            let name = self
+                .with_session(|session| {
+                    session.store.read(|state| state.users.get(&user).map(|person| person.display_name().to_owned()))
+                })
+                .flatten()
+                .unwrap_or_else(|| format!("User {id}"));
+            let row = adw::ActionRow::new();
+            row.set_title(&glib::markup_escape_text(&name));
+            row.set_subtitle(&crate::person_settings::describe(rule));
+            let edit = gtk::Button::from_icon_name("emblem-system-symbolic");
+            edit.add_css_class("flat");
+            edit.set_valign(gtk::Align::Center);
+            edit.set_tooltip_text(Some("Change"));
+            let app = self.clone();
+            let shown = name.clone();
+            edit.connect_clicked(move |_| app.show_person_settings(user, &shown));
+            row.add_suffix(&edit);
+            let remove = gtk::Button::from_icon_name("user-trash-symbolic");
+            remove.add_css_class("flat");
+            remove.set_valign(gtk::Align::Center);
+            remove.set_tooltip_text(Some("Back to the usual rules"));
+            let app = self.clone();
+            let (group, gone) = (people.clone(), row.clone());
+            remove.connect_clicked(move |_| {
+                app.set_person_rule(user, None);
+                group.remove(&gone);
+            });
+            row.add_suffix(&remove);
+            people.add(&row);
+        }
+        page.append(&people);
 
         let limits = adw::PreferencesGroup::new();
         limits.set_title("Size Limits");

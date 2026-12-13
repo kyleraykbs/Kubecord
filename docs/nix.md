@@ -319,6 +319,8 @@ Each kind of message has a keep time for its text and its media: one of `"off"`,
 | `logger.pinned_servers.media` | `"half_year"` | Media in pinned servers: kept at least this long. |
 | `logger.pinned_dms.text` | `"forever"` | Messages in pinned DMs: kept at least this long. |
 | `logger.pinned_dms.media` | `"year"` | Media in pinned DMs: kept at least this long. |
+| `logger.pinned_people.text` | `"year"` | Messages in servers from people in your pinned DMs: kept at least this long. |
+| `logger.pinned_people.media` | `"half_year"` | Media in servers from people in your pinned DMs: kept at least this long. |
 | `logger.per_message_mb` | `20` | Most media kept from one message, in MB; larger attachments are left out. `0` is no limit. |
 | `logger.week_cap_mb` | `1024` | Most the log may hold of what arrived in the last week, in MB. `0` is no limit. |
 | `logger.month_cap_mb` | `2048` | Most the log may hold of what arrived in the last month, in MB. `0` is no limit. |
@@ -327,6 +329,7 @@ Each kind of message has a keep time for its text and its media: one of `"off"`,
 | `logger.collect.notifying` | `false` | Whether the size limits may remove `notifying` messages. |
 | `logger.collect.other` | `true` | Whether the size limits may remove `other` messages. |
 | `logger.collect.pinned` | `false` | Whether the size limits may remove messages in pinned servers and DMs (taken last of all). |
+| `logger_people` | `{ }` | How long to keep particular people's messages, by user ID: `{ "123…" = { text = "forever"; media = "year"; }; }`. Wins over every `logger` rule, shorter or longer. Set from the cog on a profile. |
 
 ### Logging and window
 

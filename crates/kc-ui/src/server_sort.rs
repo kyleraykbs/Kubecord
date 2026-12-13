@@ -302,12 +302,20 @@ impl AppState {
                     .unwrap_or_default()
             });
             let servers = session.store.read(|state| pinned_guilds(&items, &state.guild_folders));
-            let dms = if pin_dms {
+            let dms: HashSet<Snowflake> = if pin_dms {
                 crate::dm_pins::pinned_dms_of(user).into_iter().collect()
             } else {
                 HashSet::new()
             };
-            crate::logger::set_pins(*account, crate::logger::Pins { servers, dms });
+            // The people in those DMs (groups' members too), not yourself.
+            let people = session.store.read(|state| {
+                dms.iter()
+                    .filter_map(|id| state.channels.get(id))
+                    .flat_map(|channel| channel.recipients.iter().flatten().map(|person| person.id))
+                    .filter(|id| *id != user)
+                    .collect()
+            });
+            crate::logger::set_pins(*account, crate::logger::Pins { servers, dms, people });
         }
     }
 

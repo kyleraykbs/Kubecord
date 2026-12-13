@@ -1060,6 +1060,26 @@ impl Profile {
             row.append(&button);
         }
 
+        // Settings for this person (how long their messages are logged).
+        let settings = gtk::Button::from_icon_name("emblem-system-symbolic");
+        settings.set_tooltip_text(Some("Settings for This Person"));
+        let weak = Rc::downgrade(self);
+        settings.connect_clicked(move |_| {
+            if let Some(profile) = weak.upgrade() {
+                let (user, name) = {
+                    let model = profile.model.borrow();
+                    let name = [&model.guild_name, &model.global_name, &model.username]
+                        .into_iter()
+                        .find(|name| !name.is_empty())
+                        .cloned()
+                        .unwrap_or_default();
+                    (model.user_id, name)
+                };
+                profile.app.show_person_settings(user, &name);
+            }
+        });
+        row.append(&settings);
+
         let more = gtk::MenuButton::new();
         more.set_icon_name("view-more-symbolic");
         more.set_tooltip_text(Some("More"));

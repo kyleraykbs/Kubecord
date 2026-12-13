@@ -94,19 +94,26 @@ pub(crate) fn record(list: &gtk::ListBox, scroll: &gtk::ScrolledWindow, value: f
     if width <= 0 {
         return None;
     }
+    // Where the rows start: the first one's top as laid out. A row's top is
+    // that plus the heights of the rows above it (they share their
+    // margins). Taken from the layout, not by measuring the rows now: a row
+    // above may have changed size since the frame was laid out, and its new
+    // height paired with the old places put one frame wrong.
+    let mut base = None;
     let mut child = list.first_child();
     while let Some(widget) = child {
         if let Some(row) = widget.downcast_ref::<gtk::ListBoxRow>()
             && row.is_visible()
+            && row.is_child_visible()
             && let Some(bounds) = row.compute_bounds(list)
         {
             let top = f64::from(bounds.y());
+            let base = *base.get_or_insert(top);
             if top + f64::from(bounds.height()) > value {
-                let above: f64 = heights_above(list, row, width)?.into_iter().sum();
                 return Some(Anchor {
                     row: row.downgrade(),
                     offset: top - value,
-                    base: top - above,
+                    base,
                     margin: scroll.width() - width,
                 });
             }
@@ -406,6 +413,23 @@ mod tests {
         }
         settle();
         check("rows going in after the user scrolled");
+
+        // The rare one (seen at 144 Hz): a row above changes size (a text
+        // view finishing its wrapping, an image arriving) after a frame was
+        // laid out, and the anchor is taken again from that frame (after
+        // its paint, as the user scrolled) before the next layout. Its
+        // place must come from the frame as laid out, not mixed with the
+        // row's new, not yet laid out, size.
+        adjustment.set_value(adjustment.value() + 30.0);
+        settle();
+        expected.set(offset(&list, &scroll));
+        worst.set(0.0);
+        list.row_at_index(2).unwrap().set_size_request(-1, 260);
+        adjustment.set_value(adjustment.value() + 1.0);
+        expected.set(expected.get() - 1.0);
+        keeper.borrow_mut().painted(&list, &scroll);
+        settle();
+        check("a row above resized before the anchor was taken again");
         window.destroy();
     }
 }

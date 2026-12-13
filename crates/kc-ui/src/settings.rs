@@ -310,6 +310,9 @@ pub struct CapturePreferences {
     pub activity_inspector: bool,
     /// What the message logger keeps, and for how long.
     pub logger: crate::logger::LoggerPrefs,
+    /// How long to keep particular people's messages, by user ID: wins over
+    /// the rules in `logger`.
+    pub logger_people: std::collections::BTreeMap<String, crate::logger::KeepPair>,
     /// The account shown when the app starts (by its user ID; the first
     /// account when unset or no longer logged in).
     pub default_account: Option<kc_core::Snowflake>,
@@ -497,6 +500,7 @@ impl Default for CapturePreferences {
             enabled_activity_mods: Vec::new(),
             activity_inspector: false,
             logger: crate::logger::LoggerPrefs::default(),
+            logger_people: Default::default(),
             default_account: None,
             noise_suppression: 0,
             echo_cancellation: false,
@@ -715,6 +719,7 @@ impl CapturePreferences {
         crate::animation::set_animate_unfocused(self.animate_gifs_unfocused);
         crate::spelling::set_enabled(self.spellcheck);
         crate::logger::set_prefs(self.logger, self.notify_prefs());
+        crate::logger::set_people(&self.logger_people);
         crate::theme::apply_color_scheme(self);
         crate::logging::configure(self.log_to_file, self.log_detailed);
         crate::logging::set_diagnostics(self.log_diagnostics);

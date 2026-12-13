@@ -115,6 +115,8 @@ pub struct LoggerPrefs {
     pub pinned_servers: KeepPair,
     /// In pinned DMs: at least this long.
     pub pinned_dms: KeepPair,
+    /// In servers, from people in pinned DMs: at least this long.
+    pub pinned_people: KeepPair,
     /// Media kept per message, in MB (0: no limit); the largest
     /// attachments are left out first.
     pub per_message_mb: u32,
@@ -202,6 +204,10 @@ impl Default for LoggerPrefs {
                 text: Keep::Forever,
                 media: Keep::Year,
             },
+            pinned_people: KeepPair {
+                text: Keep::Year,
+                media: Keep::HalfYear,
+            },
             per_message_mb: 20,
             week_cap_mb: 1024,
             month_cap_mb: 2 * 1024,
@@ -219,12 +225,15 @@ enum Kind {
     Other,
 }
 
-/// Where a message is, as pinning goes.
+/// Why a message is kept longer, as pinning goes (several can apply).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Place {
-    PinnedDm,
-    PinnedServer,
-    Elsewhere,
+pub(crate) enum Pinned {
+    /// In a pinned DM.
+    Dm,
+    /// In a pinned server (or a pinned folder's).
+    Server,
+    /// In a server, from someone in a pinned DM.
+    Person,
 }
 
 /// The rank of messages in pinned places: the last the size limits take.
@@ -242,33 +251,62 @@ impl Kind {
     }
 }
 
-/// How long a message of `kind` in `place` is kept, and its rank: a pinned
-/// place keeps it at least the pinned times (never shorter than its kind
-/// would), and the size limits take it last.
-fn keep_for(prefs: &LoggerPrefs, kind: Kind, place: Place) -> (KeepPair, i64) {
-    let pair = prefs.pair(kind);
-    match place {
-        Place::PinnedDm => (pair.longest(prefs.pinned_dms), PINNED_RANK),
-        Place::PinnedServer => (pair.longest(prefs.pinned_servers), PINNED_RANK),
-        Place::Elsewhere => (pair, kind.rank()),
+/// How long a message of `kind` is kept given the pinned reasons that
+/// apply to it, and its rank: each reason keeps it at least its times
+/// (never shorter than its kind would; the longest when several apply),
+/// and the size limits take it last.
+fn keep_for(prefs: &LoggerPrefs, kind: Kind, places: &[Pinned]) -> (KeepPair, i64) {
+    let mut pair = prefs.pair(kind);
+    for place in places {
+        pair = pair.longest(match place {
+            Pinned::Dm => prefs.pinned_dms,
+            Pinned::Server => prefs.pinned_servers,
+            Pinned::Person => prefs.pinned_people,
+        });
+    }
+    (pair, if places.is_empty() { kind.rank() } else { PINNED_RANK })
+}
+
+/// A rule you set for one person (from their menu) wins over everything
+/// else: their messages are kept exactly as long as it says, longer or
+/// shorter ("Don't Log" stops logging them), and the size limits take
+/// them last.
+fn with_person(found: (KeepPair, i64), person: Option<KeepPair>) -> (KeepPair, i64) {
+    match person {
+        Some(rule) => (rule, PINNED_RANK),
+        None => found,
     }
 }
 
-/// Which place `channel` (in `guild`, for a server channel) is, given the
-/// pinned servers and DMs.
-pub(crate) fn place_of(channel: Snowflake, guild: Option<Snowflake>, pins: &Pins) -> Place {
+/// The pinned reasons that apply to a message in `channel` (in `guild`, for
+/// a server channel) from `author`.
+pub(crate) fn places_of(channel: Snowflake, guild: Option<Snowflake>, author: Snowflake, pins: &Pins) -> Vec<Pinned> {
+    let mut places = Vec::new();
     match guild {
-        None if pins.dms.contains(&channel) => Place::PinnedDm,
-        Some(guild) if pins.servers.contains(&guild) => Place::PinnedServer,
-        _ => Place::Elsewhere,
+        None => {
+            if pins.dms.contains(&channel) {
+                places.push(Pinned::Dm);
+            }
+        }
+        Some(guild) => {
+            if pins.servers.contains(&guild) {
+                places.push(Pinned::Server);
+            }
+            if pins.people.contains(&author) {
+                places.push(Pinned::Person);
+            }
+        }
     }
+    places
 }
 
-/// An account's pinned servers (folders opened up) and pinned DMs.
+/// An account's pinned servers (folders opened up), pinned DMs, and the
+/// people in those DMs.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Pins {
     pub servers: std::collections::HashSet<Snowflake>,
     pub dms: std::collections::HashSet<Snowflake>,
+    pub people: std::collections::HashSet<Snowflake>,
 }
 
 impl LoggerPrefs {
@@ -302,6 +340,8 @@ struct Logger {
     viewed: Mutex<HashMap<AccountId, Snowflake>>,
     /// Each account's pinned servers and DMs.
     pins: Mutex<HashMap<AccountId, Pins>>,
+    /// How long to keep particular people's messages, as you set them.
+    people: Mutex<HashMap<Snowflake, KeepPair>>,
 }
 
 static LOGGER: LazyLock<Logger> = LazyLock::new(|| Logger {
@@ -309,7 +349,18 @@ static LOGGER: LazyLock<Logger> = LazyLock::new(|| Logger {
     settings: Mutex::new((LoggerPrefs::default(), NotifyPrefs::default())),
     viewed: Mutex::new(HashMap::new()),
     pins: Mutex::new(HashMap::new()),
+    people: Mutex::new(HashMap::new()),
 });
+
+/// Tells the logger the keep times set for particular people (by user ID).
+pub(crate) fn set_people(people: &std::collections::BTreeMap<String, KeepPair>) {
+    if let Ok(mut known) = LOGGER.people.lock() {
+        *known = people
+            .iter()
+            .filter_map(|(id, pair)| Some((id.parse().ok()?, *pair)))
+            .collect();
+    }
+}
 
 /// Tells the logger `account`'s pinned servers and DMs.
 pub(crate) fn set_pins(account: AccountId, pins: Pins) {
@@ -458,9 +509,14 @@ fn log_message(account: AccountId, data: &Value, store: &kc_state::Store, delete
         .pins
         .lock()
         .ok()
-        .and_then(|pins| pins.get(&account).map(|pins| place_of(message.channel_id, guild, pins)))
-        .unwrap_or(Place::Elsewhere);
-    let (pair, rank) = keep_for(&prefs, kind, place);
+        .and_then(|pins| pins.get(&account).map(|pins| places_of(message.channel_id, guild, message.author.id, pins)))
+        .unwrap_or_default();
+    let person = LOGGER
+        .people
+        .lock()
+        .ok()
+        .and_then(|people| people.get(&message.author.id).copied());
+    let (pair, rank) = with_person(keep_for(&prefs, kind, &place), person);
     if pair.text == Keep::Off && pair.media == Keep::Off {
         return;
     }
@@ -1139,12 +1195,12 @@ mod tests {
         assert!(prefs.pinned_servers.media > prefs.notifying.media && prefs.pinned_servers.media > prefs.other.media);
         assert!(prefs.pinned_dms.media > prefs.viewed.media);
         // Everything else (a week of text, no media) in a pinned server:
-        let (server, _) = keep_for(&prefs, Kind::Other, Place::PinnedServer);
+        let (server, _) = keep_for(&prefs, Kind::Other, &[Pinned::Server]);
         assert_eq!(server, KeepPair { text: Keep::Year, media: Keep::HalfYear });
-        let (dm, _) = keep_for(&prefs, Kind::Other, Place::PinnedDm);
+        let (dm, _) = keep_for(&prefs, Kind::Other, &[Pinned::Dm]);
         assert_eq!(dm, KeepPair { text: Keep::Forever, media: Keep::Year });
         // Elsewhere, unchanged.
-        assert_eq!(keep_for(&prefs, Kind::Other, Place::Elsewhere).0, prefs.other);
+        assert_eq!(keep_for(&prefs, Kind::Other, &[]).0, prefs.other);
     }
 
     #[test]
@@ -1154,11 +1210,11 @@ mod tests {
             pinned_servers: KeepPair { text: Keep::Day, media: Keep::Off },
             ..Default::default()
         };
-        let (pair, _) = keep_for(&prefs, Kind::Viewed, Place::PinnedServer);
+        let (pair, _) = keep_for(&prefs, Kind::Viewed, &[Pinned::Server]);
         assert_eq!(pair, prefs.viewed);
         for kind in [Kind::Viewed, Kind::Notifying, Kind::Other] {
-            for place in [Place::PinnedDm, Place::PinnedServer, Place::Elsewhere] {
-                let (pair, _) = keep_for(&prefs, kind, place);
+            for places in [&[Pinned::Dm][..], &[Pinned::Server], &[Pinned::Person], &[]] {
+                let (pair, _) = keep_for(&prefs, kind, places);
                 assert!(pair.text >= prefs.pair(kind).text && pair.media >= prefs.pair(kind).media);
             }
         }
@@ -1167,7 +1223,7 @@ mod tests {
     #[test]
     fn the_size_limits_take_pinned_messages_last_and_only_when_allowed() {
         let mut prefs = LoggerPrefs::default();
-        let (_, rank) = keep_for(&prefs, Kind::Other, Place::PinnedDm);
+        let (_, rank) = keep_for(&prefs, Kind::Other, &[Pinned::Dm]);
         assert!(rank < Kind::Viewed.rank(), "pinned must go after every other kind");
         assert!(!prefs.collectable().contains(&rank), "pinned is not cleaned up by default");
         prefs.collect.pinned = true;
@@ -1175,17 +1231,59 @@ mod tests {
     }
 
     #[test]
-    fn a_place_is_pinned_by_its_server_or_its_dm() {
+    fn a_place_is_pinned_by_its_server_its_dm_or_its_author() {
         let pins = Pins {
             servers: [Snowflake::new(5)].into(),
             dms: [Snowflake::new(30)].into(),
+            people: [Snowflake::new(77)].into(),
         };
-        assert_eq!(place_of(Snowflake::new(30), None, &pins), Place::PinnedDm);
-        assert_eq!(place_of(Snowflake::new(31), None, &pins), Place::Elsewhere);
-        assert_eq!(place_of(Snowflake::new(600), Some(Snowflake::new(5)), &pins), Place::PinnedServer);
-        assert_eq!(place_of(Snowflake::new(600), Some(Snowflake::new(6)), &pins), Place::Elsewhere);
+        let (someone, friend) = (Snowflake::new(1), Snowflake::new(77));
+        assert_eq!(places_of(Snowflake::new(30), None, someone, &pins), [Pinned::Dm]);
+        assert!(places_of(Snowflake::new(31), None, someone, &pins).is_empty());
+        assert_eq!(places_of(Snowflake::new(600), Some(Snowflake::new(5)), someone, &pins), [Pinned::Server]);
+        assert!(places_of(Snowflake::new(600), Some(Snowflake::new(6)), someone, &pins).is_empty());
         // A server channel with the id of a pinned DM is not that DM.
-        assert_eq!(place_of(Snowflake::new(30), Some(Snowflake::new(6)), &pins), Place::Elsewhere);
+        assert!(places_of(Snowflake::new(30), Some(Snowflake::new(6)), someone, &pins).is_empty());
+        // Someone from a pinned DM, in any server; in a pinned one, both.
+        assert_eq!(places_of(Snowflake::new(600), Some(Snowflake::new(6)), friend, &pins), [Pinned::Person]);
+        assert_eq!(
+            places_of(Snowflake::new(600), Some(Snowflake::new(5)), friend, &pins),
+            [Pinned::Server, Pinned::Person]
+        );
+    }
+
+    /// The request: messages in servers from people in pinned DMs are kept
+    /// longer too; when more than one reason applies, the longest wins.
+    #[test]
+    fn people_in_pinned_dms_are_kept_longer_in_servers() {
+        let prefs = LoggerPrefs::default();
+        let (pair, rank) = keep_for(&prefs, Kind::Other, &[Pinned::Person]);
+        assert_eq!(pair, KeepPair { text: Keep::Year, media: Keep::HalfYear });
+        assert_eq!(rank, PINNED_RANK);
+        let both = LoggerPrefs {
+            pinned_servers: KeepPair { text: Keep::Month, media: Keep::Year },
+            pinned_people: KeepPair { text: Keep::Forever, media: Keep::Week },
+            ..Default::default()
+        };
+        let (pair, _) = keep_for(&both, Kind::Other, &[Pinned::Server, Pinned::Person]);
+        assert_eq!(pair, KeepPair { text: Keep::Forever, media: Keep::Year });
+    }
+
+    /// The request: how long to keep a particular person's messages, set
+    /// by you; it wins over every other rule, either way.
+    #[test]
+    fn a_rule_for_a_person_wins_either_way() {
+        let prefs = LoggerPrefs::default();
+        let forever = KeepPair { text: Keep::Forever, media: Keep::Forever };
+        let (pair, rank) = with_person(keep_for(&prefs, Kind::Other, &[]), Some(forever));
+        assert_eq!((pair, rank), (forever, PINNED_RANK));
+        // Shorter than a pinned DM would keep them: theirs stands.
+        let quiet = KeepPair { text: Keep::Off, media: Keep::Off };
+        let (pair, _) = with_person(keep_for(&prefs, Kind::Viewed, &[Pinned::Dm]), Some(quiet));
+        assert_eq!(pair, quiet);
+        // No rule: as before.
+        let found = keep_for(&prefs, Kind::Notifying, &[]);
+        assert_eq!(with_person(found, None), found);
     }
 
     /// Settings saved before pinned places existed get their defaults.
