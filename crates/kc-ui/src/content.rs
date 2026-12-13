@@ -1421,11 +1421,10 @@ impl AppState {
                 badge.set_halign(gtk::Align::Center);
                 badge.set_valign(gtk::Align::Center);
                 badge.set_can_target(false);
-                let play = gtk::Image::from_icon_name("media-playback-start-symbolic");
-                play.set_pixel_size(24);
+                // Drawn, centred on the badge (see `play_glyph`).
+                let play = crate::play_glyph::new(56);
                 play.set_hexpand(true);
-                play.set_halign(gtk::Align::Center);
-                play.set_valign(gtk::Align::Center);
+                play.set_vexpand(true);
                 badge.append(&play);
                 overlay.add_overlay(&badge);
                 overlay.add_css_class("kc-video-frame");

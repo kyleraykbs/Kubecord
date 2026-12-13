@@ -705,9 +705,9 @@ button.kc-link-button:hover {
     background-color: alpha(black, 0.6);
 }
 
-/* The triangle's weight sits left of its box: nudged to look centred. */
-.kc-play-badge image {
-    margin-left: 3px;
+/* The triangle is drawn centred (play_glyph.rs): no nudge. */
+.kc-play-glyph {
+    color: white;
 }
 
 .kc-file {

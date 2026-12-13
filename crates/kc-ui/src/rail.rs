@@ -558,24 +558,21 @@ impl AppState {
             speaker.set_valign(gtk::Align::Start);
             speaker.set_margin_top(4);
             row.append(&speaker);
-            let faces = gtk::FlowBox::new();
-            faces.set_selection_mode(gtk::SelectionMode::None);
-            faces.set_max_children_per_line(8);
-            faces.set_min_children_per_line(1);
-            faces.set_column_spacing(4);
-            faces.set_row_spacing(4);
-            faces.set_homogeneous(true);
-            for (name, avatar) in people.iter().take(MOST) {
-                let face = self.images.avatar(24, name, Some(avatar));
-                face.set_tooltip_text(Some(name));
-                faces.insert(&face, -1);
-            }
+            let mut items: Vec<gtk::Widget> = people
+                .iter()
+                .take(MOST)
+                .map(|(name, avatar)| {
+                    let face = self.images.avatar(24, name, Some(avatar));
+                    face.set_tooltip_text(Some(name));
+                    face.upcast()
+                })
+                .collect();
             if people.len() > MOST {
                 let more = gtk::Label::new(Some(&format!("+{}", people.len() - MOST)));
                 more.add_css_class("dim-label");
-                faces.insert(&more, -1);
+                items.push(more.upcast());
             }
-            row.append(&faces);
+            row.append(&face_grid(&items));
             panel.append(&row);
         }
         panel.upcast()
@@ -993,4 +990,66 @@ fn rail_slot(
         slot.add_overlay(&voice_badge(voice));
     }
     slot
+}
+
+/// Most faces in a row of the server hover.
+const FACES_PER_LINE: usize = 8;
+
+/// The faces in the server hover, wrapping after [`FACES_PER_LINE`]. A flow
+/// box is as wide as its widest allowed row, so it is allowed only as many
+/// columns as there are faces: three faces, three columns wide (with eight
+/// it left the space of five more empty on the right).
+fn face_grid(items: &[gtk::Widget]) -> gtk::FlowBox {
+    let faces = gtk::FlowBox::new();
+    faces.set_selection_mode(gtk::SelectionMode::None);
+    let columns = items.len().clamp(1, FACES_PER_LINE) as u32;
+    faces.set_max_children_per_line(columns);
+    faces.set_min_children_per_line(1);
+    faces.set_column_spacing(4);
+    faces.set_row_spacing(4);
+    faces.set_homogeneous(true);
+    faces.set_halign(gtk::Align::Start);
+    for item in items {
+        faces.insert(item, -1);
+    }
+    faces
+}
+
+#[cfg(test)]
+mod hover_tests {
+    use super::*;
+
+    fn faces(count: usize) -> Vec<gtk::Widget> {
+        (0..count)
+            .map(|_| {
+                let face = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+                face.set_size_request(24, 24);
+                face.upcast()
+            })
+            .collect()
+    }
+
+    fn width(grid: &gtk::FlowBox) -> i32 {
+        grid.measure(gtk::Orientation::Horizontal, -1).1
+    }
+
+    /// The bug: three faces left the room of eight.
+    #[gtk::test]
+    fn the_faces_take_only_their_own_width() {
+        // Without a display (a sandboxed build) GTK does not start: skip.
+        if !gtk::is_initialized() {
+            return;
+        }
+        let one = width(&face_grid(&faces(1)));
+        let three = width(&face_grid(&faces(3)));
+        let eight = width(&face_grid(&faces(8)));
+        let twenty = width(&face_grid(&faces(20)));
+        // Each face takes the same room (face, its padding, 4 px between):
+        // three faces are three of those, not eight.
+        let per_face = (eight + 4) / 8;
+        assert!(per_face >= 24, "a face {per_face} px");
+        assert!((three - (3 * per_face - 4)).abs() <= 2, "three faces {three} px wide, eight {eight}");
+        assert!((one - (per_face - 4)).abs() <= 2, "one face {one} px wide, eight {eight}");
+        assert_eq!(eight, twenty, "more than a row widened it");
+    }
 }

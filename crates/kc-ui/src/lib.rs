@@ -76,6 +76,7 @@ mod name_status;
 mod notifications;
 mod removals;
 mod ping;
+mod play_glyph;
 mod player;
 mod profile;
 mod rail;
