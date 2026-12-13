@@ -137,6 +137,8 @@ fn build(state: &State, guild_id: Snowflake, user: Snowflake, channel: Option<Sn
         Some(channel) if channel.kind.is_category() => {
             format!("the {} category", channel.display_name())
         }
+        // Discord withholds the names of channels you can't view.
+        Some(channel) if channel.name_withheld() => "a hidden channel".to_owned(),
         Some(channel) => format!("#{}", channel.display_name()),
         None => guild.name.clone(),
     };

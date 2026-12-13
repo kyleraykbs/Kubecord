@@ -50,6 +50,7 @@ fn menu_icon(text: &str) -> Option<&'static str> {
             &["edit-copy-symbolic"]
         }
         "View Raw" => &["text-x-generic-symbolic", "document-properties-symbolic"],
+        "Channel Details" => &["help-about-symbolic", "dialog-information-symbolic"],
         "Download" => &["folder-download-symbolic", "document-save-symbolic"],
         "Add Friend" | "Accept Friend Request" => &["contact-new-symbolic", "list-add-symbolic"],
         "Remove Friend" | "Cancel Friend Request" => &["list-remove-symbolic"],

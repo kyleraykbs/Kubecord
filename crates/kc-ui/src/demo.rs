@@ -3884,7 +3884,7 @@ impl AppState {
             glib::timeout_add_local_once(Duration::from_millis(delay), move || step(&app));
         };
         match mode {
-            "places-hidden" | "places-hidden-panel" => {
+            "places-hidden" | "places-hidden-panel" | "places-hidden-menu" => {
                 // Staff-only channels: @everyone denied, the Admin role and
                 // Grace allowed. You (a Moderator) can't see them.
                 let deny_everyone = |extra: Value| {
@@ -3917,6 +3917,36 @@ impl AppState {
                 }
                 if mode == "places-hidden-panel" {
                     later(1200, Box::new(|app| app.show_hidden_channel(Snowflake::new(640))));
+                }
+                // Its right-click menu (saved to `<screenshot>.menu.png`),
+                // then View Permissions from it.
+                if mode == "places-hidden-menu" {
+                    later(2000, Box::new(|app| {
+                        let row = descendants::<gtk::Button>(&app.channel_box.clone().upcast())
+                            .into_iter()
+                            .find(|button| button.widget_name() == "channel-640");
+                        let Some(row) = row else {
+                            eprintln!("demo: no hidden row");
+                            return;
+                        };
+                        let popover = app.show_hidden_channel_menu(row.upcast_ref(), 40.0, 12.0, Snowflake::new(GUILD), Snowflake::new(640));
+                        // Without a real click the compositor may refuse
+                        // the popover's grab: no auto-hide.
+                        popover.set_autohide(false);
+                        popover.popup();
+                        if let Ok(path) = std::env::var("KUBECORD_SCREENSHOT") {
+                            glib::timeout_add_local_once(Duration::from_millis(1500), move || {
+                                if let Err(error) = crate::app::save_window_png(&popover, std::path::Path::new(&format!("{path}.menu.png"))) {
+                                    eprintln!("demo: could not save the menu: {error}");
+                                }
+                                popover.popdown();
+                            });
+                        }
+                    }));
+                    later(4000, Box::new(|app| {
+                        let me = Snowflake::new(ME);
+                        app.show_permissions(Snowflake::new(GUILD), me, Some(Snowflake::new(640)));
+                    }));
                 }
             }
             "places-pins" | "places-pin-menu" => {

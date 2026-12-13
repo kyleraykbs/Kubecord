@@ -836,7 +836,75 @@ impl AppState {
         let app = self.clone();
         let id = channel.id;
         button.connect_clicked(move |_| app.show_hidden_channel(id));
+        self.attach_hidden_channel_menu(&button, channel);
         button
+    }
+
+    /// The menu of a channel the account cannot view, at `(x, y)` on
+    /// `anchor`, ready to pop up.
+    pub(crate) fn show_hidden_channel_menu(
+        self: &Rc<Self>,
+        anchor: &gtk::Widget,
+        x: f64,
+        y: f64,
+        guild: Snowflake,
+        id: Snowflake,
+    ) -> gtk::Popover {
+        let app = self;
+        let popover = gtk::Popover::new();
+        app.anchor_popover(&popover, anchor, x, y);
+        let items = gtk::Box::new(gtk::Orientation::Vertical, 2);
+        items.add_css_class("kc-menu");
+        items.set_width_request(200);
+        let add = |text: &str, action: crate::menu::MenuAction| {
+            let item = crate::menu::menu_item(text, false);
+            let (popover, app) = (popover.clone(), app.clone());
+            item.connect_clicked(move |_| {
+                popover.popdown();
+                action(&app);
+            });
+            items.append(&item);
+        };
+        if let Some(me) = app.with_session(|session| session.user.as_ref().map(|user| user.id)).flatten() {
+            add("View Permissions", Box::new(move |app| app.show_permissions(guild, me, Some(id))));
+        }
+        add("Channel Details", Box::new(move |app| app.show_hidden_channel(id)));
+        let line = gtk::Separator::new(gtk::Orientation::Horizontal);
+        line.add_css_class("kc-menu-sep");
+        items.append(&line);
+        add(
+            "Copy Channel ID",
+            Box::new(move |app| {
+                app.window.clipboard().set_text(&id.to_string());
+                app.set_status("Channel ID copied");
+            }),
+        );
+        if app.view_raw_on() {
+            add("View Raw", Box::new(move |app| app.show_raw(crate::view_raw::RawTarget::Channel(id))));
+        }
+        popover.set_child(Some(&items));
+        popover
+    }
+
+    /// Right-click on a channel the account cannot view: why not (the
+    /// permissions there, and which role or override decides each), who
+    /// can, its ID. Nothing in it reaches Discord.
+    fn attach_hidden_channel_menu(self: &Rc<Self>, widget: &gtk::Button, channel: &Channel) {
+        let Some(guild) = channel.guild_id else {
+            return;
+        };
+        let id = channel.id;
+        let gesture = gtk::GestureClick::new();
+        gesture.set_button(gtk::gdk::BUTTON_SECONDARY);
+        let app = self.clone();
+        let anchor = widget.downgrade();
+        gesture.connect_pressed(move |gesture, _, x, y| {
+            gesture.set_state(gtk::EventSequenceState::Claimed);
+            if let Some(anchor) = anchor.upgrade() {
+                app.show_hidden_channel_menu(anchor.upcast_ref(), x, y, guild, id).popup();
+            }
+        });
+        widget.add_controller(gesture);
     }
 
     /// Right-click on a category header: create, edit, permissions, delete.
