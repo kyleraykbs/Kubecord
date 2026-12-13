@@ -12,6 +12,47 @@ pub fn icon_available(name: &str) -> bool {
         .unwrap_or(false)
 }
 
+/// Shows `chosen` as the one selected row under `list` (the `kc-selected`
+/// class moved to it), at once: a click's feedback, before the work it
+/// starts.
+pub(crate) fn mark_selected(list: &impl IsA<gtk::Widget>, chosen: &impl IsA<gtk::Widget>) {
+    fn clear(widget: &gtk::Widget) {
+        let mut child = widget.first_child();
+        while let Some(next) = child {
+            next.remove_css_class("kc-selected");
+            clear(&next);
+            child = next.next_sibling();
+        }
+    }
+    clear(list.upcast_ref());
+    chosen.add_css_class("kc-selected");
+}
+
+/// Runs `work` once `widget`'s window has drawn its next frame: what a click
+/// just changed (a row shown selected) is on screen before slow work
+/// (opening a long conversation) holds the window. An idle callback alone
+/// may run before the frame. Without a frame clock (not shown), at once.
+pub(crate) fn after_next_paint(widget: &impl IsA<gtk::Widget>, work: impl FnOnce() + 'static) {
+    let Some(clock) = widget.frame_clock() else {
+        work();
+        return;
+    };
+    let work = std::cell::RefCell::new(Some(work));
+    let handler: std::rc::Rc<std::cell::Cell<Option<glib::SignalHandlerId>>> = std::rc::Rc::default();
+    let own = handler.clone();
+    let id = clock.connect_after_paint(move |clock| {
+        if let Some(id) = own.take() {
+            clock.disconnect(id);
+        }
+        if let Some(work) = work.borrow_mut().take() {
+            // Out of the paint itself: the work may change widgets.
+            glib::idle_add_local_once(work);
+        }
+    });
+    handler.set(Some(id));
+    widget.queue_draw();
+}
+
 /// How many of a list's `count` rows to build at once: all of them for a
 /// list already on screen (redrawn for a status or unread change, often
 /// several a second), a screenful (`first`) for a list newly shown, the
@@ -414,5 +455,65 @@ mod batching_tests {
         // Drawn directly meanwhile (`render_all` clears the ask).
         queued.set(false);
         assert!(!run_queued(&queued));
+    }
+}
+
+#[cfg(test)]
+mod click_feedback_tests {
+    use super::*;
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    /// The bug: clicking a DM showed it selected only once the whole
+    /// conversation had been built, seconds later in a long one.
+    #[gtk::test]
+    fn the_clicked_row_is_selected_at_once_and_alone() {
+        // Without a display (a sandboxed build) GTK does not start: skip.
+        if !gtk::is_initialized() {
+            return;
+        }
+        let list = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        let rows: Vec<gtk::Button> = (0..4).map(|_| gtk::Button::new()).collect();
+        for row in &rows {
+            // Rows sit inside an overlay each, as DM rows do.
+            let overlay = gtk::Overlay::new();
+            overlay.set_child(Some(row));
+            list.append(&overlay);
+        }
+        rows[1].add_css_class("kc-selected");
+        mark_selected(&list, &rows[3]);
+        let selected: Vec<bool> = rows.iter().map(|row| row.has_css_class("kc-selected")).collect();
+        assert_eq!(selected, [false, false, false, true]);
+    }
+
+    #[gtk::test]
+    fn work_waits_for_a_frame_to_be_drawn() {
+        if !gtk::is_initialized() {
+            return;
+        }
+        let window = gtk::Window::new();
+        let button = gtk::Button::with_label("Ada");
+        window.set_child(Some(&button));
+        window.present();
+        let settle = || {
+            let until = std::time::Instant::now() + std::time::Duration::from_millis(300);
+            while std::time::Instant::now() < until {
+                while glib::MainContext::default().iteration(false) {}
+                std::thread::sleep(std::time::Duration::from_millis(4));
+            }
+        };
+        settle();
+        let clock = window.frame_clock().expect("a frame clock");
+        let painted = Rc::new(Cell::new(0));
+        let count = painted.clone();
+        clock.connect_after_paint(move |_| count.set(count.get() + 1));
+        let ran_after = Rc::new(Cell::new(None));
+        let seen = (painted.clone(), ran_after.clone());
+        button.add_css_class("kc-selected");
+        after_next_paint(&button, move || seen.1.set(Some(seen.0.get())));
+        assert_eq!(ran_after.get(), None, "ran before anything was drawn");
+        settle();
+        assert!(ran_after.get().is_some_and(|frames| frames >= 1), "{:?}", ran_after.get());
+        window.destroy();
     }
 }

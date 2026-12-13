@@ -30,6 +30,8 @@ struct Viewer {
 /// What the panel shows, read from the store at once.
 struct Panel {
     name: String,
+    /// Discord withheld its name (and topic): it says only that it exists.
+    withheld: bool,
     kind: &'static str,
     category: Option<String>,
     topic: Option<String>,
@@ -67,11 +69,19 @@ impl AppState {
         lock.set_pixel_size(48);
         lock.add_css_class("dim-label");
         header.append(&lock);
-        let title = gtk::Label::new(Some(&format!("#{}", panel.name)));
+        let title = gtk::Label::new(Some(&if panel.withheld {
+            panel.name.clone()
+        } else {
+            format!("#{}", panel.name)
+        }));
         title.add_css_class("title-2");
         title.set_wrap(true);
         header.append(&title);
-        let blurb = gtk::Label::new(Some("You can't view this channel, so its messages are not shown."));
+        let blurb = gtk::Label::new(Some(if panel.withheld {
+            "You can't view this channel. Discord no longer tells apps the names or topics of channels you can't view, only that they exist, where they sit and who can see them."
+        } else {
+            "You can't view this channel, so its messages are not shown."
+        }));
         blurb.add_css_class("dim-label");
         blurb.set_wrap(true);
         blurb.set_justify(gtk::Justification::Center);
@@ -197,6 +207,7 @@ fn build(state: &State, channel_id: Snowflake, me: Snowflake) -> Option<Panel> {
     };
     Some(Panel {
         name: channel.display_name(),
+        withheld: channel.name_withheld(),
         kind: kind_name(channel),
         category: channel
             .parent_id

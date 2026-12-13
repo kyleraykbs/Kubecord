@@ -460,7 +460,7 @@ impl AppState {
         button.set_child(Some(&content));
         let app = self.clone();
         let channel = row.channel.clone();
-        button.connect_clicked(move |_| app.open_channel(channel.clone()));
+        button.connect_clicked(move |button| app.open_from_row(button, channel.clone()));
         // Right-click a one-to-one DM for the usual user menu.
         if let Some(recipient) = row.channel.dm_recipient().map(|user| user.id) {
             self.attach_dm_user_menu(&button, recipient, row.channel.id);
@@ -734,11 +734,11 @@ impl AppState {
         let voice = is_voice_only(channel);
         let app = self.clone();
         let target = channel.clone();
-        button.connect_clicked(move |_| {
+        button.connect_clicked(move |button| {
             if voice {
                 app.voice_channel_clicked(target.clone());
             } else {
-                app.open_channel(target.clone());
+                app.open_from_row(button, target.clone());
             }
         });
         if voice {
@@ -1080,6 +1080,15 @@ impl AppState {
             Some(channel) => self.open_channel(channel),
             None => self.render_all(),
         }
+    }
+
+    /// A channel or DM row clicked: shown selected at once, the channel
+    /// opened once that has been drawn (opening a long conversation builds
+    /// its messages before the window draws again).
+    fn open_from_row(self: &Rc<Self>, row: &gtk::Button, channel: Channel) {
+        crate::widgets::mark_selected(&self.channel_box, row);
+        let app = self.clone();
+        crate::widgets::after_next_paint(row, move || app.open_channel(channel));
     }
 
     pub(crate) fn open_channel(self: &Rc<Self>, channel: Channel) {

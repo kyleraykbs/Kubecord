@@ -198,8 +198,19 @@ pub struct Channel {
 }
 
 impl Channel {
+    /// Discord no longer tells user accounts the names of channels they
+    /// cannot view: they come with this name instead.
+    pub const WITHHELD_NAME: &'static str = "___hidden___";
+
+    /// Whether Discord withheld this channel's name (one the account cannot
+    /// view).
+    pub fn name_withheld(&self) -> bool {
+        self.name.as_deref() == Some(Self::WITHHELD_NAME)
+    }
+
     pub fn display_name(&self) -> String {
         match (&self.name, &self.recipients) {
+            (Some(_), _) if self.name_withheld() => "Hidden Channel".to_owned(),
             (Some(name), _) => name.clone(),
             (None, Some(recipients)) if recipients.len() == 1 => {
                 recipients[0].display_name().to_owned()
@@ -233,5 +244,27 @@ impl Channel {
     /// Sort key: categories and channels interleave by Discord's `position`.
     pub fn sort_key(&self) -> (i32, u64) {
         (self.position.unwrap_or(0), self.id.get())
+    }
+}
+
+#[cfg(test)]
+mod withheld_tests {
+    use super::*;
+
+    /// Discord sends channels the account cannot view named "___hidden___".
+    #[test]
+    fn a_withheld_name_shows_as_hidden_channel() {
+        let hidden: Channel = serde_json::from_value(serde_json::json!({
+            "id": "1", "type": 0, "guild_id": "5", "name": "___hidden___"
+        }))
+        .unwrap();
+        assert!(hidden.name_withheld());
+        assert_eq!(hidden.display_name(), "Hidden Channel");
+        let open: Channel = serde_json::from_value(serde_json::json!({
+            "id": "2", "type": 0, "guild_id": "5", "name": "general"
+        }))
+        .unwrap();
+        assert!(!open.name_withheld());
+        assert_eq!(open.display_name(), "general");
     }
 }
