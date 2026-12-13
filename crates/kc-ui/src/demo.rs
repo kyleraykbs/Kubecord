@@ -1219,7 +1219,7 @@ impl AppState {
                         let button = |label: &'static str| {
                             let app = app.clone();
                             move || {
-                                find(app.messages_list.upcast_ref(), &|widget| {
+                                find(app.messages_column.upcast_ref(), &|widget| {
                                     widget.downcast_ref::<gtk::Button>().and_then(gtk::Button::label).is_some_and(|text| text == label)
                                         && widget.is_sensitive()
                                 })
@@ -1241,7 +1241,7 @@ impl AppState {
                         let app2 = app.clone();
                         glib::timeout_add_local_once(Duration::from_millis(400), move || {
                             report("start");
-                            if let Some(answer) = find(app2.messages_list.upcast_ref(), &|widget| {
+                            if let Some(answer) = find(app2.messages_column.upcast_ref(), &|widget| {
                                 widget.has_css_class("kc-poll-answer") && widget.is_sensitive()
                             })
                             .and_then(|widget| widget.downcast::<gtk::ToggleButton>().ok())
@@ -1294,7 +1294,7 @@ impl AppState {
                                 None
                             }
                             let before = app.messages_scroll.vadjustment().value();
-                            if let Some(answer) = find(app.messages_list.upcast_ref()) {
+                            if let Some(answer) = find(app.messages_column.upcast_ref()) {
                                 answer.grab_focus();
                                 answer.set_active(true);
                             } else {
@@ -1351,7 +1351,7 @@ impl AppState {
                         .rows
                         .iter()
                         .find_map(|entry| {
-                            let bounds = entry.row.compute_bounds(&app.messages_list)?;
+                            let bounds = entry.row.compute_bounds(&app.messages_column)?;
                             (f64::from(bounds.y() + bounds.height()) > value)
                                 .then(|| format!("{} at {:.0}", entry.id, f64::from(bounds.y()) - value))
                         })
@@ -2261,13 +2261,13 @@ impl AppState {
                 glib::timeout_add_local_once(Duration::from_millis(4000), move || {
                     let adjustment = app.messages_scroll.vadjustment();
                     let Some(row) = app.chat.borrow().rows.iter().find_map(|entry| {
-                        let bounds = entry.row.compute_bounds(&app.messages_list)?;
+                        let bounds = entry.row.compute_bounds(&app.messages_column)?;
                         (f64::from(bounds.y()) > adjustment.value()).then(|| entry.row.clone())
                     }) else {
                         return;
                     };
                     let place = |row: &gtk::ListBoxRow| {
-                        row.compute_bounds(&app.messages_list)
+                        row.compute_bounds(&app.messages_column)
                             .map_or(f64::NAN, |bounds| f64::from(bounds.y()) - app.messages_scroll.vadjustment().value())
                     };
                     eprintln!("demo: before older: row at {:.0}", place(&row));
@@ -2290,7 +2290,7 @@ impl AppState {
                         let (stop, clock2) = (handler.clone(), clock.clone());
                         handler.set(Some(clock.connect_after_paint(move |_| {
                             let y = row
-                                .compute_bounds(&app2.messages_list)
+                                .compute_bounds(&app2.messages_column)
                                 .map_or(f64::NAN, |bounds| f64::from(bounds.y()) - app2.messages_scroll.vadjustment().value());
                             eprintln!("demo: frame {}: row at {y:.0}", frames.get());
                             frames.set(frames.get() + 1);

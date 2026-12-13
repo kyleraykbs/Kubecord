@@ -113,7 +113,15 @@ pub(crate) struct AppState {
     pub message_overlay: gtk::Overlay,
     pub toolbar: gtk::Box,
     pub hover: RefCell<crate::chat::Hover>,
+    /// The newest messages: those shown when the channel opened and
+    /// those that came since.
     pub messages_list: gtk::ListBox,
+    /// Pages of older messages, each a list of its own, drawn above
+    /// `messages_list` (the oldest page on top).
+    pub messages_history: crate::history_stack::HistoryStack,
+    /// Everything scrolled: the history and the list. Places of messages
+    /// are measured in it.
+    pub messages_column: gtk::Box,
     pub history_spinner: gtk::Spinner,
     pub chat_placeholder: gtk::Box,
     pub voice_view: gtk::Box,
@@ -587,6 +595,10 @@ impl AppState {
         let spacer = gtk::Box::new(gtk::Orientation::Vertical, 0);
         spacer.set_vexpand(true);
         messages_column.append(&spacer);
+        // Pages of older messages, above the list of the newest (see
+        // `history_stack` for why they are not rows of the one list).
+        let messages_history = crate::history_stack::HistoryStack::new();
+        messages_column.append(&messages_history);
         messages_column.append(&messages_list);
         // The typing line above the composer supplies the rest of the gap.
         messages_column.set_margin_bottom(4);
@@ -1031,6 +1043,8 @@ impl AppState {
             toolbar,
             hover: RefCell::new(crate::chat::Hover::default()),
             messages_list,
+            messages_history,
+            messages_column,
             history_spinner,
             chat_placeholder,
             voice_view,

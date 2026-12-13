@@ -102,24 +102,37 @@ pub(crate) fn placed(scroll: &gtk::ScrolledWindow) -> bool {
 }
 
 /// The message at the top of the view at `value` (the first row whose
-/// bottom is below it), from the list as laid out now.
-pub(crate) fn record(list: &gtk::ListBox, scroll: &gtk::ScrolledWindow, value: f64) -> Option<Anchor> {
+/// bottom is below it), from the rows as laid out now: `count` rows,
+/// oldest first, `row_at` giving each.
+pub(crate) fn record(
+    count: usize,
+    row_at: &dyn Fn(usize) -> gtk::ListBoxRow,
+    scroll: &gtk::ScrolledWindow,
+    value: f64,
+) -> Option<Anchor> {
     let content = content_of(scroll)?;
-    let mut child = list.first_child();
-    while let Some(widget) = child {
-        if let Some(row) = widget.downcast_ref::<gtk::ListBoxRow>()
-            && row.is_visible()
-            && row.is_child_visible()
-            && let Some(bounds) = row.compute_bounds(&content)
-        {
-            let top = f64::from(bounds.y());
-            if top + f64::from(bounds.height()) > value {
-                return Some(Anchor { row: row.downgrade(), offset: top - value });
-            }
+    // Rows are in order down the content: the first whose bottom is below
+    // the top of the view, found by halving.
+    let bottom = |index: usize| -> Option<(f64, f64)> {
+        let row = row_at(index);
+        if !row.is_visible() || !row.is_child_visible() {
+            return None;
         }
-        child = widget.next_sibling();
+        let bounds = row.compute_bounds(&content)?;
+        Some((f64::from(bounds.y()), f64::from(bounds.y() + bounds.height())))
+    };
+    let (mut low, mut high) = (0, count);
+    while low < high {
+        let middle = (low + high) / 2;
+        match bottom(middle) {
+            Some((_, end)) if end <= value => low = middle + 1,
+            _ => high = middle,
+        }
     }
-    None
+    (low..count).find_map(|index| {
+        let (top, _) = bottom(index)?;
+        Some(Anchor { row: row_at(index).downgrade(), offset: top - value })
+    })
 }
 
 /// The chat's anchor and what it needs to stay right.
@@ -173,10 +186,15 @@ impl Keeper {
 
     /// After a frame is painted (places valid): takes the row at the top
     /// again if the view moved since.
-    pub(crate) fn painted(&mut self, list: &gtk::ListBox, scroll: &gtk::ScrolledWindow) {
+    pub(crate) fn painted(
+        &mut self,
+        count: usize,
+        row_at: &dyn Fn(usize) -> gtk::ListBoxRow,
+        scroll: &gtk::ScrolledWindow,
+    ) {
         if std::mem::replace(&mut self.stale, false) {
             let value = scroll.vadjustment().value();
-            if let Some(anchor) = record(list, scroll, value) {
+            if let Some(anchor) = record(count, row_at, scroll, value) {
                 self.anchor = Some(anchor);
                 self.at = value;
             }
@@ -187,25 +205,20 @@ impl Keeper {
     /// every scroll; taken again between a change and its layout, old
     /// places would mix with new rows). One is taken only when there is
     /// none.
-    pub(crate) fn ensure(&mut self, list: &gtk::ListBox, scroll: &gtk::ScrolledWindow) {
+    pub(crate) fn ensure(
+        &mut self,
+        count: usize,
+        row_at: &dyn Fn(usize) -> gtk::ListBoxRow,
+        scroll: &gtk::ScrolledWindow,
+    ) {
         if self.anchor().is_some() {
             return;
         }
         let value = scroll.vadjustment().value();
-        if let Some(anchor) = record(list, scroll, value) {
+        if let Some(anchor) = record(count, row_at, scroll, value) {
             self.anchor = Some(anchor);
             self.at = value;
             self.stale = false;
-        }
-    }
-
-    /// `old` was replaced by `new`: if it was the row being read, the new
-    /// one is, at the same place.
-    pub(crate) fn replaced(&mut self, old: &gtk::ListBoxRow, new: &gtk::ListBoxRow) {
-        if let Some(anchor) = self.anchor.as_mut()
-            && anchor.row.upgrade().is_none_or(|row| row == *old)
-        {
-            anchor.row = new.downgrade();
         }
     }
 
@@ -408,7 +421,7 @@ mod tests {
                     if !placed(&scroll) {
                         misplaced.set(misplaced.get() + 1);
                     }
-                    keeper.borrow_mut().painted(&list, &scroll);
+                    keeper.borrow_mut().painted(list.observe_children().n_items() as usize, &|index| list.row_at_index(index as i32).unwrap(), &scroll);
                 });
             }
             let bench = Self { window, list, scroll, keeper, at_bottom, misplaced, dropped };
@@ -447,7 +460,7 @@ mod tests {
 
     /// The chat's whole mechanism against a real list, checked on every
     /// frame painted, by where the row is really drawn: the row being read
-    /// never shows out of place while rows go in above, a row is replaced
+    /// never shows out of place while rows go in above, a row is rebuilt
     /// before it is laid out, rows above grow and shrink, and after the
     /// user scrolls (their scroll is kept).
     #[gtk::test]
@@ -470,18 +483,19 @@ mod tests {
         };
 
         // Older messages go in above.
-        keeper.borrow_mut().ensure(list, scroll);
+        keeper.borrow_mut().ensure(list.observe_children().n_items() as usize, &|index| list.row_at_index(index as i32).unwrap(), scroll);
         let old_first = list.row_at_index(0).unwrap();
         for index in 0..10 {
             list.insert(&row(&format!("Older {index}\nwith\nthree lines")), index);
         }
         // The old first message is rebuilt (it now has one above it)
-        // before the list is laid out, as regrouping does.
-        keeper.borrow_mut().ensure(list, scroll);
+        // before the list is laid out, as regrouping does: the row stays
+        // and takes new content.
+        keeper.borrow_mut().ensure(list.observe_children().n_items() as usize, &|index| list.row_at_index(index as i32).unwrap(), scroll);
         let rebuilt = row("Message 0, rebuilt\nnow taller than it was");
-        list.remove(&old_first);
-        list.insert(&rebuilt, 10);
-        keeper.borrow_mut().replaced(&old_first, &rebuilt);
+        let content = rebuilt.child();
+        rebuilt.set_child(gtk::Widget::NONE);
+        old_first.set_child(content.as_ref());
         bench.run();
         check("older messages and a rebuilt row");
 
@@ -539,7 +553,7 @@ mod tests {
         list.row_at_index(2).unwrap().set_size_request(-1, 260);
         adjustment.set_value(adjustment.value() + 1.0);
         expected.set(expected.get() - 1.0);
-        keeper.borrow_mut().painted(list, scroll);
+        keeper.borrow_mut().painted(list.observe_children().n_items() as usize, &|index| list.row_at_index(index as i32).unwrap(), scroll);
         bench.run();
         check("a row above resized before the anchor was taken again");
         bench.window.destroy();

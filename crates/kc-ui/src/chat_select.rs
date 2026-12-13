@@ -248,10 +248,10 @@ fn text_in(text: &gtk::Widget, from: usize, to: usize) -> String {
 }
 
 impl AppState {
-    /// The message under `(x, y)` (list coordinates) and the offset in its
+    /// The message under `(x, y)` (the message column's coordinates) and the offset in its
     /// text there.
     fn select_point(&self, x: f64, y: f64) -> Option<Point> {
-        let list = self.messages_list.upcast_ref::<gtk::Widget>();
+        let list = self.messages_column.upcast_ref::<gtk::Widget>();
         let picked = list.pick(x, y, gtk::PickFlags::DEFAULT)?;
         let row = picked.ancestor(gtk::ListBoxRow::static_type())?;
         let chat = self.chat.borrow();
@@ -415,7 +415,7 @@ impl AppState {
             app.show_selection(start, point);
             app.scroll_near_edge(y);
         });
-        self.messages_list.add_controller(drag);
+        self.messages_column.add_controller(drag);
 
         // A press anywhere outside the chat drops the selection too.
         let outside = gtk::GestureClick::new();
@@ -427,7 +427,7 @@ impl AppState {
             let inside = gesture
                 .widget()
                 .and_then(|window| window.pick(x, y, gtk::PickFlags::DEFAULT))
-                .is_some_and(|picked| picked.is_ancestor(&app.messages_list) || picked == *app.messages_list.upcast_ref::<gtk::Widget>());
+                .is_some_and(|picked| picked.is_ancestor(&app.messages_column) || picked == *app.messages_column.upcast_ref::<gtk::Widget>());
             let any = SELECTION.with_borrow(|selection| !selection.marked.is_empty());
             if !inside && any {
                 app.clear_selection();
@@ -460,9 +460,9 @@ impl AppState {
     }
 
     /// Scrolls the list a little while a selection is dragged near its top
-    /// or bottom edge (`y` in list coordinates).
+    /// or bottom edge (`y` in the message column's coordinates).
     fn scroll_near_edge(&self, y: f64) {
-        let Some(point) = self.messages_list.compute_point(&self.messages_scroll, &gtk::graphene::Point::new(0.0, y as f32)) else {
+        let Some(point) = self.messages_column.compute_point(&self.messages_scroll, &gtk::graphene::Point::new(0.0, y as f32)) else {
             return;
         };
         let height = f64::from(self.messages_scroll.height());
@@ -489,7 +489,7 @@ impl AppState {
             let chat = self.chat.borrow();
             let entry = chat.rows.iter().rev().nth(index_from_end)?;
             let text = texts_of(entry.body.upcast_ref()).into_iter().next()?;
-            let bounds = text.compute_bounds(&self.messages_list)?;
+            let bounds = text.compute_bounds(&self.messages_column)?;
             Some((f64::from(bounds.x() + bounds.width() / 3.0), f64::from(bounds.y() + bounds.height() / 2.0)))
         };
         let (Some((x1, y1)), Some((x2, y2))) = (middle(4), middle(1)) else {

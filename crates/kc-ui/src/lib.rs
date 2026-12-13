@@ -69,6 +69,7 @@ mod members;
 mod permissions_view;
 mod person_settings;
 mod hidden_channels;
+mod history_stack;
 mod dm_pins;
 mod menu;
 mod message_links;

@@ -560,7 +560,7 @@ impl AppState {
         let key: gtk::EventController = keys.upcast();
         self.window.add_controller(key.clone());
 
-        self.messages_list.add_css_class("kc-share-active");
+        self.messages_column.add_css_class("kc-share-active");
         self.share_button.add_css_class("suggested-action");
         SHARE.with_borrow_mut(|share| {
             *share = Some(Share {
@@ -611,7 +611,7 @@ impl AppState {
         self.message_overlay.remove_overlay(&share.bar);
         self.message_overlay.remove_overlay(&share.top);
         self.message_overlay.remove_overlay(&share.bottom);
-        self.messages_list.remove_css_class("kc-share-active");
+        self.messages_column.remove_css_class("kc-share-active");
         self.share_button.remove_css_class("suggested-action");
         for entry in self.chat.borrow().rows.iter() {
             mark_body(&entry.body, Mark::Out, false, false);
@@ -724,11 +724,11 @@ impl AppState {
     fn share_row_at(&self, x: f64, y: f64, clamp: bool) -> Option<Snowflake> {
         let point = self
             .message_overlay
-            .compute_point(&self.messages_list, &gtk::graphene::Point::new(x as f32, y as f32))?;
+            .compute_point(&self.messages_column, &gtk::graphene::Point::new(x as f32, y as f32))?;
         let chat = self.chat.borrow();
-        let row = self.messages_list.row_at_y(point.y() as i32);
+        let row = self.row_at_y(f64::from(point.y()));
         match row {
-            Some(row) => chat.rows.iter().find(|entry| entry.row == row).map(|entry| entry.id),
+            Some(index) => chat.rows.get(index).map(|entry| entry.id),
             None if clamp => {
                 if point.y() < 0.0 {
                     chat.rows.first().map(|entry| entry.id)

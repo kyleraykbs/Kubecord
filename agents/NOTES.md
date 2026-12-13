@@ -1476,3 +1476,26 @@ Demos: `KUBECORD_DEMO=places-…` (list at the top of `demo.rs`).
   `adjustment::changed`, so the anchor is also put right from real places
   in the frame clock's `layout` signal (after GTK's; GTK lays out again
   before painting). Turn that off and the audit fails (845 px).
+
+## Loading older messages without stalling (2026-12-13)
+
+- A row inserted *before* siblings makes GTK restyle every sibling after it
+  and everything inside them (`gtk_css_node_reposition` invalidates the next
+  sibling, `_gtk_css_change_for_sibling` carries it down the chain; traced
+  with gdb on `gtk_css_node_real_update_style`: ~1000 style updates for one
+  message going in above 60). Prepending a page to the one list cost 0.13 ms
+  per message already loaded (21-31 ms a page at 160, ~250 ms at 2000).
+  Giving the rows their own CSS name did not help: it is not selector
+  matching on `row`, it is the restyle itself.
+- So older pages are separate `ListBox`es in `history_stack::HistoryStack`,
+  which draws its children bottom-up: each page is *appended* (nothing
+  after it to restyle) and drawn on top. `messages_list` holds the newest.
+  `chat.rows` stays the one ordered index of every row; places are measured
+  in `messages_column` (the viewport's child), never in one list.
+- Pages are built in slices from a tick callback (`build_older`,
+  `slice_budget` 1-4 ms each frame), newest first, each slice its own page.
+- `rebuild_row` keeps the row and swaps its child (a new row in its place
+  would restyle everything after it too).
+- Release build, scroll audit: layout on a load frame 21-31 ms -> 4-8 ms,
+  worst gap between frames 42-75 ms -> 15-17 ms. `KC_TIMING=1` with the
+  audit prints the frame phases of slow frames.

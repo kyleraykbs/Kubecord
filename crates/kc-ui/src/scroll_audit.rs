@@ -190,13 +190,16 @@ struct Findings {
     followed: Option<(glib::WeakRef<gtk::ListBoxRow>, f64, u64)>,
     /// Its place on screen last frame, and what was left to go.
     last: Option<(f64, f64)>,
-    /// The list's place in the scrolled content.
-    list_top: Option<f64>,
     rows: usize,
     /// Each row's height as last painted (by the row's address).
     heights: std::collections::HashMap<usize, i32>,
     /// Rows out of view that changed height after they were first painted.
     resized_out_of_view: u32,
+    /// When the last frame was painted.
+    painted_at: Option<Instant>,
+    /// The longest waits between two painted frames while gliding (ms),
+    /// longest first, and how many rows were shown then.
+    waits: Vec<(f64, usize)>,
 }
 
 impl AppState {
@@ -273,6 +276,36 @@ impl AppState {
         let app = self.clone();
         glib::timeout_add_local_once(Duration::from_millis(1500), move || {
             if let Some(clock) = app.window.frame_clock() {
+                if std::env::var_os("KC_TIMING").is_some() {
+                    let mono = Rc::new(Cell::new(0i64));
+                    {
+                        let mono = mono.clone();
+                        clock.connect_update(move |_| mono.set(glib::monotonic_time()));
+                    }
+                    let marks: Rc<RefCell<Vec<(&'static str, Instant)>>> = Rc::default();
+                    let mark = |name: &'static str| {
+                        let marks = marks.clone();
+                        move |_: &gtk::gdk::FrameClock| marks.borrow_mut().push((name, Instant::now()))
+                    };
+                    clock.connect_before_paint(mark("before"));
+                    clock.connect_update(mark("update"));
+                    clock.connect_layout(mark("layout"));
+                    clock.connect_paint(mark("paint"));
+                    let ended = marks.clone();
+                    clock.connect_after_paint(move |_| {
+                        let mut marks = ended.borrow_mut();
+                        if let (Some(first), Some(last)) = (marks.first(), marks.last())
+                            && last.1.duration_since(first.1).as_secs_f64() > 0.004
+                        {
+                            let mut line = String::new();
+                            for pair in marks.windows(2) {
+                                line += &format!(" {}->{} {:.1}", pair[0].0, pair[1].0, pair[1].1.duration_since(pair[0].1).as_secs_f64() * 1000.0);
+                            }
+                            eprintln!("timing: frame{line} (update at {:.6})", mono.get() as f64 / 1e6);
+                        }
+                        marks.clear();
+                    });
+                }
                 clock.connect_after_paint(move |_| watch());
             }
             // Spin the wheel up: steps 45 ms apart in bursts, pausing now
@@ -318,6 +351,15 @@ impl AppState {
             seen.gliding_frames += 1;
         }
         let rows = self.chat.borrow().rows.len();
+        let now = Instant::now();
+        if let Some(before) = seen.painted_at.replace(now)
+            && glide.is_some()
+        {
+            let wait = now.duration_since(before).as_secs_f64() * 1000.0;
+            seen.waits.push((wait, rows));
+            seen.waits.sort_by(|a, b| b.0.total_cmp(&a.0));
+            seen.waits.truncate(12);
+        }
         if rows > seen.rows && seen.rows > 0 {
             seen.loads += 1;
         }
@@ -367,19 +409,28 @@ impl AppState {
             }
         }
 
-        // The list's place in the scrolled content.
-        if let Some(column) = self.messages_list.parent()
-            && let Some(bounds) = self.messages_list.compute_bounds(&column)
+        // The newest messages' list sits right under the pages of older
+        // ones: nothing else (a spinner, say) comes between or pushes it.
+        if let Some(list) = self.messages_list.compute_bounds(&self.messages_column)
+            && let Some(history) = self.messages_history.compute_bounds(&self.messages_column)
             && adjustment.upper() > adjustment.page_size() + 1.0
         {
-            let top = f64::from(bounds.y());
-            if let Some(before) = seen.list_top
-                && (top - before).abs() > TOLERANCE
-            {
-                let fault = format!("frame {}: the message list moved {:.1} px in its column", seen.frames, top - before);
+            let gap = f64::from(list.y()) - f64::from(history.y() + history.height());
+            if gap.abs() > TOLERANCE {
+                let fault = format!("frame {}: {gap:.1} px between the older pages and the newest list", seen.frames);
                 seen.faults.push(fault);
             }
-            seen.list_top = Some(top);
+            // And the older pages right under the spacer that takes up the
+            // room a short conversation leaves.
+            if let Some(spacer) = self.messages_column.first_child()
+                && let Some(spacer) = spacer.compute_bounds(&self.messages_column)
+            {
+                let gap = f64::from(history.y()) - f64::from(spacer.y() + spacer.height());
+                if gap.abs() > TOLERANCE {
+                    let fault = format!("frame {}: {gap:.1} px above the older pages", seen.frames);
+                    seen.faults.push(fault);
+                }
+            }
         }
 
         // The followed message: where it is on screen.
@@ -448,7 +499,7 @@ impl AppState {
         let middle = value + adjustment.page_size() / 2.0;
         let chat = self.chat.borrow();
         let row = chat.rows.iter().find_map(|entry| {
-            let bounds = entry.row.compute_bounds(&self.messages_list)?;
+            let bounds = entry.row.compute_bounds(&self.messages_column)?;
             let top = f64::from(bounds.y());
             (top <= middle && top + f64::from(bounds.height()) > middle).then(|| entry.row.clone())
         });
@@ -480,6 +531,8 @@ impl AppState {
             "scroll-audit: profile {profile}: {} frames ({} gliding), {} loads, {} rows, {} resized out of view, {} faults",
             seen.frames, seen.gliding_frames, seen.loads, seen.rows, seen.resized_out_of_view, problems
         );
+        let waits: Vec<String> = seen.waits.iter().map(|(wait, rows)| format!("{wait:.0} ms ({rows} rows)")).collect();
+        eprintln!("scroll-audit: longest waits between frames: {}", waits.join(", "));
         eprintln!("scroll-audit: {}", if problems == 0 { "PASS" } else { "FAIL" });
         std::process::exit(if problems == 0 { 0 } else { 1 });
     }

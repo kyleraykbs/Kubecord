@@ -77,6 +77,11 @@ pub(crate) struct ChatView {
     pub(crate) keeper: Rc<std::cell::RefCell<crate::scroll_anchor::Keeper>>,
     /// A scroll-back fetch is scheduled for the next idle.
     older_queued: bool,
+    /// Rows of older messages are being built, a few each frame.
+    building_older: bool,
+    /// Bumped whenever the list is rebuilt: a build of older rows under
+    /// way for the list before stops.
+    list_epoch: u64,
     /// [`AppState::queue_scroll_settle`] is scheduled for the next idle.
     settle_queued: bool,
     /// Drafts of messages shown optimistically, by nonce, kept so a failed
@@ -98,6 +103,23 @@ pub(crate) struct ChatView {
     /// The message jumped to and when its highlight began; a row rebuilt for
     /// it meanwhile takes the highlight up where it was.
     flash: Option<(Snowflake, std::time::Instant)>,
+}
+
+/// How long one frame may spend building rows of older messages: a fifth of
+/// the frame (`interval_us`, 60 Hz when unknown), between 1 and 4 ms. Styling
+/// and laying the rows out takes a few times as long again, in the same
+/// frame, and the scroll under way must not miss it.
+fn slice_budget(interval_us: i64) -> std::time::Duration {
+    let interval = if interval_us > 0 { interval_us } else { 16_667 };
+    std::time::Duration::from_micros((interval / 5).clamp(1_000, 4_000) as u64)
+}
+
+/// A list for message rows: the chat's own, and each page of older ones.
+pub(crate) fn new_message_list() -> gtk::ListBox {
+    let list = gtk::ListBox::new();
+    list.set_selection_mode(gtk::SelectionMode::None);
+    list.add_css_class("kc-messages");
+    list
 }
 
 /// How long a message jumped to is held in the middle of the view.
@@ -237,6 +259,13 @@ pub(crate) fn continues(previous: &Message, message: &Message) -> bool {
         && day_key(&previous.timestamp) == day_key(&message.timestamp)
 }
 
+/// Takes a message's row out of the list it is in.
+fn remove_row(row: &gtk::ListBoxRow) {
+    if let Some(list) = row.parent().and_downcast::<gtk::ListBox>() {
+        list.remove(row);
+    }
+}
+
 impl AppState {
     /// Wires the scroll behaviour of the message list. Called once.
     pub(crate) fn connect_chat(self: &Rc<Self>) {
@@ -276,8 +305,11 @@ impl AppState {
         });
         let app = self.clone();
         let take_anchor = move || {
-            let keeper = app.chat.borrow().keeper.clone();
-            keeper.borrow_mut().painted(&app.messages_list, &app.messages_scroll);
+            let chat = app.chat.borrow();
+            let keeper = chat.keeper.clone();
+            keeper
+                .borrow_mut()
+                .painted(chat.rows.len(), &|index| chat.rows[index].row.clone(), &app.messages_scroll);
         };
         let take_anchor = Rc::new(take_anchor);
         // After each layout (GTK's own runs first: its handler was there
@@ -457,7 +489,7 @@ impl AppState {
             .then(|| {
                 let top = adjustment.value();
                 self.chat.borrow().rows.iter().find_map(|entry| {
-                    let bounds = entry.row.compute_bounds(&self.messages_list)?;
+                    let bounds = entry.row.compute_bounds(&self.messages_column)?;
                     let y = f64::from(bounds.y());
                     (y + f64::from(bounds.height()) > top).then(|| (entry.row.downgrade(), y - top))
                 })
@@ -472,7 +504,7 @@ impl AppState {
             let adjustment = app.messages_scroll.vadjustment();
             match &anchor {
                 Some((row, offset)) => {
-                    if let Some(bounds) = row.upgrade().and_then(|row| row.compute_bounds(&app.messages_list)) {
+                    if let Some(bounds) = row.upgrade().and_then(|row| row.compute_bounds(&app.messages_column)) {
                         let value = f64::from(bounds.y()) - offset;
                         if (adjustment.value() - value).abs() > 0.5 {
                             adjustment.set_value(value);
@@ -579,10 +611,13 @@ impl AppState {
         }
         self.hide_toolbar();
         clear_list(&self.messages_list);
+        self.messages_history.clear();
         {
             let mut chat = self.chat.borrow_mut();
             chat.channel = Some(channel_id);
             chat.rows.clear();
+            chat.building_older = false;
+            chat.list_epoch += 1;
             chat.keeper.borrow_mut().clear();
             chat.at_bottom = true;
         }
@@ -813,7 +848,7 @@ impl AppState {
             return;
         };
         self.show_message_list();
-        self.messages_list.insert(&entry.row, position as i32);
+        self.place_row(position, &entry.row);
         self.chat.borrow_mut().rows.insert(position, entry);
         self.refresh_grouping(channel_id, position + 1);
 
@@ -855,7 +890,7 @@ impl AppState {
                 .map(|position| (position, chat.rows.remove(position)))
         };
         if let Some((position, entry)) = removed {
-            self.messages_list.remove(&entry.row);
+            remove_row(&entry.row);
             // The next row may now start a group or lose its day divider.
             self.refresh_grouping(channel_id, position);
         }
@@ -887,37 +922,68 @@ impl AppState {
         let Some(entry) = entry else {
             return;
         };
-        // Whether the row being replaced holds the focus (a poll answer just
-        // clicked, say): removing a focused row sends the focus elsewhere in
-        // the list, which scrolls to it. And where the row sits on screen,
-        // to keep it there while the new one lays out.
+        // Whether the row holds the focus (a poll answer just clicked, say):
+        // its content going away sends the focus elsewhere, which scrolls
+        // to it.
         let adjustment = self.messages_scroll.vadjustment();
         let value = adjustment.value();
-        let old = std::mem::replace(&mut self.chat.borrow_mut().rows[position], entry);
+        let row = self.chat.borrow().rows[position].row.clone();
         let had_focus = gtk::prelude::GtkWindowExt::focus(&self.window)
-            .is_some_and(|focus| focus == old.row || focus.is_ancestor(&old.row));
+            .is_some_and(|focus| focus == row || focus.is_ancestor(&row));
         // "At the bottom" allows a little slack, so new messages keep the
         // view down; but when it is your own click that changed the row (a
         // poll vote), only a view right at the bottom follows it there.
         if had_focus && adjustment.upper() - adjustment.page_size() - value > 2.0 {
             self.chat.borrow_mut().at_bottom = false;
         }
-        // The message being read, from the list as it is now; when it is
-        // the row being replaced, the new row takes its place as the anchor.
-        // The view then holds through the new row's layout (`scroll_anchor`).
+        // The message being read, from the list as it is now. The view then
+        // holds through the new content's layout (`scroll_anchor`).
         self.take_anchor_now();
-        // Let go of the focus first: removing a focused row hands it to a
-        // neighbour, and giving it to the new row both make the list scroll
-        // the focused row into view (for a tall poll, away from where you
-        // were).
+        // Let go of the focus first: taken from under it, it goes to a
+        // neighbour, and the list scrolls that into view (for a tall poll,
+        // away from where you were).
         if had_focus {
             gtk::prelude::GtkWindowExt::set_focus(&self.window, None::<&gtk::Widget>);
         }
-        self.messages_list.remove(&old.row);
-        let row = self.chat.borrow().rows[position].row.clone();
-        self.messages_list.insert(&row, position as i32);
-        let keeper = self.chat.borrow().keeper.clone();
-        keeper.borrow_mut().replaced(&old.row, &row);
+        // The row stays and takes the new content. A new row put in its
+        // place would have GTK style every row after it afresh (see
+        // `history_stack`): an edit or a reaction far up a long
+        // conversation held the window for as long as a page loading did.
+        let content = entry.row.child();
+        entry.row.set_child(gtk::Widget::NONE);
+        row.set_child(content.as_ref());
+        self.chat.borrow_mut().rows[position].body = entry.body;
+    }
+
+    /// The index of the row shown at `y` in the message column, if any.
+    pub(crate) fn row_at_y(&self, y: f64) -> Option<usize> {
+        let chat = self.chat.borrow();
+        let span = |index: usize| {
+            let bounds = chat.rows[index].row.compute_bounds(&self.messages_column)?;
+            Some((f64::from(bounds.y()), f64::from(bounds.y() + bounds.height())))
+        };
+        let (mut low, mut high) = (0, chat.rows.len());
+        while low < high {
+            let middle = (low + high) / 2;
+            match span(middle) {
+                Some((_, bottom)) if bottom <= y => low = middle + 1,
+                _ => high = middle,
+            }
+        }
+        let (top, bottom) = span(low)?;
+        (top <= y && y < bottom).then_some(low)
+    }
+
+    /// Puts `row` in the lists as the one at `position` of the rows shown
+    /// (before it is added to them): ahead of the row now there, in that
+    /// row's list, or at the end of the newest list.
+    fn place_row(&self, position: usize, row: &gtk::ListBoxRow) {
+        let next = self.chat.borrow().rows.get(position).map(|entry| entry.row.clone());
+        let place = next.and_then(|next| Some((next.parent().and_downcast::<gtk::ListBox>()?, next.index())));
+        match place {
+            Some((list, index)) => list.insert(row, index),
+            None => self.messages_list.append(row),
+        }
     }
 
     /// After each layout, before the paint: keeps the bottom or the message
@@ -941,8 +1007,11 @@ impl AppState {
     /// Makes sure there is a message being read before rows change (see
     /// [`crate::scroll_anchor::Keeper::ensure`]).
     pub(crate) fn take_anchor_now(&self) {
-        let keeper = self.chat.borrow().keeper.clone();
-        keeper.borrow_mut().ensure(&self.messages_list, &self.messages_scroll);
+        let chat = self.chat.borrow();
+        let keeper = chat.keeper.clone();
+        keeper
+            .borrow_mut()
+            .ensure(chat.rows.len(), &|index| chat.rows[index].row.clone(), &self.messages_scroll);
     }
 
     /// History for the open channel arrived: build what is not shown yet.
@@ -956,50 +1025,117 @@ impl AppState {
         self.history_spinner.set_spinning(false);
         self.sync_history_spinner();
 
-        let oldest_shown = self.chat.borrow().rows.first().map(|entry| entry.id);
-        let Some(oldest_shown) = oldest_shown else {
+        if self.chat.borrow().rows.is_empty() {
             // First page for this channel.
             self.chat.borrow_mut().channel = None;
             self.render_messages();
             self.take_pending_jump(channel_id);
-            return;
-        };
-        let Some((_, _, store)) = self.active() else {
-            return;
-        };
-        let older = store.read(|state| {
-            let Some(buffer) = state.messages.get(&channel_id) else {
-                return Vec::new();
-            };
-            let messages = buffer.messages();
-            let end = messages.partition_point(|message| message.id < oldest_shown);
-            let start = end.saturating_sub(PAGE as usize);
-            (start..end)
-                .map(|index| {
-                    let previous = (index > 0).then(|| &messages[index - 1]);
-                    self.build_entry(&messages[index], previous, state)
-                })
-                .collect::<Vec<_>>()
-        });
-        if older.is_empty() {
             return;
         }
         // Scrolling far back may have unloaded the distant (newest) messages
         // from the store; drop the matching rows first (they are below the
         // viewport, so this frees memory without moving the view).
         self.trim_to_store(channel_id);
-        // The message being read, taken from the list as it is now: the
-        // rows going in above then move the view by their height as the
-        // list is laid out (see `scroll_anchor`), with no frame between.
-        self.take_anchor_now();
-        for (offset, entry) in older.iter().enumerate() {
-            self.messages_list.insert(&entry.row, offset as i32);
+        self.build_older(channel_id);
+    }
+
+    /// Builds the rows of up to a page of the messages the store has from
+    /// before the oldest one shown, a few each frame: all at once, a page
+    /// held the window for several frames in the middle of a scroll. The
+    /// view holds its place through each (`scroll_anchor`).
+    fn build_older(self: &Rc<Self>, channel_id: Snowflake) {
+        let epoch = {
+            let mut chat = self.chat.borrow_mut();
+            if std::mem::replace(&mut chat.building_older, true) {
+                return;
+            }
+            chat.list_epoch
+        };
+        let left = std::cell::Cell::new(PAGE as usize);
+        let first = std::cell::Cell::new(true);
+        let app = Rc::downgrade(self);
+        self.messages_scroll.add_tick_callback(move |_, clock| {
+            let Some(app) = app.upgrade() else {
+                return glib::ControlFlow::Break;
+            };
+            // Another list is shown now (it cleared the flag itself).
+            if app.chat.borrow().list_epoch != epoch {
+                return glib::ControlFlow::Break;
+            }
+            let budget = slice_budget(clock.refresh_info(clock.frame_time()).0);
+            let built = app.build_older_slice(channel_id, left.get(), budget, first.replace(false));
+            left.set(left.get().saturating_sub(built));
+            if built > 0 && left.get() > 0 {
+                return glib::ControlFlow::Continue;
+            }
+            app.chat.borrow_mut().building_older = false;
+            app.update_present();
+            // A quick scroll may be near the top again already; nothing
+            // else would ask (only when rows did go in: an empty page asks
+            // for nothing more).
+            let adjustment = app.messages_scroll.vadjustment();
+            if built > 0 && adjustment.value() < prefetch_distance(adjustment.page_size()) {
+                app.queue_load_older();
+            }
+            glib::ControlFlow::Break
+        });
+    }
+
+    /// Builds the rows of the messages just before the oldest one shown, as
+    /// many as fit in `budget` (one at least, `most` at most), and adds
+    /// them above the rest as a page of their own. Returns how many.
+    fn build_older_slice(
+        self: &Rc<Self>,
+        channel_id: Snowflake,
+        most: usize,
+        budget: std::time::Duration,
+        first: bool,
+    ) -> usize {
+        let Some(oldest_shown) = self.chat.borrow().rows.first().map(|entry| entry.id) else {
+            return 0;
+        };
+        let Some((_, _, store)) = self.active() else {
+            return 0;
+        };
+        let started = std::time::Instant::now();
+        let mut slice = store.read(|state| {
+            let Some(buffer) = state.messages.get(&channel_id) else {
+                return Vec::new();
+            };
+            let messages = buffer.messages();
+            let end = messages.partition_point(|message| message.id < oldest_shown);
+            let mut built = Vec::new();
+            // The newest first: next to what is shown.
+            for index in (end.saturating_sub(most)..end).rev() {
+                let previous = (index > 0).then(|| &messages[index - 1]);
+                built.push(self.build_entry(&messages[index], previous, state));
+                if started.elapsed() >= budget {
+                    break;
+                }
+            }
+            built
+        });
+        if slice.is_empty() {
+            return 0;
         }
-        let count = older.len();
-        self.chat.borrow_mut().rows.splice(0..0, older);
-        // The previously first row now has a predecessor.
-        self.refresh_grouping(channel_id, count);
-        self.update_present();
+        slice.reverse();
+        // The message being read, taken from the lists as they are now: the
+        // rows going in above then move the view by their height as they
+        // are laid out, with no frame between.
+        self.take_anchor_now();
+        let page = new_message_list();
+        for entry in &slice {
+            page.append(&entry.row);
+        }
+        self.messages_history.add_above(&page);
+        let count = slice.len();
+        self.chat.borrow_mut().rows.splice(0..0, slice);
+        // The row that was first now has one before it. (Those of this
+        // build's later slices were built knowing theirs.)
+        if first {
+            self.refresh_grouping(channel_id, count);
+        }
+        count
     }
 
     /// Removes rows newer than the store keeps, after a slide unloaded the
@@ -1028,7 +1164,7 @@ impl AppState {
             .is_some_and(|row| row.id > newest)
         {
             if let Some(entry) = self.chat.borrow_mut().rows.pop() {
-                self.messages_list.remove(&entry.row);
+                remove_row(&entry.row);
             }
         }
     }
@@ -1055,6 +1191,10 @@ impl AppState {
         let Some((_, http, store)) = self.active() else {
             return;
         };
+        // Rows of the last page are still being built: it asks again itself.
+        if self.chat.borrow().building_older {
+            return;
+        }
         // Rows already in the store but not built yet come first.
         let cached = store.read(|state| {
             state.messages.get(&channel_id).is_some_and(|buffer| {
