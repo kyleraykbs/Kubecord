@@ -341,9 +341,11 @@ mod tests {
 
     #[test]
     fn each_kind_has_its_own_switch() {
-        let mut prefs = CapturePreferences::default();
-        prefs.relationship_notifier = true;
-        prefs.notify_group_removed = false;
+        let mut prefs = CapturePreferences {
+            relationship_notifier: true,
+            notify_group_removed: false,
+            ..Default::default()
+        };
         assert!(wanted(&prefs, RemovalKind::Friend));
         assert!(!wanted(&prefs, RemovalKind::Group));
         prefs.relationship_notifier = false;

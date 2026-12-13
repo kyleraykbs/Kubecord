@@ -311,8 +311,10 @@ mod tests {
 
     #[test]
     fn only_settings_chosen_and_not_already_had_are_saved() {
-        let mut prefs = CapturePreferences::default();
-        prefs.new_server_settings = true;
+        let mut prefs = CapturePreferences {
+            new_server_settings: true,
+            ..Default::default()
+        };
         // The defaults: mute, both suppressions, mute events, push off.
         let said: Vec<_> = steps(&prefs, None).iter().map(|step| step.said).collect();
         assert_eq!(

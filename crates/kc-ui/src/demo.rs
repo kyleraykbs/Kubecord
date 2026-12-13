@@ -3783,7 +3783,8 @@ impl AppState {
     /// top). Popovers are saved to `<screenshot>.menu.png`.
     fn demo_places(self: &Rc<Self>, mode: &str, store: &kc_state::Store) {
         let channel = |id: u64| store.read(|state| state.channels.get(&Snowflake::new(id)).cloned());
-        let later = |delay: u64, step: Box<dyn FnOnce(&Rc<AppState>)>| {
+        type Step = Box<dyn FnOnce(&Rc<AppState>)>;
+        let later = |delay: u64, step: Step| {
             let app = self.clone();
             glib::timeout_add_local_once(Duration::from_millis(delay), move || step(&app));
         };
