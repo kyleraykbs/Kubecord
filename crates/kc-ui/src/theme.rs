@@ -77,9 +77,10 @@ pub(crate) fn transparency_css(opacity: u8, theme: Option<DiscordTheme>) -> Stri
     let opacity = opacity.clamp(1, 100);
     let title_opacity = opacity + (100 - opacity) / 2;
     let see = |color: &str| format!("color-mix(in srgb, {color} {opacity}%, transparent)");
-    // Raised surfaces (message box, cards, bars): a little more solid than
-    // the panes under them, and never fully opaque, in either theme.
-    let raised = (opacity + (100 - opacity) / 2).min(95);
+    // Raised surfaces (message box, cards, bars) lie over a pane: a tint on
+    // it, not a solid layer, or they hide the see-through (see
+    // `raised_alpha`).
+    let raised = raised_alpha(opacity);
     let lift = |color: &str| format!("color-mix(in srgb, {color} {raised}%, transparent)");
     let palette = theme.map(Palette::of);
     format!(
@@ -165,6 +166,31 @@ window.kc-main-window .kc-pane-sidebar headerbar:backdrop {{ box-shadow: inset 0
             .as_ref()
             .map_or("alpha(@window_fg_color, 0.1)", |p| p.border),
     )
+}
+
+/// How solid a raised surface (the message box, the voice card, the user
+/// bar) is drawn over its pane at window opacity `opacity`. It is laid on a
+/// pane already `opacity` solid, so the two together are
+/// `1 − (1 − pane)(1 − raised)`: drawn at 90% over an 80% pane (as they
+/// were) they came out 98% solid, and looked it. A 35% tint leaves them
+/// clearly see-through (87% over an 80% pane) while still a step firmer
+/// than the pane, at every opacity up to 80%. Above that it rises to 95%
+/// at 100%, where see-through is all but off and the colours should be as
+/// without it (never fully solid: a solid surface becomes the window's
+/// opaque region, and some compositors draw a stray line above it).
+pub(crate) fn raised_alpha(opacity: u8) -> u8 {
+    const TINT: u32 = 35;
+    const MOST: u32 = 95;
+    let opacity = u32::from(opacity.clamp(1, 100));
+    let alpha = if opacity <= 80 { TINT } else { TINT + (MOST - TINT) * (opacity - 80) / 20 };
+    alpha as u8
+}
+
+/// How solid `raised` over `pane` comes out together (both 0–100).
+#[cfg(test)]
+fn stacked(pane: u8, raised: u8) -> f64 {
+    let (pane, raised) = (f64::from(pane) / 100.0, f64::from(raised) / 100.0);
+    100.0 * (1.0 - (1.0 - pane) * (1.0 - raised))
 }
 
 /// One of Discord's themes, as the settings list them.
@@ -770,15 +796,16 @@ mod tests {
         assert!(dark.contains("box-shadow: inset 1px 0 rgba(151, 151, 159, 0.12);"));
         assert!(dark.contains(".kc-rail { background-color: #121214; }"));
         let see = transparency_css(80, Some(DiscordTheme::Dark(DiscordDarkTheme::Dark)));
-        // Raised surfaces: halfway between the panes and solid (90% at 80).
-        assert!(see.contains(".kc-userbar") && see.contains(" 90%, transparent)"));
+        // Raised surfaces: a tint over their pane (35% at 80).
+        assert!(see.contains(".kc-userbar") && see.contains(" 35%, transparent)"));
         assert!(transparency_css(80, None).contains(".kc-userbar"));
-        // The message box, cards and bars are a little see-through in both
-        // themes, never solid (a solid one becomes the opaque region).
-        assert!(see.contains(".kc-composer { background-color: color-mix(in srgb, #222327 90%, transparent); }"));
+        // The message box and cards (the voice card is one) are tinted the
+        // same in both themes.
+        assert!(see.contains(".kc-composer { background-color: color-mix(in srgb, #222327 35%, transparent); }"));
         let system = transparency_css(80, None);
-        assert!(system.contains(".kc-composer { background-color: color-mix(in srgb, color-mix(in srgb, @window_bg_color 94%, @window_fg_color) 90%, transparent); }"));
-        assert!(system.contains(".card { background-color:") && see.contains(".card { background-color:"));
+        assert!(system.contains(".kc-composer { background-color: color-mix(in srgb, color-mix(in srgb, @window_bg_color 94%, @window_fg_color) 35%, transparent); }"));
+        assert!(system.contains(".card { background-color: color-mix(in srgb,") && system.contains(" 35%, transparent); }"));
+        assert!(see.contains(".card { background-color:"));
         assert!(!see.contains(" 99%, transparent)") && !system.contains(" 99%, transparent)"));
         // Nearly solid panes still leave raised surfaces a touch see-through.
         assert!(transparency_css(100, None).contains(" 95%, transparent)"));
@@ -823,5 +850,48 @@ mod tests {
             ]
         );
         assert_eq!(font_faces(css)[1].file_name(), "gg-sans-700-italic.ttf");
+    }
+}
+
+#[cfg(test)]
+mod raised_tests {
+    use super::*;
+
+    /// The bug: the message box and the voice card looked solid in
+    /// see-through mode (90% over an 80% pane: 98% together).
+    #[test]
+    fn raised_surfaces_stay_visibly_see_through() {
+        for opacity in [30u8, 50, 65, 80] {
+            let together = stacked(opacity, raised_alpha(opacity));
+            // Firmer than the pane, but well short of solid: no more than
+            // 40% of the way from the pane to solid.
+            assert!(together > f64::from(opacity), "{opacity}: not raised at all");
+            assert!(
+                together <= f64::from(opacity) + 0.4 * f64::from(100 - opacity),
+                "{opacity}%: raised surfaces come out {together:.0}% solid"
+            );
+        }
+        assert!(stacked(80, raised_alpha(80)) < 90.0);
+    }
+
+    #[test]
+    fn raised_surfaces_rise_smoothly_to_nearly_solid() {
+        let alphas: Vec<u8> = (1..=100).map(raised_alpha).collect();
+        assert!(alphas.windows(2).all(|pair| pair[1] >= pair[0]), "{alphas:?}");
+        assert_eq!(raised_alpha(100), 95);
+        assert!(alphas.iter().all(|alpha| *alpha < 100), "a solid surface");
+    }
+
+    #[test]
+    fn every_raised_surface_uses_it() {
+        let css = transparency_css(80, None);
+        for selector in [".kc-composer", ".card", ".kc-userbar", ".kc-toolbar"] {
+            let at = css
+                .find(&format!("{selector} "))
+                .or_else(|| css.find(&format!("{selector},")))
+                .unwrap_or_else(|| panic!("{selector} missing"));
+            let rule = &css[at..at + css[at..].find('}').unwrap()];
+            assert!(rule.contains(" 35%, transparent)"), "{selector}: {rule}");
+        }
     }
 }
