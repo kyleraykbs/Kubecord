@@ -194,10 +194,31 @@ pub struct ReactionEmoji {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Reaction {
+    /// Normal and super (burst) reactions together.
     pub count: u32,
     #[serde(default)]
     pub me: bool,
     pub emoji: ReactionEmoji,
+    /// The count split into normal and super reactions, when Discord sent
+    /// it (kept up to date by the gateway events).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub count_details: Option<ReactionCountDetails>,
+}
+
+impl Reaction {
+    /// Only super reactions: who reacted is asked for as `type=1`.
+    pub fn burst_only(&self) -> bool {
+        self.count_details
+            .is_some_and(|details| details.normal == 0 && details.burst > 0)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ReactionCountDetails {
+    #[serde(default)]
+    pub burst: u32,
+    #[serde(default)]
+    pub normal: u32,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]

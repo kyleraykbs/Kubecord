@@ -1194,3 +1194,59 @@ thread as the gateway task does; `KUBECORD_DEMO_SCALE=3` for 300 servers,
   365+143 ms for READY, then the presences freeze).
 - The demo's store listener now continues past `Lagged` as the session's
   does; stopping there had hidden the presence storm at 3x.
+
+## Chat features: link previews, who reacted, link tracking, View Raw (2026-12-12)
+
+- **Message Link Previews** (`message_links.rs`, `message_link_embeds`):
+  `discord.com/channels/<g|@me>/<c>/<m>` links (also ptb./canary./www.,
+  discordapp.com; not in code or `<…>`, at most 3, not to itself) get a
+  card under the message: 20 px avatar, name in role colour, time, text
+  through `text_widget` cut to 4 lines/300 chars, first non-spoiler image,
+  "#channel · Server" or "Direct Message with X"; click =
+  `jump_to_result`. Store copy first; else the web client's
+  `fetchMessage`: `GET /channels/{c}/messages?limit=1&around={m}` (bundle:
+  `async fetchMessage(e){…s.Bo.get({url:D.Rsh.MESSAGES(t),query:{limit:1,
+  around:n}…` → `HttpClient::messages_around(c, 1, m)`), answer checked
+  for the id (around answers with a neighbour when it is gone). Cached per
+  (account, message) for the session, failures too (card hidden); never
+  fetched for a channel not in the store or without VIEW_CHANNEL and
+  READ_MESSAGE_HISTORY. Clicking a message link in text still opens the
+  browser (only the card jumps).
+- **Who Reacted** (`who_reacted.rs`): a custom tooltip on each reaction
+  chip (query-tooltip, like `guild_hover`): `:name:`, up to 3 faces and
+  names, "and N more". Request = the web client's hover tooltip
+  (`MessageReactionsStore.getReactions(c, m, emoji, 3, type)` →
+  `GET …/reactions/{emoji}?limit=3&type=0|1`; `HttpClient::reactors` now
+  takes limit and burst). Cached per (account, message, emoji, burst) with
+  the count it was asked at; asked again only when the chip's count
+  differs. `type=1` when the reaction is super reactions only:
+  `Reaction.count_details` (burst/normal) is now kept from REST/READY and
+  updated by the reaction reducer from the event's `burst`/`type`.
+  `who_reacted_inline`: three 16 px overlapping faces in the chip; asked
+  for through a queue (one request per 333 ms tick, only for chips inside
+  their ScrolledWindow's visible part; ticks stop when nothing queued is
+  on screen, chat scrolling restarts them).
+- **Remove Link Tracking** (`link_tracking.rs`, `strip_tracking`): pure
+  `strip_tracking(text)` applied in `send_current` after slash handling,
+  so sends and edits. Global list (utm_*, fbclid, gclid, dclid, msclkid,
+  mc_cid/eid, igshid/igsh, _hsenc/_hsmi, yclid, spm, …) plus `si`
+  (YouTube/Spotify/SoundCloud), `feature=share|shared` (YouTube),
+  ref_src/ref_url (X/Twitter), `s`/`t` on X status links. Untouched links
+  are never rewritten; code spans and masked-link text are skipped; links
+  end like Discord's rule (not on `.,:;"')]`).
+- **View Raw** (`view_raw.rs`): message (toolbar "More" menu; messages have
+  no right-click menu of their own), channel (sidebar menu), server
+  (server-name menu and the rail's right-click), user (user menu and
+  profile "…"). Serializes the store's struct (`#[serde(skip)]` fields
+  absent), `scrub`s token/email/phone/password-like keys, monospace
+  selectable TextView; messages have a Content/JSON switcher; Copy copies
+  the page shown.
+- **Voice messages** had no download: the player card now has a Download
+  button and a right-click Download (`download_attachment`, now
+  `pub(crate)`).
+- Demos: `chat-extras` (card, faces, voice download), `chat-reactors`
+  (tooltip panel in a popover → `<shot>.menu.png`), `view-raw`.
+- **Shared target dir gotcha:** cargo hashes path packages relative to the
+  workspace root, so every worktree's kc-state/kc-ui share artifacts in
+  `target-agents`; a build can say "Finished" with another agent's code.
+  `touch` your changed crates' sources right before building/running.

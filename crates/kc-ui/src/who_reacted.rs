@@ -1,0 +1,369 @@
+//! Who Reacted (Settings → Features): pointing at a reaction lists who
+//! reacted with it (faces and names, "and N more"); with Faces Beside
+//! Reactions, the first few faces also sit inside each reaction.
+//!
+//! The people come from Discord as the web client asks for them when a
+//! reaction is pointed at: the first 3, `GET /channels/{c}/messages/{m}/
+//! reactions/{emoji}?limit=3&type={0 normal | 1 super}`. They are kept for
+//! the session and asked for again only once that reaction's count has
+//! changed. The faces beside reactions are asked for without pointing,
+//! so through a small queue: one request at a time, at most
+//! [`PER_SECOND`] a second, only for reactions on screen.
+
+use std::cell::{Cell, RefCell};
+use std::collections::{HashMap, VecDeque};
+use std::rc::Rc;
+use std::time::Duration;
+
+use gtk::glib;
+use gtk::prelude::*;
+
+use kc_core::Snowflake;
+use kc_http::cdn;
+use kc_state::{Message, Reaction, User};
+
+use crate::session::AccountId;
+use crate::shell::AppState;
+use crate::widgets::label;
+
+/// How many people are asked for (the web client's tooltip asks for 3).
+const LIMIT: u8 = 3;
+/// The queue's pace for faces beside reactions.
+const PER_SECOND: u64 = 3;
+
+/// One reaction of one message, as seen by one account.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct Key {
+    account: AccountId,
+    message_id: Snowflake,
+    /// The REST form: the character, or `name:id`.
+    emoji: String,
+    burst: bool,
+}
+
+/// The first reactors, and the count they were asked for at.
+struct Reactors {
+    count: u32,
+    users: Vec<User>,
+}
+
+/// A chip that wants to know when its reactors arrive.
+struct Waiter {
+    chip: glib::WeakRef<gtk::ToggleButton>,
+    faces: Option<glib::WeakRef<gtk::Box>>,
+}
+
+/// A reaction waiting in the faces queue.
+struct Queued {
+    key: Key,
+    channel_id: Snowflake,
+    count: u32,
+    chip: glib::WeakRef<gtk::ToggleButton>,
+    faces: glib::WeakRef<gtk::Box>,
+}
+
+thread_local! {
+    static KNOWN: RefCell<HashMap<Key, Reactors>> = RefCell::default();
+    /// Asked for, not answered yet.
+    static ASKED: RefCell<HashMap<Key, Vec<Waiter>>> = RefCell::default();
+    static QUEUE: RefCell<VecDeque<Queued>> = RefCell::default();
+    static TICKING: Cell<bool> = const { Cell::new(false) };
+    /// Whether scrolling the chat restarts the queue (hooked once).
+    static HOOKED: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Whether `chip` is in view: shown, and inside its scrolled window's
+/// visible part.
+fn on_screen(chip: &gtk::ToggleButton) -> bool {
+    if !chip.is_mapped() {
+        return false;
+    }
+    let Some(scroll) = chip.ancestor(gtk::ScrolledWindow::static_type()) else {
+        return true;
+    };
+    chip.compute_bounds(&scroll).is_some_and(|bounds| {
+        bounds.y() + bounds.height() > 0.0 && bounds.y() < scroll.height() as f32
+    })
+}
+
+/// The cached reactors of `key`, with whether they are still current for
+/// `count`.
+fn known(key: &Key, count: u32) -> Option<(Vec<User>, bool)> {
+    KNOWN.with_borrow(|known| known.get(key).map(|reactors| (reactors.users.clone(), reactors.count == count)))
+}
+
+impl AppState {
+    /// Adds Who Reacted to a reaction chip of `message` (its tooltip, and
+    /// with the inline option the faces inside `content`), as switched on.
+    pub(crate) fn attach_who_reacted(
+        self: &Rc<Self>,
+        chip: &gtk::ToggleButton,
+        content: &gtk::Box,
+        message: &Message,
+        reaction: &Reaction,
+        emoji: &str,
+    ) {
+        let (hover, inline) = {
+            let prefs = self.capture.borrow();
+            (prefs.who_reacted, prefs.who_reacted && prefs.who_reacted_inline)
+        };
+        if !hover || message.send_state != kc_state::SendState::Sent || message.deleted {
+            return;
+        }
+        let Some((account, _, _)) = self.active() else {
+            return;
+        };
+        let key = Key {
+            account,
+            message_id: message.id,
+            emoji: emoji.to_owned(),
+            burst: reaction.burst_only(),
+        };
+        let (channel_id, count) = (message.channel_id, reaction.count);
+        let name = reaction.emoji.name.clone().unwrap_or_default();
+
+        let faces = inline.then(|| {
+            let faces = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+            faces.add_css_class("kc-reaction-faces");
+            faces.set_valign(gtk::Align::Center);
+            content.append(&faces);
+            faces
+        });
+        if let Some(faces) = &faces {
+            match known(&key, count) {
+                Some((users, current)) => {
+                    self.fill_faces(faces, &users);
+                    if !current {
+                        self.queue_reactors(key.clone(), channel_id, count, chip, faces);
+                    }
+                }
+                None => self.queue_reactors(key.clone(), channel_id, count, chip, faces),
+            }
+        }
+
+        chip.set_has_tooltip(true);
+        let app = Rc::downgrade(self);
+        let faces = faces.map(|faces| faces.downgrade());
+        chip.connect_query_tooltip(move |chip, _, _, _, tooltip| {
+            let Some(app) = app.upgrade() else {
+                return false;
+            };
+            let found = known(&key, count);
+            if !found.as_ref().is_some_and(|(_, current)| *current) {
+                app.ask_reactors(&key, channel_id, count, chip, faces.as_ref().and_then(glib::WeakRef::upgrade).as_ref());
+            }
+            tooltip.set_custom(Some(&app.reactors_panel(&name, channel_id, count, found.map(|(users, _)| users))));
+            true
+        });
+    }
+
+    /// The tooltip: the emoji's name, then each reactor, "and N more".
+    fn reactors_panel(&self, name: &str, channel_id: Snowflake, count: u32, users: Option<Vec<User>>) -> gtk::Widget {
+        let panel = gtk::Box::new(gtk::Orientation::Vertical, 6);
+        panel.add_css_class("kc-reactors");
+        panel.append(&label(&format!(":{name}:"), &["heading"]));
+        let Some(users) = users else {
+            panel.append(&label("Loading…", &["dim-label"]));
+            return panel.upcast();
+        };
+        let named: Vec<(String, String, Snowflake, Option<String>)> = self
+            .with_session(|session| {
+                session.store.read(|state| {
+                    let guild = state.channels.get(&channel_id).and_then(|channel| channel.guild_id);
+                    users
+                        .iter()
+                        .filter(|user| !state.is_blocked(user.id))
+                        .map(|user| {
+                            (state.display_name(guild, user), user.username.clone(), user.id, user.avatar.clone())
+                        })
+                        .collect()
+                })
+            })
+            .unwrap_or_default();
+        for (name, username, id, avatar) in &named {
+            let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+            row.append(&self.images.avatar(20, name, Some(&cdn::user_avatar(*id, avatar.as_deref(), 40))));
+            row.append(&label(name, &[]));
+            if name != username {
+                row.append(&label(username, &["dim-label"]));
+            }
+            panel.append(&row);
+        }
+        let more = (count as usize).saturating_sub(named.len());
+        if named.is_empty() {
+            panel.append(&label("Nobody you can see", &["dim-label"]));
+        } else if more > 0 {
+            panel.append(&label(&format!("and {more} more"), &["dim-label"]));
+        }
+        panel.upcast()
+    }
+
+    /// Up to three overlapping faces.
+    fn fill_faces(&self, faces: &gtk::Box, users: &[User]) {
+        crate::widgets::clear_box(faces);
+        for user in users.iter().take(LIMIT as usize) {
+            let face = self.images.avatar(
+                16,
+                user.display_name(),
+                Some(&cdn::user_avatar(user.id, user.avatar.as_deref(), 32)),
+            );
+            face.add_css_class("kc-reaction-face");
+            faces.append(&face);
+        }
+        faces.set_visible(!users.is_empty());
+    }
+
+    /// Asks for `key`'s reactors now (pointing at it), unless already
+    /// asked; `chip` (and its `faces`) are told when they arrive.
+    fn ask_reactors(
+        self: &Rc<Self>,
+        key: &Key,
+        channel_id: Snowflake,
+        count: u32,
+        chip: &gtk::ToggleButton,
+        faces: Option<&gtk::Box>,
+    ) {
+        let waiter = Waiter { chip: chip.downgrade(), faces: faces.map(|faces| faces.downgrade()) };
+        let first = ASKED.with_borrow_mut(|asked| match asked.get_mut(key) {
+            Some(waiting) => {
+                // The tooltip asks on every pointer move: once per chip.
+                if !waiting.iter().any(|known| known.chip.upgrade() == waiter.chip.upgrade()) {
+                    waiting.push(waiter);
+                }
+                false
+            }
+            None => {
+                asked.insert(key.clone(), vec![waiter]);
+                true
+            }
+        });
+        if !first {
+            return;
+        }
+        let Some((account, http, store)) = self.active() else {
+            ASKED.with_borrow_mut(|asked| asked.remove(key));
+            return;
+        };
+        if account != key.account {
+            ASKED.with_borrow_mut(|asked| asked.remove(key));
+            return;
+        }
+        let key = key.clone();
+        let (message_id, emoji, burst) = (key.message_id, key.emoji.clone(), key.burst);
+        crate::video_setup::spawn_local(
+            self,
+            async move { http.reactors(channel_id, message_id, &emoji, LIMIT, burst).await },
+            move |app, result| {
+                // A failure (no access, deleted) is kept too, until the
+                // count changes, so it is not asked for again and again.
+                let users: Vec<User> = result
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(|user| !store.read(|state| state.is_blocked(user.id)))
+                    .collect();
+                KNOWN.with_borrow_mut(|known| known.insert(key.clone(), Reactors { count, users: users.clone() }));
+                let waiting = ASKED.with_borrow_mut(|asked| asked.remove(&key)).unwrap_or_default();
+                for waiter in waiting {
+                    if let Some(faces) = waiter.faces.as_ref().and_then(glib::WeakRef::upgrade) {
+                        app.fill_faces(&faces, &users);
+                    }
+                    if let Some(chip) = waiter.chip.upgrade() {
+                        chip.trigger_tooltip_query();
+                    }
+                }
+            },
+        );
+    }
+
+    /// Puts a reaction in the faces queue (once) and starts the queue.
+    fn queue_reactors(
+        self: &Rc<Self>,
+        key: Key,
+        channel_id: Snowflake,
+        count: u32,
+        chip: &gtk::ToggleButton,
+        faces: &gtk::Box,
+    ) {
+        // Already asked: wait for that answer.
+        let asked = ASKED.with_borrow_mut(|asked| {
+            asked.get_mut(&key).map(|waiting| {
+                waiting.push(Waiter { chip: chip.downgrade(), faces: Some(faces.downgrade()) });
+            })
+        });
+        if asked.is_some() {
+            return;
+        }
+        QUEUE.with_borrow_mut(|queue| {
+            // A redrawn chip replaces the one queued before it.
+            queue.retain(|queued| queued.key != key && queued.chip.upgrade().is_some());
+            queue.push_back(Queued { key, channel_id, count, chip: chip.downgrade(), faces: faces.downgrade() });
+        });
+        if !HOOKED.replace(true) {
+            let app = Rc::downgrade(self);
+            self.messages_scroll.vadjustment().connect_value_changed(move |_| {
+                if let Some(app) = app.upgrade() {
+                    app.run_reactors_queue();
+                }
+            });
+        }
+        self.run_reactors_queue();
+    }
+
+    /// Starts the queue's ticks if they are not running. Each tick asks for
+    /// the first queued reaction on screen; the ticks stop when none is.
+    fn run_reactors_queue(self: &Rc<Self>) {
+        if TICKING.replace(true) {
+            return;
+        }
+        let app = Rc::downgrade(self);
+        glib::timeout_add_local(Duration::from_millis(1000 / PER_SECOND), move || {
+            let Some(app) = app.upgrade() else {
+                TICKING.set(false);
+                return glib::ControlFlow::Break;
+            };
+            let next = QUEUE.with_borrow_mut(|queue| {
+                queue.retain(|queued| queued.chip.upgrade().is_some());
+                let at = queue
+                    .iter()
+                    .position(|queued| queued.chip.upgrade().is_some_and(|chip| on_screen(&chip)))?;
+                queue.remove(at)
+            });
+            let Some(next) = next else {
+                TICKING.set(false);
+                return glib::ControlFlow::Break;
+            };
+            if let Some(chip) = next.chip.upgrade() {
+                let faces = next.faces.upgrade();
+                if known(&next.key, next.count).is_none_or(|(_, current)| !current) {
+                    app.ask_reactors(&next.key, next.channel_id, next.count, &chip, faces.as_ref());
+                }
+            }
+            glib::ControlFlow::Continue
+        });
+    }
+
+    /// The demo's look at a reaction's tooltip: the same panel in a
+    /// popover on `chip` (a tooltip cannot be brought up from a script).
+    pub(crate) fn demo_reactors_popover(
+        &self,
+        chip: &gtk::Widget,
+        name: &str,
+        channel_id: Snowflake,
+        count: u32,
+        users: Vec<User>,
+    ) -> gtk::Popover {
+        let popover = gtk::Popover::new();
+        popover.set_child(Some(&self.reactors_panel(name, channel_id, count, Some(users))));
+        popover.set_parent(chip);
+        popover.set_autohide(false);
+        popover.popup();
+        popover
+    }
+}
+
+/// Makes `users` the known reactors of a message's reaction (for the demo,
+/// which cannot ask Discord).
+pub(crate) fn demo_seed(account: AccountId, message_id: Snowflake, emoji: &str, count: u32, users: Vec<User>) {
+    let key = Key { account, message_id, emoji: emoji.to_owned(), burst: false };
+    KNOWN.with_borrow_mut(|known| known.insert(key, Reactors { count, users }));
+}

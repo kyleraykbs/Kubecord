@@ -157,6 +157,44 @@ impl AppState {
         card.append(&time);
 
         let url = if attachment.url.is_empty() { attachment.proxy_url.clone() } else { attachment.url.clone() };
+
+        // Saving it, as any attachment: a button, and Download on a
+        // right-click of the card.
+        let download = icon_button(
+            crate::widgets::first_icon(&["folder-download-symbolic", "document-save-symbolic"]),
+            "Download",
+        );
+        download.set_valign(gtk::Align::Center);
+        let app = self.clone();
+        let (save_url, filename) = (url.clone(), attachment.filename.clone());
+        download.connect_clicked(move |_| app.download_attachment(&save_url, &filename));
+        card.append(&download);
+        let menu = gtk::GestureClick::new();
+        menu.set_button(gtk::gdk::BUTTON_SECONDARY);
+        let app = self.clone();
+        let (save_url, filename) = (url.clone(), attachment.filename.clone());
+        menu.connect_pressed(move |gesture, _, x, y| {
+            gesture.set_state(gtk::EventSequenceState::Claimed);
+            let Some(anchor) = gesture.widget() else {
+                return;
+            };
+            let popover = gtk::Popover::new();
+            let item = crate::menu::menu_item("Download", false);
+            let inner = popover.clone();
+            let app_item = app.clone();
+            let (url, name) = (save_url.clone(), filename.clone());
+            item.connect_clicked(move |_| {
+                inner.popdown();
+                app_item.download_attachment(&url, &name);
+            });
+            let items = gtk::Box::new(gtk::Orientation::Vertical, 2);
+            items.add_css_class("kc-menu");
+            items.append(&item);
+            popover.set_child(Some(&items));
+            app.anchor_popover(&popover, &anchor, x, y);
+            popover.popup();
+        });
+        card.add_controller(menu);
         let playback = Rc::new(Playback {
             url,
             duration,

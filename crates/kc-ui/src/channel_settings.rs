@@ -230,6 +230,13 @@ impl AppState {
                 app.set_status("Channel ID copied");
             }),
         );
+        if self.view_raw_on() {
+            add(
+                "View Raw",
+                false,
+                Box::new(move |app| app.show_raw(crate::view_raw::RawTarget::Channel(id))),
+            );
+        }
     }
 
     /// Mute and the notification level for a channel or category: the
