@@ -16,6 +16,47 @@ use crate::tile_grid::{self, TileGrid};
 use crate::widgets::{clear_box, empty_state, label};
 
 const TILE_AVATAR: i32 = 80;
+/// Room kept clear above and below a tile's avatar: the name along the
+/// bottom (and the same above, the avatar being centred).
+const TILE_CLEARANCE: i32 = 40;
+/// The biggest a tile's avatar gets.
+const TILE_AVATAR_MOST: i32 = 160;
+
+/// How big a tile's avatar is in a `width` × `height` tile: about half its
+/// height (it was a fixed 80, leaving much of a big tile empty), clear of
+/// the name along the bottom, never wider than 45% of the tile, and within
+/// 48..=160.
+pub(crate) fn tile_avatar(width: i32, height: i32) -> i32 {
+    if width <= 0 || height <= 0 {
+        return TILE_AVATAR;
+    }
+    let by_height = (f64::from(height) * 0.55) as i32;
+    let clear = height - 2 * TILE_CLEARANCE;
+    let by_width = (f64::from(width) * 0.45) as i32;
+    by_height.min(clear).min(by_width).clamp(48, TILE_AVATAR_MOST)
+}
+
+/// Keeps `avatar` sized to its tile as the tile is laid out. An overlay
+/// asks where each overlaid child goes on every layout, which gives the
+/// tile's size without a callback every frame; the avatar is resized after
+/// that layout (resizing within it would lay it out again mid-way).
+fn grow_with_tile(tile: &gtk::Overlay, avatar: &libadwaita::Avatar) {
+    let probe = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    probe.set_can_target(false);
+    tile.add_overlay(&probe);
+    let avatar = avatar.downgrade();
+    tile.connect_get_child_position(move |tile, child| {
+        if child == probe.upcast_ref::<gtk::Widget>()
+            && let Some(avatar) = avatar.upgrade()
+        {
+            let wanted = tile_avatar(tile.width(), tile.height());
+            if avatar.size() != wanted {
+                glib::idle_add_local_once(move || avatar.set_size(wanted));
+            }
+        }
+        None
+    });
+}
 /// Size of a tile in the row under an enlarged one (16:9).
 const MINI_TILE: (i32, i32) = (176, 99);
 
@@ -751,6 +792,10 @@ impl AppState {
                 let avatar = self
                     .images
                     .avatar(avatar_size, &person.name, Some(&person.avatar));
+                // In the grid and on stage, as big as the tile allows.
+                if role != Role::Mini {
+                    grow_with_tile(&tile, &avatar);
+                }
                 centred(&[avatar.upcast()]).upcast()
             }
             Face::Connecting => {
@@ -1603,5 +1648,39 @@ impl AppState {
         if let Some(dialog) = dialog {
             dialog.close();
         }
+    }
+}
+
+#[cfg(test)]
+mod tile_avatar_tests {
+    use super::*;
+
+    /// The tile from the report: about 340 × 190, its avatar a fixed 80.
+    #[test]
+    fn a_tile_avatar_fills_more_of_its_tile() {
+        assert!(tile_avatar(340, 190) >= 100, "{}", tile_avatar(340, 190));
+        assert!(tile_avatar(370, 209) > TILE_AVATAR);
+    }
+
+    #[test]
+    fn it_stays_clear_of_the_name_and_the_sides() {
+        for (width, height) in [(340, 190), (200, 140), (600, 340), (900, 500), (180, 300)] {
+            let size = tile_avatar(width, height);
+            assert!(size <= TILE_AVATAR_MOST, "{width}x{height}: {size}");
+            if size > 48 {
+                // Centred: its bottom above the name's room.
+                assert!(height / 2 + size / 2 <= height - TILE_CLEARANCE, "{width}x{height}: {size}");
+                assert!(f64::from(size) <= f64::from(width) * 0.45, "{width}x{height}: {size}");
+            }
+        }
+    }
+
+    #[test]
+    fn it_grows_with_the_tile_and_has_bounds() {
+        let sizes: Vec<i32> = (100..=600).step_by(20).map(|height| tile_avatar(height * 16 / 9, height)).collect();
+        assert!(sizes.windows(2).all(|pair| pair[1] >= pair[0]), "{sizes:?}");
+        assert_eq!(tile_avatar(2000, 1200), TILE_AVATAR_MOST);
+        assert_eq!(tile_avatar(60, 40), 48);
+        assert_eq!(tile_avatar(0, 0), TILE_AVATAR);
     }
 }
