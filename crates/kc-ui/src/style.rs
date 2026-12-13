@@ -1563,6 +1563,74 @@ image.kc-server-muted {
     border-radius: 8px 8px 0 0;
     background-color: @accent_bg_color;
 }
+
+/* The in-window media viewer (media_overlay.rs): light on a dark scrim
+   in every theme, the window behind dimmed and slightly blurred. */
+.kc-media-viewer {
+    color: white;
+}
+.kc-media-scrim {
+    background-color: alpha(black, 0.82);
+}
+.kc-media-behind {
+    filter: blur(3px);
+}
+.kc-media-owner .kc-media-time {
+    color: alpha(white, 0.7);
+}
+.kc-media-pill {
+    padding: 4px;
+    border-radius: 9999px;
+    background-color: alpha(#1e1f22, 0.92);
+    box-shadow: 0 2px 10px alpha(black, 0.35);
+}
+.kc-media-pill button {
+    min-width: 34px;
+    min-height: 34px;
+    padding: 0;
+    border-radius: 9999px;
+    color: alpha(white, 0.85);
+}
+.kc-media-pill button:hover {
+    color: white;
+    background-color: alpha(white, 0.1);
+}
+.kc-media-pill button:disabled {
+    color: alpha(white, 0.3);
+}
+.kc-media-pill separator {
+    background-color: alpha(white, 0.15);
+}
+.kc-media-nav {
+    min-width: 44px;
+    min-height: 44px;
+    color: white;
+    background-color: alpha(#1e1f22, 0.85);
+    opacity: 0;
+    transition: opacity 150ms ease;
+}
+.kc-media-viewer.kc-media-active .kc-media-nav,
+.kc-media-nav:hover,
+.kc-media-nav:focus-visible {
+    opacity: 1;
+}
+.kc-media-nav:hover {
+    background-color: alpha(#2b2d31, 0.95);
+}
+.kc-media-counter {
+    padding: 3px 12px;
+    border-radius: 9999px;
+    background-color: alpha(black, 0.6);
+    font-size: 0.9em;
+}
+/* A spoiler's cover keeps the media's rounded corners. */
+.kc-spoiler-cover {
+    border-radius: 8px;
+}
+.kc-media-video {
+    border-radius: 8px;
+    background-color: black;
+}
 "#;
 
 /// Installs the stylesheet for the default display. Safe to call once GTK

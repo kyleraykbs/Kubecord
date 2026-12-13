@@ -323,7 +323,7 @@ impl AppState {
 
     /// A window for a video taken out of the chat, carrying on from where
     /// it was.
-    fn pop_out_chat_video(self: &Rc<Self>, video: gtk::Video, link: &str) {
+    pub(crate) fn pop_out_chat_video(self: &Rc<Self>, video: gtk::Video, link: &str) {
         video.set_hexpand(true);
         video.set_vexpand(true);
         video.remove_css_class("kc-inline-video");

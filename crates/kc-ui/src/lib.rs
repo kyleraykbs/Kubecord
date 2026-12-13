@@ -62,6 +62,7 @@ mod logger;
 mod login;
 mod markdown;
 mod media_menu;
+mod media_overlay;
 mod media_proxy;
 mod media_stream;
 mod members;

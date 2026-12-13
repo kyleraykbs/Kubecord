@@ -106,6 +106,15 @@ mod imp {
             let Some(pipeline) = self.pipeline.borrow().clone() else {
                 return false;
             };
+            // Played again after the end: from the start. The pipeline is
+            // still at its end (GTK only marks the stream ended), and set
+            // playing there it would end again at once.
+            let obj = self.obj();
+            if obj.is_ended() {
+                let replay = pipeline.seek_simple(gst::SeekFlags::FLUSH | gst::SeekFlags::KEY_UNIT, gst::ClockTime::ZERO);
+                tracing::debug!(ok = replay.is_ok(), "video replay");
+                obj.update(0);
+            }
             pipeline.set_state(gst::State::Playing).is_ok()
         }
 

@@ -189,7 +189,12 @@ impl AppState {
                 gallery.set_child_spacing(4);
                 gallery.set_line_spacing(4);
                 for item in component["items"].as_array().into_iter().flatten() {
-                    if let Some(attachment) = media_attachment(&item["media"], None) {
+                    if let Some(mut attachment) = media_attachment(&item["media"], None) {
+                        // A gallery item's own spoiler mark (the attachment
+                        // flag for "is spoiler").
+                        if item["spoiler"].as_bool() == Some(true) {
+                            attachment.flags |= 1 << 3;
+                        }
                         gallery.append(&self.attachment_widget(&attachment));
                     }
                 }
