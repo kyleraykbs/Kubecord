@@ -84,6 +84,12 @@ impl AppState {
                 // call in this channel is already up.
                 let is_dm = matches!(kind, ChannelType::Dm | ChannelType::GroupDm);
                 self.dm_call_button.set_visible(is_dm);
+                self.dm_add_button.set_visible(is_dm);
+                self.dm_add_button.set_tooltip_text(Some(if kind == ChannelType::GroupDm {
+                    "Add Friends to Group"
+                } else {
+                    "Add Friends to DM"
+                }));
                 if is_dm {
                     let in_call = self
                         .with_session(|session| {

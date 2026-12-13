@@ -112,6 +112,7 @@ pub fn run() -> glib::ExitCode {
         std::thread::spawn(crate::code::warm);
         // Before any button picks its icon.
         crate::widgets::keep_icons_drawable();
+        crate::widgets::install_own_icons();
 
         let accounts = match AccountStore::load() {
             Ok(accounts) => accounts,
@@ -695,6 +696,24 @@ impl AppState {
         let app = self.clone();
         self.dm_call_button
             .connect_clicked(move |_| app.toggle_dm_call());
+        // In a DM: a new group with them already picked. In a group DM:
+        // add people to it.
+        let app = self.clone();
+        self.dm_add_button.connect_clicked(move |_| {
+            let Some(channel) = app
+                .with_session(|session| {
+                    let id = session.selected_channel?;
+                    session.store.read(|state| state.channels.get(&id).cloned())
+                })
+                .flatten()
+            else {
+                return;
+            };
+            match channel.kind {
+                kc_state::ChannelType::GroupDm => app.group_dm_dialog(Some(channel.id)),
+                _ => app.group_dm_dialog_with(None, channel.dm_recipient().map(|user| user.id)),
+            }
+        });
 
         // A voice channel's chat beside its call: opening the channel again
         // fetches its history and marks it read.
@@ -2325,9 +2344,14 @@ impl AppState {
                     self.refresh_voice_view();
                 }
             }
-            StoreEvent::ChannelAdded(_) | StoreEvent::ChannelUpdated(_) => {
+            StoreEvent::ChannelAdded(channel_id) | StoreEvent::ChannelUpdated(channel_id) => {
                 self.queue_sidebar();
                 self.render_channel_header();
+                // A group DM's members are its recipients: someone added
+                // or removed shows (or goes) in the member list at once.
+                if selected_channel == Some(channel_id) && selected_guild.is_none() {
+                    self.render_members();
+                }
             }
             StoreEvent::ChannelRemoved(channel_id) => {
                 if selected_channel == Some(channel_id) {

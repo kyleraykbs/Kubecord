@@ -195,9 +195,54 @@ pub struct CapturePreferences {
     pub safety_limits: bool,
     /// Tell Discord when you are typing, so others see it.
     pub send_typing: bool,
-    /// Show as Idle after ten minutes away from the app, as Discord's own
-    /// clients do (only from Online). Off by default.
+    /// Show as Idle after `idle_minutes` away from the app, as Discord's
+    /// own clients do (only from Online). Off by default.
     pub auto_idle: bool,
+    /// How long away before showing as Idle (Discord's clients: 10).
+    pub idle_minutes: u32,
+
+    // Features (Settings → Features), each on or off with its options.
+    /// A link to a Discord message shows a preview of that message.
+    pub message_link_embeds: bool,
+    /// Pointing at a reaction lists who reacted.
+    pub who_reacted: bool,
+    /// Also show the reactors' faces beside each reaction (fetches each
+    /// shown message's reactors, which the website does only on hover).
+    pub who_reacted_inline: bool,
+    /// Remove tracking parameters (utm_…, si=, fbclid, …) from links you send.
+    pub strip_tracking: bool,
+    /// "View Raw" in message, channel, server and user menus.
+    pub view_raw: bool,
+    /// List channels you cannot open, locked, with what is known of them.
+    pub show_hidden_channels: bool,
+    /// Pin DMs to the top of the DM list (pins are kept per account).
+    pub pin_dms: bool,
+    /// A button to mark every server read.
+    pub read_all_button: bool,
+    /// "Permissions" in member, role and channel menus.
+    pub permissions_viewer: bool,
+    /// Group DMs you share, on profiles.
+    pub mutual_group_dms: bool,
+    /// Tell you when a friend, group DM or server drops you.
+    pub relationship_notifier: bool,
+    pub notify_friend_removed: bool,
+    pub notify_group_removed: bool,
+    pub notify_server_removed: bool,
+    /// Apply chosen notification settings to servers you join.
+    pub new_server_settings: bool,
+    pub new_server_mute: bool,
+    pub new_server_suppress_everyone: bool,
+    pub new_server_suppress_roles: bool,
+    pub new_server_hide_muted_channels: bool,
+    pub new_server_mute_events: bool,
+    pub new_server_mobile_push: bool,
+    /// Say which settings were applied, in a dialog, after joining.
+    pub new_server_popup: bool,
+    /// Alert when a device you have not seen logs in to the account.
+    pub new_device_alerts: bool,
+    /// Open pictures, videos and GIFs over the window (dimmed behind),
+    /// rather than in a window of their own.
+    pub media_in_window: bool,
     /// Height of the call above a DM's chat, in pixels.
     pub call_height: i32,
     /// Camera capture format: 0 automatic, 1 MJPEG, 2 raw.
@@ -398,6 +443,31 @@ impl Default for CapturePreferences {
             safety_limits: true,
             send_typing: true,
             auto_idle: false,
+            idle_minutes: 10,
+            message_link_embeds: true,
+            who_reacted: true,
+            who_reacted_inline: false,
+            strip_tracking: true,
+            view_raw: true,
+            show_hidden_channels: false,
+            pin_dms: true,
+            read_all_button: true,
+            permissions_viewer: true,
+            mutual_group_dms: true,
+            relationship_notifier: true,
+            notify_friend_removed: true,
+            notify_group_removed: true,
+            notify_server_removed: true,
+            new_server_settings: false,
+            new_server_mute: true,
+            new_server_suppress_everyone: true,
+            new_server_suppress_roles: true,
+            new_server_hide_muted_channels: false,
+            new_server_mute_events: true,
+            new_server_mobile_push: false,
+            new_server_popup: true,
+            new_device_alerts: true,
+            media_in_window: true,
             call_height: CALL_HEIGHT,
             camera_format: 0,
             self_preview: true,

@@ -36,7 +36,7 @@ const METER_BLOCKS: f64 = 40.0;
 
 /// The pages, in order: name, title, icon. Each one is a tab in the list
 /// on the left.
-const PAGES: [(&str, &str, &str); 11] = [
+const PAGES: [(&str, &str, &str); 12] = [
     ("account", "My Account", "avatar-default-symbolic"),
     ("voice", "Voice", "audio-input-microphone-symbolic"),
     ("video", "Video", "camera-web-symbolic"),
@@ -48,6 +48,7 @@ const PAGES: [(&str, &str, &str); 11] = [
     ("sounds", "Sounds", "audio-volume-high-symbolic"),
     ("chat", "Chat", "chat-message-new-symbolic"),
     ("servers", "Server List", "view-grid-symbolic"),
+    ("features", "Features", "application-x-addon-symbolic"),
     ("logger", "Message Logger", "document-open-recent-symbolic"),
     ("theming", "Theming", "applications-graphics-symbolic"),
     ("mods", "Activity Mods", "applications-games-symbolic"),
@@ -68,7 +69,7 @@ fn page_heading(name: &str) -> Option<&'static str> {
 /// callers still land on the right page.
 fn page_alias(name: &str) -> &str {
     match name {
-        "features" | "text" => "chat",
+        "text" => "chat",
         "appearance" | "theme" | "themes" => "theming",
         "compat" | "compatibility" | "debug" => "advanced",
         other => other,
@@ -125,7 +126,7 @@ impl AppState {
     }
 
     /// Opens the panel on `page`, one of the names in [`PAGES`] (older
-    /// names such as "features" or "debug" still work).
+    /// names such as "text" or "debug" still work).
     pub(crate) fn show_settings_page(self: &Rc<Self>, page: &str) {
         let dialog = adw::Dialog::new();
         dialog.set_title("Settings");
@@ -205,6 +206,7 @@ impl AppState {
                     "video" => app.video_page(&panel, &camera_frame, &screen_frame, &camera_dropdown),
                     "chat" => app.chat_page(),
                     "servers" => app.servers_page(),
+                    "features" => app.features_page(),
                     "notifications" => app.notifications_page(),
                     "sounds" => app.sounds_page(),
                     "theming" => app.theming_page(),
@@ -853,16 +855,30 @@ impl AppState {
         idle.set_title("Go Idle When Away");
         mark_declared(&idle, "auto_idle");
         idle.set_subtitle(
-            "After 10 minutes away from Kubecord, show as Idle until you come back, as Discord's own apps do. Only when you're Online.",
+            "After some time away from Kubecord, show as Idle until you come back, as Discord's own apps do. Only when you're Online.",
         );
         idle.set_subtitle_lines(0);
         idle.set_active(self.capture.borrow().auto_idle);
+        status.add(&idle);
+        let minutes = adw::SpinRow::with_range(1.0, 720.0, 1.0);
+        minutes.set_title("Minutes Away");
+        minutes.set_subtitle("How long away before showing as Idle. Discord's apps use 10.");
+        mark_declared(&minutes, "idle_minutes");
+        minutes.set_value(f64::from(self.capture.borrow().idle_minutes));
+        minutes.set_sensitive(idle.is_active());
         let app = self.clone();
+        minutes.connect_value_notify(move |row| {
+            app.update_prefs(|prefs| prefs.idle_minutes = row.value() as u32);
+            app.restart_away();
+        });
+        status.add(&minutes);
+        let app = self.clone();
+        let spin = minutes.clone();
         idle.connect_active_notify(move |row| {
             app.update_prefs(|prefs| prefs.auto_idle = row.is_active());
+            spin.set_sensitive(row.is_active());
             app.away_changed();
         });
-        status.add(&idle);
         page.append(&status);
 
         let time = adw::PreferencesGroup::new();
@@ -2966,7 +2982,7 @@ fn page_banner(count: usize, from: &str) -> gtk::Widget {
     label.upcast()
 }
 
-fn page_box() -> gtk::Box {
+pub(crate) fn page_box() -> gtk::Box {
     let page = gtk::Box::new(gtk::Orientation::Vertical, 14);
     page.set_margin_top(24);
     page.set_margin_bottom(32);
@@ -3002,7 +3018,7 @@ pub(crate) fn dev_scroll(scroll: &gtk::ScrolledWindow) {
 }
 
 /// A page's title. Not shown: the header above the page already names it.
-fn section_title(text: &str) -> gtk::Label {
+pub(crate) fn section_title(text: &str) -> gtk::Label {
     let label = gtk::Label::new(Some(text));
     label.set_xalign(0.0);
     label.add_css_class("title-3");

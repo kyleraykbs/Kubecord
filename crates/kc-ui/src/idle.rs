@@ -21,8 +21,11 @@ use kc_core::Snowflake;
 use crate::session::AccountId;
 use crate::shell::AppState;
 
-/// How long without a focused window counts as away.
-const AWAY_AFTER: Duration = Duration::from_secs(10 * 60);
+/// How long without a focused window counts as away, from the setting
+/// (Discord's clients: 10 minutes).
+fn away_after(minutes: u32) -> Duration {
+    Duration::from_secs(u64::from(minutes.clamp(1, 720)) * 60)
+}
 
 thread_local! {
     /// The countdown to going idle, while away.
@@ -52,6 +55,14 @@ fn custom(status: &Option<kc_state::CustomStatus>) -> Option<(&str, Option<&str>
 impl AppState {
     /// Called when a window gains or loses the focus, or the setting
     /// changes: starts the countdown to idle, or comes back from it.
+    /// The delay changed: count again from now with the new one.
+    pub(crate) fn restart_away(self: &Rc<Self>) {
+        if let Some(timer) = AWAY_TIMER.with_borrow_mut(Option::take) {
+            timer.remove();
+        }
+        self.away_changed();
+    }
+
     pub(crate) fn away_changed(self: &Rc<Self>) {
         let away = !crate::animation::window_focused() && self.capture.borrow().auto_idle;
         if !away {
@@ -69,7 +80,8 @@ impl AppState {
         }
         AWAY_SINCE.with_borrow_mut(|since| *since = Some(now_ms()));
         let app = Rc::downgrade(self);
-        let timer = glib::timeout_add_local_once(AWAY_AFTER, move || {
+        let after = away_after(self.capture.borrow().idle_minutes);
+        let timer = glib::timeout_add_local_once(after, move || {
             AWAY_TIMER.with_borrow_mut(Option::take);
             if let Some(app) = app.upgrade() {
                 app.go_idle();
@@ -81,7 +93,10 @@ impl AppState {
     fn go_idle(&self) {
         let since = AWAY_SINCE
             .with_borrow_mut(Option::take)
-            .unwrap_or_else(|| now_ms().saturating_sub(AWAY_AFTER.as_millis() as u64));
+            .unwrap_or_else(|| {
+                let after = away_after(self.capture.borrow().idle_minutes);
+                now_ms().saturating_sub(after.as_millis() as u64)
+            });
         let accounts: Vec<AccountId> = self.model.borrow().sessions.keys().copied().collect();
         for account in accounts {
             let Some(gateway) = crate::session::gateway(account) else {

@@ -14,6 +14,8 @@
 //!   controls showing over the call.
 //! - `profile`: Ada's profile with her devices and linked accounts.
 //! - `mobile`: Ada online on her phone only (a phone for a dot).
+//! - `prefs-<page>`: the app's Settings open on that page (`features`, …).
+//! - `dm`: the DM with Ada open.
 //! - `logging-in`: the account connected but not yet sent by Discord
 //!   (user bar spinner, the notice, the Friends page waiting).
 //! - `big-login`: the same, then a busy account's READY arrives a second
@@ -1914,6 +1916,17 @@ impl AppState {
             }
             // The home page: the friends list.
             "friends" => self.open_home(),
+            // `prefs-<page>`: the app's Settings on one page.
+            page if page.starts_with("prefs-") => {
+                self.open_channel(general);
+                self.show_settings_page(&page["prefs-".len()..]);
+            }
+            // A DM with Ada open (its header's buttons).
+            "dm" => {
+                if let Some(dm) = channel(DM) {
+                    self.open_channel(dm);
+                }
+            }
             "font-toggle" => {
                 // Theming's "Use Discord's Font" switched on and off by its
                 // own switch, as a click does.

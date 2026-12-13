@@ -89,6 +89,8 @@ pub(crate) struct AppState {
     pub share_button: gtk::Button,
     pub members_toggle: gtk::ToggleButton,
     pub dm_call_button: gtk::Button,
+    /// In a DM, start a group with them; in a group DM, add people.
+    pub dm_add_button: gtk::Button,
     /// A voice channel's text chat beside its call.
     pub side_chat_toggle: gtk::ToggleButton,
 
@@ -521,6 +523,11 @@ impl AppState {
         // Start/join a call in a DM, shown only for DM and group-DM channels.
         let dm_call_button = icon_button("call-start-symbolic", "Start Voice Call");
         dm_call_button.set_visible(false);
+        let dm_add_button = icon_button(
+            first_icon(&["kc-person-add-symbolic", "contact-new-symbolic", "list-add-symbolic"]),
+            "Add Friends to DM",
+        );
+        dm_add_button.set_visible(false);
 
         // A voice channel's own text chat, beside the call.
         let side_chat_toggle = toggle_icon_button(
@@ -550,6 +557,7 @@ impl AppState {
         content_header.pack_end(&share_button);
         content_header.pack_end(&pins_button);
         content_header.pack_end(&dm_call_button);
+        content_header.pack_end(&dm_add_button);
         content_header.pack_end(&side_chat_toggle);
 
         let banner = adw::Banner::new("");
@@ -996,6 +1004,7 @@ impl AppState {
             share_button,
             members_toggle,
             dm_call_button,
+            dm_add_button,
             side_chat_toggle,
             content_stack,
             split,

@@ -95,6 +95,17 @@ impl AppState {
     /// The friend picker. `group` adds to that group DM; without it the
     /// choice starts a DM (one friend) or a group DM (several).
     pub(crate) fn group_dm_dialog(self: &Rc<Self>, group: Option<Snowflake>) {
+        self.group_dm_dialog_with(group, None);
+    }
+
+    /// The friend picker, with `preselect` already ticked (and listed
+    /// first, even if not a friend): from a DM's header, a new group
+    /// starts with the person the DM is with.
+    pub(crate) fn group_dm_dialog_with(
+        self: &Rc<Self>,
+        group: Option<Snowflake>,
+        preselect: Option<Snowflake>,
+    ) {
         let Some((friends, members, title)) = self.with_session(|session| {
             session.store.read(|state| {
                 let channel = group.and_then(|id| state.channels.get(&id));
@@ -102,17 +113,22 @@ impl AppState {
                     .and_then(|channel| channel.recipients.as_ref())
                     .map(|users| users.iter().map(|user| user.id).collect())
                     .unwrap_or_default();
-                let friends: Vec<Friend> = state
+                let friend = |user: &kc_state::User| Friend {
+                    id: user.id,
+                    name: state.display_name(None, user),
+                    username: user.username.clone(),
+                    avatar: cdn::user_avatar(user.id, user.avatar.as_deref(), 64),
+                };
+                let mut friends: Vec<Friend> = state
                     .relationships_of(Relationship::FRIEND)
                     .into_iter()
                     .filter(|(_, user)| !inside.contains(&user.id))
-                    .map(|(_, user)| Friend {
-                        id: user.id,
-                        name: state.display_name(None, user),
-                        username: user.username.clone(),
-                        avatar: cdn::user_avatar(user.id, user.avatar.as_deref(), 64),
-                    })
+                    .filter(|(_, user)| Some(user.id) != preselect)
+                    .map(|(_, user)| friend(user))
                     .collect();
+                if let Some(user) = preselect.and_then(|id| state.users.get(&id)) {
+                    friends.insert(0, friend(user));
+                }
                 let title = channel.map(|channel| state.channel_title(channel));
                 (friends, inside.len() + 1, title)
             })
@@ -276,6 +292,14 @@ impl AppState {
                 friend.username.to_lowercase()
             ));
             list.append(&row);
+        }
+
+        if let Some((_, check)) = checks
+            .borrow()
+            .iter()
+            .find(|(id, _)| Some(*id) == preselect)
+        {
+            check.set_active(true);
         }
 
         let query = Rc::new(RefCell::new(String::new()));

@@ -179,7 +179,22 @@ Kubecord uses when neither the app nor your configuration sets a value.
 | --- | --- | --- |
 | `use_24_hour_time` | `false` | Show times on a 24-hour clock (`17:58`) instead of `5:58 PM`. |
 | `send_typing` | `true` | Tell others when you are typing. |
-| `auto_idle` | `false` | Show as Idle after 10 minutes away from the app, until you come back (only from Online). |
+| `auto_idle` | `false` | Show as Idle after `idle_minutes` away from the app, until you come back (only from Online). |
+| `idle_minutes` | `10` | Minutes away before `auto_idle` shows you as Idle (1–720). |
+| `message_link_embeds` | `true` | Features: a link to a Discord message shows a preview of it. |
+| `who_reacted` | `true` | Features: pointing at a reaction lists who reacted. |
+| `who_reacted_inline` | `false` | Features: also show reactors' faces beside reactions (fetches each shown message's reactors). |
+| `strip_tracking` | `true` | Features: remove tracking parameters from links you send. |
+| `view_raw` | `true` | Features: View Raw in message, channel, server and user menus. |
+| `show_hidden_channels` | `false` | Features: list channels you can't open, locked. |
+| `pin_dms` | `true` | Features: pin DMs to the top of the DM list. |
+| `read_all_button` | `true` | Features: a button that marks every server read. |
+| `permissions_viewer` | `true` | Features: Permissions in member, role and channel menus. |
+| `mutual_group_dms` | `true` | Features: shared group DMs on profiles. |
+| `relationship_notifier` | `true` | Features: tell you when a friend, group DM or server drops you (`notify_friend_removed`, `notify_group_removed`, `notify_server_removed`, each `true`). |
+| `new_server_settings` | `false` | Features: give servers you join these settings: `new_server_mute`, `new_server_suppress_everyone`, `new_server_suppress_roles`, `new_server_mute_events` (each `true`), `new_server_hide_muted_channels`, `new_server_mobile_push` (each `false`); `new_server_popup` (`true`) says what was set. |
+| `new_device_alerts` | `true` | Features: alert when a device not seen before logs in to the account. |
+| `media_in_window` | `true` | Features: open pictures, videos and GIFs over the window instead of in a window of their own. |
 | `animations` | `true` | Interface motion (menus, page changes, effects); the system's reduce-motion setting always wins. |
 | `auto_sort_servers` | `false` | Keep the server list sorted by how often you use each server (pinned servers first); the order is saved to Discord. |
 | `spellcheck` | `true` | Underline misspelled words in the message box. |

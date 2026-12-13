@@ -1215,14 +1215,27 @@ impl AppState {
         state: &State,
     ) -> (&'static str, String) {
         let name = glib::markup_escape_text(&state.display_name(guild, &message.author));
+        // Who was added or removed: Discord names them in the mentions;
+        // the author is whoever did it (themselves, when leaving).
+        let target = message
+            .mentions
+            .first()
+            .filter(|user| user.id != message.author.id)
+            .map(|user| glib::markup_escape_text(&state.display_name(guild, user)));
         match message.kind {
             1 => (
                 "list-add-symbolic",
-                format!("<b>{name}</b> added someone to the group."),
+                match &target {
+                    Some(target) => format!("<b>{name}</b> added <b>{target}</b> to the group."),
+                    None => format!("<b>{name}</b> added someone to the group."),
+                },
             ),
             2 => (
                 "list-remove-symbolic",
-                format!("<b>{name}</b> left the group."),
+                match &target {
+                    Some(target) => format!("<b>{name}</b> removed <b>{target}</b> from the group."),
+                    None => format!("<b>{name}</b> left the group."),
+                },
             ),
             3 => (
                 "call-start-symbolic",
