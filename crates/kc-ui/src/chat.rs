@@ -70,10 +70,11 @@ pub(crate) struct ChatView {
     pub rows: Vec<RowEntry>,
     /// The view follows new messages while the user is at the bottom.
     pub at_bottom: bool,
-    /// `(upper, value, added)`: the scroll adjustment before older rows
-    /// were prepended, and the height they measure, to restore the reading
-    /// position once the list has grown.
-    restore: Option<(f64, f64, f64)>,
+    /// The message being read and where it sits, kept in place whenever
+    /// the content's height changes (see `scroll_anchor`). Its own cell:
+    /// moving the view to keep it runs the scroll handlers, which borrow
+    /// this view.
+    pub(crate) keeper: Rc<std::cell::RefCell<crate::scroll_anchor::Keeper>>,
     /// A scroll-back fetch is scheduled for the next idle.
     older_queued: bool,
     /// [`AppState::queue_scroll_settle`] is scheduled for the next idle.
@@ -260,6 +261,36 @@ impl AppState {
             // with the next pointer motion.
             app.hide_toolbar();
         });
+        // The anchor follows the view: a scroll by the user moves the
+        // message being read by as much (until the next frame painted
+        // picks the message then at the top).
+        let keeper = self.chat.borrow().keeper.clone();
+        adjustment.connect_value_changed(move |adjustment| {
+            keeper.borrow_mut().value_changed(adjustment.value());
+        });
+        let app = self.clone();
+        let take_anchor = move || {
+            let keeper = app.chat.borrow().keeper.clone();
+            keeper.borrow_mut().painted(&app.messages_list, &app.messages_scroll);
+        };
+        let take_anchor = Rc::new(take_anchor);
+        let after_paint = {
+            let take_anchor = take_anchor.clone();
+            move |clock: &gtk::gdk::FrameClock| {
+                let take_anchor = take_anchor.clone();
+                clock.connect_after_paint(move |_| take_anchor());
+            }
+        };
+        match self.window.frame_clock() {
+            Some(clock) => after_paint(&clock),
+            None => {
+                self.window.connect_realize(move |window| {
+                    if let Some(clock) = window.frame_clock() {
+                        after_paint(&clock);
+                    }
+                });
+            }
+        }
         let app = self.clone();
         adjustment.connect_value_changed(move |adjustment| {
             let distance = adjustment.upper() - adjustment.page_size() - adjustment.value();
@@ -317,22 +348,29 @@ impl AppState {
 
         // The content height changes when rows are added and when images
         // finish loading; keep the reading position through both.
+        // This runs while the list is being laid out, before the frame is
+        // drawn: the view is put right now, so no frame shows it moved.
         let app = self.clone();
         adjustment.connect_changed(move |adjustment| {
-            // Older messages just went in above: keep the reading position
-            // now, while the list is being laid out, so the frame drawn
-            // next already shows it. Restored from an idle callback, one
-            // frame showed the view pushed down by the new rows first.
-            // (Only once the new rows have been measured: the height grew.)
-            let restore = {
+            use crate::scroll_anchor::{Hold, hold};
+            let (how, keeper) = {
                 let chat = app.chat.borrow();
-                chat.restore
-                    .filter(|(upper, _, _)| (adjustment.upper() - upper).abs() > 0.5)
-                    .filter(|_| !chat.pin.is_some_and(|(_, until)| std::time::Instant::now() < until))
+                let pinned = chat.pin.is_some_and(|(_, until)| std::time::Instant::now() < until);
+                let anchored = chat.keeper.borrow().anchor().is_some();
+                (hold(pinned, chat.at_bottom, anchored), chat.keeper.clone())
             };
-            if let Some((_, value, added)) = restore {
-                app.chat.borrow_mut().restore = None;
-                adjustment.set_value(value + added);
+            let wanted = match how {
+                Hold::Bottom => Some(adjustment.upper() - adjustment.page_size()),
+                Hold::Anchor => keeper.borrow().wanted(&app.messages_list, &app.messages_scroll),
+                Hold::Pinned | Hold::Free => None,
+            };
+            if let Some(wanted) = wanted {
+                let moved = wanted - adjustment.value();
+                if moved.abs() > 0.5 {
+                    crate::scroll_anchor::Keeper::hold_to(&keeper, adjustment, wanted);
+                    // A glide under way goes on from the moved view.
+                    crate::smooth_scroll::shift(&app.messages_scroll, moved);
+                }
             }
             app.queue_scroll_settle();
         });
@@ -396,16 +434,12 @@ impl AppState {
                     .and_then(|(id, _)| chat.rows.iter().find(|entry| entry.id == id).map(|entry| entry.row.clone()))
             };
             if let Some(row) = pinned {
-                app.chat.borrow_mut().restore = None;
                 app.scroll_row_to_centre(&row);
                 return;
             }
             app.chat.borrow_mut().pin = None;
             let adjustment = app.messages_scroll.vadjustment();
-            let restore = app.chat.borrow_mut().restore.take();
-            if let Some((_, value, added)) = restore {
-                adjustment.set_value(value + added);
-            } else if app.chat.borrow().at_bottom {
+            if app.chat.borrow().at_bottom {
                 adjustment.set_value(adjustment.upper() - adjustment.page_size());
             }
         });
@@ -549,7 +583,7 @@ impl AppState {
             let mut chat = self.chat.borrow_mut();
             chat.channel = Some(channel_id);
             chat.rows.clear();
-            chat.restore = None;
+            chat.keeper.borrow_mut().clear();
             chat.at_bottom = true;
         }
         let Some((_, _, store)) = self.active() else {
@@ -859,10 +893,6 @@ impl AppState {
         // to keep it there while the new one lays out.
         let adjustment = self.messages_scroll.vadjustment();
         let value = adjustment.value();
-        // Loading older history restores the view itself (by the height
-        // added above); holding it here too would undo that and keep the
-        // view at the top, loading page after page.
-        let restoring = self.chat.borrow().restore.is_some();
         let old = std::mem::replace(&mut self.chat.borrow_mut().rows[position], entry);
         let had_focus = gtk::prelude::GtkWindowExt::focus(&self.window)
             .is_some_and(|focus| focus == old.row || focus.is_ancestor(&old.row));
@@ -872,11 +902,10 @@ impl AppState {
         if had_focus && adjustment.upper() - adjustment.page_size() - value > 2.0 {
             self.chat.borrow_mut().at_bottom = false;
         }
-        let at_bottom = self.chat.borrow().at_bottom;
-        let offset = old
-            .row
-            .compute_bounds(&self.messages_list)
-            .map(|bounds| f64::from(bounds.y()) - value);
+        // The message being read, from the list as it is now; when it is
+        // the row being replaced, the new row takes its place as the anchor.
+        // The view then holds through the new row's layout (`scroll_anchor`).
+        self.take_anchor_now();
         // Let go of the focus first: removing a focused row hands it to a
         // neighbour, and giving it to the new row both make the list scroll
         // the focused row into view (for a tall poll, away from where you
@@ -887,33 +916,15 @@ impl AppState {
         self.messages_list.remove(&old.row);
         let row = self.chat.borrow().rows[position].row.clone();
         self.messages_list.insert(&row, position as i32);
-        if restoring {
-            return;
-        }
-        let left = std::cell::Cell::new(10u32);
-        let (list, anchor) = (self.messages_list.clone(), row.downgrade());
-        self.messages_scroll.add_tick_callback(move |scroll, _| {
-            let adjustment = scroll.vadjustment();
-            let wanted = if at_bottom {
-                Some(adjustment.upper() - adjustment.page_size())
-            } else {
-                // Not laid out yet (its first frame): its place reads as
-                // the top, so wait for the next frame rather than jump there.
-                anchor
-                    .upgrade()
-                    .filter(|row| row.is_mapped() && row.height() > 0)
-                    .and_then(|row| row.compute_bounds(&list))
-                    .zip(offset)
-                    .map(|(bounds, offset)| f64::from(bounds.y()) - offset)
-            };
-            if let Some(wanted) = wanted
-                && (adjustment.value() - wanted).abs() > 0.5
-            {
-                adjustment.set_value(wanted);
-            }
-            left.set(left.get() - 1);
-            if left.get() == 0 { glib::ControlFlow::Break } else { glib::ControlFlow::Continue }
-        });
+        let keeper = self.chat.borrow().keeper.clone();
+        keeper.borrow_mut().replaced(&old.row, &row);
+    }
+
+    /// Makes sure there is a message being read before rows change (see
+    /// [`crate::scroll_anchor::Keeper::ensure`]).
+    pub(crate) fn take_anchor_now(&self) {
+        let keeper = self.chat.borrow().keeper.clone();
+        keeper.borrow_mut().ensure(&self.messages_list, &self.messages_scroll);
     }
 
     /// History for the open channel arrived: build what is not shown yet.
@@ -957,57 +968,16 @@ impl AppState {
         }
         // Scrolling far back may have unloaded the distant (newest) messages
         // from the store; drop the matching rows first (they are below the
-        // viewport, so this frees memory without moving the view) and before
-        // anchoring, so the scroll-restore below only accounts for the rows
-        // added at the top.
+        // viewport, so this frees memory without moving the view).
         self.trim_to_store(channel_id);
-        let adjustment = self.messages_scroll.vadjustment();
-        // The message at the top of the view, and where it is.
-        let anchor = self.chat.borrow().rows.iter().find_map(|entry| {
-            let bounds = entry.row.compute_bounds(&self.messages_list)?;
-            let y = f64::from(bounds.y());
-            (y + f64::from(bounds.height()) > adjustment.value()).then(|| (entry.row.downgrade(), y))
-        });
+        // The message being read, taken from the list as it is now: the
+        // rows going in above then move the view by their height as the
+        // list is laid out (see `scroll_anchor`), with no frame between.
+        self.take_anchor_now();
         for (offset, entry) in older.iter().enumerate() {
             self.messages_list.insert(&entry.row, offset as i32);
         }
         let count = older.len();
-        // What the new rows take: the view moves down by exactly that, so
-        // the same messages stay put (the list's total growth can differ,
-        // when something else in it settles at the same time).
-        let width = self.messages_list.width();
-        let added: f64 = older
-            .iter()
-            .map(|entry| f64::from(entry.row.measure(gtk::Orientation::Vertical, width).1))
-            .sum();
-        self.chat.borrow_mut().restore = Some((adjustment.upper(), adjustment.value(), added));
-        // For a few frames after, any further move of the message that was
-        // at the top (rows above re-measuring) is taken out of the view as
-        // well. Only its moves: scrolling meanwhile is left alone.
-        if let Some((row, before)) = anchor {
-            let expected = std::cell::Cell::new(before + added);
-            let left = std::cell::Cell::new(10u32);
-            let app = Rc::downgrade(self);
-            self.messages_scroll.add_tick_callback(move |_, _| {
-                let (Some(app), Some(row)) = (app.upgrade(), row.upgrade()) else {
-                    return glib::ControlFlow::Break;
-                };
-                if let Some(bounds) = row.compute_bounds(&app.messages_list) {
-                    let y = f64::from(bounds.y());
-                    // Not laid out with the new rows yet: wait for it.
-                    if (y - before).abs() > 0.5 || added < 0.5 {
-                        let moved = y - expected.get();
-                        if moved.abs() > 0.5 {
-                            let adjustment = app.messages_scroll.vadjustment();
-                            adjustment.set_value(adjustment.value() + moved);
-                        }
-                        expected.set(y);
-                    }
-                }
-                left.set(left.get() - 1);
-                if left.get() == 0 { glib::ControlFlow::Break } else { glib::ControlFlow::Continue }
-            });
-        }
         self.chat.borrow_mut().rows.splice(0..0, older);
         // The previously first row now has a predecessor.
         self.refresh_grouping(channel_id, count);
@@ -1125,7 +1095,6 @@ impl AppState {
         let near_top = {
             let mut chat = self.chat.borrow_mut();
             chat.at_bottom = false;
-            chat.restore = None;
             // Held in the middle while the rows around it settle.
             chat.pin = Some((message_id, now + PIN_TIME));
             chat.flash = Some((message_id, now));
@@ -1274,28 +1243,15 @@ impl AppState {
         state: &State,
     ) -> (&'static str, String) {
         let name = glib::markup_escape_text(&state.display_name(guild, &message.author));
-        // Who was added or removed: Discord names them in the mentions;
-        // the author is whoever did it (themselves, when leaving).
-        let target = message
-            .mentions
-            .first()
-            .filter(|user| user.id != message.author.id)
-            .map(|user| glib::markup_escape_text(&state.display_name(guild, user)));
         match message.kind {
-            1 => (
-                "list-add-symbolic",
-                match &target {
-                    Some(target) => format!("<b>{name}</b> added <b>{target}</b> to the group."),
-                    None => format!("<b>{name}</b> added someone to the group."),
-                },
-            ),
-            2 => (
-                "list-remove-symbolic",
-                match &target {
-                    Some(target) => format!("<b>{name}</b> removed <b>{target}</b> from the group."),
-                    None => format!("<b>{name}</b> left the group."),
-                },
-            ),
+            1 | 2 => {
+                let target = recipient_change_target(message)
+                    .map(|user| glib::markup_escape_text(&state.display_name(guild, user)).to_string());
+                (
+                    if message.kind == 1 { "list-add-symbolic" } else { "list-remove-symbolic" },
+                    recipient_change_text(message.kind, &name, target.as_deref()),
+                )
+            }
             3 => (
                 "call-start-symbolic",
                 match message.call.as_ref().and_then(|call| {
@@ -2917,4 +2873,64 @@ thread_local! {
     static REACTION_PICKER: std::cell::RefCell<Option<gtk::Popover>> = const { std::cell::RefCell::new(None) };
     /// The `(channel, message)` the open reaction picker reacts to.
     static REACTION_TARGET: std::cell::Cell<Option<(Snowflake, Snowflake)>> = const { std::cell::Cell::new(None) };
+}
+
+/// Who a group DM's "added"/"removed" notice is about: Discord names them in
+/// the message's mentions, and its author is whoever did it, so someone
+/// named who is not the author was added or removed by them; no one else
+/// named, and the author added someone unknown or left.
+pub(crate) fn recipient_change_target(message: &kc_state::Message) -> Option<&kc_state::User> {
+    message.mentions.first().filter(|user| user.id != message.author.id)
+}
+
+/// The notice for a group DM member change (`kind` 1 added, 2 removed),
+/// names already escaped for markup.
+pub(crate) fn recipient_change_text(kind: u8, author: &str, target: Option<&str>) -> String {
+    match (kind, target) {
+        (1, Some(target)) => format!("<b>{author}</b> added <b>{target}</b> to the group."),
+        (1, None) => format!("<b>{author}</b> added someone to the group."),
+        (_, Some(target)) => format!("<b>{author}</b> removed <b>{target}</b> from the group."),
+        (_, None) => format!("<b>{author}</b> left the group."),
+    }
+}
+
+#[cfg(test)]
+mod recipient_change_tests {
+    use super::*;
+
+    fn notice(kind: u8, author: &str, mentioned: &[&str]) -> String {
+        let id = |name: &str| match name {
+            "kyle" => "1",
+            "lain" => "2",
+            _ => "3",
+        };
+        let message: kc_state::Message = serde_json::from_value(serde_json::json!({
+            "id": "10", "channel_id": "20", "type": kind, "content": "",
+            "timestamp": "2026-12-12T19:08:00+00:00",
+            "author": {"id": id(author), "username": author},
+            "mentions": mentioned.iter().map(|name| serde_json::json!({"id": id(name), "username": name})).collect::<Vec<_>>(),
+        }))
+        .unwrap();
+        let target = recipient_change_target(&message).map(|user| user.username.clone());
+        recipient_change_text(kind, author, target.as_deref())
+    }
+
+    /// The bug: removing someone said the remover left.
+    #[test]
+    fn removing_someone_names_who_was_removed() {
+        assert_eq!(notice(2, "kyle", &["lain"]), "<b>kyle</b> removed <b>lain</b> from the group.");
+    }
+
+    #[test]
+    fn leaving_says_left() {
+        // Discord names the leaver in the mentions too, or no one.
+        assert_eq!(notice(2, "kyle", &["kyle"]), "<b>kyle</b> left the group.");
+        assert_eq!(notice(2, "kyle", &[]), "<b>kyle</b> left the group.");
+    }
+
+    #[test]
+    fn adding_names_who_was_added() {
+        assert_eq!(notice(1, "kyle", &["gamma"]), "<b>kyle</b> added <b>gamma</b> to the group.");
+        assert_eq!(notice(1, "kyle", &[]), "<b>kyle</b> added someone to the group.");
+    }
 }

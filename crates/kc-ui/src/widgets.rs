@@ -12,6 +12,28 @@ pub fn icon_available(name: &str) -> bool {
         .unwrap_or(false)
 }
 
+/// How many of a list's `count` rows to build at once: all of them for a
+/// list already on screen (redrawn for a status or unread change, often
+/// several a second), a screenful (`first`) for a list newly shown, the
+/// rest then following a batch at a time between frames. Refilling a list
+/// on screen in batches made it shrink and grow and the view jump.
+pub(crate) fn rows_now(count: usize, newly_shown: bool, first: usize) -> usize {
+    if newly_shown { count.min(first) } else { count }
+}
+
+/// Asks for a redraw coalesced with any already asked for: true only for
+/// the first ask since the last [`run_queued`], so many asks in a row (a
+/// presence for every friend at login) schedule one redraw.
+pub(crate) fn ask_once(queued: &std::cell::Cell<bool>) -> bool {
+    !queued.replace(true)
+}
+
+/// Whether the redraw asked for is still wanted when its turn comes (a
+/// direct redraw meanwhile did it): clears the ask.
+pub(crate) fn run_queued(queued: &std::cell::Cell<bool>) -> bool {
+    queued.replace(false)
+}
+
 /// Icons of our own that icon themes lack, as symbolic SVGs (drawn in the
 /// text colour like any other symbolic icon).
 const OWN_ICONS: &[(&str, &str)] = &[
@@ -350,5 +372,47 @@ pub fn status_emoji_widget(
             );
             image.upcast()
         }
+    }
+}
+
+#[cfg(test)]
+mod batching_tests {
+    use super::*;
+    use std::cell::Cell;
+
+    /// The bug: the DM list, rebuilt on screen for each status change,
+    /// refilled in batches and jumped.
+    #[test]
+    fn a_list_on_screen_is_rebuilt_whole() {
+        assert_eq!(rows_now(500, false, 30), 500);
+        assert_eq!(rows_now(12, false, 30), 12);
+    }
+
+    /// The login freeze: hundreds of rows built at once held the window.
+    #[test]
+    fn a_list_newly_shown_starts_with_a_screenful() {
+        assert_eq!(rows_now(500, true, 30), 30);
+        assert_eq!(rows_now(12, true, 30), 12);
+    }
+
+    /// The login freeze: a presence for each of 300 friends redrew the
+    /// Friends page 300 times.
+    #[test]
+    fn a_storm_of_asks_is_one_redraw() {
+        let queued = Cell::new(false);
+        let scheduled = (0..300).filter(|_| ask_once(&queued)).count();
+        assert_eq!(scheduled, 1);
+        assert!(run_queued(&queued));
+        // Asked again after it ran: another redraw.
+        assert!(ask_once(&queued));
+    }
+
+    #[test]
+    fn a_direct_redraw_makes_the_queued_one_needless() {
+        let queued = Cell::new(false);
+        assert!(ask_once(&queued));
+        // Drawn directly meanwhile (`render_all` clears the ask).
+        queued.set(false);
+        assert!(!run_queued(&queued));
     }
 }

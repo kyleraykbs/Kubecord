@@ -2265,16 +2265,24 @@ impl AppState {
                         })
                         .collect();
                     store.load_history(Snowflake::new(DM), older);
+                    // As painted: after each frame (a tick callback runs
+                    // before layout and would miss a frame drawn wrong).
                     let frames = std::cell::Cell::new(0);
                     let app2 = app.clone();
-                    app.messages_list.add_tick_callback(move |_, _| {
-                        let y = row
-                            .compute_bounds(&app2.messages_list)
-                            .map_or(f64::NAN, |bounds| f64::from(bounds.y()) - app2.messages_scroll.vadjustment().value());
-                        eprintln!("demo: frame {}: row at {y:.0}", frames.get());
-                        frames.set(frames.get() + 1);
-                        if frames.get() < 15 { glib::ControlFlow::Continue } else { glib::ControlFlow::Break }
-                    });
+                    if let Some(clock) = app.window.frame_clock() {
+                        let handler: std::rc::Rc<std::cell::Cell<Option<glib::SignalHandlerId>>> = std::rc::Rc::default();
+                        let (stop, clock2) = (handler.clone(), clock.clone());
+                        handler.set(Some(clock.connect_after_paint(move |_| {
+                            let y = row
+                                .compute_bounds(&app2.messages_list)
+                                .map_or(f64::NAN, |bounds| f64::from(bounds.y()) - app2.messages_scroll.vadjustment().value());
+                            eprintln!("demo: frame {}: row at {y:.0}", frames.get());
+                            frames.set(frames.get() + 1);
+                            if frames.get() >= 15 && let Some(id) = stop.take() {
+                                clock2.disconnect(id);
+                            }
+                        })));
+                    }
                 });
             }
             "font-toggle" => {

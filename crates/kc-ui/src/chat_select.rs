@@ -192,6 +192,31 @@ fn select(text: &gtk::Widget, from: usize, to: usize) {
     }
 }
 
+/// Clears every highlight and any selection GTK made itself in the
+/// message texts under `bodies`.
+fn clear_texts(bodies: &[gtk::Widget]) {
+    for body in bodies {
+        for text in texts_of(body) {
+            unselect_native(&text);
+            if let Some(label) = text.downcast_ref::<gtk::Label>() {
+                if label.attributes().is_some() {
+                    label.set_attributes(None);
+                }
+            } else if let Some(view) = text.downcast_ref::<gtk::TextView>() {
+                let buffer = view.buffer();
+                if let Some(tag) = buffer.tag_table().lookup(SELECTED_TAG) {
+                    let (start, end) = buffer.bounds();
+                    let mut probe = start;
+                    if probe.has_tag(&tag) || probe.forward_to_tag_toggle(Some(&tag)) {
+                        buffer.remove_tag(&tag, &start, &end);
+                        crate::content::settle_height(view);
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// Drops GTK's own selection inside one text widget, if it has one.
 fn unselect_native(text: &gtk::Widget) {
     if let Some(label) = text.downcast_ref::<gtk::Label>() {
@@ -287,26 +312,7 @@ impl AppState {
         }
         let bodies: Vec<gtk::Widget> =
             self.chat.borrow().rows.iter().map(|entry| entry.body.clone().upcast()).collect();
-        for body in bodies {
-            for text in texts_of(&body) {
-                unselect_native(&text);
-                if let Some(label) = text.downcast_ref::<gtk::Label>() {
-                    if label.attributes().is_some() {
-                        label.set_attributes(None);
-                    }
-                } else if let Some(view) = text.downcast_ref::<gtk::TextView>() {
-                    let buffer = view.buffer();
-                    if let Some(tag) = buffer.tag_table().lookup(SELECTED_TAG) {
-                        let (start, end) = buffer.bounds();
-                        let mut probe = start;
-                        if probe.has_tag(&tag) || probe.forward_to_tag_toggle(Some(&tag)) {
-                            buffer.remove_tag(&tag, &start, &end);
-                            crate::content::settle_height(view);
-                        }
-                    }
-                }
-            }
-        }
+        clear_texts(&bodies);
     }
 
     /// The selection across messages as text, if there is one.
@@ -530,5 +536,78 @@ impl AppState {
             .flat_map(|entry| texts_of(entry.body.upcast_ref()))
             .filter(|text| text.downcast_ref::<gtk::Label>().is_some_and(|label| label.attributes().is_some()))
             .count()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A message body as the chat builds one: its text widgets marked.
+    fn body(texts: &[&str]) -> (gtk::Box, Vec<gtk::Label>) {
+        let body = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        let labels: Vec<gtk::Label> = texts
+            .iter()
+            .map(|text| {
+                let label = gtk::Label::new(Some(text));
+                label.set_selectable(true);
+                label.add_css_class("kc-message-text");
+                body.append(&label);
+                label
+            })
+            .collect();
+        (body, labels)
+    }
+
+    fn highlighted(label: &gtk::Label) -> bool {
+        label.attributes().is_some()
+    }
+
+    /// The bug: a selection across messages, then another, and the first
+    /// stayed lit (with GTK's own selection left in one message too).
+    #[gtk::test]
+    fn a_new_selection_leaves_nothing_of_the_last() {
+        // Without a display (a sandboxed build) GTK does not start: skip.
+        if !gtk::is_initialized() {
+            return;
+        }
+        let (first, first_texts) = body(&["3~ hours"]);
+        let (second, second_texts) = body(&["probably until 10", "and a second line"]);
+        let (third, third_texts) = body(&["i can do my best to keep you up"]);
+        // The last selection: across the first two messages, with GTK's
+        // own selection left inside the second.
+        select(first_texts[0].upcast_ref(), 0, 8);
+        select(second_texts[0].upcast_ref(), 0, 5);
+        second_texts[0].select_region(5, 12);
+        // And a highlight on a row redrawn since (not in any list kept).
+        select(third_texts[0].upcast_ref(), 0, 10);
+        assert!(highlighted(&first_texts[0]) && highlighted(&third_texts[0]));
+
+        clear_texts(&[first.upcast(), second.upcast(), third.upcast()]);
+        for label in first_texts.iter().chain(&second_texts).chain(&third_texts) {
+            assert!(!highlighted(label), "{:?} still lit", label.text());
+            assert!(label.selection_bounds().is_none(), "{:?} still selected", label.text());
+        }
+    }
+
+    #[gtk::test]
+    fn highlights_cover_exactly_the_range_asked() {
+        if !gtk::is_initialized() {
+            return;
+        }
+        let (_, texts) = body(&["héllo wörld"]);
+        let label = &texts[0];
+        select(label.upcast_ref(), 0, 5);
+        let attributes = label.attributes().expect("a highlight");
+        let ranges: Vec<(u32, u32)> = attributes
+            .attributes()
+            .iter()
+            .map(|attribute| (attribute.start_index(), attribute.end_index()))
+            .collect();
+        // Five characters, counted in bytes for Pango ("é" is two).
+        assert!(ranges.iter().all(|range| *range == (0, 6)), "{ranges:?}");
+        // An empty range clears it.
+        select(label.upcast_ref(), 3, 3);
+        assert!(label.attributes().is_none());
     }
 }

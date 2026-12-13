@@ -80,6 +80,7 @@ mod player;
 mod profile;
 mod rail;
 mod rich;
+mod scroll_anchor;
 mod server;
 mod server_create;
 mod server_sort;

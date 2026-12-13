@@ -1647,3 +1647,34 @@ pub fn install() {
         gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
     );
 }
+
+#[cfg(test)]
+mod phone_tests {
+    use super::*;
+
+    /// The CSS block for `selector`, if the stylesheet has one.
+    fn block(selector: &str) -> Option<&'static str> {
+        let start = CSS.find(&format!("{selector} {{"))?;
+        let body = &CSS[start..];
+        Some(&body[..body.find('}')? + 1])
+    }
+
+    /// The phone shown for people on mobile, at the size settled on (7×10
+    /// screen, 2 px border, 3 px chin): bigger than this looked like a
+    /// slab beside a 10 px dot, smaller unreadable.
+    #[test]
+    fn the_small_phone_keeps_its_settled_size() {
+        let phone = block(".kc-status-dot.kc-status-mobile").expect("the phone's rule");
+        assert!(phone.contains("min-width: 7px;"), "{phone}");
+        assert!(phone.contains("min-height: 10px;"), "{phone}");
+        assert!(phone.contains("padding: 2px 2px 3px 2px;"), "{phone}");
+        // A phone shape (rounded rectangle), not a circle like the dot.
+        assert!(phone.contains("border-radius: 2px;"), "{phone}");
+    }
+
+    #[test]
+    fn the_phone_screen_is_barely_rounded() {
+        let screen = block(".kc-phone-screen").expect("the screen's rule");
+        assert!(screen.contains("border-radius: 1px;"), "{screen}");
+    }
+}

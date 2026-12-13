@@ -32,12 +32,12 @@ impl AppState {
     /// as an account comes in; redrawn for each, a few hundred friends held
     /// the window still for half a minute.
     pub(crate) fn queue_friends(self: &Rc<Self>) {
-        if self.friends_redraw_queued.replace(true) {
+        if !crate::widgets::ask_once(&self.friends_redraw_queued) {
             return;
         }
         let app = self.clone();
         gtk::glib::timeout_add_local_once(std::time::Duration::from_millis(80), move || {
-            if app.friends_redraw_queued.replace(false) {
+            if crate::widgets::run_queued(&app.friends_redraw_queued) {
                 let started = std::time::Instant::now();
                 app.render_friends();
                 let millis = started.elapsed().as_millis() as u64;
@@ -221,7 +221,7 @@ impl AppState {
             static SHOWN: std::cell::Cell<Option<FriendsTab>> = const { std::cell::Cell::new(None) };
         }
         let fresh = SHOWN.replace(Some(tab)) != Some(tab);
-        let first = if fresh { FIRST } else { usize::MAX };
+        let first = crate::widgets::rows_now(rows.len(), fresh, FIRST);
         let mut rows = rows.into_iter();
         for row in rows.by_ref().take(first) {
             list.append(&self.friend_row(&row));

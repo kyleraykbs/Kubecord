@@ -1408,3 +1408,29 @@ Demos: `KUBECORD_DEMO=places-…` (list at the top of `demo.rs`).
   last. Run your own `debug/deps/kubecord-<hash>` (same inode as
   `debug/kubecord` right after your build) and never copy the binary
   (600 MB; it filled the disk once).
+
+## Scroll anchoring, smooth scrolling, and tests for what broke (2026-12-13)
+
+- Chat scroll anchoring (`scroll_anchor.rs`, `Keeper` in `ChatView`): the
+  message at the top of the view and its offset are kept; on every
+  `adjustment::changed` (emitted while the viewport is laid out, before the
+  frame is drawn) the row's new top is worked out from the rows' measured
+  heights (`ListBox` lays rows out at their *minimum* height for the
+  width) and the view set in the same frame. Anything later (idle, a tick
+  callback: ticks run before layout) shows one frame wrong. The offset
+  follows every user scroll by the value delta; the anchor is re-taken
+  only after a paint (frame clock `after-paint`), never between a change
+  and its layout (rows in but not placed: base came out −1480 and
+  cancelled the correction). Replaced rows hand the anchor on.
+- Tests that see painted frames must use `after-paint`; a tick-callback
+  check passed with a late correction. The GTK test in `scroll_anchor`
+  fails (862–890 px) with either regression put back. In GTK tests keep
+  the keyboard out of the list: a focused row removed scrolls (animated)
+  to the next one.
+- Smooth scrolling (`smooth_scroll.rs`): one chase per view toward a
+  target, `distance × e^(-dt/τ)` per frame by frame time (τ 50 ms), wheel
+  steps move the target. A restarted ease-out per step started fast and
+  stalled between steps. The anchor calls `shift()` so a glide continues
+  through history loading.
+- kc-media's live-audio tests waited fixed times and failed under load
+  (the Nix build runs them; a deploy failed): they wait until audio comes.

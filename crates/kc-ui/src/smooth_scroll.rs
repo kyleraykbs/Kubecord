@@ -2,21 +2,28 @@
 //! glide instead of jumping. Touchpads, which already scroll smoothly, are
 //! left alone, and it stays off while interface motion is off (the
 //! Animations setting, or the system asking for none).
+//!
+//! Each view chases a target: a wheel step moves the target, and every
+//! frame the view closes a share of the distance left, by how much time
+//! passed (so it is as smooth at 144 Hz as at 60, and a slow frame catches
+//! up rather than lagging). Steps in a row move one target, so a spin of
+//! the wheel is one continuous glide, not a stop and start per step.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use gtk::prelude::*;
 use gtk::{gdk, glib};
-use libadwaita as adw;
-use libadwaita::prelude::AnimationExt;
 
 thread_local! {
     static ON: Cell<bool> = const { Cell::new(true) };
 }
 
-/// How long a step's glide takes.
-const GLIDE_MS: u32 = 200;
+/// How quickly the view closes on its target: after this long, about 63%
+/// of the way is covered (95% after three times it).
+const TAU_SECS: f64 = 0.05;
+/// Closer than this (pixels), the view is at its target.
+const ARRIVED: f64 = 0.5;
 
 /// Turns smooth scrolling on or off (from the setting).
 pub(crate) fn set(on: bool) {
@@ -27,13 +34,41 @@ fn wanted() -> bool {
     ON.get() && gtk::Settings::default().is_some_and(|settings| settings.is_gtk_enable_animations())
 }
 
-/// The glide in progress: its animation, where it is headed, and the value
-/// it last set (anything else moving the view stops it).
+/// GTK's own wheel step for a view `page` pixels high.
+pub(crate) fn wheel_step(page: f64) -> f64 {
+    page.max(0.0).powf(2.0 / 3.0)
+}
+
+/// The target after `steps` wheel steps (negative: up) from `from`, kept
+/// within `lower..=highest`.
+pub(crate) fn add_steps(from: f64, steps: f64, step: f64, lower: f64, highest: f64) -> f64 {
+    (from + steps * step).clamp(lower, highest.max(lower))
+}
+
+/// Where the view is after `dt` seconds of chasing `target` from `value`:
+/// the distance left shrinks by `e^(-dt/τ)`. Never past the target.
+pub(crate) fn chase(value: f64, target: f64, dt: f64) -> f64 {
+    let left = (target - value) * (-dt.max(0.0) / TAU_SECS).exp();
+    if left.abs() < ARRIVED { target } else { target - left }
+}
+
+/// Whether something other than the glide moved the view since the glide
+/// last set it to `last` (a jump to a message, say): the glide stops.
+pub(crate) fn moved_by_another(last: f64, now: f64) -> bool {
+    (now - last).abs() > 1.0
+}
+
+/// A view's glide.
 #[derive(Default)]
 struct Glide {
-    animation: Option<adw::TimedAnimation>,
+    /// Where the view is headed.
     target: f64,
-    last: Rc<Cell<f64>>,
+    /// The value the glide last set.
+    last: f64,
+    /// The frame clock time (µs) of the last frame, while gliding.
+    frame_time: Option<i64>,
+    /// The per-frame callback, while gliding.
+    tick: Option<gtk::TickCallbackId>,
 }
 
 /// A view and its glide.
@@ -79,50 +114,157 @@ pub(crate) fn attach(scroll: &gtk::ScrolledWindow) {
 }
 
 /// Glides `scroll` by `steps` wheel steps (negative: up), on from where a
-/// glide already running is headed. False when there is nothing to scroll.
+/// glide under way is headed. False when there is nothing to scroll.
 pub(crate) fn glide_by(scroll: &gtk::ScrolledWindow, steps: f64) -> bool {
     let adjustment = scroll.vadjustment();
-    let top = adjustment.lower();
-    let bottom = (adjustment.upper() - adjustment.page_size()).max(top);
-    if bottom <= top {
+    let lower = adjustment.lower();
+    let highest = adjustment.upper() - adjustment.page_size();
+    if highest <= lower {
         return false;
     }
-    // GTK's own wheel step for this view's height.
-    let step = adjustment.page_size().powf(2.0 / 3.0);
     let glide = glide_of(scroll);
-    let mut glide = glide.borrow_mut();
-    let running = glide
-        .animation
-        .as_ref()
-        .is_some_and(|animation| animation.state() == adw::AnimationState::Playing)
-        && (adjustment.value() - glide.last.get()).abs() < 1.0;
-    let from = adjustment.value();
-    let base = if running { glide.target } else { from };
-    let target = (base + steps * step).clamp(top, bottom);
-    if let Some(animation) = glide.animation.take() {
-        animation.pause();
+    let mut state = glide.borrow_mut();
+    let gliding = state.tick.is_some() && !moved_by_another(state.last, adjustment.value());
+    let from = if gliding { state.target } else { adjustment.value() };
+    state.target = add_steps(from, steps, wheel_step(adjustment.page_size()), lower, highest);
+    if !gliding {
+        if let Some(tick) = state.tick.take() {
+            tick.remove();
+        }
+        state.last = adjustment.value();
+        state.frame_time = None;
+        let glide = glide.clone();
+        state.tick = Some(scroll.add_tick_callback(move |scroll, clock| {
+            let adjustment = scroll.vadjustment();
+            let mut state = glide.borrow_mut();
+            if moved_by_another(state.last, adjustment.value()) {
+                state.tick = None;
+                return glib::ControlFlow::Break;
+            }
+            let now = clock.frame_time();
+            // The first frame moves by one frame's worth.
+            let dt = state.frame_time.map_or(1.0 / 60.0, |before| (now - before) as f64 / 1_000_000.0);
+            state.frame_time = Some(now);
+            let next = chase(adjustment.value(), state.target, dt);
+            adjustment.set_value(next);
+            state.last = adjustment.value();
+            if (state.target - adjustment.value()).abs() < ARRIVED {
+                state.tick = None;
+                return glib::ControlFlow::Break;
+            }
+            glib::ControlFlow::Continue
+        }));
     }
-    let last = Rc::new(Cell::new(from));
-    let weak_adjustment = adjustment.downgrade();
-    let set_last = last.clone();
-    let stopped = Rc::new(Cell::new(false));
-    let callback = adw::CallbackAnimationTarget::new(move |value| {
-        let Some(adjustment) = weak_adjustment.upgrade() else { return };
-        if stopped.get() {
-            return;
-        }
-        // Something else moved the view (older messages going in above, a
-        // jump to a message): stop gliding rather than fight it.
-        if (adjustment.value() - set_last.get()).abs() > 1.0 {
-            stopped.set(true);
-            return;
-        }
-        adjustment.set_value(value);
-        set_last.set(adjustment.value());
-    });
-    let animation = adw::TimedAnimation::new(scroll, from, target, GLIDE_MS, callback);
-    animation.set_easing(adw::Easing::EaseOutCubic);
-    animation.play();
-    *glide = Glide { animation: Some(animation), target, last };
     true
+}
+
+/// The view was moved by `by` to keep what is read in place (older
+/// messages going in above): a glide under way goes on from there.
+pub(crate) fn shift(scroll: &gtk::ScrolledWindow, by: f64) {
+    let glide = glide_of(scroll);
+    let mut state = glide.borrow_mut();
+    if state.tick.is_some() {
+        state.target += by;
+        state.last += by;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A glide simulated frame by frame at `hz`, `seconds` long.
+    fn run(from: f64, target: f64, hz: f64, seconds: f64) -> Vec<f64> {
+        let mut value = from;
+        let mut out = Vec::new();
+        for _ in 0..(seconds * hz).round() as usize {
+            value = chase(value, target, 1.0 / hz);
+            out.push(value);
+        }
+        out
+    }
+
+    #[test]
+    fn a_glide_arrives_quickly_and_exactly() {
+        let frames = run(0.0, 300.0, 60.0, 0.4);
+        assert_eq!(*frames.last().unwrap(), 300.0, "not there after 0.4 s: {frames:?}");
+        // Most of the way within a tenth of a second: it feels immediate.
+        assert!(frames[5] > 250.0, "too slow: {frames:?}");
+    }
+
+    #[test]
+    fn a_glide_moves_every_frame_and_never_overshoots() {
+        let frames = run(0.0, 300.0, 60.0, 0.3);
+        let moving: Vec<_> = frames.iter().take_while(|value| **value < 300.0).collect();
+        assert!(moving.len() >= 5, "too few frames of motion: {frames:?}");
+        for pair in frames.windows(2) {
+            assert!(pair[1] >= pair[0], "went back: {frames:?}");
+            assert!(pair[1] <= 300.0, "overshot: {frames:?}");
+        }
+        // Up as well as down.
+        for value in run(500.0, 100.0, 60.0, 0.3) {
+            assert!((100.0..=500.0).contains(&value));
+        }
+    }
+
+    #[test]
+    fn a_glide_slows_down_as_it_arrives() {
+        let frames = run(0.0, 300.0, 60.0, 0.3);
+        let steps: Vec<f64> = std::iter::once(frames[0]).chain(frames.windows(2).map(|pair| pair[1] - pair[0])).collect();
+        for pair in steps.windows(2).take_while(|pair| pair[1] > 0.0) {
+            assert!(pair[1] <= pair[0] + 1e-9, "sped up: {steps:?}");
+        }
+    }
+
+    #[test]
+    fn the_refresh_rate_does_not_change_the_glide() {
+        // At 144 Hz the view is where it would be at 60 Hz at the same time.
+        // 1/12 s: 5 frames at 60 Hz, 12 at 144 Hz.
+        let slow = run(0.0, 300.0, 60.0, 1.0 / 12.0);
+        let fast = run(0.0, 300.0, 144.0, 1.0 / 12.0);
+        assert!((slow.last().unwrap() - fast.last().unwrap()).abs() < 1.0, "{slow:?} vs {fast:?}");
+        // A dropped frame catches up instead of lagging behind.
+        let one = chase(0.0, 300.0, 2.0 / 60.0);
+        let two = chase(chase(0.0, 300.0, 1.0 / 60.0), 300.0, 1.0 / 60.0);
+        assert!((one - two).abs() < 1e-6);
+    }
+
+    #[test]
+    fn steps_in_a_row_make_one_continuous_glide() {
+        // Three wheel steps 50 ms apart: the view keeps moving the whole
+        // time (no stop between steps) and ends three steps away.
+        let step = wheel_step(600.0);
+        let mut value = 0.0;
+        let mut target = 0.0;
+        let mut speeds = Vec::new();
+        for frame in 0..36 {
+            if frame % 3 == 0 && frame < 9 {
+                target = add_steps(target, 1.0, step, 0.0, 10_000.0);
+            }
+            let next = chase(value, target, 1.0 / 60.0);
+            speeds.push(next - value);
+            value = next;
+        }
+        assert!(speeds[..12].iter().all(|speed| *speed > 0.5), "stalled between steps: {speeds:?}");
+        assert!((value - 3.0 * step).abs() < ARRIVED, "ended at {value}, wanted {}", 3.0 * step);
+    }
+
+    #[test]
+    fn steps_stop_at_the_ends() {
+        assert_eq!(add_steps(10.0, -5.0, 100.0, 0.0, 1000.0), 0.0);
+        assert_eq!(add_steps(990.0, 5.0, 100.0, 0.0, 1000.0), 1000.0);
+        assert_eq!(add_steps(0.0, 1.0, 100.0, 0.0, -5.0), 0.0);
+    }
+
+    #[test]
+    fn a_step_is_gtks_own() {
+        assert!((wheel_step(1000.0) - 100.0).abs() < 1e-6);
+        assert_eq!(wheel_step(0.0), 0.0);
+    }
+
+    #[test]
+    fn another_move_stops_the_glide_but_its_own_do_not() {
+        assert!(!moved_by_another(120.0, 120.4));
+        assert!(moved_by_another(120.0, 900.0));
+    }
 }

@@ -1571,12 +1571,12 @@ impl AppState {
     /// ask before then: READY asks twice (the store's event and the
     /// session's), and each full redraw of a busy account is not cheap.
     pub(crate) fn queue_render_all(self: &Rc<Self>) {
-        if self.render_all_queued.replace(true) {
+        if !crate::widgets::ask_once(&self.render_all_queued) {
             return;
         }
         let app = self.clone();
         glib::idle_add_local_once(move || {
-            if app.render_all_queued.replace(false) {
+            if crate::widgets::run_queued(&app.render_all_queued) {
                 app.render_all();
             }
         });
@@ -2351,7 +2351,7 @@ impl AppState {
                 self.render_channel_header();
                 // A group DM's members are its recipients: someone added
                 // or removed shows (or goes) in the member list at once.
-                if selected_channel == Some(channel_id) && selected_guild.is_none() {
+                if group_members_changed(channel_id, selected_channel, selected_guild) {
                     self.render_members();
                 }
             }
@@ -2566,3 +2566,29 @@ mod default_account_tests {
     }
 }
 
+/// Whether a change to `changed` alters the member list shown: a DM or
+/// group DM's members are its recipients, so its own change does (a
+/// server's member list is its own, updated by member events).
+pub(crate) fn group_members_changed(
+    changed: Snowflake,
+    selected_channel: Option<Snowflake>,
+    selected_guild: Option<Snowflake>,
+) -> bool {
+    selected_guild.is_none() && selected_channel == Some(changed)
+}
+
+#[cfg(test)]
+mod group_member_tests {
+    use super::*;
+
+    /// The bug: removing someone from the group shown left them listed.
+    #[test]
+    fn the_group_shown_changing_redraws_its_members() {
+        let (group, other, server) = (Snowflake::new(30), Snowflake::new(31), Snowflake::new(5));
+        assert!(group_members_changed(group, Some(group), None));
+        // Another group, or a channel of the server shown: not this list.
+        assert!(!group_members_changed(other, Some(group), None));
+        assert!(!group_members_changed(group, Some(group), Some(server)));
+        assert!(!group_members_changed(group, None, None));
+    }
+}

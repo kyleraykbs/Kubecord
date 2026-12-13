@@ -385,7 +385,7 @@ impl AppState {
         // fingerprint differs) stops the filling of this one.
         const FIRST: usize = 30;
         const BATCH: usize = 40;
-        let first = if batched { FIRST } else { usize::MAX };
+        let first = crate::widgets::rows_now(rows.len(), batched, FIRST);
         let mut rows = rows.into_iter();
         for row in rows.by_ref().take(first) {
             self.channel_box.append(&self.dm_row(row, selected));

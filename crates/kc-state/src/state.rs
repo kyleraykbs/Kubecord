@@ -2135,6 +2135,42 @@ mod tests {
         });
     }
 
+    /// The bug: someone removed from a group DM stayed in its member list.
+    /// The store drops them and says the channel changed (which redraws the
+    /// member list of the group shown).
+    #[test]
+    fn a_member_removed_from_a_group_leaves_its_recipients() {
+        let store = Store::new();
+        store.apply(
+            "CHANNEL_CREATE",
+            &json!({"id": "30", "type": 3, "owner_id": "1", "recipients": [
+                {"id": "2", "username": "lain"}, {"id": "3", "username": "gamma"}
+            ]}),
+        );
+        let mut events = store.subscribe();
+        store.apply(
+            "CHANNEL_RECIPIENT_REMOVE",
+            &json!({"channel_id": "30", "user": {"id": "2", "username": "lain"}}),
+        );
+        let left: Vec<u64> = store.read(|state| {
+            state.channels[&Snowflake(30)].recipients.iter().flatten().map(|user| user.id.0).collect()
+        });
+        assert_eq!(left, [3]);
+        let mut changed = false;
+        while let Ok(event) = events.try_recv() {
+            changed |= matches!(event, StoreEvent::ChannelUpdated(Snowflake(30)));
+        }
+        assert!(changed, "no ChannelUpdated for the group");
+
+        // Added back: once, not twice.
+        store.apply("CHANNEL_RECIPIENT_ADD", &json!({"channel_id": "30", "user": {"id": "2", "username": "lain"}}));
+        store.apply("CHANNEL_RECIPIENT_ADD", &json!({"channel_id": "30", "user": {"id": "2", "username": "lain"}}));
+        let now: Vec<u64> = store.read(|state| {
+            state.channels[&Snowflake(30)].recipients.iter().flatten().map(|user| user.id.0).collect()
+        });
+        assert_eq!(now, [3, 2]);
+    }
+
     #[test]
     fn a_window_that_includes_the_newest_message_is_not_detached() {
         let store = Store::new();
