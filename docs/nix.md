@@ -315,6 +315,10 @@ Each kind of message has a keep time for its text and its media: one of `"off"`,
 | `logger.notifying.media` | `"week"` | Messages that would notify you: how long to keep the media. |
 | `logger.other.text` | `"week"` | Everything else: how long to keep the text. |
 | `logger.other.media` | `"off"` | Everything else: how long to keep the media. |
+| `logger.pinned_servers.text` | `"year"` | Messages in pinned servers (and pinned folders' servers): kept at least this long, longer when their kind above keeps them longer. |
+| `logger.pinned_servers.media` | `"half_year"` | Media in pinned servers: kept at least this long. |
+| `logger.pinned_dms.text` | `"forever"` | Messages in pinned DMs: kept at least this long. |
+| `logger.pinned_dms.media` | `"year"` | Media in pinned DMs: kept at least this long. |
 | `logger.per_message_mb` | `20` | Most media kept from one message, in MB; larger attachments are left out. `0` is no limit. |
 | `logger.week_cap_mb` | `1024` | Most the log may hold of what arrived in the last week, in MB. `0` is no limit. |
 | `logger.month_cap_mb` | `2048` | Most the log may hold of what arrived in the last month, in MB. `0` is no limit. |
@@ -322,6 +326,7 @@ Each kind of message has a keep time for its text and its media: one of `"off"`,
 | `logger.collect.viewed` | `false` | Whether the size limits may remove `viewed` messages. |
 | `logger.collect.notifying` | `false` | Whether the size limits may remove `notifying` messages. |
 | `logger.collect.other` | `true` | Whether the size limits may remove `other` messages. |
+| `logger.collect.pinned` | `false` | Whether the size limits may remove messages in pinned servers and DMs (taken last of all). |
 
 ### Logging and window
 

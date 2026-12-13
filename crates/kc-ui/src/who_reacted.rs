@@ -121,6 +121,8 @@ impl AppState {
         };
         let (channel_id, count) = (message.channel_id, reaction.count);
         let name = reaction.emoji.name.clone().unwrap_or_default();
+        let emoji_id = reaction.emoji.id;
+        quiet_children(content.upcast_ref());
 
         let faces = inline.then(|| {
             let faces = gtk::Box::new(gtk::Orientation::Horizontal, 0);
@@ -152,17 +154,61 @@ impl AppState {
             if !found.as_ref().is_some_and(|(_, current)| *current) {
                 app.ask_reactors(&key, channel_id, count, chip, faces.as_ref().and_then(glib::WeakRef::upgrade).as_ref());
             }
-            tooltip.set_custom(Some(&app.reactors_panel(&name, channel_id, count, found.map(|(users, _)| users))));
+            tooltip.set_custom(Some(&app.reactors_panel(emoji_id, &name, channel_id, count, found.map(|(users, _)| users))));
             true
         });
     }
 
     /// The tooltip: the emoji's name, then each reactor, "and N more".
-    fn reactors_panel(&self, name: &str, channel_id: Snowflake, count: u32, users: Option<Vec<User>>) -> gtk::Widget {
+    fn reactors_panel(
+        &self,
+        emoji_id: Option<Snowflake>,
+        name: &str,
+        channel_id: Snowflake,
+        count: u32,
+        users: Option<Vec<User>>,
+    ) -> gtk::Widget {
         let panel = gtk::Box::new(gtk::Orientation::Vertical, 6);
         panel.add_css_class("kc-reactors");
-        panel.append(&label(&format!(":{name}:"), &["heading"]));
+        // The emoji at full size, and its name beside it when that fits
+        // the panel's width, else under it.
+        let big: gtk::Widget = match emoji_id {
+            Some(id) => {
+                let image = gtk::Image::new();
+                image.set_pixel_size(EMOJI_SIZE);
+                self.images.set_image(&image, &cdn::emoji(id, false, 96));
+                image.upcast()
+            }
+            None => match crate::discord_emoji::image(name, EMOJI_SIZE) {
+                Some(image) => image.upcast(),
+                None => label(name, &["title-1"]).upcast(),
+            },
+        };
+        big.set_has_tooltip(false);
+        let title = emoji_title(emoji_id.is_some(), name);
+        let head_slot = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        panel.append(&head_slot);
+        let place_head = |widest: usize| {
+            let beside = title.as_deref().is_none_or(|title| title_beside(title, widest));
+            let head = gtk::Box::new(
+                if beside { gtk::Orientation::Horizontal } else { gtk::Orientation::Vertical },
+                if beside { 10 } else { 2 },
+            );
+            head.set_halign(if beside { gtk::Align::Start } else { gtk::Align::Center });
+            big.set_halign(gtk::Align::Center);
+            head.append(&big);
+            if let Some(title) = &title {
+                let text = label(title, &["heading"]);
+                text.set_valign(gtk::Align::Center);
+                text.set_halign(if beside { gtk::Align::Start } else { gtk::Align::Center });
+                text.set_wrap(true);
+                text.set_max_width_chars(28);
+                head.append(&text);
+            }
+            head_slot.append(&head);
+        };
         let Some(users) = users else {
+            place_head(0);
             panel.append(&label("Loading…", &["dim-label"]));
             return panel.upcast();
         };
@@ -180,6 +226,15 @@ impl AppState {
                 })
             })
             .unwrap_or_default();
+        // The widest row of people, in characters (with room for the face).
+        let widest = named
+            .iter()
+            .map(|(name, username, _, _)| {
+                name.chars().count() + if name != username { username.chars().count() + 1 } else { 0 } + 3
+            })
+            .max()
+            .unwrap_or(0);
+        place_head(widest);
         for (name, username, id, avatar) in &named {
             let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
             row.append(&self.images.avatar(20, name, Some(&cdn::user_avatar(*id, avatar.as_deref(), 40))));
@@ -353,7 +408,7 @@ impl AppState {
         users: Vec<User>,
     ) -> gtk::Popover {
         let popover = gtk::Popover::new();
-        popover.set_child(Some(&self.reactors_panel(name, channel_id, count, Some(users))));
+        popover.set_child(Some(&self.reactors_panel(None, name, channel_id, count, Some(users))));
         popover.set_parent(chip);
         popover.set_autohide(false);
         popover.popup();
@@ -366,4 +421,102 @@ impl AppState {
 pub(crate) fn demo_seed(account: AccountId, message_id: Snowflake, emoji: &str, count: u32, users: Vec<User>) {
     let key = Key { account, message_id, emoji: emoji.to_owned(), burst: false };
     KNOWN.with_borrow_mut(|known| known.insert(key, Reactors { count, users }));
+}
+
+/// Takes the tooltips off everything in a reaction chip, so the whole chip
+/// shows who reacted: the emoji inside it had a tooltip of its own (its
+/// name), and GTK shows the innermost widget's, so pointing at the emoji
+/// showed only its name.
+fn quiet_children(content: &gtk::Widget) {
+    let mut child = content.first_child();
+    while let Some(widget) = child {
+        widget.set_has_tooltip(false);
+        quiet_children(&widget);
+        child = widget.next_sibling();
+    }
+}
+
+/// How big the emoji is at the top of who reacted: its full size.
+const EMOJI_SIZE: i32 = 48;
+
+/// Whether an emoji's name goes beside it (rather than under it): when the
+/// emoji and the name together are no wider than the panel will be anyway,
+/// its widest row of people being `widest` characters (a short panel is at
+/// least about 20).
+pub(crate) fn title_beside(title: &str, widest: usize) -> bool {
+    // The emoji is about four characters wide with its gap.
+    title.chars().count() + 4 <= widest.max(20)
+}
+
+/// The name shown under a reaction's emoji, without colons: a server
+/// emoji's own name; a standard emoji's shortcode ("sparkles" for ✨), or
+/// its Unicode name. None when there is none to show.
+pub(crate) fn emoji_title(custom: bool, name: &str) -> Option<String> {
+    if custom {
+        return (!name.is_empty()).then(|| name.to_owned());
+    }
+    let emoji = emojis::get(name)?;
+    // A worded shortcode ("thumbsup") over a symbol one ("+1").
+    let worded = emoji
+        .shortcodes()
+        .find(|code| code.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'));
+    Some(worded.or(emoji.shortcode()).map_or_else(|| emoji.name().to_owned(), str::to_owned))
+}
+
+#[cfg(test)]
+mod title_tests {
+    use super::*;
+
+    /// The report: the panel read ":✨:".
+    #[test]
+    fn a_standard_emoji_is_named_by_its_shortcode() {
+        assert_eq!(emoji_title(false, "✨").as_deref(), Some("sparkles"));
+        assert_eq!(emoji_title(false, "👍").as_deref(), Some("thumbsup"));
+    }
+
+    /// The report: pointing at the emoji showed only its name; only the
+    /// count showed who reacted.
+    #[gtk::test]
+    fn nothing_in_a_chip_has_a_tooltip_of_its_own() {
+        // Without a display (a sandboxed build) GTK does not start: skip.
+        if !gtk::is_initialized() {
+            return;
+        }
+        let content = gtk::Box::new(gtk::Orientation::Horizontal, 5);
+        let emoji = gtk::Image::new();
+        emoji.set_tooltip_text(Some("✨"));
+        let count = gtk::Label::new(Some("2"));
+        let faces = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        let face = gtk::Image::new();
+        face.set_tooltip_text(Some("Ada"));
+        faces.append(&face);
+        content.append(&emoji);
+        content.append(&count);
+        content.append(&faces);
+        quiet_children(content.upcast_ref());
+        for widget in [emoji.upcast_ref::<gtk::Widget>(), count.upcast_ref(), face.upcast_ref()] {
+            assert!(!widget.has_tooltip(), "{widget:?} keeps its own tooltip");
+        }
+    }
+
+    #[test]
+    fn a_short_name_sits_beside_its_emoji_and_a_long_one_under_it() {
+        // "sparkles" beside the emoji in any panel.
+        assert!(title_beside("sparkles", 0));
+        assert!(title_beside("sparkles", 30));
+        // A long name under it in a narrow panel ...
+        let long = "regional_indicator_something_long";
+        assert!(!title_beside(long, 18));
+        // ... but beside it when the people listed make the panel wide.
+        assert!(title_beside(long, 40));
+    }
+
+    #[test]
+    fn a_server_emoji_by_its_name_and_never_with_colons() {
+        assert_eq!(emoji_title(true, "blobwave").as_deref(), Some("blobwave"));
+        assert_eq!(emoji_title(true, ""), None);
+        for title in [emoji_title(false, "✨"), emoji_title(true, "blobwave")].into_iter().flatten() {
+            assert!(!title.contains(':'), "{title}");
+        }
+    }
 }

@@ -73,6 +73,17 @@ pub(crate) fn moved(pins: &[Snowflake], moved: Snowflake, target: Snowflake, aft
     list
 }
 
+/// The pinned DMs saved for the account of user `user`.
+pub(crate) fn pinned_dms_of(user: Snowflake) -> Vec<Snowflake> {
+    with_record(|record| {
+        record
+            .accounts
+            .get(&user.to_string())
+            .map(|pins| pins.iter().filter_map(|id| id.parse().ok()).collect())
+            .unwrap_or_default()
+    })
+}
+
 impl AppState {
     fn dm_pin_account(&self) -> Option<String> {
         self.with_session(|session| session.user.as_ref().map(|user| user.id.to_string()))
@@ -110,6 +121,7 @@ impl AppState {
         });
         save_record();
         self.queue_sidebar();
+        self.sync_logger_pins();
     }
 
     /// Pins a DM at the end of the pinned ones, or unpins it.

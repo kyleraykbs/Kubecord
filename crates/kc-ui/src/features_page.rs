@@ -319,6 +319,7 @@ impl AppState {
 
     /// A feature switched or changed: redraw what may show it.
     pub(crate) fn features_changed(self: &Rc<Self>) {
+        self.sync_logger_pins();
         self.channels_fingerprint.set(None);
         self.rail_fingerprint.set(None);
         self.queue_render_all();

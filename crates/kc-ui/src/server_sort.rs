@@ -112,6 +112,25 @@ fn item_of(key: &str) -> Option<RailItem> {
     key.strip_prefix("folder:")?.parse().ok().map(RailItem::Folder)
 }
 
+/// The servers pinned items stand for: a pinned server, and every server in
+/// a pinned folder.
+pub(crate) fn pinned_guilds(items: &[RailItem], folders: &[kc_state::GuildFolder]) -> HashSet<Snowflake> {
+    let mut guilds = HashSet::new();
+    for item in items {
+        match item {
+            RailItem::Guild(id) => {
+                guilds.insert(*id);
+            }
+            RailItem::Folder(id) => {
+                for folder in folders.iter().filter(|folder| folder.id == Some(*id)) {
+                    guilds.extend(folder.guild_ids.iter().copied());
+                }
+            }
+        }
+    }
+    guilds
+}
+
 fn now_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -262,6 +281,34 @@ impl AppState {
             account.pinned = keys;
         });
         save_record();
+        self.sync_logger_pins();
+    }
+
+    /// Tells the message logger every signed-in account's pinned servers
+    /// (a pinned folder's servers included) and pinned DMs (while Pin DMs
+    /// is on), for their longer keep times.
+    pub(crate) fn sync_logger_pins(&self) {
+        let pin_dms = self.capture.borrow().pin_dms;
+        let model = self.model.borrow();
+        for (account, session) in &model.sessions {
+            let Some(user) = session.user.as_ref().map(|user| user.id) else {
+                continue;
+            };
+            let items: Vec<RailItem> = with_record(|record| {
+                record
+                    .accounts
+                    .get(&user.to_string())
+                    .map(|account| account.pinned.iter().filter_map(|key| item_of(key)).collect())
+                    .unwrap_or_default()
+            });
+            let servers = session.store.read(|state| pinned_guilds(&items, &state.guild_folders));
+            let dms = if pin_dms {
+                crate::dm_pins::pinned_dms_of(user).into_iter().collect()
+            } else {
+                HashSet::new()
+            };
+            crate::logger::set_pins(*account, crate::logger::Pins { servers, dms });
+        }
     }
 
     /// Pins or unpins an item, and puts the list in its new order.
@@ -460,5 +507,25 @@ mod tests {
         // A folder made on a pinned server is pinned in its place.
         let made = pins_after_drop(&pins, &top, g(3), RailDrop::Join(g(1)), Some(9));
         assert_eq!(made, HashSet::from([RailItem::Folder(9)]));
+    }
+}
+
+#[cfg(test)]
+mod logger_pin_tests {
+    use super::*;
+
+    #[test]
+    fn a_pinned_folder_stands_for_its_servers() {
+        let folders: Vec<kc_state::GuildFolder> = serde_json::from_value(serde_json::json!([
+            {"id": 7, "name": "Friends", "guild_ids": ["10", "11"]},
+            {"guild_ids": ["12"]},
+            {"id": 8, "guild_ids": ["13"]}
+        ]))
+        .unwrap();
+        let items = [RailItem::Folder(7), RailItem::Guild(Snowflake::new(12))];
+        let guilds = pinned_guilds(&items, &folders);
+        let mut ids: Vec<u64> = guilds.iter().map(|id| id.get()).collect();
+        ids.sort();
+        assert_eq!(ids, [10, 11, 12]);
     }
 }

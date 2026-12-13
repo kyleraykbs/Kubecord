@@ -1078,7 +1078,7 @@ impl AppState {
                             eprintln!("demo: no reaction");
                             return;
                         };
-                        let popover = app.demo_reactors_popover(chip.upcast_ref(), "thumbsup", general_id, 5, users);
+                        let popover = app.demo_reactors_popover(chip.upcast_ref(), "👍", general_id, 5, users);
                         if let Ok(path) = std::env::var("KUBECORD_SCREENSHOT") {
                             glib::timeout_add_local_once(Duration::from_millis(1500), move || {
                                 if let Err(error) = crate::app::save_window_png(&popover, std::path::Path::new(&format!("{path}.menu.png"))) {

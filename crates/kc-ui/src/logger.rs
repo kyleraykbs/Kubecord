@@ -25,8 +25,8 @@ use serde_json::Value;
 
 use crate::session::AccountId;
 
-/// How long to keep something logged.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+/// How long to keep something logged (in order: a later one keeps longer).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Keep {
     /// Not logged at all.
@@ -38,6 +38,16 @@ pub enum Keep {
     Year,
     #[default]
     Forever,
+}
+
+impl KeepPair {
+    /// Each of text and media kept for the longer of the two.
+    pub fn longest(self, other: KeepPair) -> KeepPair {
+        KeepPair {
+            text: self.text.max(other.text),
+            media: self.media.max(other.media),
+        }
+    }
 }
 
 impl Keep {
@@ -100,6 +110,11 @@ pub struct LoggerPrefs {
     pub notifying: KeepPair,
     /// Every other message Discord sends.
     pub other: KeepPair,
+    /// In servers (or folders) pinned to the top of the server list: at
+    /// least this long, whatever the kind above.
+    pub pinned_servers: KeepPair,
+    /// In pinned DMs: at least this long.
+    pub pinned_dms: KeepPair,
     /// Media kept per message, in MB (0: no limit); the largest
     /// attachments are left out first.
     pub per_message_mb: u32,
@@ -149,6 +164,8 @@ pub struct Collect {
     pub viewed: bool,
     pub notifying: bool,
     pub other: bool,
+    /// Messages in pinned servers and DMs (last of all, when on).
+    pub pinned: bool,
 }
 
 impl Default for Collect {
@@ -157,6 +174,7 @@ impl Default for Collect {
             viewed: false,
             notifying: false,
             other: true,
+            pinned: false,
         }
     }
 }
@@ -176,6 +194,14 @@ impl Default for LoggerPrefs {
                 text: Keep::Week,
                 media: Keep::Off,
             },
+            pinned_servers: KeepPair {
+                text: Keep::Year,
+                media: Keep::HalfYear,
+            },
+            pinned_dms: KeepPair {
+                text: Keep::Forever,
+                media: Keep::Year,
+            },
             per_message_mb: 20,
             week_cap_mb: 1024,
             month_cap_mb: 2 * 1024,
@@ -193,6 +219,17 @@ enum Kind {
     Other,
 }
 
+/// Where a message is, as pinning goes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Place {
+    PinnedDm,
+    PinnedServer,
+    Elsewhere,
+}
+
+/// The rank of messages in pinned places: the last the size limits take.
+const PINNED_RANK: i64 = -1;
+
 impl Kind {
     /// Stored with each message; the higher, the sooner it goes when the
     /// log is too big.
@@ -203,6 +240,35 @@ impl Kind {
             Kind::Other => 2,
         }
     }
+}
+
+/// How long a message of `kind` in `place` is kept, and its rank: a pinned
+/// place keeps it at least the pinned times (never shorter than its kind
+/// would), and the size limits take it last.
+fn keep_for(prefs: &LoggerPrefs, kind: Kind, place: Place) -> (KeepPair, i64) {
+    let pair = prefs.pair(kind);
+    match place {
+        Place::PinnedDm => (pair.longest(prefs.pinned_dms), PINNED_RANK),
+        Place::PinnedServer => (pair.longest(prefs.pinned_servers), PINNED_RANK),
+        Place::Elsewhere => (pair, kind.rank()),
+    }
+}
+
+/// Which place `channel` (in `guild`, for a server channel) is, given the
+/// pinned servers and DMs.
+pub(crate) fn place_of(channel: Snowflake, guild: Option<Snowflake>, pins: &Pins) -> Place {
+    match guild {
+        None if pins.dms.contains(&channel) => Place::PinnedDm,
+        Some(guild) if pins.servers.contains(&guild) => Place::PinnedServer,
+        _ => Place::Elsewhere,
+    }
+}
+
+/// An account's pinned servers (folders opened up) and pinned DMs.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Pins {
+    pub servers: std::collections::HashSet<Snowflake>,
+    pub dms: std::collections::HashSet<Snowflake>,
 }
 
 impl LoggerPrefs {
@@ -216,6 +282,7 @@ impl LoggerPrefs {
         .into_iter()
         .filter(|(on, _)| *on)
         .map(|(_, kind)| kind.rank())
+        .chain(self.collect.pinned.then_some(PINNED_RANK))
         .collect()
     }
 
@@ -233,13 +300,23 @@ struct Logger {
     settings: Mutex<(LoggerPrefs, NotifyPrefs)>,
     /// The channel each account has open.
     viewed: Mutex<HashMap<AccountId, Snowflake>>,
+    /// Each account's pinned servers and DMs.
+    pins: Mutex<HashMap<AccountId, Pins>>,
 }
 
 static LOGGER: LazyLock<Logger> = LazyLock::new(|| Logger {
     db: Mutex::new(None),
     settings: Mutex::new((LoggerPrefs::default(), NotifyPrefs::default())),
     viewed: Mutex::new(HashMap::new()),
+    pins: Mutex::new(HashMap::new()),
 });
+
+/// Tells the logger `account`'s pinned servers and DMs.
+pub(crate) fn set_pins(account: AccountId, pins: Pins) {
+    if let Ok(mut all) = LOGGER.pins.lock() {
+        all.insert(account, pins);
+    }
+}
 
 fn folder() -> Option<PathBuf> {
     kc_core::paths::data_dir().ok().map(|dir| dir.join("logger"))
@@ -374,7 +451,16 @@ fn log_message(account: AccountId, data: &Value, store: &kc_state::Store, delete
         Err(_) => return,
     };
     let kind = kind_of(account, &message, store, &notify);
-    let pair = prefs.pair(kind);
+    let guild = message
+        .guild_id
+        .or_else(|| store.read(|state| state.channels.get(&message.channel_id).and_then(|channel| channel.guild_id)));
+    let place = LOGGER
+        .pins
+        .lock()
+        .ok()
+        .and_then(|pins| pins.get(&account).map(|pins| place_of(message.channel_id, guild, pins)))
+        .unwrap_or(Place::Elsewhere);
+    let (pair, rank) = keep_for(&prefs, kind, place);
     if pair.text == Keep::Off && pair.media == Keep::Off {
         return;
     }
@@ -402,7 +488,7 @@ fn log_message(account: AccountId, data: &Value, store: &kc_state::Store, delete
                 text_until,
                 media_until,
                 deleted.then_some(now),
-                kind.rank(),
+                rank,
             ],
         )
     });
@@ -1041,6 +1127,76 @@ mod tests {
         assert_eq!(prefs.other, KeepPair { text: Keep::Week, media: Keep::Off });
     }
 
+    /// The request: pinned servers keep messages a year, pinned DMs
+    /// forever, and both keep media longer.
+    #[test]
+    fn pinned_places_keep_longer() {
+        let prefs = LoggerPrefs::default();
+        assert_eq!(prefs.pinned_servers.text, Keep::Year);
+        assert_eq!(prefs.pinned_dms.text, Keep::Forever);
+        // Media longer than any kind keeps it outside a pinned place, but
+        // the channel being viewed (which keeps media longest).
+        assert!(prefs.pinned_servers.media > prefs.notifying.media && prefs.pinned_servers.media > prefs.other.media);
+        assert!(prefs.pinned_dms.media > prefs.viewed.media);
+        // Everything else (a week of text, no media) in a pinned server:
+        let (server, _) = keep_for(&prefs, Kind::Other, Place::PinnedServer);
+        assert_eq!(server, KeepPair { text: Keep::Year, media: Keep::HalfYear });
+        let (dm, _) = keep_for(&prefs, Kind::Other, Place::PinnedDm);
+        assert_eq!(dm, KeepPair { text: Keep::Forever, media: Keep::Year });
+        // Elsewhere, unchanged.
+        assert_eq!(keep_for(&prefs, Kind::Other, Place::Elsewhere).0, prefs.other);
+    }
+
+    #[test]
+    fn pinning_never_keeps_less() {
+        // Pinned set shorter than the kind: the kind's times stand.
+        let prefs = LoggerPrefs {
+            pinned_servers: KeepPair { text: Keep::Day, media: Keep::Off },
+            ..Default::default()
+        };
+        let (pair, _) = keep_for(&prefs, Kind::Viewed, Place::PinnedServer);
+        assert_eq!(pair, prefs.viewed);
+        for kind in [Kind::Viewed, Kind::Notifying, Kind::Other] {
+            for place in [Place::PinnedDm, Place::PinnedServer, Place::Elsewhere] {
+                let (pair, _) = keep_for(&prefs, kind, place);
+                assert!(pair.text >= prefs.pair(kind).text && pair.media >= prefs.pair(kind).media);
+            }
+        }
+    }
+
+    #[test]
+    fn the_size_limits_take_pinned_messages_last_and_only_when_allowed() {
+        let mut prefs = LoggerPrefs::default();
+        let (_, rank) = keep_for(&prefs, Kind::Other, Place::PinnedDm);
+        assert!(rank < Kind::Viewed.rank(), "pinned must go after every other kind");
+        assert!(!prefs.collectable().contains(&rank), "pinned is not cleaned up by default");
+        prefs.collect.pinned = true;
+        assert!(prefs.collectable().contains(&rank));
+    }
+
+    #[test]
+    fn a_place_is_pinned_by_its_server_or_its_dm() {
+        let pins = Pins {
+            servers: [Snowflake::new(5)].into(),
+            dms: [Snowflake::new(30)].into(),
+        };
+        assert_eq!(place_of(Snowflake::new(30), None, &pins), Place::PinnedDm);
+        assert_eq!(place_of(Snowflake::new(31), None, &pins), Place::Elsewhere);
+        assert_eq!(place_of(Snowflake::new(600), Some(Snowflake::new(5)), &pins), Place::PinnedServer);
+        assert_eq!(place_of(Snowflake::new(600), Some(Snowflake::new(6)), &pins), Place::Elsewhere);
+        // A server channel with the id of a pinned DM is not that DM.
+        assert_eq!(place_of(Snowflake::new(30), Some(Snowflake::new(6)), &pins), Place::Elsewhere);
+    }
+
+    /// Settings saved before pinned places existed get their defaults.
+    #[test]
+    fn older_settings_gain_the_pinned_defaults() {
+        let old = serde_json::json!({"viewed": {"text": "forever", "media": "half_year"}});
+        let prefs: LoggerPrefs = serde_json::from_value(old).unwrap();
+        assert_eq!(prefs.pinned_dms, LoggerPrefs::default().pinned_dms);
+        assert!(!prefs.collect.pinned);
+    }
+
     #[test]
     fn the_per_message_limit_leaves_out_the_largest() {
         let attachment = |id: u64, mb: u64| -> kc_state::Attachment {
@@ -1090,7 +1246,7 @@ mod tests {
         )
         .unwrap();
         let mut prefs = LoggerPrefs { week_cap_mb: 1, month_cap_mb: 0, year_cap_mb: 0, ..LoggerPrefs::default() };
-        prefs.collect = Collect { viewed: true, notifying: true, other: true };
+        prefs.collect = Collect { viewed: true, notifying: true, other: true, pinned: false };
         let removed = enforce_on(&db, &prefs, 40).unwrap();
         assert_eq!(removed, vec!["big".to_owned()]);
         let rows: i64 = db.query_row("SELECT COUNT(*) FROM logged", [], |row| row.get(0)).unwrap();

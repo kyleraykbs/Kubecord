@@ -1894,6 +1894,8 @@ impl AppState {
                     }
                 }
                 self.resubscribe_after_ready(account);
+                // This account's pinned servers and DMs, for the logger.
+                self.sync_logger_pins();
                 if self.model.borrow().active == Some(account) {
                     // The user bar leaves its spinner now; the rest follows
                     // with the store's own Ready, drawn once for both.

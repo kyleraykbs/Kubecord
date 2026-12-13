@@ -1105,7 +1105,7 @@ impl AppState {
         let labels: Vec<&str> = Keep::ALL.iter().map(|keep| keep.label()).collect();
         type Field = fn(&mut LoggerPrefs) -> &mut KeepPair;
         type CleanUp = fn(&mut Collect) -> &mut bool;
-        let rows: [(&str, &str, Field, CleanUp); 3] = [
+        let rows: [(&str, &str, Field, CleanUp); 5] = [
             (
                 "Channels You're Viewing",
                 "Messages in the channel open in Kubecord.",
@@ -1124,15 +1124,29 @@ impl AppState {
                 |prefs| &mut prefs.other,
                 |collect| &mut collect.other,
             ),
+            (
+                "Pinned Servers",
+                "Messages in servers and folders pinned to the top of the server list: kept at least this long, longer if their kind above keeps them longer.",
+                |prefs| &mut prefs.pinned_servers,
+                |collect| &mut collect.pinned,
+            ),
+            (
+                "Pinned DMs",
+                "Messages in pinned DMs: kept at least this long, longer if their kind above keeps them longer.",
+                |prefs| &mut prefs.pinned_dms,
+                |collect| &mut collect.pinned,
+            ),
         ];
         for (title, subtitle, field, clean_up) in rows {
             let row = adw::ActionRow::new();
-            let kind = match title {
-                "Channels You're Viewing" => "viewed",
-                "Messages That Would Notify" => "notifying",
-                _ => "other",
+            let (kind, collect) = match title {
+                "Channels You're Viewing" => ("viewed", "viewed"),
+                "Messages That Would Notify" => ("notifying", "notifying"),
+                "Pinned Servers" => ("pinned_servers", "pinned"),
+                "Pinned DMs" => ("pinned_dms", "pinned"),
+                _ => ("other", "other"),
             };
-            mark_declared_keys(&row, &[&format!("logger.{kind}"), &format!("logger.collect.{kind}")]);
+            mark_declared_keys(&row, &[&format!("logger.{kind}"), &format!("logger.collect.{collect}")]);
             row.set_title(title);
             row.set_subtitle(subtitle);
             row.set_subtitle_lines(0);
@@ -1174,7 +1188,11 @@ impl AppState {
             column.append(&caption);
             let check = gtk::CheckButton::new();
             check.set_halign(gtk::Align::Center);
-            check.set_tooltip_text(Some("Let the size limits remove these when the log is too big"));
+            check.set_tooltip_text(Some(if collect == "pinned" {
+                "Let the size limits remove messages in pinned servers and DMs when the log is too big (only after everything else). One setting for both."
+            } else {
+                "Let the size limits remove these when the log is too big"
+            }));
             check.set_active(*clean_up(&mut self.capture.borrow_mut().logger.collect));
             let app = self.clone();
             check.connect_toggled(move |check| {
@@ -1190,7 +1208,7 @@ impl AppState {
         let limits = adw::PreferencesGroup::new();
         limits.set_title("Size Limits");
         limits.set_description(Some(
-            "Past a limit, attachments go first, the largest first, until none are left to drop; only then text, oldest first: everything else before messages that would notify, and those before channels you were viewing. Only kinds with Clean Up on are removed.",
+            "Past a limit, attachments go first, the largest first, until none are left to drop; only then text, oldest first: everything else before messages that would notify, those before channels you were viewing, and pinned servers and DMs last. Only kinds with Clean Up on are removed.",
         ));
         type Limit = fn(&mut LoggerPrefs) -> &mut u32;
         // (title, subtitle, setting, step in MB)
