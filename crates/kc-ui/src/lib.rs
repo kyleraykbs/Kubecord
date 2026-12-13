@@ -103,6 +103,7 @@ mod style;
 mod theme;
 mod tile_grid;
 mod video_info;
+mod video_controls;
 mod video_player;
 mod video_setup;
 mod view_raw;

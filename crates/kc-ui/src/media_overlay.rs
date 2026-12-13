@@ -166,7 +166,7 @@ enum Stage {
     Picture(Rc<Viewer>),
     Video {
         frame: gtk::Overlay,
-        video: gtk::Video,
+        video: crate::video_controls::Player,
     },
 }
 
@@ -634,7 +634,7 @@ impl MediaOverlay {
         spinner.start();
         frame.add_overlay(&spinner);
 
-        let video = gtk::Video::new();
+        let video = crate::video_controls::Player::new();
         video.set_halign(gtk::Align::Fill);
         video.set_valign(gtk::Align::Fill);
         frame.add_overlay(&video);

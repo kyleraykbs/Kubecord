@@ -1,6 +1,6 @@
 //! In-app playback of uploaded video attachments. Clicking a video opens a
-//! separate, non-modal window (the main window stays usable) with GTK's built-in
-//! video widget: play/pause, a seek bar and volume. The file is downloaded into
+//! separate, non-modal window (the main window stays usable) with our player
+//! (`video_controls`): play/pause, a seek bar and volume. The file is downloaded into
 //! the shared media cache first (so it reuses the on-disk cache and the download
 //! queue), then played locally.
 
@@ -23,9 +23,7 @@ impl AppState {
             return;
         }
 
-        let video = gtk::Video::new();
-        video.set_autoplay(true);
-        video.set_loop(false);
+        let video = crate::video_controls::Player::new();
         video.set_hexpand(true);
         video.set_vexpand(true);
 
@@ -119,8 +117,8 @@ pub(crate) enum InlineSource {
 
 impl AppState {
     /// Plays a video in its place in the chat, over its poster in `frame`.
-    /// `cover` (the play badge) hides while it plays. GTK's controls show on
-    /// hover, with a pop-out button that moves the playing video to a
+    /// `cover` (the play badge) hides while it plays. The player's controls
+    /// show on hover, with a pop-out button that moves the playing video to a
     /// window of its own.
     pub(crate) fn play_inline(
         self: &Rc<Self>,
@@ -236,7 +234,7 @@ impl AppState {
         stream: crate::media_stream::UriStream,
         link: String,
     ) {
-        let video = gtk::Video::new();
+        let video = crate::video_controls::Player::new();
         video.set_halign(gtk::Align::Fill);
         video.set_valign(gtk::Align::Fill);
         video.add_css_class("kc-inline-video");
@@ -323,7 +321,7 @@ impl AppState {
 
     /// A window for a video taken out of the chat, carrying on from where
     /// it was.
-    pub(crate) fn pop_out_chat_video(self: &Rc<Self>, video: gtk::Video, link: &str) {
+    pub(crate) fn pop_out_chat_video(self: &Rc<Self>, video: crate::video_controls::Player, link: &str) {
         video.set_hexpand(true);
         video.set_vexpand(true);
         video.remove_css_class("kc-inline-video");

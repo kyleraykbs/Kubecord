@@ -809,12 +809,32 @@ impl AppState {
                             app.play_inline(&frame, Vec::new(), source, page.clone());
                         }
                     });
+                    // KUBECORD_VIDEO_HOVER=ms: the pointer over every video
+                    // then (its controls show), and it paused.
+                    if let Some(after) = std::env::var("KUBECORD_VIDEO_HOVER").ok().and_then(|ms| ms.parse::<u64>().ok()) {
+                        let app = self.clone();
+                        glib::timeout_add_local_once(Duration::from_millis(after), move || {
+                            let windows = gtk::Window::list_toplevels();
+                            for window in windows.iter().filter_map(|w| w.downcast_ref::<gtk::Window>()) {
+                                for player in descendants::<crate::video_controls::Player>(&window.clone().upcast()) {
+                                    player.content_clicked();
+                                    player.hover();
+                                    let stream = player.media_stream();
+                                    eprintln!(
+                                        "demo: clicked the video: playing={:?}",
+                                        stream.map(|stream| stream.is_playing())
+                                    );
+                                }
+                            }
+                            let _ = &app;
+                        });
+                    }
                     // KUBECORD_VIDEO_SEEK=seconds: seek there after 12 s and
                     // report where it is 6 s later.
                     if let Some(target) = std::env::var("KUBECORD_VIDEO_SEEK").ok().and_then(|s| s.parse::<i64>().ok()) {
                         let app = self.clone();
                         glib::timeout_add_local_once(Duration::from_secs(12), move || {
-                            let videos = descendants::<gtk::Video>(&app.window.clone().upcast());
+                            let videos = descendants::<crate::video_controls::Player>(&app.window.clone().upcast());
                             let Some(stream) = videos.first().and_then(|video| video.media_stream()) else {
                                 eprintln!("demo: no inline video to seek");
                                 return;
@@ -833,7 +853,7 @@ impl AppState {
                             let button = descendants::<gtk::Button>(&app.window.clone().upcast())
                                 .into_iter()
                                 .find(|button| button.tooltip_text().as_deref() == Some("Pop Out"));
-                            if let Some(stream) = descendants::<gtk::Video>(&app.window.clone().upcast()).first().and_then(|v| v.media_stream()) {
+                            if let Some(stream) = descendants::<crate::video_controls::Player>(&app.window.clone().upcast()).first().and_then(|v| v.media_stream()) {
                                 eprintln!("demo: before pop out at {:.1}s", stream.timestamp() as f64 / 1e6);
                             }
                             match button {
@@ -845,11 +865,11 @@ impl AppState {
                                 let playing = windows
                                     .iter()
                                     .filter_map(|w| w.downcast_ref::<gtk::Window>())
-                                    .flat_map(|w| descendants::<gtk::Video>(&w.clone().upcast()))
+                                    .flat_map(|w| descendants::<crate::video_controls::Player>(&w.clone().upcast()))
                                     .filter_map(|video| video.media_stream())
                                     .map(|stream| (stream.timestamp() as f64 / 1e6, stream.is_playing()))
                                     .collect::<Vec<_>>();
-                                let inline = descendants::<gtk::Video>(&app.window.clone().upcast()).len();
+                                let inline = descendants::<crate::video_controls::Player>(&app.window.clone().upcast()).len();
                                 eprintln!("demo: windows={} videos(position, playing)={playing:?} inline videos left={inline}", windows.len());
                             });
                         });
@@ -4131,7 +4151,7 @@ fn save_menu(popover: gtk::Popover) {
 
 impl AppState {
     /// Development aid: watches every window for a video that has ended,
-    /// presses its own play button (as a person would to watch it again),
+    /// clicks on it (as a person would to watch it again),
     /// and prints where it is a moment later -- moving on from 0 when the
     /// replay works.
     fn demo_replay_watch(self: &Rc<Self>) {
@@ -4141,7 +4161,7 @@ impl AppState {
                 let Some(window) = window.downcast_ref::<gtk::Window>() else {
                     continue;
                 };
-                for video in descendants::<gtk::Video>(&window.clone().upcast()) {
+                for video in descendants::<crate::video_controls::Player>(&window.clone().upcast()) {
                     let Some(stream) = video.media_stream() else {
                         continue;
                     };
@@ -4149,18 +4169,8 @@ impl AppState {
                         continue;
                     }
                     video.add_css_class("kc-demo-replayed");
-                    let play = descendants::<gtk::Button>(&video.clone().upcast())
-                        .into_iter()
-                        .find(|button| button.icon_name().is_some_and(|icon| icon.starts_with("media-playback")));
-                    eprintln!(
-                        "demo: video ended at {:.2}s; pressing play ({})",
-                        stream.timestamp() as f64 / 1e6,
-                        if play.is_some() { "its button" } else { "no button found, play()" }
-                    );
-                    match play {
-                        Some(button) => button.emit_clicked(),
-                        None => stream.play(),
-                    }
+                    eprintln!("demo: video ended at {:.2}s; clicking the video", stream.timestamp() as f64 / 1e6);
+                    video.content_clicked();
                     pressed.set(pressed.get() + 1);
                     for wait in [300u64, 1000] {
                         let stream = stream.clone();

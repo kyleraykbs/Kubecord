@@ -2183,12 +2183,12 @@ impl AppState {
         search.set_placeholder_text(Some("Search your favorites"));
         content.append(&search);
 
-        let flow = gif_flow();
+        let flow = GifGrid::new();
         let scroll = gtk::ScrolledWindow::new();
         scroll.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
         scroll.set_min_content_height(360);
         scroll.set_min_content_width(380);
-        scroll.set_child(Some(&flow));
+        scroll.set_child(Some(&flow.root));
 
         // A spinner centred over the grid while a fetch is in flight, so the
         // panel is never just blank while loading.
@@ -2396,9 +2396,7 @@ impl AppState {
         let Some(flow) = GIF_SECTIONS.with_borrow(Clone::clone) else {
             return;
         };
-        while let Some(child) = flow.first_child() {
-            flow.remove(&child);
-        }
+        flow.clear();
         GIF_BUFFER.with_borrow_mut(|buffer| *buffer = gifs);
         GIF_RENDERED.with(|rendered| rendered.set(0));
         self.append_gif_page();
@@ -2421,7 +2419,7 @@ impl AppState {
         for gif in &page {
             // Every tile animates; only those in view run (a GIF scrolled out
             // of the picker's view pauses, and starts again scrolled back).
-            flow.insert(&self.gif_tile(gif, true), -1);
+            flow.add(&self.gif_tile(gif, true), gif_tile_height(gif.width, gif.height));
         }
         GIF_RENDERED.with(|rendered| rendered.set(end));
     }
@@ -2437,7 +2435,6 @@ impl AppState {
         let picture = gtk::Picture::new();
         picture.set_can_shrink(true);
         picture.set_content_fit(gtk::ContentFit::Cover);
-        picture.set_size_request(180, 110);
         picture.add_css_class("kc-media");
         picture.set_overflow(gtk::Overflow::Hidden);
 
@@ -2464,9 +2461,17 @@ impl AppState {
             self.images.set_picture(&picture, preview);
         }
 
+        // The tile's size comes from a box of the size wanted, the picture
+        // laid over it: alone, a picture asks for the height of its image's
+        // own shape, whatever it was asked to be.
+        let sizer = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        sizer.set_size_request(GIF_TILE_WIDTH, gif_tile_height(gif.width, gif.height));
+        let shape = gtk::Overlay::new();
+        shape.set_child(Some(&sizer));
+        shape.add_overlay(&picture);
         let button = gtk::Button::new();
         button.add_css_class("flat");
-        button.set_child(Some(&picture));
+        button.set_child(Some(&shape));
         let app = self.clone();
         let url = gif.url.clone();
         let id = gif.id.clone();
@@ -2612,8 +2617,9 @@ impl AppState {
                     src: url.to_owned(),
                     gif_src: url.to_owned(),
                     preview: url.to_owned(),
-                    width: 400,
-                    height: 400,
+                    // Square, 16:9, 4:3, 9:16 and a wide strip.
+                    width: [400, 640, 480, 360, 500][index % 5],
+                    height: [400, 360, 360, 640, 200][index % 5],
                     video: false,
                 })
                 .collect()
@@ -2677,7 +2683,31 @@ impl AppState {
             }
             return popover;
         }
-        self.show_gifs(make(6));
+        self.show_gifs(make(10));
+        // The favourites fetch the opening started fails here (no network)
+        // and empties the grid: fill it again once that has happened.
+        let app = self.clone();
+        glib::timeout_add_local_once(Duration::from_millis(1000), move || {
+            crate::gif_favorites::set_all(make(10));
+            app.show_gifs(make(10));
+            glib::timeout_add_local_once(Duration::from_millis(1000), move || {
+                if let Some(grid) = GIF_SECTIONS.with_borrow(Clone::clone) {
+                    for (index, column) in grid.columns.iter().enumerate() {
+                        let mut tiles = Vec::new();
+                        let mut child = column.first_child();
+                        while let Some(tile) = child {
+                            tiles.push(tile.height());
+                            child = tile.next_sibling();
+                        }
+                        eprintln!("demo: gif column {index} tile heights {tiles:?}");
+                    }
+                    if let (Ok(path), Some(popover)) = (std::env::var("KUBECORD_SCREENSHOT"), grid.root.ancestor(gtk::Popover::static_type()).and_downcast::<gtk::Popover>()) {
+                        let saved = crate::app::save_window_png(&popover, std::path::Path::new(&format!("{path}.gifs.png")));
+                        eprintln!("demo: gif picker saved: {saved:?}");
+                    }
+                }
+            });
+        });
         popover
     }
 
@@ -2984,7 +3014,7 @@ impl AppState {
 }
 
 thread_local! {
-    static GIF_SECTIONS: std::cell::RefCell<Option<gtk::FlowBox>> = const { std::cell::RefCell::new(None) };
+    static GIF_SECTIONS: std::cell::RefCell<Option<GifGrid>> = const { std::cell::RefCell::new(None) };
     static GIF_QUERY: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
     /// Which tab is showing: true = Favorited, false = Search.
     static GIF_TAB: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
@@ -3014,15 +3044,69 @@ pub(crate) fn is_video_url(url: &str) -> bool {
 }
 
 /// A fresh GIF-tile flow (two columns), configured as the picker wants it.
-fn gif_flow() -> gtk::FlowBox {
-    let flow = gtk::FlowBox::new();
-    flow.set_selection_mode(gtk::SelectionMode::None);
-    flow.set_max_children_per_line(2);
-    flow.set_min_children_per_line(2);
-    flow.set_column_spacing(6);
-    flow.set_row_spacing(6);
-    flow.set_valign(gtk::Align::Start);
-    flow
+/// How wide a GIF is in the picker (its column).
+const GIF_TILE_WIDTH: i32 = 180;
+
+/// How tall a `width` by `height` GIF is in the picker: its shape at the
+/// column's width (16:9 short, 9:16 tall), within reason. 110 when its size
+/// is not known.
+fn gif_tile_height(width: u32, height: u32) -> i32 {
+    if width == 0 || height == 0 {
+        return 110;
+    }
+    let tall = f64::from(GIF_TILE_WIDTH) * f64::from(height) / f64::from(width);
+    (tall.round() as i32).clamp(48, 3 * GIF_TILE_WIDTH)
+}
+
+/// The picker's GIFs in two columns of one width, each GIF as tall as its
+/// shape and going under the column that is shorter so far (no gaps under
+/// short ones, as rows of a grid would leave).
+#[derive(Clone)]
+struct GifGrid {
+    root: gtk::Box,
+    columns: [gtk::Box; 2],
+    heights: std::rc::Rc<[std::cell::Cell<i32>; 2]>,
+}
+
+/// Which of two columns `heights` high the next tile goes in: the shorter,
+/// the first when even.
+fn shorter_column(heights: [i32; 2]) -> usize {
+    usize::from(heights[1] < heights[0])
+}
+
+impl GifGrid {
+    const SPACING: i32 = 6;
+
+    fn new() -> Self {
+        let root = gtk::Box::new(gtk::Orientation::Horizontal, Self::SPACING);
+        root.set_homogeneous(true);
+        root.set_valign(gtk::Align::Start);
+        let column = || {
+            let column = gtk::Box::new(gtk::Orientation::Vertical, Self::SPACING);
+            column.set_valign(gtk::Align::Start);
+            root.append(&column);
+            column
+        };
+        let columns = [column(), column()];
+        Self { root, columns, heights: std::rc::Rc::default() }
+    }
+
+    fn clear(&self) {
+        for (column, height) in self.columns.iter().zip(self.heights.iter()) {
+            while let Some(child) = column.first_child() {
+                column.remove(&child);
+            }
+            height.set(0);
+        }
+    }
+
+    /// Adds `tile`, `height` tall, under the shorter column.
+    fn add(&self, tile: &gtk::Widget, height: i32) {
+        let index = shorter_column([self.heights[0].get(), self.heights[1].get()]);
+        self.columns[index].append(tile);
+        let column = &self.heights[index];
+        column.set(column.get() + height + Self::SPACING);
+    }
 }
 
 /// A slowmode duration as Discord words it: "45s", "2m 5s", "1h 30m".
@@ -3568,6 +3652,26 @@ pub(crate) fn split_message(text: &str, limit: usize) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gifs_keep_their_shape_at_the_column_width() {
+        assert_eq!(gif_tile_height(640, 360), 101); // 16:9, short
+        assert_eq!(gif_tile_height(480, 360), 135); // 4:3, taller
+        assert_eq!(gif_tile_height(400, 400), 180); // square
+        assert_eq!(gif_tile_height(360, 640), 320); // 9:16, tall
+        // Unknown size, and the extremes kept within reason.
+        assert_eq!(gif_tile_height(0, 0), 110);
+        assert_eq!(gif_tile_height(5000, 10), 48);
+        assert_eq!(gif_tile_height(10, 5000), 540);
+    }
+
+    #[test]
+    fn each_gif_goes_under_the_shorter_column() {
+        assert_eq!(shorter_column([0, 0]), 0);
+        assert_eq!(shorter_column([180, 0]), 1);
+        assert_eq!(shorter_column([180, 320]), 0);
+        assert_eq!(shorter_column([200, 200]), 0);
+    }
 
     #[test]
     fn no_text_is_no_parts() {

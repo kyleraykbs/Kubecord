@@ -605,6 +605,7 @@ impl AppState {
 
         let messages_scroll = gtk::ScrolledWindow::new();
         crate::smooth_scroll::attach(&messages_scroll);
+        crate::smooth_scroll::remember_past_top(&messages_scroll);
         messages_scroll.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
         messages_scroll.set_vexpand(true);
         messages_scroll.set_child(Some(&messages_column));

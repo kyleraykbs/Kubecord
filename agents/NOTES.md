@@ -1499,3 +1499,22 @@ Demos: `KUBECORD_DEMO=places-…` (list at the top of `demo.rs`).
 - Release build, scroll audit: layout on a load frame 21-31 ms -> 4-8 ms,
   worst gap between frames 42-75 ms -> 15-17 ms. `KC_TIMING=1` with the
   audit prints the frame phases of slow frames.
+
+## Video controls, GIF picker shapes, wheel past the top (2026-12-13)
+
+- `video_controls::Player` replaces `gtk::Video` everywhere (inline, media
+  viewer, player window): a `Picture` of the stream with our controls. A
+  click on the picture plays/pauses, or replays once ended
+  (`click_action`); the bottom bar has play, time, seek and a mute button;
+  a vertical volume slider sits at the middle right; both show on hover
+  and hide 2 s after the pointer rests while playing. The volume chosen is
+  kept for the next video. `player.rs` is something else (looping GIF
+  videos): do not confuse the two.
+- GIF picker: two columns (`GifGrid`), each tile the column's width and
+  as tall as its shape (`gif_tile_height`), going under the shorter column.
+  A `Picture` asks for its image's own height whatever its size request,
+  so the tile is sized by a box with the picture overlaid on it.
+- Smooth scroll: wheel steps past the top are kept only for the chat
+  (`remember_past_top`), and a step that turns back starts from the view,
+  not the aim. Elsewhere (the DM list) spinning up at the top piled up aim
+  that a scroll down had to undo before anything moved.

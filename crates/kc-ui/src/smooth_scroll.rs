@@ -54,6 +54,22 @@ pub(crate) fn chase(value: f64, target: f64, dt: f64) -> f64 {
     if left.abs() < ARRIVED { target } else { target - left }
 }
 
+/// Where a wheel step starts from: where a glide under way is aimed, so
+/// steps in a row add up, unless the step turns back (then from where the
+/// view is: steps that piled up past the top must not have to be undone
+/// before it moves).
+pub(crate) fn start_from(gliding: bool, aimed: f64, value: f64, steps: f64) -> f64 {
+    let turning = (aimed - value) * steps < 0.0;
+    if gliding && !turning { aimed } else { value }
+}
+
+/// Where a wheel step aims: `from` moved by `steps`, past the bottom never,
+/// past the top only for a view that loads more there (`past_top`).
+pub(crate) fn aim(from: f64, steps: f64, step: f64, lower: f64, highest: f64, past_top: bool) -> f64 {
+    let aimed = (from + steps * step).min(highest.max(lower));
+    if past_top { aimed } else { aimed.max(lower) }
+}
+
 /// Whether something other than the glide moved the view since the glide
 /// last set it to `last` (a jump to a message, say): the glide stops.
 pub(crate) fn moved_by_another(last: f64, now: f64) -> bool {
@@ -80,6 +96,9 @@ struct Glide {
     /// Bumped whenever the target moves other than with the content (a
     /// wheel step): for tests, which hold what is shown steady between.
     generation: u64,
+    /// More loads above the top (the chat): a glide aimed past it carries
+    /// on into what loads.
+    past_top: bool,
 }
 
 /// A view and its glide.
@@ -136,11 +155,9 @@ pub(crate) fn glide_by(scroll: &gtk::ScrolledWindow, steps: f64) -> bool {
     let glide = glide_of(scroll);
     let mut state = glide.borrow_mut();
     let gliding = state.tick.is_some() && !moved_by_another(state.last, adjustment.value());
-    let from = if gliding { state.aimed } else { adjustment.value() };
+    let from = start_from(gliding, state.aimed, adjustment.value(), steps);
     let step = wheel_step(adjustment.page_size());
-    // Past the top is remembered (more may load there); past the bottom is
-    // not (nothing comes below the newest).
-    state.aimed = (from + steps * step).min(highest);
+    state.aimed = aim(from, steps, step, lower, highest, state.past_top);
     state.target = add_steps(from, steps, step, lower, highest);
     state.wait_until = None;
     state.generation += 1;
@@ -186,6 +203,12 @@ pub(crate) fn glide_by(scroll: &gtk::ScrolledWindow, steps: f64) -> bool {
     true
 }
 
+/// `scroll` loads more above its top (the chat): wheel steps past the top
+/// are kept, and the glide carries on into what loads there.
+pub(crate) fn remember_past_top(scroll: &gtk::ScrolledWindow) {
+    glide_of(scroll).borrow_mut().past_top = true;
+}
+
 /// The view was moved by `by` to keep what is read in place (older
 /// messages going in above): a glide under way goes on from there.
 pub(crate) fn shift(scroll: &gtk::ScrolledWindow, by: f64) {
@@ -223,6 +246,36 @@ pub(crate) fn glide_state(scroll: &gtk::ScrolledWindow) -> Option<(f64, u64)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn steps_past_the_top_pile_up_only_where_more_loads() {
+        // A list that ends at its top (the DM list): spinning the wheel up
+        // there aims at the top, however many steps.
+        let mut aimed = 0.0;
+        for _ in 0..30 {
+            aimed = aim(start_from(true, aimed, 0.0, -1.0), -1.0, 100.0, 0.0, 5000.0, false);
+        }
+        assert_eq!(aimed, 0.0);
+        // One step down then moves down at once.
+        assert_eq!(aim(start_from(true, aimed, 0.0, 1.0), 1.0, 100.0, 0.0, 5000.0, false), 100.0);
+        // The chat keeps them: older messages are coming.
+        assert_eq!(aim(start_from(true, -300.0, 0.0, -1.0), -1.0, 100.0, 0.0, 5000.0, true), -400.0);
+        // Never past the bottom.
+        assert_eq!(aim(4950.0, 1.0, 100.0, 0.0, 5000.0, true), 5000.0);
+    }
+
+    #[test]
+    fn turning_back_starts_from_where_the_view_is() {
+        // Aimed 3000 px past the top while waiting there, then a step down:
+        // from the view, not from the aim.
+        assert_eq!(start_from(true, -3000.0, 0.0, 1.0), 0.0);
+        // Mid-glide downward, another step down adds to the aim.
+        assert_eq!(start_from(true, 800.0, 500.0, 1.0), 800.0);
+        // Down to up mid-glide: from the view.
+        assert_eq!(start_from(true, 800.0, 500.0, -1.0), 500.0);
+        // No glide under way: from the view.
+        assert_eq!(start_from(false, 800.0, 500.0, 1.0), 500.0);
+    }
 
     /// A glide simulated frame by frame at `hz`, `seconds` long.
     fn run(from: f64, target: f64, hz: f64, seconds: f64) -> Vec<f64> {

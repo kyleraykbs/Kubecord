@@ -496,6 +496,20 @@ flowbox.kc-connections > flowboxchild {
     border-radius: 6px;
 }
 
+.kc-player-bar {
+    border-radius: 999px;
+    padding: 2px 10px 2px 2px;
+}
+
+.kc-player-bar scale {
+    min-width: 48px;
+}
+
+.kc-player-volume {
+    border-radius: 999px;
+    padding: 10px 2px;
+}
+
 .kc-messages row {
     padding: 0;
     background: none;
