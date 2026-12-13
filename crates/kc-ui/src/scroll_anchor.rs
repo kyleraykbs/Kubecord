@@ -156,6 +156,11 @@ pub(crate) struct Keeper {
 }
 
 impl Keeper {
+    /// The view is being moved to keep the anchor (not by the user).
+    pub(crate) fn holding(&self) -> bool {
+        self.holding
+    }
+
     /// The anchor, if its row is still there.
     pub(crate) fn anchor(&self) -> Option<&Anchor> {
         self.anchor.as_ref().filter(|anchor| anchor.row.upgrade().is_some())
@@ -221,6 +226,21 @@ impl Keeper {
     /// while the list is laid out).
     pub(crate) fn wanted(&self, list: &gtk::ListBox, scroll: &gtk::ScrolledWindow) -> Option<f64> {
         value_for(self.anchor()?, list, scroll)
+    }
+
+    /// Where the view must be for the row being read to be where it was,
+    /// from the places as laid out (valid after layout, before painting).
+    /// None when it is not laid out.
+    pub(crate) fn laid_out(&self, list: &gtk::ListBox, scroll: &gtk::ScrolledWindow) -> Option<f64> {
+        let anchor = self.anchor()?;
+        let row = anchor.row.upgrade()?;
+        if !row.is_mapped() || row.height() <= 0 {
+            return None;
+        }
+        let top = f64::from(row.compute_bounds(list)?.y());
+        let adjustment = scroll.vadjustment();
+        let highest = (adjustment.upper() - adjustment.page_size()).max(adjustment.lower());
+        Some((top - anchor.offset).clamp(adjustment.lower(), highest))
     }
 
     /// Moves the view to `value` to keep the anchor (not a user scroll).

@@ -571,9 +571,14 @@ impl AppState {
         messages_list.add_css_class("kc-messages");
         messages_list.set_valign(gtk::Align::End);
 
+        // Older messages loading: floats over the top of the chat (in the
+        // list's column it pushed every message down as it came and went).
         let history_spinner = gtk::Spinner::new();
+        history_spinner.add_css_class("kc-history-spinner");
+        history_spinner.set_halign(gtk::Align::Center);
+        history_spinner.set_valign(gtk::Align::Start);
         history_spinner.set_margin_top(12);
-        history_spinner.set_margin_bottom(12);
+        history_spinner.set_can_target(false);
         history_spinner.set_visible(false);
 
         // The spacer absorbs spare height so a short history sits at the
@@ -582,7 +587,6 @@ impl AppState {
         let spacer = gtk::Box::new(gtk::Orientation::Vertical, 0);
         spacer.set_vexpand(true);
         messages_column.append(&spacer);
-        messages_column.append(&history_spinner);
         messages_column.append(&messages_list);
         // The typing line above the composer supplies the rest of the gap.
         messages_column.set_margin_bottom(4);
@@ -624,6 +628,7 @@ impl AppState {
         toolbar.set_visible(false);
         let message_overlay = gtk::Overlay::new();
         message_overlay.set_child(Some(&messages_scroll));
+        message_overlay.add_overlay(&history_spinner);
         message_overlay.add_overlay(&toolbar);
 
         let message_stack = gtk::Stack::new();

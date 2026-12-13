@@ -83,6 +83,7 @@ mod profile;
 mod rail;
 mod rich;
 mod scroll_anchor;
+mod scroll_audit;
 mod server;
 mod server_create;
 mod server_sort;

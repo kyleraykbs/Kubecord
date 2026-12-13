@@ -706,6 +706,15 @@ button.kc-link-button:hover {
 }
 
 /* The triangle is drawn centred (play_glyph.rs): no nudge. */
+.kc-history-spinner {
+    min-width: 20px;
+    min-height: 20px;
+    padding: 8px;
+    border-radius: 9999px;
+    background-color: alpha(black, 0.45);
+    color: white;
+}
+
 .kc-play-glyph {
     color: white;
 }

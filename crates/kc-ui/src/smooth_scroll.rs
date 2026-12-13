@@ -24,6 +24,8 @@ thread_local! {
 const TAU_SECS: f64 = 0.05;
 /// Closer than this (pixels), the view is at its target.
 const ARRIVED: f64 = 0.5;
+/// How long a glide aimed past the top waits there for older messages.
+const WAIT_AT_TOP_US: i64 = 1_000_000;
 
 /// Turns smooth scrolling on or off (from the setting).
 pub(crate) fn set(on: bool) {
@@ -63,12 +65,21 @@ pub(crate) fn moved_by_another(last: f64, now: f64) -> bool {
 struct Glide {
     /// Where the view is headed.
     target: f64,
+    /// Where the wheel aimed it, past the top included: once older messages
+    /// go in above, the glide carries on into them.
+    aimed: f64,
+    /// Waiting at the top with some of the aim left, until this frame time
+    /// (µs), for older messages to arrive.
+    wait_until: Option<i64>,
     /// The value the glide last set.
     last: f64,
     /// The frame clock time (µs) of the last frame, while gliding.
     frame_time: Option<i64>,
     /// The per-frame callback, while gliding.
     tick: Option<gtk::TickCallbackId>,
+    /// Bumped whenever the target moves other than with the content (a
+    /// wheel step): for tests, which hold what is shown steady between.
+    generation: u64,
 }
 
 /// A view and its glide.
@@ -125,8 +136,14 @@ pub(crate) fn glide_by(scroll: &gtk::ScrolledWindow, steps: f64) -> bool {
     let glide = glide_of(scroll);
     let mut state = glide.borrow_mut();
     let gliding = state.tick.is_some() && !moved_by_another(state.last, adjustment.value());
-    let from = if gliding { state.target } else { adjustment.value() };
-    state.target = add_steps(from, steps, wheel_step(adjustment.page_size()), lower, highest);
+    let from = if gliding { state.aimed } else { adjustment.value() };
+    let step = wheel_step(adjustment.page_size());
+    // Past the top is remembered (more may load there); past the bottom is
+    // not (nothing comes below the newest).
+    state.aimed = (from + steps * step).min(highest);
+    state.target = add_steps(from, steps, step, lower, highest);
+    state.wait_until = None;
+    state.generation += 1;
     if !gliding {
         if let Some(tick) = state.tick.take() {
             tick.remove();
@@ -146,10 +163,21 @@ pub(crate) fn glide_by(scroll: &gtk::ScrolledWindow, steps: f64) -> bool {
             let dt = state.frame_time.map_or(1.0 / 60.0, |before| (now - before) as f64 / 1_000_000.0);
             state.frame_time = Some(now);
             let next = chase(adjustment.value(), state.target, dt);
-            adjustment.set_value(next);
+            if (next - adjustment.value()).abs() > f64::EPSILON {
+                adjustment.set_value(next);
+            }
             state.last = adjustment.value();
             if (state.target - adjustment.value()).abs() < ARRIVED {
+                // Aimed past the top: wait there a moment for older
+                // messages, and carry on into them if they come.
+                if state.aimed < state.target - ARRIVED {
+                    let until = *state.wait_until.get_or_insert(now + WAIT_AT_TOP_US);
+                    if now < until {
+                        return glib::ControlFlow::Continue;
+                    }
+                }
                 state.tick = None;
+                state.wait_until = None;
                 return glib::ControlFlow::Break;
             }
             glib::ControlFlow::Continue
@@ -164,9 +192,32 @@ pub(crate) fn shift(scroll: &gtk::ScrolledWindow, by: f64) {
     let glide = glide_of(scroll);
     let mut state = glide.borrow_mut();
     if state.tick.is_some() {
-        state.target += by;
         state.last += by;
+        state.aimed += by;
+        let adjustment = scroll.vadjustment();
+        let highest = (adjustment.upper() - adjustment.page_size()).max(adjustment.lower());
+        let target = retarget(state.target + by, state.aimed, adjustment.lower(), highest);
+        // Carrying on past where the top was: the aim changed on screen.
+        if (target - (state.target + by)).abs() > ARRIVED {
+            state.generation += 1;
+            state.wait_until = None;
+        }
+        state.target = target;
     }
+}
+
+/// Where a glide goes once the content moved under it: where it was going
+/// (`shifted`), or further toward its aim when room opened up past the top.
+pub(crate) fn retarget(shifted: f64, aimed: f64, lower: f64, highest: f64) -> f64 {
+    if aimed < shifted { aimed.clamp(lower, highest.max(lower)) } else { shifted }
+}
+
+/// For tests: where `scroll`'s glide is headed and its generation, while
+/// it glides.
+pub(crate) fn glide_state(scroll: &gtk::ScrolledWindow) -> Option<(f64, u64)> {
+    let glide = glide_of(scroll);
+    let state = glide.borrow();
+    state.tick.is_some().then_some((state.target, state.generation))
 }
 
 #[cfg(test)]
@@ -247,6 +298,20 @@ mod tests {
         }
         assert!(speeds[..12].iter().all(|speed| *speed > 0.5), "stalled between steps: {speeds:?}");
         assert!((value - 3.0 * step).abs() < ARRIVED, "ended at {value}, wanted {}", 3.0 * step);
+    }
+
+    /// A glide aimed past the top carries on into older messages that load
+    /// while it is under way (or waiting at the top); one aimed within
+    /// the content just moves with it.
+    #[test]
+    fn a_glide_aimed_past_the_top_carries_on_into_what_loads() {
+        // At the top (0) with 300 px of aim left above it, 2000 px load:
+        // everything moved down 2000, the aim is 1700 now, within reach.
+        assert_eq!(retarget(0.0 + 2000.0, -300.0 + 2000.0, 0.0, 9000.0), 1700.0);
+        // Not aimed past the top: just moves with the content.
+        assert_eq!(retarget(500.0 + 2000.0, 500.0 + 2000.0, 0.0, 9000.0), 2500.0);
+        // Aimed further than what loaded: to the new top, waiting again.
+        assert_eq!(retarget(0.0 + 200.0, -900.0 + 200.0, 0.0, 9000.0), 0.0);
     }
 
     #[test]

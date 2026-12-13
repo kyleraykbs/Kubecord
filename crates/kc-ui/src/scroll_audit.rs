@@ -1,0 +1,435 @@
+//! The scroll audit (`KUBECORD_DEMO=scroll-audit`): the real chat, scrolled
+//! up by mouse wheel glides through many pages of older messages of every
+//! kind (text, long text, code blocks, quotes, replies, reactions, embeds,
+//! images, several images), the pages and the images arriving after
+//! delays (`KUBECORD_AUDIT_PROFILE`: fast, slow or mixed). Every painted
+//! frame is checked:
+//!
+//! - the message being followed is exactly where the glide puts it (its
+//!   place on screen plus what the glide has left to go never changes
+//!   between wheel steps, whatever loads above it);
+//! - the glide moves every frame until it arrives, never backwards, never
+//!   cut short;
+//! - the message list never moves within the scrolled content (nothing
+//!   above it, like a loading spinner, pushes it).
+//!
+//! It prints each fault and a summary, and exits 0 when the audit passed,
+//! 1 when it did not (the `scroll_audit` test runs it).
+
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+use std::sync::atomic::{AtomicU8, Ordering};
+use std::time::{Duration, Instant};
+
+use gtk::glib;
+use gtk::prelude::*;
+use kc_core::Snowflake;
+use serde_json::{Value, json};
+
+use crate::shell::AppState;
+
+/// The DM the audit scrolls.
+const CHANNEL: u64 = 77_000;
+/// Pages of older messages before the start of the conversation.
+const PAGES: u32 = 6;
+/// The longest the audit runs.
+const LIMIT: Duration = Duration::from_secs(60);
+/// How far the followed message may be from where it belongs (px).
+/// GTK places the content at whole pixels: a place can read up to a pixel
+/// from the exact one.
+const TOLERANCE: f64 = 1.0;
+
+static PROFILE: AtomicU8 = AtomicU8::new(0);
+
+/// Delays (ms) by profile: page arrival, then image arrival, chosen by a
+/// number spread over the choices.
+fn delays(choice: u64) -> (u64, u32) {
+    let pick = |list: &[u64]| list[(choice as usize) % list.len()];
+    match PROFILE.load(Ordering::Relaxed) {
+        // Fast: everything nearly at once.
+        0 => (pick(&[0, 5, 20, 40]), pick(&[0, 0, 5, 16]) as u32),
+        // Slow: a slow network.
+        1 => (pick(&[350, 600, 900, 1200]), pick(&[120, 300, 500, 800]) as u32),
+        // Mixed: anything, often in the same page.
+        _ => (pick(&[0, 30, 150, 400, 900, 60]), pick(&[0, 8, 40, 160, 450, 700, 16]) as u32),
+    }
+}
+
+fn hash(text: &str) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    text.hash(&mut hasher);
+    hasher.finish()
+}
+
+/// Images arrive late by the profile (each URL its own delay).
+fn image_delay(url: &str) -> u32 {
+    delays(hash(url)).1
+}
+
+/// Writes `count` pictures of assorted sizes to `dir`, returning their paths
+/// and sizes.
+fn make_pictures(dir: &std::path::Path, count: usize) -> Vec<(String, u32, u32)> {
+    let _ = std::fs::create_dir_all(dir);
+    (0..count)
+        .filter_map(|index| {
+            let sizes = [(1600, 900), (600, 900), (800, 400), (400, 400), (1200, 1600), (320, 180)];
+            let (width, height) = sizes[index % sizes.len()];
+            // Small files: the size shown comes from the message's width and
+            // height, as from Discord; the pixels only have to be a picture.
+            let (w, h) = (width / 8, height / 8);
+            let mut pixels = Vec::with_capacity((w * h * 4) as usize);
+            for y in 0..h {
+                for x in 0..w {
+                    pixels.extend([(x * 255 / w) as u8, (y * 255 / h) as u8, (index * 40 % 255) as u8, 255]);
+                }
+            }
+            let bytes = glib::Bytes::from_owned(pixels);
+            let texture = gtk::gdk::MemoryTexture::new(w as i32, h as i32, gtk::gdk::MemoryFormat::R8g8b8a8, &bytes, (w * 4) as usize);
+            let path = dir.join(format!("picture-{index}.png"));
+            texture.save_to_png(&path).ok()?;
+            Some((path.to_string_lossy().into_owned(), width, height))
+        })
+        .collect()
+}
+
+/// A message of one of many kinds (`n` picks it), with id `id`.
+fn varied(n: u64, id: u64, pictures: &[(String, u32, u32)], previous: Option<&Value>) -> Value {
+    let names = ["", "demo", "ada", "grace", "linus"];
+    // Runs of messages by the same person, so grouping varies too.
+    let author = 1 + (n / 3) % 4;
+    let timestamp = {
+        let millis = (id >> 22) + 1_420_070_400_000;
+        glib::DateTime::from_unix_utc((millis / 1000) as i64)
+            .ok()
+            .and_then(|time| time.format_iso8601().ok())
+            .map(|text| text.to_string())
+            .unwrap_or_default()
+    };
+    let mut value = json!({
+        "id": id.to_string(), "channel_id": CHANNEL.to_string(),
+        "author": {"id": author.to_string(), "username": names[author as usize]},
+        "content": "", "timestamp": timestamp, "type": 0,
+        "attachments": [], "embeds": [], "mentions": []
+    });
+    let picture = |k: u64| {
+        let (path, width, height) = &pictures[(k as usize) % pictures.len()];
+        // Each message its own URL, so each image arrives on its own time.
+        json!({"id": (id + k).to_string(), "filename": "picture.png", "size": 50_000,
+               "url": format!("file://{path}?{id}-{k}"), "proxy_url": "",
+               "content_type": "image/png", "width": width, "height": height})
+    };
+    match n % 11 {
+        0 => value["content"] = json!(format!("short one {n}")),
+        1 => {
+            value["content"] = json!(format!(
+                "A longer message {n} that wraps over several lines in a normal window, so rows differ in height, \
+                 with some more words after it to make sure it takes three or four lines at most widths."
+            ))
+        }
+        2 => value["content"] = json!(format!("look at this:\n```rust\nfn main() {{\n    let n = {n};\n    println!(\"{{n}}\");\n}}\n```\nnice")),
+        3 => {
+            value["content"] = json!("a picture");
+            value["attachments"] = json!([picture(n)]);
+        }
+        4 => {
+            let (path, width, height) = &pictures[(n as usize + 1) % pictures.len()];
+            value["content"] = json!(format!("https://example.com/article/{n}"));
+            value["embeds"] = json!([{
+                "type": "article", "url": format!("https://example.com/article/{n}"),
+                "title": format!("An article {n}"), "description": "Something to read about, with a picture.",
+                "image": {"url": format!("file://{path}?embed-{id}"), "proxy_url": "", "width": width, "height": height}
+            }]);
+        }
+        5 => {
+            value["embeds"] = json!([{
+                "type": "rich", "title": format!("Status {n}"), "description": "All systems normal.",
+                "color": 5_793_266,
+                "fields": [{"name": "Uptime", "value": "99.9%", "inline": true}, {"name": "Load", "value": "low", "inline": true}]
+            }]);
+        }
+        6 => {
+            value["content"] = json!(format!("replying {n}"));
+            if let Some(previous) = previous {
+                value["message_reference"] = json!({"message_id": previous["id"], "channel_id": CHANNEL.to_string()});
+                value["referenced_message"] = previous.clone();
+                value["type"] = json!(19);
+            }
+        }
+        7 => {
+            value["content"] = json!(format!("react to this {n}"));
+            value["reactions"] = json!([
+                {"emoji": {"name": "✨"}, "count": 2, "me": false},
+                {"emoji": {"name": "👍"}, "count": 5, "me": true}
+            ]);
+        }
+        8 => {
+            value["content"] = json!("two of them");
+            value["attachments"] = json!([picture(n), picture(n + 1)]);
+        }
+        9 => value["content"] = json!(format!("> quoted {n}\n**bold** and *italic* 🎉 <@2>")),
+        _ => {
+            value["content"] = json!(format!("a list {n}:\n- one\n- two\n- three"));
+        }
+    }
+    value
+}
+
+fn parse(value: &Value) -> Option<kc_state::Message> {
+    serde_json::from_value(value.clone()).ok()
+}
+
+/// What the audit saw.
+#[derive(Default)]
+struct Findings {
+    frames: u64,
+    gliding_frames: u64,
+    loads: u32,
+    faults: Vec<String>,
+    /// The followed message and its place + what the glide has left.
+    followed: Option<(glib::WeakRef<gtk::ListBoxRow>, f64, u64)>,
+    /// Its place on screen last frame, and what was left to go.
+    last: Option<(f64, f64)>,
+    /// The list's place in the scrolled content.
+    list_top: Option<f64>,
+    rows: usize,
+}
+
+impl AppState {
+    /// Runs the audit (see the module).
+    pub(crate) fn scroll_audit(self: &Rc<Self>, store: &kc_state::Store) {
+        let profile = match std::env::var("KUBECORD_AUDIT_PROFILE").as_deref() {
+            Ok("fast") => 0,
+            Ok("slow") => 1,
+            _ => 2,
+        };
+        PROFILE.store(profile, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("kubecord-audit-{}", std::process::id()));
+        let pictures = Rc::new(make_pictures(&dir, 12));
+        crate::images::set_delivery_delay(Some(image_delay));
+
+        // The DM, its newest 60 messages, older pages on request.
+        store.apply(
+            "CHANNEL_CREATE",
+            &json!({"id": CHANNEL.to_string(), "type": 1, "recipients": [{"id": "2", "username": "ada"}]}),
+        );
+        let now = ((std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |elapsed| elapsed.as_millis() as u64))
+            - 1_420_070_400_000)
+            << 22;
+        let step = 60_000u64 << 22;
+        let id_of = |index: u64| now - (index + 1) * step;
+        // As history (no notifications), the newest page.
+        let mut previous: Option<Value> = None;
+        let mut newest: Vec<kc_state::Message> = Vec::new();
+        for index in (0..60).rev() {
+            let value = varied(index, id_of(index), &pictures, previous.as_ref());
+            newest.extend(parse(&value));
+            previous = Some(value);
+        }
+        store.load_history(Snowflake::new(CHANNEL), newest);
+        // Fetched already: opening it asks Discord for nothing (the demo
+        // reaches no server, and a failed fetch would leave it loading).
+        self.with_session_mut(|session| {
+            session.fetched.insert(Snowflake::new(CHANNEL));
+        });
+        let served = Rc::new(Cell::new(0u32));
+        {
+            let (pictures, served) = (pictures.clone(), served.clone());
+            crate::chat::set_history_source(Some(Rc::new(move |_channel, before: Snowflake, limit: u32| {
+                let page = served.get();
+                served.set(page + 1);
+                let count = if page + 1 >= PAGES { limit / 3 } else { limit };
+                let mut values: Vec<Value> = Vec::new();
+                let mut previous: Option<Value> = None;
+                for k in (0..u64::from(count)).rev() {
+                    let id = before.get() - (k + 1) * step;
+                    let n = 1000 + u64::from(page) * 100 + k;
+                    let value = varied(n, id, &pictures, previous.as_ref());
+                    previous = Some(value.clone());
+                    values.push(value);
+                }
+                let messages: Vec<kc_state::Message> = values.iter().filter_map(parse).collect();
+                (messages, delays(u64::from(page) * 7 + 3).0)
+            })));
+        }
+        let channel = store.read(|state| state.channels.get(&Snowflake::new(CHANNEL)).cloned());
+        if let Some(channel) = channel {
+            self.open_channel(channel);
+        }
+
+        let findings = Rc::new(RefCell::new(Findings::default()));
+        let started = Instant::now();
+        // Measure after every painted frame.
+        let watch = {
+            let (app, findings) = (self.clone(), findings.clone());
+            move || app.audit_frame(&findings)
+        };
+        let app = self.clone();
+        glib::timeout_add_local_once(Duration::from_millis(1500), move || {
+            if let Some(clock) = app.window.frame_clock() {
+                clock.connect_after_paint(move |_| watch());
+            }
+            // Spin the wheel up: steps 45 ms apart in bursts, pausing now
+            // and then, as a person does.
+            let tick = Rc::new(Cell::new(0u64));
+            let app2 = app.clone();
+            glib::timeout_add_local(Duration::from_millis(45), move || {
+                let n = tick.get();
+                tick.set(n + 1);
+                let app = &app2;
+                let done = app
+                    .with_session(|session| {
+                        session.history.get(&Snowflake::new(CHANNEL)).is_some_and(|history| history.reached_top && !history.loading)
+                    })
+                    .unwrap_or(false)
+                    && app.messages_scroll.vadjustment().value() <= 0.5;
+                if done || started.elapsed() > LIMIT {
+                    let app = app.clone();
+                    let findings = findings.clone();
+                    // Let the last loads and images settle, then report.
+                    glib::timeout_add_local_once(Duration::from_millis(1500), move || app.audit_report(&findings, done));
+                    return glib::ControlFlow::Break;
+                }
+                // 14 steps on, 4 off.
+                if n % 18 < 14 {
+                    crate::smooth_scroll::glide_by(&app.messages_scroll, -1.5);
+                }
+                glib::ControlFlow::Continue
+            });
+        });
+    }
+
+    /// Checks one painted frame.
+    fn audit_frame(&self, findings: &Rc<RefCell<Findings>>) {
+        let mut seen = findings.borrow_mut();
+        seen.frames += 1;
+        let adjustment = self.messages_scroll.vadjustment();
+        let value = adjustment.value();
+        let glide = crate::smooth_scroll::glide_state(&self.messages_scroll);
+        let left = glide.map_or(0.0, |(target, _)| target - value);
+        let generation = glide.map_or(0, |(_, generation)| generation);
+        if glide.is_some() {
+            seen.gliding_frames += 1;
+        }
+        let rows = self.chat.borrow().rows.len();
+        if rows > seen.rows && seen.rows > 0 {
+            seen.loads += 1;
+        }
+        seen.rows = rows;
+
+        // The list's place in the scrolled content.
+        if let Some(column) = self.messages_list.parent()
+            && let Some(bounds) = self.messages_list.compute_bounds(&column)
+            && adjustment.upper() > adjustment.page_size() + 1.0
+        {
+            let top = f64::from(bounds.y());
+            if let Some(before) = seen.list_top
+                && (top - before).abs() > TOLERANCE
+            {
+                let fault = format!("frame {}: the message list moved {:.1} px in its column", seen.frames, top - before);
+                seen.faults.push(fault);
+            }
+            seen.list_top = Some(top);
+        }
+
+        // The followed message: where it is on screen.
+        let place = |row: &gtk::ListBoxRow| {
+            row.compute_bounds(&self.messages_list).map(|bounds| f64::from(bounds.y()) - value)
+        };
+        let current = seen
+            .followed
+            .as_ref()
+            .and_then(|(row, _, _)| row.upgrade())
+            .filter(|row| row.parent().is_some());
+        let followed_generation = seen.followed.as_ref().map(|(_, _, generation)| *generation);
+        match current {
+            Some(row) if followed_generation == Some(generation) => {
+                if let Some(screen) = place(&row) {
+                    let expected = seen.followed.as_ref().map_or(0.0, |(_, end, _)| *end);
+                    // Where it ends up when the glide arrives.
+                    let end = screen - left;
+                    if (end - expected).abs() > TOLERANCE {
+                        let fault = format!(
+                            "frame {}: the followed message is {:.1} px from where it belongs (value {value:.0}, upper {:.0}, rows {rows}, loads {})",
+                            seen.frames,
+                            end - expected,
+                            adjustment.upper(),
+                            seen.loads
+                        );
+                        seen.faults.push(fault);
+                        // Follow on from here, so one fault is one report.
+                        if let Some(followed) = seen.followed.as_mut() {
+                            followed.1 = end;
+                        }
+                    }
+                    // Smooth: moving toward its end every frame while the
+                    // glide has a way to go, never back.
+                    if let Some((last_screen, last_left)) = seen.last
+                        && last_left.abs() > 2.0
+                    {
+                        let moved = screen - last_screen;
+                        let toward = -last_left.signum();
+                        if moved * toward < -TOLERANCE {
+                            let fault = format!("frame {}: the glide went backwards {moved:.1} px", seen.frames);
+                            seen.faults.push(fault);
+                        } else if moved.abs() < 0.05 && (last_left - left).abs() >= 1.5 && glide.is_some() {
+                            let fault = format!("frame {}: the glide stalled with {left:.0} px to go", seen.frames);
+                            seen.faults.push(fault);
+                        }
+                    }
+                    if glide.is_none()
+                        && let Some((_, last_left)) = seen.last
+                        && last_left.abs() > 3.0
+                    {
+                        let fault = format!("frame {}: the glide stopped with {last_left:.0} px to go", seen.frames);
+                        seen.faults.push(fault);
+                    }
+                    seen.last = Some((screen, left));
+                    return;
+                }
+                seen.followed = None;
+            }
+            _ => {}
+        }
+        // Follow the message in the middle of the view from here.
+        let middle = value + adjustment.page_size() / 2.0;
+        let chat = self.chat.borrow();
+        let row = chat.rows.iter().find_map(|entry| {
+            let bounds = entry.row.compute_bounds(&self.messages_list)?;
+            let top = f64::from(bounds.y());
+            (top <= middle && top + f64::from(bounds.height()) > middle).then(|| entry.row.clone())
+        });
+        drop(chat);
+        if let Some(row) = row
+            && let Some(screen) = place(&row)
+        {
+            seen.followed = Some((row.downgrade(), screen - left, generation));
+            seen.last = Some((screen, left));
+        }
+    }
+
+    fn audit_report(&self, findings: &Rc<RefCell<Findings>>, reached_top: bool) {
+        let seen = findings.borrow();
+        let profile = ["fast", "slow", "mixed"][PROFILE.load(Ordering::Relaxed).min(2) as usize];
+        for fault in seen.faults.iter().take(25) {
+            eprintln!("scroll-audit: FAULT {fault}");
+        }
+        let mut problems = seen.faults.len();
+        if !reached_top {
+            eprintln!("scroll-audit: FAULT did not reach the start of the conversation in {}s", LIMIT.as_secs());
+            problems += 1;
+        }
+        if seen.loads < PAGES / 2 {
+            eprintln!("scroll-audit: FAULT only {} pages loaded", seen.loads);
+            problems += 1;
+        }
+        eprintln!(
+            "scroll-audit: profile {profile}: {} frames ({} gliding), {} loads, {} rows, {} faults",
+            seen.frames, seen.gliding_frames, seen.loads, seen.rows, problems
+        );
+        eprintln!("scroll-audit: {}", if problems == 0 { "PASS" } else { "FAIL" });
+        std::process::exit(if problems == 0 { 0 } else { 1 });
+    }
+}

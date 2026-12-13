@@ -184,6 +184,8 @@
               pkgs.cargo-nextest
               pkgs.grim
               pkgs.nixfmt
+              # A headless compositor for the scroll audit tests.
+              pkgs.weston
             ];
             shellHook = ''
               export RUST_BACKTRACE=1

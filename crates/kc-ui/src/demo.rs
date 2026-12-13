@@ -2206,6 +2206,8 @@ impl AppState {
                     });
                 });
             }
+            // `scroll-audit`: see `scroll_audit`.
+            "scroll-audit" => self.scroll_audit(&store),
             // `person-settings`: Ada's settings dialog (from the cog on her
             // profile), with her messages kept forever.
             "person-settings" => {

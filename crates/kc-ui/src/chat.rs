@@ -257,9 +257,15 @@ impl AppState {
         let app = self.clone();
         adjustment.connect_value_changed(move |_| {
             app.queue_players_update();
+            app.sync_history_spinner();
             // The hovered row moves away from the toolbar; it comes back
-            // with the next pointer motion.
-            app.hide_toolbar();
+            // with the next pointer motion. Not when the view only moved
+            // to keep what is shown in place (older messages going in):
+            // nothing moved on screen.
+            let holding = app.chat.borrow().keeper.borrow().holding();
+            if !holding {
+                app.hide_toolbar();
+            }
         });
         // The anchor follows the view: a scroll by the user moves the
         // message being read by as much (until the next frame painted
@@ -274,11 +280,28 @@ impl AppState {
             keeper.borrow_mut().painted(&app.messages_list, &app.messages_scroll);
         };
         let take_anchor = Rc::new(take_anchor);
+        // After each layout (GTK's own runs first), before the paint: where
+        // the message being read really is. A row's height measured before
+        // layout can differ from the one it is given (text that settles its
+        // wrapping as it is laid out), so the place worked out in
+        // `connect_changed` below can be off; this puts it right from the
+        // real places, and GTK lays out again before painting.
+        let settle_anchor = {
+            let app = Rc::downgrade(self);
+            move || {
+                if let Some(app) = app.upgrade() {
+                    app.hold_anchor_after_layout();
+                }
+            }
+        };
+        let settle_anchor = Rc::new(settle_anchor);
         let after_paint = {
             let take_anchor = take_anchor.clone();
             move |clock: &gtk::gdk::FrameClock| {
                 let take_anchor = take_anchor.clone();
                 clock.connect_after_paint(move |_| take_anchor());
+                let settle_anchor = settle_anchor.clone();
+                clock.connect_layout(move |_| settle_anchor());
             }
         };
         match self.window.frame_clock() {
@@ -307,7 +330,9 @@ impl AppState {
             // moment the bottom is reached (not only when `at_bottom` toggles,
             // which `scroll_to_bottom` pre-sets).
             app.update_present();
-            if adjustment.value() < 400.0 {
+            // Older messages are asked for well before the top comes into
+            // view, so a quick scroll up rarely has to wait at the top.
+            if adjustment.value() < prefetch_distance(adjustment.page_size()) {
                 app.queue_load_older();
             }
             if distance < 400.0 {
@@ -622,8 +647,8 @@ impl AppState {
         } else {
             self.show_message_list();
         }
-        self.history_spinner.set_visible(loading);
         self.history_spinner.set_spinning(loading);
+        self.sync_history_spinner();
         for entry in &entries {
             self.messages_list.append(&entry.row);
         }
@@ -920,6 +945,30 @@ impl AppState {
         keeper.borrow_mut().replaced(&old.row, &row);
     }
 
+    /// Moves the view so the message being read is where it was, from the
+    /// places just laid out (see `connect_chat`).
+    fn hold_anchor_after_layout(&self) {
+        use crate::scroll_anchor::{Hold, hold};
+        let (how, keeper) = {
+            let chat = self.chat.borrow();
+            let pinned = chat.pin.is_some_and(|(_, until)| std::time::Instant::now() < until);
+            let anchored = chat.keeper.borrow().anchor().is_some();
+            (hold(pinned, chat.at_bottom, anchored), chat.keeper.clone())
+        };
+        if how != Hold::Anchor {
+            return;
+        }
+        let wanted = keeper.borrow().laid_out(&self.messages_list, &self.messages_scroll);
+        let adjustment = self.messages_scroll.vadjustment();
+        if let Some(wanted) = wanted {
+            let moved = wanted - adjustment.value();
+            if moved.abs() > 0.5 {
+                crate::scroll_anchor::Keeper::hold_to(&keeper, &adjustment, wanted);
+                crate::smooth_scroll::shift(&self.messages_scroll, moved);
+            }
+        }
+    }
+
     /// Makes sure there is a message being read before rows change (see
     /// [`crate::scroll_anchor::Keeper::ensure`]).
     pub(crate) fn take_anchor_now(&self) {
@@ -935,8 +984,8 @@ impl AppState {
         if self.chat.borrow().channel != Some(channel_id) {
             return;
         }
-        self.history_spinner.set_visible(false);
         self.history_spinner.set_spinning(false);
+        self.sync_history_spinner();
 
         let oldest_shown = self.chat.borrow().rows.first().map(|entry| entry.id);
         let Some(oldest_shown) = oldest_shown else {
@@ -1015,6 +1064,17 @@ impl AppState {
         }
     }
 
+    /// Shows the loading spinner while older messages load and the view is
+    /// within a screen of the top (loading starts sooner, out of sight).
+    pub(crate) fn sync_history_spinner(&self) {
+        let adjustment = self.messages_scroll.vadjustment();
+        let near_top = adjustment.value() < adjustment.page_size();
+        let show = self.history_spinner.is_spinning() && near_top;
+        if self.history_spinner.is_visible() != show {
+            self.history_spinner.set_visible(show);
+        }
+    }
+
     /// Fetches the page of messages before the oldest one shown.
     fn load_older(self: &Rc<Self>) {
         let Some(channel_id) = self.chat.borrow().channel else {
@@ -1053,9 +1113,23 @@ impl AppState {
         if !start {
             return;
         }
-        self.history_spinner.set_visible(true);
         self.history_spinner.set_spinning(true);
+        self.sync_history_spinner();
         let page = scroll_page(self.window.height());
+        // Tests and demos: older pages from a stand-in, after its delay.
+        if let Some(source) = HISTORY_SOURCE.with_borrow(|source| source.clone()) {
+            let (messages, delay) = source(channel_id, oldest_shown, u32::from(page));
+            let app = Rc::downgrade(self);
+            glib::timeout_add_local_once(std::time::Duration::from_millis(delay), move || {
+                let Some(app) = app.upgrade() else { return };
+                let reached_top = messages.len() < page as usize;
+                app.with_session_mut(|session| {
+                    session.history.entry(channel_id).or_default().reached_top = reached_top;
+                });
+                store.load_history(channel_id, messages);
+            });
+            return;
+        }
         self.spawn(
             async move { http.messages(channel_id, page, Some(oldest_shown)).await },
             move |app, result| match result {
@@ -1071,7 +1145,8 @@ impl AppState {
                     app.with_session_mut(|session| {
                         session.history.entry(channel_id).or_default().loading = false;
                     });
-                    app.history_spinner.set_visible(false);
+                    app.history_spinner.set_spinning(false);
+                    app.sync_history_spinner();
                     app.set_status(&format!("Could not load older messages: {error}"));
                 }
             },
@@ -2933,4 +3008,23 @@ mod recipient_change_tests {
         assert_eq!(notice(1, "kyle", &["gamma"]), "<b>kyle</b> added <b>gamma</b> to the group.");
         assert_eq!(notice(1, "kyle", &[]), "<b>kyle</b> added someone to the group.");
     }
+}
+
+/// For tests and demos: pages of older messages, `(channel, before, limit)`
+/// to the page and how long it takes to arrive (ms).
+pub(crate) type HistorySource = Rc<dyn Fn(Snowflake, Snowflake, u32) -> (Vec<kc_state::Message>, u64)>;
+
+thread_local! {
+    static HISTORY_SOURCE: std::cell::RefCell<Option<HistorySource>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Serves older pages from `source` instead of Discord (tests and demos).
+pub(crate) fn set_history_source(source: Option<HistorySource>) {
+    HISTORY_SOURCE.with_borrow_mut(|slot| *slot = source);
+}
+
+/// How far from the top (px) older messages start loading: three screens,
+/// at least 1500 px.
+pub(crate) fn prefetch_distance(page: f64) -> f64 {
+    (3.0 * page).max(1500.0)
 }

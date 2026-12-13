@@ -1434,3 +1434,28 @@ Demos: `KUBECORD_DEMO=places-…` (list at the top of `demo.rs`).
   through history loading.
 - kc-media's live-audio tests waited fixed times and failed under load
   (the Nix build runs them; a deploy failed): they wait until audio comes.
+
+## The scroll audit (2026-12-13)
+
+- `KUBECORD_DEMO=scroll-audit` (`kc-ui/src/scroll_audit.rs`) runs the real
+  chat: a DM of every kind of message (text, wrapped, code, quotes, lists,
+  replies, reactions, embeds with and without images, one and two
+  attachments), older pages from a stand-in `chat::set_history_source`
+  and images held back by `images::set_delivery_delay`, both delayed by
+  `KUBECORD_AUDIT_PROFILE` (fast/slow/mixed). Wheel glides up to the start;
+  every painted frame checks the followed message's place + the glide's
+  remaining distance never changes between wheel steps, that the glide
+  never stalls (≥1.5 px expected and nothing moved), goes back or stops
+  early, and that the list never moves in its column. Exit 0 = PASS.
+- `cargo test -p kubecord --test scroll_audit` runs it in headless Weston
+  (`--renderer=pixman --refresh-rate`, socket in `$XDG_RUNTIME_DIR`: the
+  scratch path is too long for a socket) at 144 and 60 Hz. Skips without
+  Weston (the Nix build). On the desktop a hidden window gets no frames, so
+  frame-driven checks there are meaningless: use Weston.
+- What it found: the history spinner sat above the list in its column
+  (moved everything 40 px each load: now an overlay); rows whose measured
+  height differs from what GtkListBox gives them (a quote's text settling
+  its wrapping: measured 58, laid out 24) defeated the prediction in
+  `adjustment::changed`, so the anchor is also put right from real places
+  in the frame clock's `layout` signal (after GTK's; GTK lays out again
+  before painting). Turn that off and the audit fails (845 px).

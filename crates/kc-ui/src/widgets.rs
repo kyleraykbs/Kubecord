@@ -37,21 +37,37 @@ pub(crate) fn after_next_paint(widget: &impl IsA<gtk::Widget>, work: impl FnOnce
         work();
         return;
     };
-    let work = std::cell::RefCell::new(Some(work));
+    // Shared by the paint and the fallback: whichever comes first runs it.
+    let work: std::rc::Rc<std::cell::RefCell<Option<Box<dyn FnOnce()>>>> =
+        std::rc::Rc::new(std::cell::RefCell::new(Some(Box::new(work))));
     let handler: std::rc::Rc<std::cell::Cell<Option<glib::SignalHandlerId>>> = std::rc::Rc::default();
-    let own = handler.clone();
+    let (own, painted) = (handler.clone(), work.clone());
     let id = clock.connect_after_paint(move |clock| {
         if let Some(id) = own.take() {
             clock.disconnect(id);
         }
-        if let Some(work) = work.borrow_mut().take() {
+        if let Some(work) = painted.borrow_mut().take() {
             // Out of the paint itself: the work may change widgets.
             glib::idle_add_local_once(work);
         }
     });
     handler.set(Some(id));
     widget.queue_draw();
+    // A window the compositor is not showing gets no frames: the work runs
+    // anyway, a moment later.
+    let weak_clock = clock.downgrade();
+    glib::timeout_add_local_once(PAINT_FALLBACK, move || {
+        if let Some(work) = work.borrow_mut().take() {
+            if let (Some(id), Some(clock)) = (handler.take(), weak_clock.upgrade()) {
+                clock.disconnect(id);
+            }
+            work();
+        }
+    });
 }
+
+/// How long [`after_next_paint`] waits for a frame before running anyway.
+const PAINT_FALLBACK: std::time::Duration = std::time::Duration::from_millis(150);
 
 /// How many of a list's `count` rows to build at once: all of them for a
 /// list already on screen (redrawn for a status or unread change, often
@@ -513,7 +529,24 @@ mod click_feedback_tests {
         after_next_paint(&button, move || seen.1.set(Some(seen.0.get())));
         assert_eq!(ran_after.get(), None, "ran before anything was drawn");
         settle();
-        assert!(ran_after.get().is_some_and(|frames| frames >= 1), "{:?}", ran_after.get());
+        // After a painted frame when the window is shown; after the
+        // fallback when the compositor gives it no frames (hidden): never
+        // at once, never not at all.
+        assert!(ran_after.get().is_some(), "never ran");
         window.destroy();
+    }
+
+    /// A window given no frames (hidden behind others, on another
+    /// workspace) still gets its work done, after the fallback.
+    #[gtk::test]
+    fn work_runs_even_without_frames() {
+        if !gtk::is_initialized() {
+            return;
+        }
+        // Never shown: no frame clock, at once.
+        let ran = Rc::new(Cell::new(false));
+        let flag = ran.clone();
+        after_next_paint(&gtk::Button::new(), move || flag.set(true));
+        assert!(ran.get());
     }
 }

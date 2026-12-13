@@ -105,18 +105,19 @@ impl ImageCache {
         glib::MainContext::default().spawn_local(async move {
             while let Ok((url, texture)) = receiver.recv().await {
                 let Some(inner) = weak.upgrade() else { break };
-                let callbacks = inner.waiting.borrow_mut().remove(&url).unwrap_or_default();
-                match texture {
-                    Some(texture) => {
-                        inner.remember(&url, &texture);
-                        for callback in callbacks {
-                            callback(&texture);
+                // Tests and demos can hold an image back, as a slow network
+                // would.
+                let delay = DELIVERY_DELAY.get().map_or(0, |delay| delay(&url));
+                if delay > 0 {
+                    let weak = Rc::downgrade(&inner);
+                    glib::timeout_add_local_once(std::time::Duration::from_millis(u64::from(delay)), move || {
+                        if let Some(inner) = weak.upgrade() {
+                            inner.deliver(url, texture);
                         }
-                    }
-                    None => {
-                        inner.failed.borrow_mut().insert(url, Instant::now());
-                    }
+                    });
+                    continue;
                 }
+                inner.deliver(url, texture);
             }
         });
 
@@ -278,6 +279,22 @@ impl ImageCache {
 }
 
 impl Inner {
+    /// Hands a loaded image to everyone waiting for it.
+    fn deliver(&self, url: String, texture: Option<gdk::Texture>) {
+        let callbacks = self.waiting.borrow_mut().remove(&url).unwrap_or_default();
+        match texture {
+            Some(texture) => {
+                self.remember(&url, &texture);
+                for callback in callbacks {
+                    callback(&texture);
+                }
+            }
+            None => {
+                self.failed.borrow_mut().insert(url, Instant::now());
+            }
+        }
+    }
+
     /// Starts queued file downloads up to the concurrency limit, in the order
     /// they were requested.
     fn pump_files(&self) {
@@ -477,4 +494,18 @@ mod tests {
         assert_ne!(cache_name("a"), cache_name("b"));
         assert_eq!(cache_name("a").len(), 16);
     }
+}
+
+/// How long to hold back an image, by its URL (ms).
+type DelayFor = fn(&str) -> u32;
+
+thread_local! {
+    /// For tests and demos: how long to hold back each image (ms) once it
+    /// has loaded.
+    static DELIVERY_DELAY: std::cell::Cell<Option<DelayFor>> = const { std::cell::Cell::new(None) };
+}
+
+/// Holds back each loaded image by `delay(url)` ms (tests and demos only).
+pub(crate) fn set_delivery_delay(delay: Option<DelayFor>) {
+    DELIVERY_DELAY.set(delay);
 }
