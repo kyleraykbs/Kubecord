@@ -177,7 +177,7 @@ impl AppState {
             menu.append(&item);
         };
         let category = channel.kind.is_category();
-        if manage || roles {
+        if manage || roles || self.permissions_viewer() {
             let line = gtk::Separator::new(gtk::Orientation::Horizontal);
             line.add_css_class("kc-menu-sep");
             menu.append(&line);
@@ -205,6 +205,18 @@ impl AppState {
                 "Permissions",
                 false,
                 Box::new(move |app| app.channel_permissions_dialog(id)),
+            );
+        }
+        // Permissions Viewer: the account's own permissions here.
+        if self.permissions_viewer()
+            && let Some(me) = self
+                .with_session(|session| session.user.as_ref().map(|user| user.id))
+                .flatten()
+        {
+            add(
+                "View Permissions",
+                false,
+                Box::new(move |app| app.show_permissions(guild, me, Some(id))),
             );
         }
         if manage {

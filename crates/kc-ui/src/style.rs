@@ -306,6 +306,13 @@ flowbox.kc-connections > flowboxchild {
 .kc-rail-slot.kc-drop-below {
     box-shadow: inset 0 -3px 0 @accent_bg_color;
 }
+/* A pinned DM dragged over another: where it would go. */
+.kc-dm-row.kc-drop-above {
+    box-shadow: inset 0 2px 0 @accent_bg_color;
+}
+.kc-dm-row.kc-drop-below {
+    box-shadow: inset 0 -2px 0 @accent_bg_color;
+}
 .kc-rail-slot.kc-drop-into {
     background-color: transparent;
 }
@@ -378,6 +385,11 @@ flowbox.kc-connections > flowboxchild {
 }
 
 .kc-channel.kc-muted {
+    opacity: 0.45;
+}
+
+/* A channel the account may not view (Show Hidden Channels). */
+.kc-channel.kc-hidden-channel {
     opacity: 0.45;
 }
 

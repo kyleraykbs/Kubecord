@@ -284,6 +284,17 @@ impl AppState {
             servers.append(&placeholder("Loading…"));
             stack.add_titled(&scrolled(&friends), Some("friends"), "Mutual Friends");
             stack.add_titled(&scrolled(&servers), Some("servers"), "Mutual Servers");
+            // Settings → Features → Mutual Group DMs: from the store, no request.
+            if self.capture.borrow().mutual_group_dms {
+                let groups = list_box();
+                let count = profile.fill_mutual_groups(user_id, &groups);
+                let title = match count {
+                    1 => "1 Mutual Group DM".to_owned(),
+                    0 => "Mutual Group DMs".to_owned(),
+                    count => format!("{count} Mutual Group DMs"),
+                };
+                stack.add_titled(&scrolled(&groups), Some("groups"), &title);
+            }
             stack.set_visible_child_name("friends");
         }
         let has_side = !activities.is_empty() || !is_me;
@@ -1582,6 +1593,66 @@ impl Profile {
             }
         }
         card
+    }
+
+    /// The group DMs in the store that `user` is in, most recent first,
+    /// into `list`; each opens its group. Returns how many.
+    fn fill_mutual_groups(self: &Rc<Self>, user: Snowflake, list: &gtk::Box) -> usize {
+        let groups: Vec<Mutual> = self
+            .app
+            .with_session(|session| {
+                session.store.read(|state| {
+                    state
+                        .dm_channels()
+                        .into_iter()
+                        .filter(|channel| channel.kind == kc_state::ChannelType::GroupDm)
+                        .filter(|channel| {
+                            channel
+                                .recipients
+                                .as_ref()
+                                .is_some_and(|people| people.iter().any(|person| person.id == user))
+                        })
+                        .map(|channel| {
+                            // The recipients leave out the account itself.
+                            let members = channel.recipients.as_ref().map_or(0, Vec::len) + 1;
+                            Mutual {
+                                id: channel.id,
+                                name: state.channel_title(channel),
+                                detail: Some(format!("{members} Members")),
+                                icon: channel
+                                    .icon
+                                    .as_deref()
+                                    .map(|hash| cdn::channel_icon(channel.id, hash, 80)),
+                                status: None,
+                            }
+                        })
+                        .collect()
+                })
+            })
+            .unwrap_or_default();
+        if groups.is_empty() {
+            list.append(&placeholder("No group DMs in common"));
+        }
+        for group in &groups {
+            let row = self.mutual_row(group);
+            let weak = Rc::downgrade(self);
+            let id = group.id;
+            row.connect_clicked(move |_| {
+                let Some(profile) = weak.upgrade() else {
+                    return;
+                };
+                let channel = profile
+                    .app
+                    .with_session(|session| session.store.read(|state| state.channels.get(&id).cloned()))
+                    .flatten();
+                if let Some(channel) = channel {
+                    profile.dialog.close();
+                    profile.app.open_channel(channel);
+                }
+            });
+            list.append(&row);
+        }
+        groups.len()
     }
 
     fn mutual_row(&self, mutual: &Mutual) -> gtk::Button {

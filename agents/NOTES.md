@@ -1194,3 +1194,56 @@ thread as the gateway task does; `KUBECORD_DEMO_SCALE=3` for 300 servers,
   365+143 ms for READY, then the presences freeze).
 - The demo's store listener now continues past `Lagged` as the session's
   does; stopping there had hidden the presence storm at 3x.
+
+## Servers and DMs features (2026-12-12)
+
+Settings → Features → Servers and DMs, each read from `CapturePreferences`.
+Demos: `KUBECORD_DEMO=places-…` (list at the top of `demo.rs`).
+
+- Show Hidden Channels (`hidden_channels.rs`): Discord sends a user account
+  every channel of its servers with names, topics and overwrites; the web
+  client just filters them. `State::channel_tree_with_hidden(guild, true)`
+  keeps them in their category and position; the sidebar marks rows
+  `hidden` (part of the row fingerprint), dimmed (`.kc-hidden-channel`)
+  with a lock, no drag/drop, no menu, no mention badge. A click opens a
+  panel from the store only (type, category, topic, slowmode, why you can't
+  view it, which roles/members its overwrites allow or deny View Channel).
+  `open_channel` is never called for one, so nothing is fetched or
+  subscribed.
+- Pin DMs (`dm_pins.rs`): local, per account (user id), in
+  `dm_pins.json` in the data folder, ordered. "Pin DM"/"Unpin DM" in the
+  DM row's user menu and the group DM menu; a PINNED section above DIRECT
+  MESSAGES (built at once, before the batched rest); pinned rows carry the
+  rail's pin (`kc-pin kc-pinned`, `view-pin-symbolic`; click unpins) and
+  drag onto each other to reorder (`.kc-dm-row.kc-drop-above/below`). The
+  pin list is in the DM list fingerprint. A closed DM keeps its pin.
+- Read All (rail, under Home, own `kc-read-all-symbolic` double tick):
+  `State::unread_guilds` (unread or mentioned viewable channels, muted
+  too), confirm when more than 3, then `mark_guilds_read`. Bulk acks now
+  follow the web client (module `567035` + the `BULK_ACK` handler in
+  `web.*.js`): per server every viewable text-like then voice channel and
+  joined active thread at its newest message, kept when unread or
+  mentioned, plus every forum/media channel at a snowflake of now (the web
+  always sends those); `/read-states/ack-bulk` with `{read_states:
+  [{channel_id, message_id, read_state_type: 0}]}`, at most 100 a request,
+  one at a time, 1 s apart (`HttpClient::ack_bulk`). A server's "Mark As
+  Read" and "Mark Folder As Read" use the same path; the folder now sends
+  one bulk ack for all its servers (was one per server). Not sent: the
+  web's per-server GUILD_EVENT (type 1) and onboarding (type 2) read
+  states, which it only sends when those are unread; the store does not
+  track them.
+- Permissions viewer (`permissions_view.rs`): "Permissions" in the member
+  menu (in the open channel when the menu is opened in one of that
+  server's channels, server-wide from Server Settings), "View Permissions"
+  in the channel/category menu (the account's own; "Permissions" there
+  already edits overwrites). `kc_state::permissions::explain` gives per
+  bit the roles and overwrites with a say and which decided (the last step
+  of everyone → roles → member that touched it; allows win within the
+  role step); `override_of` notes owner/administrator. There is no role
+  context menu to add it to.
+- Mutual Group DMs: a profile tab from the store's group DMs whose
+  recipients include them; a row opens the group.
+- Shared target dir: Cargo's artifact names for workspace crates do not
+  depend on the checkout path, so another agent's kc-state can be taken as
+  fresh for this worktree (errors about missing kc-state items). Touch the
+  crate's sources and build again.
