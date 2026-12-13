@@ -49,6 +49,8 @@ struct ChannelRow {
     voice: Vec<VoiceUser>,
     /// When the call in this voice channel began, while anyone is in it.
     call: Option<kc_state::CallStart>,
+    /// One the account may not view, listed by Show Hidden Channels.
+    hidden: bool,
 }
 
 #[derive(Hash)]
@@ -81,6 +83,7 @@ fn hash_channel_row(row: &ChannelRow, hasher: &mut impl std::hash::Hasher) {
     row.mentions.hash(hasher);
     row.muted.hash(hasher);
     row.voice.hash(hasher);
+    row.hidden.hash(hasher);
 }
 
 struct DmRow {
@@ -91,6 +94,8 @@ struct DmRow {
     status: Option<String>,
     unread: bool,
     mentions: u32,
+    /// Pinned to the top (Pin DMs).
+    pinned: bool,
 }
 
 impl AppState {
@@ -228,6 +233,7 @@ impl AppState {
                                 status: recipient.map(|user| state.dot_status(user.id)),
                                 unread: state.unread(channel.id),
                                 mentions: state.mention_count(channel.id),
+                                pinned: false,
                                 channel: channel.clone(),
                             }
                         })
@@ -235,6 +241,15 @@ impl AppState {
                 })
             })
             .unwrap_or_default();
+
+        // Pinned DMs (Pin DMs) first, in pin order, in a section of their own.
+        let pins = self.dm_pins();
+        let (mut pinned, rows): (Vec<DmRow>, Vec<DmRow>) =
+            rows.into_iter().partition(|row| pins.contains(&row.channel.id));
+        pinned.sort_by_key(|row| pins.iter().position(|id| *id == row.channel.id));
+        for row in &mut pinned {
+            row.pinned = true;
+        }
 
         let pending = self
             .with_session(|session| {
@@ -256,7 +271,8 @@ impl AppState {
             selected.hash(&mut hasher);
             pending.hash(&mut hasher);
             self.message_request_counts().hash(&mut hasher);
-            for row in &rows {
+            pins.hash(&mut hasher);
+            for row in pinned.iter().chain(&rows) {
                 row.channel.id.hash(&mut hasher);
                 row.channel.kind.hash(&mut hasher);
                 row.title.hash(&mut hasher);
@@ -329,6 +345,17 @@ impl AppState {
             let app = self.clone();
             entry.connect_clicked(move |_| app.show_message_requests());
             self.channel_box.append(&entry);
+        }
+
+        if !pinned.is_empty() {
+            let heading = label("PINNED", &["kc-category"]);
+            heading.set_margin_start(6);
+            heading.set_margin_top(12);
+            heading.set_margin_bottom(4);
+            self.channel_box.append(&heading);
+            for row in pinned {
+                self.channel_box.append(&self.dm_row(row, selected));
+            }
         }
 
         let heading_row = gtk::Box::new(gtk::Orientation::Horizontal, 0);
@@ -447,10 +474,14 @@ impl AppState {
         item.add_css_class("kc-dm-row");
         item.set_child(Some(&button));
         item.add_overlay(&close);
+        if row.pinned {
+            self.decorate_pinned_dm(&item, &button, row.channel.id, &row.title);
+        }
         item
     }
 
     fn render_guild_channels(self: &Rc<Self>, guild_id: Snowflake, selected: Option<Snowflake>) {
+        let show_hidden = self.show_hidden_channels();
         let Some((name, sections, collapsed)) = self.with_session(|session| {
             let me = session.user.as_ref().map(|user| user.id);
             let own_flags = session.voice.as_ref();
@@ -461,7 +492,7 @@ impl AppState {
                     .map(|guild| guild.name.clone())
                     .unwrap_or_default();
                 let sections: Vec<(Option<Channel>, Vec<ChannelRow>)> = state
-                    .channel_tree(guild_id)
+                    .channel_tree_with_hidden(guild_id, show_hidden)
                     .into_iter()
                     .map(|section| {
                         let rows = section
@@ -504,9 +535,12 @@ impl AppState {
                                 } else {
                                     Vec::new()
                                 };
+                                let hidden = show_hidden
+                                    && !state.can(channel.id, kc_state::permissions::VIEW_CHANNEL);
                                 ChannelRow {
+                                    hidden,
                                     unread: state.unread(channel.id),
-                                    mentions: state.mention_count(channel.id),
+                                    mentions: if hidden { 0 } else { state.mention_count(channel.id) },
                                     muted: state.is_muted(channel.id),
                                     call: state.call_starts.get(&channel.id).copied().filter(|_| !voice.is_empty()),
                                     voice,
@@ -613,8 +647,12 @@ impl AppState {
                 if hidden && !is_selected && !row.unread && row.voice.is_empty() {
                     continue;
                 }
-                let button = self.channel_button(&row, is_selected);
-                if is_voice_only(&row.channel) {
+                let button = if row.hidden {
+                    self.hidden_channel_button(&row)
+                } else {
+                    self.channel_button(&row, is_selected)
+                };
+                if is_voice_only(&row.channel) && !row.hidden {
                     self.channel_box.append(&self.with_chat_button(&button, &row.channel));
                 } else {
                     self.channel_box.append(&button);
@@ -767,6 +805,35 @@ impl AppState {
             popover.popup();
         });
         button.add_controller(menu);
+        button
+    }
+
+    /// A channel the account may not view (Show Hidden Channels): dimmed,
+    /// with a lock. A click shows what is known of it and opens nothing.
+    fn hidden_channel_button(self: &Rc<Self>, row: &ChannelRow) -> gtk::Button {
+        let channel = &row.channel;
+        let button = gtk::Button::new();
+        button.set_widget_name(&format!("channel-{}", channel.id));
+        button.set_focus_on_click(false);
+        button.add_css_class("flat");
+        button.add_css_class("kc-channel");
+        button.add_css_class("kc-hidden-channel");
+        let content = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        if channel.kind.is_thread() {
+            content.set_margin_start(18);
+        }
+        content.append(&channel_glyph(channel));
+        let name = label(&channel.display_name(), &["kc-channel-name"]);
+        name.set_hexpand(true);
+        content.append(&name);
+        let lock = gtk::Image::from_icon_name(crate::hidden_channels::lock_icon());
+        lock.set_pixel_size(14);
+        content.append(&lock);
+        button.set_child(Some(&content));
+        button.set_tooltip_text(Some("You can't view this channel"));
+        let app = self.clone();
+        let id = channel.id;
+        button.connect_clicked(move |_| app.show_hidden_channel(id));
         button
     }
 

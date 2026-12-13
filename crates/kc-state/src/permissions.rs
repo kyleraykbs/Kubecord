@@ -473,6 +473,143 @@ pub fn in_channel(
     )
 }
 
+/// What lifts a member above the per-permission computation: the owner and
+/// administrators have every permission, whatever the overwrites say.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Override {
+    Owner,
+    /// Administrator, from these roles.
+    Administrator(Vec<Snowflake>),
+}
+
+/// Something that has a say in one permission of a member.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Source {
+    /// A role of theirs grants it server-wide (`@everyone` is the role
+    /// whose id is the server's).
+    Role(Snowflake),
+    /// The channel's overwrite for `@everyone`.
+    EveryoneOverwrite,
+    /// The channel's overwrite for one of their roles.
+    RoleOverwrite(Snowflake),
+    /// The channel's overwrite for them.
+    MemberOverwrite,
+}
+
+/// One say in a permission: what it is, whether it allows or denies, and
+/// whether it is what decides (the last step of Discord's order that
+/// touches the permission).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Reason {
+    pub source: Source,
+    pub allow: bool,
+    pub decisive: bool,
+}
+
+/// One permission of a member, explained.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Decision {
+    pub allowed: bool,
+    /// Everything with a say, in Discord's order (roles, then the channel's
+    /// overwrites for `@everyone`, the roles, the member). Empty under an
+    /// [`Override`], and when nothing grants it.
+    pub reasons: Vec<Reason>,
+}
+
+/// Whether the member is the owner or an administrator.
+pub fn override_of(guild: &Guild, user_id: Snowflake, member_roles: &[Snowflake]) -> Option<Override> {
+    if guild.owner_id == Some(user_id) {
+        return Some(Override::Owner);
+    }
+    let admin: Vec<Snowflake> = guild
+        .roles
+        .iter()
+        .filter(|role| role.id == guild.id || member_roles.contains(&role.id))
+        .filter(|role| role.permissions & ADMINISTRATOR != 0)
+        .map(|role| role.id)
+        .collect();
+    (!admin.is_empty()).then_some(Override::Administrator(admin))
+}
+
+/// Why a member has, or lacks, `bit`: server-wide when `overwrites` is
+/// `None`, else in the channel with those overwrites (a thread's are its
+/// parent's). Agrees with [`base`] and [`apply_overwrites`].
+pub fn explain(
+    guild: &Guild,
+    overwrites: Option<&[Overwrite]>,
+    user_id: Snowflake,
+    member_roles: &[Snowflake],
+    bit: u64,
+) -> Decision {
+    if override_of(guild, user_id, member_roles).is_some() {
+        return Decision {
+            allowed: true,
+            reasons: Vec::new(),
+        };
+    }
+    let mut reasons: Vec<Reason> = guild
+        .roles
+        .iter()
+        .filter(|role| role.id == guild.id || member_roles.contains(&role.id))
+        .filter(|role| role.permissions & bit != 0)
+        .map(|role| Reason {
+            source: Source::Role(role.id),
+            allow: true,
+            decisive: false,
+        })
+        .collect();
+    let mut allowed = !reasons.is_empty();
+    // The deciding step: the last one that touches the bit.
+    let mut decisive: Vec<usize> = (0..reasons.len()).collect();
+    if let Some(overwrites) = overwrites {
+        let everyone: Vec<(Source, &Overwrite)> = overwrites
+            .iter()
+            .filter(|overwrite| overwrite.id == guild.id)
+            .map(|overwrite| (Source::EveryoneOverwrite, overwrite))
+            .take(1)
+            .collect();
+        let roles: Vec<(Source, &Overwrite)> = overwrites
+            .iter()
+            .filter(|overwrite| {
+                overwrite.kind == Overwrite::ROLE
+                    && overwrite.id != guild.id
+                    && member_roles.contains(&overwrite.id)
+            })
+            .map(|overwrite| (Source::RoleOverwrite(overwrite.id), overwrite))
+            .collect();
+        let own: Vec<(Source, &Overwrite)> = overwrites
+            .iter()
+            .filter(|overwrite| overwrite.kind == Overwrite::MEMBER && overwrite.id == user_id)
+            .map(|overwrite| (Source::MemberOverwrite, overwrite))
+            .take(1)
+            .collect();
+        for step in [everyone, roles, own] {
+            let start = reasons.len();
+            // Within a step the allows win, as they are applied last.
+            let mut allows = false;
+            for (source, overwrite) in step {
+                if overwrite.allow & bit != 0 {
+                    reasons.push(Reason { source, allow: true, decisive: false });
+                    allows = true;
+                } else if overwrite.deny & bit != 0 {
+                    reasons.push(Reason { source, allow: false, decisive: false });
+                }
+            }
+            if reasons.len() > start {
+                // Only the side that won decides.
+                allowed = allows;
+                decisive = (start..reasons.len())
+                    .filter(|index| reasons[*index].allow == allows)
+                    .collect();
+            }
+        }
+    }
+    for index in decisive {
+        reasons[index].decisive = true;
+    }
+    Decision { allowed, reasons }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -529,6 +666,92 @@ mod tests {
         let guild = guild();
         let permissions = base(&guild, Snowflake(5), &[Snowflake(2)]);
         assert_eq!(permissions, VIEW_CHANNEL | SEND_MESSAGES | MANAGE_MESSAGES);
+    }
+
+    #[test]
+    fn explain_names_the_owner_and_administrators() {
+        let guild = guild();
+        assert_eq!(override_of(&guild, Snowflake(99), &[]), Some(Override::Owner));
+        assert_eq!(
+            override_of(&guild, Snowflake(5), &[Snowflake(3), Snowflake(2)]),
+            Some(Override::Administrator(vec![Snowflake(3)]))
+        );
+        assert_eq!(override_of(&guild, Snowflake(5), &[Snowflake(2)]), None);
+        let decision = explain(&guild, Some(&[]), Snowflake(5), &[Snowflake(3)], BAN_MEMBERS);
+        assert!(decision.allowed);
+        assert!(decision.reasons.is_empty());
+    }
+
+    #[test]
+    fn explain_server_wide_lists_the_granting_roles() {
+        let guild = guild();
+        let decision = explain(&guild, None, Snowflake(5), &[Snowflake(2)], MANAGE_MESSAGES);
+        assert_eq!(
+            decision,
+            Decision {
+                allowed: true,
+                reasons: vec![Reason { source: Source::Role(Snowflake(2)), allow: true, decisive: true }],
+            }
+        );
+        // @everyone's own permission.
+        let decision = explain(&guild, None, Snowflake(5), &[], SEND_MESSAGES);
+        assert!(decision.allowed);
+        assert_eq!(decision.reasons[0].source, Source::Role(Snowflake(1)));
+        // Nothing grants it.
+        let decision = explain(&guild, None, Snowflake(5), &[], KICK_MEMBERS);
+        assert!(!decision.allowed);
+        assert!(decision.reasons.is_empty());
+    }
+
+    #[test]
+    fn explain_follows_the_overwrite_order() {
+        let guild = guild();
+        let overwrites = vec![
+            Overwrite { id: Snowflake(1), kind: Overwrite::ROLE, allow: 0, deny: VIEW_CHANNEL | SEND_MESSAGES },
+            Overwrite { id: Snowflake(2), kind: Overwrite::ROLE, allow: VIEW_CHANNEL, deny: 0 },
+            Overwrite { id: Snowflake(4), kind: Overwrite::ROLE, allow: 0, deny: VIEW_CHANNEL },
+            Overwrite { id: Snowflake(5), kind: Overwrite::MEMBER, allow: 0, deny: MANAGE_MESSAGES },
+        ];
+        let roles = [Snowflake(2), Snowflake(4)];
+        let check = |bit: u64| {
+            let decision = explain(&guild, Some(&overwrites), Snowflake(5), &roles, bit);
+            let computed =
+                apply_overwrites(base(&guild, Snowflake(5), &roles), guild.id, Snowflake(5), &roles, &overwrites);
+            assert_eq!(decision.allowed, computed & bit != 0, "bit {bit}");
+            decision
+        };
+        // Denied for @everyone, allowed again by one role (the allow wins
+        // over the other role's deny): the allowing role decides.
+        let view = check(VIEW_CHANNEL);
+        assert!(view.allowed);
+        let decisive: Vec<Source> = view
+            .reasons
+            .iter()
+            .filter(|reason| reason.decisive)
+            .map(|reason| reason.source)
+            .collect();
+        assert_eq!(decisive, vec![Source::RoleOverwrite(Snowflake(2))]);
+        assert_eq!(view.reasons.len(), 4);
+        // Denied for @everyone and nothing after: that overwrite decides.
+        let send = check(SEND_MESSAGES);
+        assert!(!send.allowed);
+        assert_eq!(
+            send.reasons.iter().find(|reason| reason.decisive).map(|reason| reason.source),
+            Some(Source::EveryoneOverwrite)
+        );
+        // Granted by a role, taken away by the member's own overwrite.
+        let manage = check(MANAGE_MESSAGES);
+        assert!(!manage.allowed);
+        assert_eq!(
+            manage.reasons,
+            vec![
+                Reason { source: Source::Role(Snowflake(2)), allow: true, decisive: false },
+                Reason { source: Source::MemberOverwrite, allow: false, decisive: true },
+            ]
+        );
+        // Untouched by anything.
+        let none = check(ATTACH_FILES);
+        assert!(!none.allowed && none.reasons.is_empty());
     }
 
     #[test]

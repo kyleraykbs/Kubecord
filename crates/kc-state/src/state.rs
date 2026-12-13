@@ -3003,6 +3003,65 @@ mod tests {
     }
 
     #[test]
+    fn channel_tree_with_hidden_keeps_the_hidden_in_place() {
+        let store = Store::new();
+        store.apply("READY", &ready_fixture());
+        store.read(|state| {
+            let names = |tree: Vec<crate::ChannelSection>| -> Vec<Vec<String>> {
+                tree.into_iter()
+                    .map(|section| section.channels.into_iter().filter_map(|c| c.name).collect())
+                    .collect()
+            };
+            assert_eq!(
+                names(state.channel_tree_with_hidden(Snowflake(50), true)),
+                vec![vec!["rules"], vec!["general", "secret", "Voice"]]
+            );
+            assert_eq!(
+                names(state.channel_tree_with_hidden(Snowflake(50), false)),
+                names(state.channel_tree(Snowflake(50)))
+            );
+        });
+    }
+
+    #[test]
+    fn marking_servers_read_acks_what_the_web_client_does() {
+        let store = Store::new();
+        store.apply("READY", &ready_fixture());
+        let mut plain = message(4_000_000_000_000_000_001, 61, "hello");
+        plain["guild_id"] = json!("50");
+        plain["author"] = json!({"id": "2", "username": "friend"});
+        store.apply("MESSAGE_CREATE", &plain);
+        // A message in the hidden channel does not count.
+        let mut hidden = message(4_000_000_000_000_000_002, 63, "psst");
+        hidden["guild_id"] = json!("50");
+        hidden["author"] = json!({"id": "2", "username": "friend"});
+        store.apply("MESSAGE_CREATE", &hidden);
+        store.apply(
+            "CHANNEL_CREATE",
+            &json!({"id": "66", "type": 15, "guild_id": "50", "name": "forum", "position": 3}),
+        );
+        let now = Snowflake(4_100_000_000_000_000_000);
+        store.read(|state| {
+            assert_eq!(state.unread_guilds(), vec![Snowflake(50)]);
+            let acks = state.guild_read_acks(&[Snowflake(50)], now);
+            assert_eq!(
+                acks,
+                vec![
+                    (Snowflake(66), now),
+                    (Snowflake(61), Snowflake(4_000_000_000_000_000_001)),
+                ]
+            );
+        });
+        for (channel, message) in store.read(|state| state.guild_read_acks(&[Snowflake(50)], now)) {
+            store.mark_read(channel, message);
+        }
+        store.read(|state| {
+            assert!(state.unread_guilds().is_empty());
+            assert_eq!(state.guild_unread(Snowflake(50)), (false, 0));
+        });
+    }
+
+    #[test]
     fn mentions_and_acks_drive_unread_state() {
         let store = Store::new();
         store.apply("READY", &ready_fixture());

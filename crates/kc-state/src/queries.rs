@@ -119,6 +119,16 @@ impl State {
     /// channels (the two have independent position counters), empty
     /// categories are dropped, and joined threads follow their parent.
     pub fn channel_tree(&self, guild_id: Snowflake) -> Vec<ChannelSection> {
+        self.channel_tree_with_hidden(guild_id, false)
+    }
+
+    /// [`State::channel_tree`], with `hidden` also listing the channels the
+    /// account may not view (Settings → Features → Show Hidden Channels), in
+    /// their category and position. Discord sends a user account every
+    /// channel of its servers, whatever it may see; the web client only
+    /// leaves them out of its list. Threads are never hidden ones: the
+    /// account cannot have joined a thread of a channel it cannot see.
+    pub fn channel_tree_with_hidden(&self, guild_id: Snowflake, hidden: bool) -> Vec<ChannelSection> {
         let all: Vec<&Channel> = self
             .channels
             .values()
@@ -155,8 +165,9 @@ impl State {
                 channel.id.get(),
             )
         };
-        let visible =
-            |channel: &Channel| self.permissions_in(channel.id) & permissions::VIEW_CHANNEL != 0;
+        let visible = |channel: &Channel| {
+            hidden || self.permissions_in(channel.id) & permissions::VIEW_CHANNEL != 0
+        };
 
         let children_of = |parent: Option<Snowflake>| -> Vec<Channel> {
             let mut children: Vec<&Channel> = all
@@ -503,6 +514,80 @@ impl State {
             }
         }
         (unread || mentions > 0, mentions)
+    }
+
+    /// What the web client acknowledges when servers are marked read (a
+    /// server's or folder's "Mark As Read"): per server, every channel the
+    /// account can open (text-like, then voice) and its joined active
+    /// threads, each at its newest message, keeping the ones that are
+    /// unread or mentioned, plus every forum and media channel at `now` (a
+    /// snowflake of the present: they have no messages of their own, and
+    /// the web client always sends them). Unread mutes do not matter here.
+    /// `(channel, message)` pairs in order, for `/read-states/ack-bulk`.
+    pub fn guild_read_acks(&self, guild_ids: &[Snowflake], now: Snowflake) -> Vec<(Snowflake, Snowflake)> {
+        let forum_like =
+            |channel: &Channel| matches!(channel.kind, ChannelType::GuildForum | ChannelType::GuildMedia);
+        let mut acks = Vec::new();
+        for guild_id in guild_ids {
+            let mut channels: Vec<&Channel> = self
+                .channels
+                .values()
+                .filter(|channel| channel.guild_id == Some(*guild_id))
+                .filter(|channel| !channel.kind.is_category() && !channel.kind.is_thread())
+                .filter(|channel| self.can(channel.id, permissions::VIEW_CHANNEL))
+                .collect();
+            let vocal = |channel: &Channel| {
+                matches!(channel.kind, ChannelType::GuildVoice | ChannelType::GuildStageVoice)
+            };
+            channels.sort_by_key(|channel| (vocal(channel), channel.position.unwrap_or(0), channel.id));
+            let parents: HashSet<Snowflake> = channels
+                .iter()
+                .filter(|channel| !vocal(channel))
+                .map(|channel| channel.id)
+                .collect();
+            let mut threads: Vec<&Channel> = self
+                .channels
+                .values()
+                .filter(|channel| {
+                    channel.kind.is_thread()
+                        && channel.member.is_some()
+                        && !channel.thread_metadata.as_ref().is_some_and(|meta| meta.archived)
+                        && channel.parent_id.is_some_and(|parent| parents.contains(&parent))
+                })
+                .collect();
+            threads.sort_by_key(|thread| thread.id);
+            for channel in channels.into_iter().chain(threads) {
+                if forum_like(channel) {
+                    acks.push((channel.id, now));
+                } else if let Some(newest) = self.last_message_id(channel.id)
+                    && (self.has_unread(channel) || self.mention_count(channel.id) > 0)
+                {
+                    acks.push((channel.id, newest));
+                }
+            }
+        }
+        acks
+    }
+
+    /// The servers with anything to mark read (unread messages or mentions
+    /// in a channel the account can open, muted or not), in rail order.
+    pub fn unread_guilds(&self) -> Vec<Snowflake> {
+        let unread: HashSet<Snowflake> = self
+            .channels
+            .values()
+            .filter(|channel| channel.guild_id.is_some())
+            .filter(|channel| self.has_unread(channel) || self.mention_count(channel.id) > 0)
+            .filter(|channel| self.can(channel.id, permissions::VIEW_CHANNEL))
+            .filter_map(|channel| channel.guild_id)
+            .collect();
+        self.guild_entries()
+            .into_iter()
+            .flat_map(|entry| match entry {
+                GuildEntry::Guild(id) => vec![id],
+                GuildEntry::Folder { guild_ids, .. } => guild_ids,
+            })
+            .filter(|id| unread.contains(id))
+            .collect()
     }
 
     /// Unread private channels with their badge counts, newest first.

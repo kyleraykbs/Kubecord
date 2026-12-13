@@ -115,6 +115,16 @@
 //! - `gif-rebuild`: two GIFs, their rows redrawn while a re-check waits,
 //!   then a third; with `RUST_LOG=kc_ui::animation=debug` every player
 //!   should log "gif player started".
+//! - Servers and DMs features: `places-hidden` (hidden channels listed,
+//!   locked), `places-hidden-panel` (one clicked: what is known of it),
+//!   `places-pins` (two DMs pinned), `places-pin-menu` (a DM row's menu
+//!   with Unpin/Pin DM, saved like the user menu), `places-read-all` (six
+//!   unread servers, Read All clicked: the confirmation),
+//!   `places-read-all-done` (confirmed: the badges clear; the bulk ack
+//!   fails offline), `places-perms` (Ada's permissions in #general),
+//!   `places-perms-admin` (Grace's, an administrator, server-wide),
+//!   `places-perms-menu` (the user menu with Permissions) and
+//!   `places-groups` (Ada's profile on Mutual Group DMs).
 //! - `history-top`: scrolled to the top once; one page should load and the
 //!   view stay put (rows and scroll position printed).
 //!
@@ -2835,6 +2845,7 @@ impl AppState {
                     app.demo_group(&mode);
                 });
             }
+            mode if mode.starts_with("places-") => self.demo_places(mode, &store),
             mode if mode.starts_with("mod-") => {
                 if let Some(lounge) = channel(LOUNGE) {
                     self.open_channel(lounge);
@@ -3453,6 +3464,213 @@ impl AppState {
                     });
                 });
             });
+        });
+    }
+
+    /// The Servers and DMs features (`places-…` modes; see the list at the
+    /// top). Popovers are saved to `<screenshot>.menu.png`.
+    fn demo_places(self: &Rc<Self>, mode: &str, store: &kc_state::Store) {
+        let channel = |id: u64| store.read(|state| state.channels.get(&Snowflake::new(id)).cloned());
+        let later = |delay: u64, step: Box<dyn FnOnce(&Rc<AppState>)>| {
+            let app = self.clone();
+            glib::timeout_add_local_once(Duration::from_millis(delay), move || step(&app));
+        };
+        match mode {
+            "places-hidden" | "places-hidden-panel" => {
+                // Staff-only channels: @everyone denied, the Admin role and
+                // Grace allowed. You (a Moderator) can't see them.
+                let deny_everyone = |extra: Value| {
+                    let mut list = vec![
+                        json!({"id": GUILD.to_string(), "type": 0, "allow": "0", "deny": VIEW_CHANNEL.to_string()}),
+                        json!({"id": "100", "type": 0, "allow": VIEW_CHANNEL.to_string(), "deny": "0"}),
+                    ];
+                    list.push(extra);
+                    list
+                };
+                store.apply(
+                    "CHANNEL_CREATE",
+                    &json!({"id": "640", "type": 0, "guild_id": GUILD.to_string(), "name": "staff", "position": 2,
+                            "parent_id": "600", "topic": "Moderation talk. Read the pins before posting.",
+                            "rate_limit_per_user": 30,
+                            "permission_overwrites": deny_everyone(
+                                json!({"id": GRACE.to_string(), "type": 1, "allow": VIEW_CHANNEL.to_string(), "deny": "0"}))}),
+                );
+                store.apply(
+                    "CHANNEL_CREATE",
+                    &json!({"id": "641", "type": 2, "guild_id": GUILD.to_string(), "name": "Staff Room", "position": 1,
+                            "parent_id": "650",
+                            "permission_overwrites": deny_everyone(
+                                json!({"id": "104", "type": 0, "allow": "0", "deny": CONNECT.to_string()}))}),
+                );
+                self.update_prefs(|prefs| prefs.show_hidden_channels = true);
+                self.features_changed();
+                if let Some(general) = channel(GENERAL) {
+                    self.open_channel(general);
+                }
+                if mode == "places-hidden-panel" {
+                    later(1200, Box::new(|app| app.show_hidden_channel(Snowflake::new(640))));
+                }
+            }
+            "places-pins" | "places-pin-menu" => {
+                // More DMs, then the group and Barbara's pinned.
+                for (index, friend) in [20u64, 21, 22, 23].iter().enumerate() {
+                    let id = 960 + index as u64;
+                    store.apply(
+                        "CHANNEL_CREATE",
+                        &json!({"id": id.to_string(), "type": 1,
+                                "last_message_id": id_at(600_000 * (index as u64 + 1), 1).to_string(),
+                                "recipients": [{"id": friend.to_string(), "username": FRIEND_NAMES[index].to_lowercase(),
+                                                "global_name": FRIEND_NAMES[index]}]}),
+                    );
+                }
+                self.toggle_dm_pin(Snowflake::new(GROUP));
+                self.toggle_dm_pin(Snowflake::new(961));
+                self.open_home();
+                if mode == "places-pin-menu" {
+                    later(
+                        1200,
+                        Box::new(|app| {
+                            let anchor = app.window.clone().upcast::<gtk::Widget>();
+                            if let Some(popover) =
+                                app.show_dm_user_menu(Snowflake::new(ADA), &anchor, 320.0, 200.0, Snowflake::new(DM))
+                            {
+                                save_menu(popover);
+                            }
+                        }),
+                    );
+                }
+            }
+            "places-read-all" | "places-read-all-done" => {
+                // Five more servers, each with an unread message.
+                for (index, name) in ["Rust", "Gaming Night", "Speedrun", "NixOS", "Music"].iter().enumerate() {
+                    let id = 520 + index as u64;
+                    store.apply(
+                        "GUILD_CREATE",
+                        &json!({"id": id.to_string(), "name": name, "joined_at": "2024-01-01T00:00:00+00:00",
+                                "roles": [{"id": id.to_string(), "name": "@everyone", "permissions": VIEW_CHANNEL.to_string(), "position": 0}],
+                                "channels": [{"id": (id * 10).to_string(), "type": 0, "name": "general", "position": 0,
+                                              "last_message_id": id_at(120_000, index as u64).to_string()}]}),
+                    );
+                }
+                self.open_home();
+                let unread = store.read(|state| state.unread_guilds().len());
+                eprintln!("demo: unread servers={unread}");
+                later(
+                    1200,
+                    Box::new(move |app| {
+                        let button = descendants::<gtk::Button>(&app.guild_box.clone().upcast())
+                            .into_iter()
+                            .find(|button| button.has_css_class("kc-rail-read-all"));
+                        let Some(button) = button else {
+                            eprintln!("demo: no Read All button");
+                            return;
+                        };
+                        button.emit_clicked();
+                        // The confirmation's "Mark as Read".
+                        let dialog = descendants::<adw::AlertDialog>(&app.window.clone().upcast()).pop();
+                        eprintln!("demo: confirmation shown={}", dialog.is_some());
+                        if let Some(dialog) = dialog
+                            && std::env::var("KUBECORD_DEMO").as_deref() == Ok("places-read-all-done")
+                        {
+                            dialog.emit_by_name::<()>("response", &[&"read"]);
+                            adw::prelude::AdwDialogExt::close(&dialog);
+                        }
+                        let app = app.clone();
+                        glib::timeout_add_local_once(Duration::from_millis(500), move || {
+                            let left = app
+                                .with_session(|session| session.store.read(|state| state.unread_guilds().len()))
+                                .unwrap_or(0);
+                            eprintln!("demo: unread servers after={left}");
+                        });
+                    }),
+                );
+            }
+            "places-perms" => {
+                if let Some(general) = channel(GENERAL) {
+                    self.open_channel(general);
+                }
+                later(
+                    1200,
+                    Box::new(|app| {
+                        app.show_permissions(Snowflake::new(GUILD), Snowflake::new(ADA), Some(Snowflake::new(GENERAL)));
+                        // `KUBECORD_DEMO_SCROLL=<px>`: scrolled down that far
+                        // (Attach Files, denied by #general's overwrite).
+                        let Some(by) = std::env::var("KUBECORD_DEMO_SCROLL").ok().and_then(|by| by.parse::<f64>().ok())
+                        else {
+                            return;
+                        };
+                        let window = app.window.clone().upcast::<gtk::Widget>();
+                        glib::timeout_add_local_once(Duration::from_millis(800), move || {
+                            for dialog in descendants::<adw::Dialog>(&window) {
+                                for scroll in descendants::<gtk::ScrolledWindow>(&dialog.upcast()) {
+                                    scroll.vadjustment().set_value(by);
+                                }
+                            }
+                        });
+                    }),
+                );
+            }
+            "places-perms-admin" => {
+                if let Some(general) = channel(GENERAL) {
+                    self.open_channel(general);
+                }
+                later(1200, Box::new(|app| app.show_permissions(Snowflake::new(GUILD), Snowflake::new(GRACE), None)));
+            }
+            "places-perms-menu" => {
+                if let Some(general) = channel(GENERAL) {
+                    self.open_channel(general);
+                }
+                later(
+                    1200,
+                    Box::new(move |app| {
+                        let anchor = app.window.clone().upcast::<gtk::Widget>();
+                        if let Some(popover) = app.show_user_menu(Snowflake::new(ADA), &anchor, 420.0, 60.0) {
+                            save_menu(popover);
+                        }
+                    }),
+                );
+            }
+            "places-groups" => {
+                // Ada's profile on its Mutual Group DMs tab.
+                store.apply(
+                    "CHANNEL_CREATE",
+                    &json!({"id": "970", "type": 3, "name": "Engine Club", "owner_id": "3",
+                            "recipients": [{"id": "2", "username": "ada", "global_name": "Ada"},
+                                           {"id": "3", "username": "grace", "global_name": "Grace"},
+                                           {"id": "20", "username": "alan", "global_name": "Alan"}]}),
+                );
+                if let Some(general) = channel(GENERAL) {
+                    self.open_channel(general);
+                }
+                later(
+                    1200,
+                    Box::new(|app| {
+                        let anchor = app.window.clone().upcast::<gtk::Widget>();
+                        app.show_profile(Snowflake::new(ADA), &anchor);
+                        let window = app.window.clone().upcast::<gtk::Widget>();
+                        glib::timeout_add_local_once(Duration::from_millis(500), move || {
+                            for stack in descendants::<adw::ViewStack>(&window) {
+                                if stack.child_by_name("groups").is_some() {
+                                    stack.set_visible_child_name("groups");
+                                }
+                            }
+                        });
+                    }),
+                );
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Saves a popover to `<screenshot>.menu.png` a moment after it opens.
+fn save_menu(popover: gtk::Popover) {
+    if let Ok(path) = std::env::var("KUBECORD_SCREENSHOT") {
+        glib::timeout_add_local_once(Duration::from_millis(1500), move || {
+            let path = format!("{path}.menu.png");
+            if let Err(error) = crate::app::save_window_png(&popover, std::path::Path::new(&path)) {
+                eprintln!("demo: could not save the menu: {error}");
+            }
         });
     }
 }

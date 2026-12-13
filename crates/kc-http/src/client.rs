@@ -2308,15 +2308,22 @@ impl HttpClient {
     // -- read states -----------------------------------------------------
 
     /// Marks several channels read at once (used for "mark server as read").
+    /// As the web client sends a bulk ack (its `BULK_ACK` queue): at most
+    /// 100 read states a request, one request at a time, a second apart.
     pub async fn ack_bulk(&self, read_states: &[(Snowflake, Snowflake)]) -> Result<()> {
-        let entries: Vec<Value> = read_states
-            .iter()
-            .map(|(channel_id, message_id)| {
-                json!({ "channel_id": channel_id, "message_id": message_id, "read_state_type": 0 })
-            })
-            .collect();
-        self.post("/read-states/ack-bulk", json!({ "read_states": entries }))
-            .await?;
+        for (index, chunk) in read_states.chunks(100).enumerate() {
+            if index > 0 {
+                tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+            }
+            let entries: Vec<Value> = chunk
+                .iter()
+                .map(|(channel_id, message_id)| {
+                    json!({ "channel_id": channel_id, "message_id": message_id, "read_state_type": 0 })
+                })
+                .collect();
+            self.post("/read-states/ack-bulk", json!({ "read_states": entries }))
+                .await?;
+        }
         Ok(())
     }
 

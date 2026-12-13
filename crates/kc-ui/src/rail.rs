@@ -148,6 +148,7 @@ impl AppState {
             })
             .unwrap_or((None, true, Default::default()));
 
+        let read_all = self.capture.borrow().read_all_button;
         // The rail is a pure function of this snapshot and the selection, so
         // a rebuild that would draw the same thing (a read-state or presence
         // event that changed nothing visible here) is skipped. Recreating an
@@ -164,6 +165,7 @@ impl AppState {
             }
             selected_guild.hash(&mut hasher);
             dm_mode.hash(&mut hasher);
+            read_all.hash(&mut hasher);
             let mut folders: Vec<i64> = open_folders.iter().copied().collect();
             folders.sort_unstable();
             folders.hash(&mut hasher);
@@ -185,6 +187,24 @@ impl AppState {
         let app = self.clone();
         home.connect_clicked(move |_| app.open_home());
         self.guild_box.append(&rail_slot(&home, dm_mode, false, 0, None));
+
+        // Settings → Features → Read All Button: every server read at once.
+        if read_all {
+            let any_unread = entries.iter().any(|entry| match entry {
+                RailEntry::Guild(guild) => guild.unread,
+                RailEntry::Folder { guilds, .. } => guilds.iter().any(|guild| guild.unread),
+            });
+            let button = gtk::Button::new();
+            button.add_css_class("kc-rail-button");
+            button.add_css_class("flat");
+            button.add_css_class("kc-rail-read-all");
+            button.set_icon_name("kc-read-all-symbolic");
+            button.set_tooltip_text(Some(if any_unread { "Mark All Servers as Read" } else { "No Unread Servers" }));
+            button.set_sensitive(any_unread);
+            let app = self.clone();
+            button.connect_clicked(move |_| app.read_all_servers());
+            self.guild_box.append(&rail_slot(&button, false, false, 0, None));
+        }
 
         for (channel, title, icon, count) in unread_dms {
             let button = gtk::Button::new();
@@ -648,11 +668,8 @@ impl AppState {
             let ids = guild_ids.clone();
             item(
                 "Mark Folder As Read",
-                Box::new(move || {
-                    for guild in &ids {
-                        read.mark_guild_read(*guild);
-                    }
-                }),
+                // One bulk ack for the whole folder, as the web client sends.
+                Box::new(move || read.mark_guilds_read(&ids)),
             );
             let ungroup = app.clone();
             item("Ungroup Folder", Box::new(move || ungroup.ungroup_folder(id)));
@@ -791,18 +808,51 @@ impl AppState {
 
     /// Acknowledges the newest message of every unread channel in a guild.
     pub(crate) fn mark_guild_read(self: &Rc<Self>, guild_id: Snowflake) {
+        self.mark_guilds_read(&[guild_id]);
+    }
+
+    /// The Read All button: marks every server with anything unread read,
+    /// asking first when that is more than a few.
+    fn read_all_servers(self: &Rc<Self>) {
+        /// More servers than this, and the button asks first.
+        const ASK_OVER: usize = 3;
+        let guilds = self
+            .with_session(|session| session.store.read(|state| state.unread_guilds()))
+            .unwrap_or_default();
+        if guilds.is_empty() {
+            return;
+        }
+        if guilds.len() <= ASK_OVER {
+            self.mark_guilds_read(&guilds);
+            return;
+        }
+        let dialog = adw::AlertDialog::new(
+            Some("Mark All as Read?"),
+            Some(&format!("{} servers have unread messages.", guilds.len())),
+        );
+        dialog.add_responses(&[("cancel", "Cancel"), ("read", "Mark as Read")]);
+        dialog.set_response_appearance("read", adw::ResponseAppearance::Suggested);
+        dialog.set_default_response(Some("read"));
+        dialog.set_close_response("cancel");
+        let app = self.clone();
+        dialog.connect_response(None, move |_, response| {
+            if response == "read" {
+                app.mark_guilds_read(&guilds);
+            }
+        });
+        dialog.present(Some(&self.window));
+    }
+
+    /// Marks servers read, here at once and on Discord in one bulk ack, as
+    /// the web client's "Mark As Read" on a server or folder does
+    /// ([`kc_state::State::guild_read_acks`]).
+    pub(crate) fn mark_guilds_read(self: &Rc<Self>, guild_ids: &[Snowflake]) {
         let Some((_, http, store)) = self.active() else {
             return;
         };
-        let acks: Vec<(Snowflake, Snowflake)> = store.read(|state| {
-            state
-                .channels
-                .values()
-                .filter(|channel| channel.guild_id == Some(guild_id))
-                .filter(|channel| state.unread(channel.id))
-                .filter_map(|channel| Some((channel.id, state.last_message_id(channel.id)?)))
-                .collect()
-        });
+        let now = Snowflake::from_unix_millis(kc_state::time::unix_millis_now(), 0);
+        let acks: Vec<(Snowflake, Snowflake)> =
+            store.read(|state| state.guild_read_acks(guild_ids, now));
         if acks.is_empty() {
             return;
         }

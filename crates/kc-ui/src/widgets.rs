@@ -14,10 +14,17 @@ pub fn icon_available(name: &str) -> bool {
 
 /// Icons of our own that icon themes lack, as symbolic SVGs (drawn in the
 /// text colour like any other symbolic icon).
-const OWN_ICONS: &[(&str, &str)] = &[(
-    "kc-person-add-symbolic",
-    r##"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16"><g fill="#2e3436"><circle cx="6.5" cy="4.5" r="3"/><path d="M6.5 9C3.5 9 1 10.6 1 13v1.5h8.6A4.5 4.5 0 0 1 9 12.5c0-1.2.5-2.4 1.3-3.2-1.1-.2-2.4-.3-3.8-.3z"/><path d="M12.5 9.5h1.5v2h2V13h-2v2h-1.5v-2h-2v-1.5h2z"/></g></svg>"##,
-)];
+const OWN_ICONS: &[(&str, &str)] = &[
+    (
+        "kc-person-add-symbolic",
+        r##"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16"><g fill="#2e3436"><circle cx="6.5" cy="4.5" r="3"/><path d="M6.5 9C3.5 9 1 10.6 1 13v1.5h8.6A4.5 4.5 0 0 1 9 12.5c0-1.2.5-2.4 1.3-3.2-1.1-.2-2.4-.3-3.8-.3z"/><path d="M12.5 9.5h1.5v2h2V13h-2v2h-1.5v-2h-2v-1.5h2z"/></g></svg>"##,
+    ),
+    // Two ticks: the rail's Read All button (Settings → Features).
+    (
+        "kc-read-all-symbolic",
+        r##"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16"><g fill="#2e3436"><path d="M.6 8.7l1.3-1.3 2.6 2.6 6-6 1.3 1.3-7.3 7.3z"/><path d="M7.3 11.1l1.3 1.3 7.2-7.2-1.3-1.3z"/></g></svg>"##,
+    ),
+];
 
 /// Puts [`OWN_ICONS`] where the icon theme looks (a folder in the cache),
 /// so they work by name like the theme's own.

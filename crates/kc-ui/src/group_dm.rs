@@ -558,6 +558,17 @@ impl AppState {
             });
             menu.append(&item);
         }
+        // Pin DMs.
+        if let Some(text) = self.dm_pin_label(channel_id) {
+            let item = crate::menu::menu_item(text, false);
+            let popover = popover.clone();
+            let app = self.clone();
+            item.connect_clicked(move |_| {
+                popover.popdown();
+                app.toggle_dm_pin(channel_id);
+            });
+            menu.append(&item);
+        }
         let items: [(&str, bool, crate::menu::MenuAction); 3] = [
             (
                 "Add Friends to Group",

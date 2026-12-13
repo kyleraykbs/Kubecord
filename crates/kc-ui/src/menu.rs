@@ -59,7 +59,8 @@ fn menu_icon(text: &str) -> Option<&'static str> {
         "Reply" => &["mail-reply-sender-symbolic"],
         "Edit" | "Edit Message" => &["document-edit-symbolic"],
         "Delete" | "Delete Message" => &["user-trash-symbolic"],
-        "Pin" | "Pin Message" => &["view-pin-symbolic"],
+        "Pin" | "Pin Message" | "Pin DM" | "Unpin DM" => &["view-pin-symbolic"],
+        "Permissions" | "View Permissions" => &["security-high-symbolic", "channel-secure-symbolic", "dialog-password-symbolic"],
         text if text.starts_with("Pop ") && text.contains("Back In") => &["view-restore-symbolic"],
         text if text.starts_with("Pop Out") => &["window-new-symbolic"],
         text if text.starts_with("Enlarge") || text.starts_with("Focus") => &["view-fullscreen-symbolic"],
@@ -233,6 +234,18 @@ impl AppState {
         self.show_user_menu_in(user_id, anchor, x, y, None)
     }
 
+    /// The menu a one-to-one DM's row opens (see [`Self::attach_dm_user_menu`]).
+    pub(crate) fn show_dm_user_menu(
+        self: &Rc<Self>,
+        user_id: Snowflake,
+        anchor: &gtk::Widget,
+        x: f64,
+        y: f64,
+        channel_id: Snowflake,
+    ) -> Option<gtk::Popover> {
+        self.show_user_menu_at(user_id, anchor, x, y, None, "DMUserContextMenu", Some(channel_id))
+    }
+
     /// Like [`Self::show_user_menu`], but computes the menu against `guild`
     /// instead of the selected one (the Server Settings members list).
     pub(crate) fn show_user_menu_in(
@@ -313,6 +326,15 @@ impl AppState {
             && self.channel_unread(channel)
         {
             add("Mark As Read", false, Box::new(move |app| app.ack_channel_now(channel)), self);
+            if self.dm_pin_label(channel).is_none() {
+                separator();
+            }
+        }
+        // Pin DMs: the DM row's own pin.
+        if let Some(channel) = dm
+            && let Some(text) = self.dm_pin_label(channel)
+        {
+            add(text, false, Box::new(move |app| app.toggle_dm_pin(channel)), self);
             separator();
         }
         let anchor_weak = anchor.downgrade();
@@ -477,6 +499,30 @@ impl AppState {
         // -- moderation: nickname, roles, voice, timeout, kick, ban ------
         if let Some(guild) = ctx.guild {
             self.add_moderation_items(&menu, &popover, guild, user_id, ctx.is_me);
+        }
+
+        // -- Permissions Viewer: in the open channel when the menu is in it
+        // (not from Server Settings, which names a server and no channel).
+        if let Some(server) = ctx.guild
+            && self.permissions_viewer()
+        {
+            let channel = self
+                .with_session(|session| {
+                    let channel = session.selected_channel.filter(|_| guild.is_none())?;
+                    let in_server = session
+                        .store
+                        .read(|state| state.channels.get(&channel).and_then(|open| open.guild_id))
+                        == Some(server);
+                    in_server.then_some(channel)
+                })
+                .flatten();
+            separator();
+            add(
+                "Permissions",
+                false,
+                Box::new(move |app| app.show_permissions(server, user_id, channel)),
+                self,
+            );
         }
 
         // -- the open group DM, when the account owns it ------------------
