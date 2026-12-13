@@ -1410,6 +1410,9 @@ impl AppState {
         overlay.set_child(Some(&picture));
         // Hidden while the video plays in place.
         let mut cover: Vec<gtk::Widget> = Vec::new();
+        // Marks over the media (play badge, GIF tag, favourite star), kept
+        // out of sight while a spoiler covers it.
+        let mut marks: Vec<gtk::Widget> = Vec::new();
         match &media.kind {
             MediaKind::Video { .. } => {
                 // A round badge in the middle of the frame.
@@ -1426,7 +1429,8 @@ impl AppState {
                 badge.append(&play);
                 overlay.add_overlay(&badge);
                 overlay.add_css_class("kc-video-frame");
-                cover.push(badge.upcast());
+                cover.push(badge.clone().upcast());
+                marks.push(badge.upcast());
             }
             MediaKind::Gif { .. } | MediaKind::AnimatedGif => {
                 let tag = gtk::Label::new(Some("GIF"));
@@ -1437,6 +1441,7 @@ impl AppState {
                 tag.set_margin_top(6);
                 tag.set_can_target(false);
                 overlay.add_overlay(&tag);
+                marks.push(tag.upcast());
             }
             MediaKind::Image => {}
         }
@@ -1457,7 +1462,9 @@ impl AppState {
                 height: target.height,
                 video: format == kc_http::FAVORITE_GIF_FORMAT_VIDEO,
             };
-            overlay.add_overlay(&self.gif_star(&gif));
+            let star = self.gif_star(&gif);
+            overlay.add_overlay(&star);
+            marks.push(star.upcast());
         }
 
         // Loading (and, for GIFs, playing) starts when a spoiler is revealed.
@@ -1512,6 +1519,11 @@ impl AppState {
 
         let hidden = Rc::new(std::cell::Cell::new(media.spoiler));
         if media.spoiler {
+            // The marks would show through the cover.
+            for widget in &marks {
+                widget.set_visible(false);
+            }
+            let marks: Vec<_> = marks.iter().map(|widget| widget.downgrade()).collect();
             let cover = gtk::Label::new(Some("SPOILER"));
             cover.add_css_class("osd");
             cover.add_css_class("heading");
@@ -1529,6 +1541,9 @@ impl AppState {
                 if hidden.replace(false) {
                     if let Some(picture) = shown.upgrade() {
                         picture.remove_css_class("kc-unrevealed");
+                    }
+                    for mark in marks.iter().filter_map(|mark| mark.upgrade()) {
+                        mark.set_visible(true);
                     }
                     gesture.set_state(gtk::EventSequenceState::Claimed);
                     if let Some(cover) = gesture.widget() {
