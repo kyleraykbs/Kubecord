@@ -1406,6 +1406,15 @@ impl AppState {
         state: &State,
     ) -> gtk::Box {
         let body = gtk::Box::new(gtk::Orientation::Vertical, 2);
+        // Whose media this message's are, for the in-window viewer.
+        crate::media_overlay::mark_owner(
+            &body,
+            crate::media_overlay::MediaOwner {
+                author: message.author.clone(),
+                guild,
+                timestamp: message.timestamp.clone(),
+            },
+        );
 
         // An app's answer to a command says who used which.
         if let Some((command, user)) = message.command_used() {

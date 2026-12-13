@@ -54,6 +54,15 @@
 //!   `gif-video` a bare Klipy MP4 link (a `video` embed with only the video).
 //! - `file`: a message with a non-image file attachment, so the file card
 //!   (left-aligned name and size, Download button on the right) can be seen.
+//! - `media`: local pictures and a video (`KUBECORD_DEMO_MEDIA`, a folder
+//!   with wide.png, tall.png, spoiler.png, short.mp4), three of them
+//!   spoilers; prints each media frame's size. `media-reveal` uncovers the
+//!   spoilers and prints the sizes again (they must not change).
+//!   `media-viewer` opens the in-window viewer on frame
+//!   `KUBECORD_MEDIA_OPEN` and takes `KUBECORD_MEDIA_STEPS` (next, prev,
+//!   zoom, pop, close; one a second). `KUBECORD_VIDEO_REPLAY` (here and in
+//!   `video-inline`, where `KUBECORD_VIDEO_PLAY=window` uses the player
+//!   window) presses an ended video's play button and prints where it is.
 //! - `notify`: messages arrive in other channels, a DM, a muted channel
 //!   and the open one; the notifications they would raise are printed
 //!   (`demo: notification …`, nothing reaches the desktop), then one is
@@ -725,6 +734,11 @@ impl AppState {
                     store.apply("MESSAGE_CREATE", &linked);
                 }
                 self.open_channel(general.clone());
+                // KUBECORD_VIDEO_REPLAY: once a video has ended, press its
+                // play button and report where it is.
+                if std::env::var_os("KUBECORD_VIDEO_REPLAY").is_some() {
+                    self.demo_replay_watch();
+                }
                 if let Ok(which) = std::env::var("KUBECORD_VIDEO_PLAY") {
                     let app = self.clone();
                     glib::timeout_add_local_once(Duration::from_millis(1200), move || {
@@ -733,6 +747,11 @@ impl AppState {
                             .filter(|frame| frame.has_css_class("kc-video-frame"))
                             .collect();
                         eprintln!("demo: {} video frames", frames.len());
+                        if which == "window" {
+                            // The separate player window.
+                            app.show_video(&format!("file://{file}"), "");
+                            return;
+                        }
                         let (frame, source) = match which.as_str() {
                             "page" => (frames.last().cloned(), crate::video_player::InlineSource::Page(page.clone())),
                             _ => (frames.first().cloned(), crate::video_player::InlineSource::Direct(format!("file://{file}"))),
@@ -1568,6 +1587,102 @@ impl AppState {
                 let id = id_at(0, 42);
                 store.apply("MESSAGE_CREATE", &file_message(id, ADA));
                 self.open_channel(general);
+            }
+            "media" | "media-reveal" | "media-viewer" => {
+                // Local media from KUBECORD_DEMO_MEDIA (a folder holding
+                // wide.png 1600x900, tall.png 600x900, spoiler.png 800x400
+                // and short.mp4 640x360): Ada posts three, Grace three
+                // spoilers (a picture, a "GIF", a video).
+                let dir = std::env::var("KUBECORD_DEMO_MEDIA").unwrap_or_else(|_| "/tmp".to_owned());
+                let file = |id: &str, name: &str, path: &str, kind: &str, width: u32, height: u32| {
+                    json!({
+                        "id": id, "filename": name, "size": 100000,
+                        "url": format!("file://{dir}/{path}"), "proxy_url": "",
+                        "content_type": kind, "width": width, "height": height,
+                    })
+                };
+                let mut posted = message(id_at(60_000, 30), ADA, "three of them");
+                posted["attachments"] = json!([
+                    file("911", "wide.png", "wide.png", "image/png", 1600, 900),
+                    file("912", "tall.png", "tall.png", "image/png", 600, 900),
+                    file("913", "short.mp4", "short.mp4", "video/mp4", 640, 360),
+                ]);
+                store.apply("MESSAGE_CREATE", &posted);
+                let mut spoilers = message(id_at(50_000, 31), GRACE, "careful");
+                spoilers["attachments"] = json!([
+                    file("921", "SPOILER_zone.png", "spoiler.png", "image/png", 800, 400),
+                    file("922", "SPOILER_tall.gif", "tall.png", "image/gif", 600, 900),
+                    file("923", "SPOILER_short.mp4", "short.mp4", "video/mp4", 640, 360),
+                ]);
+                store.apply("MESSAGE_CREATE", &spoilers);
+                self.open_channel(general);
+                if std::env::var_os("KUBECORD_VIDEO_REPLAY").is_some() {
+                    self.demo_replay_watch();
+                }
+                let app = self.clone();
+                let mode = mode.to_owned();
+                glib::timeout_add_local_once(Duration::from_millis(1500), move || {
+                    let frames = || -> Vec<gtk::Widget> {
+                        descendants::<gtk::Widget>(&app.window.clone().upcast())
+                            .into_iter()
+                            .filter(|widget| widget.has_css_class("kc-media-frame"))
+                            .collect()
+                    };
+                    let report = |when: &str| {
+                        let sizes: Vec<String> =
+                            frames().iter().map(|frame| format!("{}x{}", frame.width(), frame.height())).collect();
+                        eprintln!("demo: media frames {when}: {}", sizes.join(" "));
+                    };
+                    report("covered");
+                    match mode.as_str() {
+                        "media-reveal" => {
+                            // Each spoiler's cover clicked, as by a person.
+                            for cover in descendants::<gtk::Label>(&app.window.clone().upcast())
+                                .into_iter()
+                                .filter(|label| label.label() == "SPOILER")
+                            {
+                                for controller in cover.observe_controllers().iter::<glib::Object>().flatten() {
+                                    if let Ok(click) = controller.downcast::<gtk::GestureClick>() {
+                                        click.emit_by_name::<()>("released", &[&1i32, &1.0f64, &1.0f64]);
+                                    }
+                                }
+                            }
+                            let app = app.clone();
+                            glib::timeout_add_local_once(Duration::from_millis(1500), move || {
+                                let sizes: Vec<String> = descendants::<gtk::Widget>(&app.window.clone().upcast())
+                                    .into_iter()
+                                    .filter(|widget| widget.has_css_class("kc-media-frame"))
+                                    .map(|frame| format!("{}x{}", frame.width(), frame.height()))
+                                    .collect();
+                                eprintln!("demo: media frames revealed: {}", sizes.join(" "));
+                            });
+                        }
+                        "media-viewer" => {
+                            // KUBECORD_MEDIA_OPEN: which frame to open (0);
+                            // KUBECORD_MEDIA_STEPS: viewer actions to take
+                            // after, one a second (next, prev, zoom, pop,
+                            // close).
+                            let index = std::env::var("KUBECORD_MEDIA_OPEN")
+                                .ok()
+                                .and_then(|index| index.parse::<usize>().ok())
+                                .unwrap_or(0);
+                            let Some(frame) = frames().get(index).cloned() else {
+                                eprintln!("demo: no media frame {index}");
+                                return;
+                            };
+                            eprintln!("demo: media viewer opened={}", app.open_media_overlay(&frame));
+                            let steps = std::env::var("KUBECORD_MEDIA_STEPS").unwrap_or_default();
+                            for (at, step) in steps.split(',').filter(|step| !step.is_empty()).enumerate() {
+                                let app = app.clone();
+                                let step = step.to_owned();
+                                glib::timeout_add_local_once(Duration::from_millis(1000 * (at as u64 + 1)), move || {
+                                    app.demo_media_overlay(&step);
+                                });
+                            }
+                        }
+                        _ => {}
+                    }
+                });
             }
             "emoji" => {
                 // Unicode emoji in Discord's art: inline with a link and a
@@ -3424,6 +3539,57 @@ impl AppState {
                     });
                 });
             });
+        });
+    }
+}
+
+impl AppState {
+    /// Development aid: watches every window for a video that has ended,
+    /// presses its own play button (as a person would to watch it again),
+    /// and prints where it is a moment later -- moving on from 0 when the
+    /// replay works.
+    fn demo_replay_watch(self: &Rc<Self>) {
+        let pressed = Rc::new(Cell::new(0u32));
+        glib::timeout_add_local(Duration::from_millis(300), move || {
+            for window in gtk::Window::list_toplevels() {
+                let Some(window) = window.downcast_ref::<gtk::Window>() else {
+                    continue;
+                };
+                for video in descendants::<gtk::Video>(&window.clone().upcast()) {
+                    let Some(stream) = video.media_stream() else {
+                        continue;
+                    };
+                    if !stream.is_ended() || video.has_css_class("kc-demo-replayed") {
+                        continue;
+                    }
+                    video.add_css_class("kc-demo-replayed");
+                    let play = descendants::<gtk::Button>(&video.clone().upcast())
+                        .into_iter()
+                        .find(|button| button.icon_name().is_some_and(|icon| icon.starts_with("media-playback")));
+                    eprintln!(
+                        "demo: video ended at {:.2}s; pressing play ({})",
+                        stream.timestamp() as f64 / 1e6,
+                        if play.is_some() { "its button" } else { "no button found, play()" }
+                    );
+                    match play {
+                        Some(button) => button.emit_clicked(),
+                        None => stream.play(),
+                    }
+                    pressed.set(pressed.get() + 1);
+                    for wait in [300u64, 1000] {
+                        let stream = stream.clone();
+                        glib::timeout_add_local_once(Duration::from_millis(wait), move || {
+                            eprintln!(
+                                "demo: {wait} ms after replay: at {:.2}s playing={} ended={}",
+                                stream.timestamp() as f64 / 1e6,
+                                stream.is_playing(),
+                                stream.is_ended()
+                            );
+                        });
+                    }
+                }
+            }
+            if pressed.get() >= 3 { glib::ControlFlow::Break } else { glib::ControlFlow::Continue }
         });
     }
 }

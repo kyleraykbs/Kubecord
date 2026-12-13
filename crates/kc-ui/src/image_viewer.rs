@@ -16,7 +16,7 @@ use crate::widgets::{icon_button, open_uri};
 /// The largest zoom, as a multiple of the image's own size.
 pub(crate) const MAX_ZOOM: f64 = 8.0;
 /// One wheel notch or key press zooms by this factor.
-const STEP: f64 = 1.25;
+pub(crate) const STEP: f64 = 1.25;
 
 /// Whether a URL points at a GIF (its path, before any query string, ends
 /// in `.gif`), so the viewer should animate it.
@@ -43,6 +43,13 @@ fn clamp_origin(origin: f64, size: f64, viewport: f64) -> f64 {
     }
 }
 
+/// Whether two sizes have the same aspect ratio, within 2 % (a resized
+/// preview's rounding).
+pub(crate) fn same_shape(a: (f64, f64), b: (f64, f64)) -> bool {
+    let (ratio_a, ratio_b) = (a.0 / a.1.max(1.0), b.0 / b.1.max(1.0));
+    (ratio_a - ratio_b).abs() <= ratio_a * 0.02
+}
+
 /// Centred along one axis.
 fn centred(size: f64, viewport: f64) -> f64 {
     (viewport - size) / 2.0
@@ -57,20 +64,35 @@ pub(crate) struct View {
 }
 
 /// The image fitted to the viewport (never enlarged), centred.
+#[cfg(test)]
 pub(crate) fn fitted_view(image: (f64, f64), viewport: (f64, f64)) -> View {
-    let scale = fit_scale(image, viewport);
+    fitted_in(image, viewport, viewport)
+}
+
+/// The image fitted to `area` (never enlarged), centred in the viewport:
+/// the in-window viewer fits it to a share of the window, leaving room
+/// for its bars, while zooming uses the whole window.
+pub(crate) fn fitted_in(image: (f64, f64), viewport: (f64, f64), area: (f64, f64)) -> View {
+    let scale = fit_scale(image, area);
     View {
         scale,
         origin: (centred(image.0 * scale, viewport.0), centred(image.1 * scale, viewport.1)),
     }
 }
 
-/// The view at `scale` (kept between the fitted scale and [`MAX_ZOOM`])
-/// with the image point under `point` (viewport coordinates) still under
-/// it, as far as the edges allow: a smaller image stays inside the window
-/// (not pulled back to its centre), a larger one covers it.
-pub(crate) fn zoom_view(image: (f64, f64), viewport: (f64, f64), current: View, point: (f64, f64), scale: f64) -> View {
-    let scale = scale.clamp(fit_scale(image, viewport), MAX_ZOOM);
+/// The view at `scale` (kept between the fitted scale `fit` and
+/// [`MAX_ZOOM`]) with the image point under `point` (viewport coordinates)
+/// still under it, as far as the edges allow: a smaller image stays inside
+/// the window (not pulled back to its centre), a larger one covers it.
+pub(crate) fn zoom_view(
+    image: (f64, f64),
+    viewport: (f64, f64),
+    fit: f64,
+    current: View,
+    point: (f64, f64),
+    scale: f64,
+) -> View {
+    let scale = scale.clamp(fit.min(MAX_ZOOM), MAX_ZOOM);
     let axis = |image: f64, viewport: f64, origin: f64, point: f64| {
         let under = (point - origin) / current.scale;
         clamp_origin(point - under * scale, image * scale, viewport)
@@ -110,13 +132,14 @@ pub(crate) fn pan_view(image: (f64, f64), viewport: (f64, f64), start: View, del
 /// left that is covered every 1/60 s.
 const EASE: f64 = 0.3;
 
-/// One open viewer.
+/// One zoomable picture: the separate viewer window's, and the in-window
+/// viewer's.
 ///
 /// The picture is placed in a [`gtk::Fixed`] at the view's position and
 /// size, both set in the same frame. (Zooming a picture inside a scrolled
 /// window changed its size one frame and the scroll offset the next, so the
 /// image jumped while zooming.)
-struct Viewer {
+pub(crate) struct Viewer {
     picture: gtk::Picture,
     fixed: gtk::Fixed,
     /// The viewport (it clips the picture; nothing in it scrolls).
@@ -135,16 +158,30 @@ struct Viewer {
     /// The pointer, in the viewport's coordinates.
     pointer: Cell<(f64, f64)>,
     percent: gtk::Label,
+    /// The image's own size when the message says it, so a smaller preview
+    /// shown first is laid out at the size the full image will have.
+    known: Cell<Option<(f64, f64)>>,
+    /// Room kept free on each side when fitted (the in-window viewer's
+    /// bars); zooming still uses the whole viewport.
+    inset: Cell<(f64, f64)>,
 }
 
 impl Viewer {
     fn image_size(&self) -> Option<(f64, f64)> {
-        let paintable = self.picture.paintable()?;
-        let size = (
-            f64::from(paintable.intrinsic_width()),
-            f64::from(paintable.intrinsic_height()),
-        );
-        (size.0 > 0.0 && size.1 > 0.0).then_some(size)
+        let shown = self.picture.paintable().and_then(|paintable| {
+            let size = (
+                f64::from(paintable.intrinsic_width()),
+                f64::from(paintable.intrinsic_height()),
+            );
+            (size.0 > 0.0 && size.1 > 0.0).then_some(size)
+        });
+        match (self.known.get(), shown) {
+            // A size the message got wrong (another shape) gives way to
+            // the picture's own.
+            (Some(known), Some(shown)) if !same_shape(known, shown) => Some(shown),
+            (Some(known), _) => Some(known),
+            (None, shown) => shown,
+        }
     }
 
     fn viewport(&self) -> (f64, f64) {
@@ -152,6 +189,56 @@ impl Viewer {
             f64::from(self.scroll.width()),
             f64::from(self.scroll.height()),
         )
+    }
+
+    /// Where the fitted image may be: the viewport less the inset.
+    fn area(&self) -> (f64, f64) {
+        let (width, height) = self.viewport();
+        let (x, y) = self.inset.get();
+        ((width - 2.0 * x).max(1.0), (height - 2.0 * y).max(1.0))
+    }
+
+    /// The fitted scale.
+    fn fit_scale(&self, image: (f64, f64)) -> f64 {
+        fit_scale(image, self.area())
+    }
+
+    fn fitted(&self, image: (f64, f64)) -> View {
+        fitted_in(image, self.viewport(), self.area())
+    }
+
+    /// Whether `point` (viewport coordinates) is on the picture.
+    pub(crate) fn contains(&self, point: (f64, f64)) -> bool {
+        let Some(image) = self.image_size() else {
+            return false;
+        };
+        let view = self.view.get();
+        let (x, y) = (point.0 - view.origin.0, point.1 - view.origin.1);
+        x >= 0.0 && y >= 0.0 && x <= image.0 * view.scale && y <= image.1 * view.scale
+    }
+
+    /// Whether it is zoomed in (not fitted to the window).
+    pub(crate) fn zoomed(&self) -> bool {
+        let Some(image) = self.image_size() else {
+            return false;
+        };
+        let fit = self.fit_scale(image) + 1e-6;
+        self.view.get().scale > fit || self.target.get().is_some_and(|(wanted, _)| wanted > fit)
+    }
+
+    /// Fitted <-> 100 % (twice the size for an image already shown at its
+    /// own size), about `point`.
+    pub(crate) fn toggle_zoom(self: &Rc<Self>, point: (f64, f64)) {
+        let Some(image) = self.image_size() else {
+            return;
+        };
+        let fit = self.fit_scale(image);
+        let actual = if fit >= 1.0 - 1e-6 { (fit * 2.0).min(MAX_ZOOM) } else { 1.0 };
+        if self.fitted.get() || (self.view.get().scale - actual).abs() > 1e-6 {
+            self.zoom_to(actual, point);
+        } else {
+            self.zoom_to(fit, point);
+        }
     }
 
     /// Puts the picture where `view` says, size and position together.
@@ -171,11 +258,11 @@ impl Viewer {
     }
 
     /// Fitted to the window, centred; it follows the window's size.
-    fn fit(&self) {
+    pub(crate) fn fit(&self) {
         self.target.set(None);
         self.fitted.set(true);
         if let Some(image) = self.image_size() {
-            self.apply(fitted_view(image, self.viewport()));
+            self.apply(self.fitted(image));
         }
     }
 
@@ -187,7 +274,7 @@ impl Viewer {
         };
         let viewport = self.viewport();
         if self.fitted.get() {
-            self.apply(fitted_view(image, viewport));
+            self.apply(self.fitted(image));
         } else {
             let view = self.view.get();
             self.apply(pan_view(image, viewport, view, (0.0, 0.0)));
@@ -202,8 +289,9 @@ impl Viewer {
         };
         self.target.set(None);
         let viewport = self.viewport();
-        let next = zoom_view(image, viewport, self.view.get(), point, wanted);
-        self.fitted.set(next.scale <= fit_scale(image, viewport) + 1e-6);
+        let fit = self.fit_scale(image);
+        let next = zoom_view(image, viewport, fit, self.view.get(), point, wanted);
+        self.fitted.set(next.scale <= fit + 1e-6);
         self.apply(next);
     }
 
@@ -213,7 +301,8 @@ impl Viewer {
         let Some(image) = self.image_size() else {
             return;
         };
-        let wanted = wanted.clamp(fit_scale(image, self.viewport()), MAX_ZOOM);
+        let fit = self.fit_scale(image);
+        let wanted = wanted.clamp(fit.min(MAX_ZOOM), MAX_ZOOM);
         let running = self.target.replace(Some((wanted, point))).is_some();
         if !running || self.fitted.get() {
             self.zoom_start.set(self.view.get());
@@ -262,11 +351,11 @@ impl Viewer {
             };
             // Heading back to the fitted size: the image also glides to the
             // centre, all the way there by the end.
-            let fit = fit_scale(image, viewport);
+            let fit = viewer.fit_scale(image);
             let start = viewer.zoom_start.get();
             if wanted <= fit + 1e-6 && start.scale > fit {
                 let left = ((next.scale - fit) / (start.scale - fit)).clamp(0.0, 1.0);
-                let centre = fitted_view(image, viewport);
+                let centre = viewer.fitted(image);
                 let blend = |from: f64, to: f64| to + (from - to) * left;
                 next.origin = (blend(next.origin.0, centre.origin.0), blend(next.origin.1, centre.origin.1));
             }
@@ -291,31 +380,191 @@ impl Viewer {
 
     /// Zooms by `factor` from where a zoom under way is heading (so quick
     /// wheel notches add up).
-    fn zoom_by(self: &Rc<Self>, factor: f64, point: (f64, f64)) {
+    pub(crate) fn zoom_by(self: &Rc<Self>, factor: f64, point: (f64, f64)) {
         let from = self.target.get().map_or(self.view.get().scale, |(wanted, _)| wanted);
         self.zoom_to(from * factor, point);
     }
 
-    fn centre(&self) -> (f64, f64) {
+    pub(crate) fn centre(&self) -> (f64, f64) {
         let (width, height) = self.viewport();
         (width / 2.0, height / 2.0)
     }
 }
 
-impl AppState {
-    /// Opens an image at full size in its own window (or brings an open
-    /// viewer of it forward).
-    pub(crate) fn show_image(self: &Rc<Self>, url: &str, preview_url: &str) {
-        let key = format!("image:{url}");
-        if self.present_window(&key) {
-            return;
+/// A viewer for `picture` (whose paintable it lays out), fitted at first:
+/// the wheel zooms about the pointer, a pinch follows the fingers,
+/// double-click switches between fitted and 100 %, and a drag pans a
+/// zoomed image. `viewer.scroll` is the widget to show.
+pub(crate) fn zoomable(picture: &gtk::Picture) -> Rc<Viewer> {
+    let fixed = gtk::Fixed::new();
+    fixed.put(picture, 0.0, 0.0);
+    // A viewport that clips the picture without asking for its size
+    // (External: the window does not grow to a zoomed image).
+    let scroll = gtk::ScrolledWindow::new();
+    scroll.set_policy(gtk::PolicyType::External, gtk::PolicyType::External);
+    scroll.set_child(Some(&fixed));
+    scroll.set_vexpand(true);
+    scroll.set_hexpand(true);
+
+    let percent = gtk::Label::new(Some("100%"));
+    percent.add_css_class("numeric");
+    percent.set_width_chars(5);
+    let viewer = Rc::new(Viewer {
+        picture: picture.clone(),
+        fixed: fixed.clone(),
+        scroll: scroll.clone(),
+        fitted: Cell::new(true),
+        view: Cell::new(View {
+            scale: 1.0,
+            origin: (0.0, 0.0),
+        }),
+        target: Cell::new(None),
+        zoom_start: Cell::new(View {
+            scale: 1.0,
+            origin: (0.0, 0.0),
+        }),
+        last_frame: Cell::new(0),
+        pointer: Cell::new((0.0, 0.0)),
+        percent: percent.clone(),
+        known: Cell::new(None),
+        inset: Cell::new((0.0, 0.0)),
+    });
+
+    // The image arriving (the full size after the preview) and the
+    // window resizing lay it out again.
+    let weak = Rc::downgrade(&viewer);
+    picture.connect_paintable_notify(move |_| {
+        if let Some(viewer) = weak.upgrade() {
+            viewer.relayout();
         }
+    });
+    // Widgets have no size property to watch: each frame compares the
+    // viewport with the last one laid out for.
+    let weak = Rc::downgrade(&viewer);
+    let laid_out = Cell::new((0, 0));
+    scroll.add_tick_callback(move |scroll, _| {
+        let Some(viewer) = weak.upgrade() else {
+            return glib::ControlFlow::Break;
+        };
+        let size = (scroll.width(), scroll.height());
+        if size != laid_out.get() && size.0 > 0 && size.1 > 0 {
+            laid_out.set(size);
+            viewer.relayout();
+        }
+        glib::ControlFlow::Continue
+    });
+
+    let motion = gtk::EventControllerMotion::new();
+    let weak = Rc::downgrade(&viewer);
+    motion.connect_motion(move |_, x, y| {
+        if let Some(viewer) = weak.upgrade() {
+            viewer.pointer.set((x, y));
+        }
+    });
+    scroll.add_controller(motion);
+
+    // The wheel (with or without Ctrl) zooms instead of scrolling.
+    let wheel = gtk::EventControllerScroll::new(gtk::EventControllerScrollFlags::VERTICAL);
+    wheel.set_propagation_phase(gtk::PropagationPhase::Capture);
+    let weak = Rc::downgrade(&viewer);
+    wheel.connect_scroll(move |_, _, dy| {
+        if let Some(viewer) = weak.upgrade() {
+            viewer.zoom_by(STEP.powf(-dy), viewer.pointer.get());
+        }
+        glib::Propagation::Stop
+    });
+    scroll.add_controller(wheel);
+
+    let pinch = gtk::GestureZoom::new();
+    let start = Rc::new(Cell::new(1.0));
+    let weak = Rc::downgrade(&viewer);
+    let begin = start.clone();
+    pinch.connect_begin(move |_, _| {
+        if let Some(viewer) = weak.upgrade() {
+            begin.set(viewer.view.get().scale);
+        }
+    });
+    let weak = Rc::downgrade(&viewer);
+    pinch.connect_scale_changed(move |gesture, delta| {
+        if let Some(viewer) = weak.upgrade() {
+            let point = gesture.bounding_box_center().unwrap_or(viewer.centre());
+            viewer.zoom_now(start.get() * delta, point);
+        }
+    });
+    scroll.add_controller(pinch);
+
+    // Double-click: fitted <-> 100 %.
+    let double = gtk::GestureClick::new();
+    let weak = Rc::downgrade(&viewer);
+    double.connect_pressed(move |_, presses, x, y| {
+        if presses == 2
+            && let Some(viewer) = weak.upgrade()
+        {
+            viewer.toggle_zoom((x, y));
+        }
+    });
+    scroll.add_controller(double);
+
+    // Drag to pan.
+    let drag = gtk::GestureDrag::new();
+    let origin = Rc::new(Cell::new(None::<View>));
+    let weak = Rc::downgrade(&viewer);
+    let from = origin.clone();
+    drag.connect_drag_begin(move |_, _, _| {
+        if let Some(viewer) = weak.upgrade() {
+            viewer.target.set(None);
+            from.set(Some(viewer.view.get()));
+        }
+    });
+    let weak = Rc::downgrade(&viewer);
+    drag.connect_drag_update(move |_, dx, dy| {
+        if let Some(viewer) = weak.upgrade()
+            && !viewer.fitted.get()
+            && let (Some(start), Some(image)) = (origin.get(), viewer.image_size())
+        {
+            viewer.apply(pan_view(image, viewer.viewport(), start, (dx, dy)));
+        }
+    });
+    scroll.add_controller(drag);
+    viewer
+}
+
+impl Viewer {
+    /// The widget to show.
+    pub(crate) fn widget(&self) -> &gtk::ScrolledWindow {
+        &self.scroll
+    }
+
+    /// Lays the image out as `size` (its own size, from the message), and
+    /// keeps `inset` free on each side when fitted.
+    pub(crate) fn set_layout(&self, size: Option<(u32, u32)>, inset: (f64, f64)) {
+        self.known.set(
+            size.filter(|(width, height)| *width > 0 && *height > 0)
+                .map(|(width, height)| (f64::from(width), f64::from(height))),
+        );
+        self.inset.set(inset);
+        self.relayout();
+    }
+
+    /// Runs `changed` whenever the view changes (a zoom, a pan, a resize).
+    pub(crate) fn on_change(&self, changed: impl Fn() + 'static) {
+        self.percent.connect_label_notify(move |_| changed());
+    }
+}
+
+impl AppState {
+    /// A picture showing `url` (an image, a GIF, animated, or a GIF that is
+    /// a video, looping), with `preview_url` (already in memory) shown
+    /// while it downloads; sized by a [`Viewer`].
+    pub(crate) fn viewer_picture(self: &Rc<Self>, url: &str, preview_url: &str) -> gtk::Picture {
         let picture = gtk::Picture::new();
         picture.set_can_shrink(true);
         // Its size is the view's (set by the viewer), so it fills it.
         picture.set_content_fit(gtk::ContentFit::Fill);
         // Show the preview already in memory while the original downloads.
-        self.images.set_picture(&picture, preview_url);
+        if !preview_url.is_empty() {
+            self.images.set_picture(&picture, preview_url);
+        }
         if is_gif_url(url) {
             // A real GIF animates in the viewer (zoom/pan still work on the
             // animated frames); a still image keeps the plain texture path.
@@ -329,141 +578,20 @@ impl AppState {
         } else {
             self.images.set_picture(&picture, url);
         }
+        picture
+    }
 
-        let fixed = gtk::Fixed::new();
-        fixed.put(&picture, 0.0, 0.0);
-        // A viewport that clips the picture without asking for its size
-        // (External: the window does not grow to a zoomed image).
-        let scroll = gtk::ScrolledWindow::new();
-        scroll.set_policy(gtk::PolicyType::External, gtk::PolicyType::External);
-        scroll.set_child(Some(&fixed));
-        scroll.set_vexpand(true);
-        scroll.set_hexpand(true);
-
-        let percent = gtk::Label::new(Some("100%"));
-        percent.add_css_class("numeric");
-        percent.set_width_chars(5);
-        let viewer = Rc::new(Viewer {
-            picture: picture.clone(),
-            fixed: fixed.clone(),
-            scroll: scroll.clone(),
-            fitted: Cell::new(true),
-            view: Cell::new(View {
-                scale: 1.0,
-                origin: (0.0, 0.0),
-            }),
-            target: Cell::new(None),
-            zoom_start: Cell::new(View {
-                scale: 1.0,
-                origin: (0.0, 0.0),
-            }),
-            last_frame: Cell::new(0),
-            pointer: Cell::new((0.0, 0.0)),
-            percent: percent.clone(),
-        });
-
-        // The image arriving (the full size after the preview) and the
-        // window resizing lay it out again.
-        let weak = Rc::downgrade(&viewer);
-        picture.connect_paintable_notify(move |_| {
-            if let Some(viewer) = weak.upgrade() {
-                viewer.relayout();
-            }
-        });
-        // Widgets have no size property to watch: each frame compares the
-        // viewport with the last one laid out for.
-        let weak = Rc::downgrade(&viewer);
-        let laid_out = Cell::new((0, 0));
-        scroll.add_tick_callback(move |scroll, _| {
-            let Some(viewer) = weak.upgrade() else {
-                return glib::ControlFlow::Break;
-            };
-            let size = (scroll.width(), scroll.height());
-            if size != laid_out.get() && size.0 > 0 && size.1 > 0 {
-                laid_out.set(size);
-                viewer.relayout();
-            }
-            glib::ControlFlow::Continue
-        });
-
-        let motion = gtk::EventControllerMotion::new();
-        let weak = Rc::downgrade(&viewer);
-        motion.connect_motion(move |_, x, y| {
-            if let Some(viewer) = weak.upgrade() {
-                viewer.pointer.set((x, y));
-            }
-        });
-        scroll.add_controller(motion);
-
-        // The wheel (with or without Ctrl) zooms instead of scrolling.
-        let wheel = gtk::EventControllerScroll::new(gtk::EventControllerScrollFlags::VERTICAL);
-        wheel.set_propagation_phase(gtk::PropagationPhase::Capture);
-        let weak = Rc::downgrade(&viewer);
-        wheel.connect_scroll(move |_, _, dy| {
-            if let Some(viewer) = weak.upgrade() {
-                viewer.zoom_by(STEP.powf(-dy), viewer.pointer.get());
-            }
-            glib::Propagation::Stop
-        });
-        scroll.add_controller(wheel);
-
-        let pinch = gtk::GestureZoom::new();
-        let start = Rc::new(Cell::new(1.0));
-        let weak = Rc::downgrade(&viewer);
-        let begin = start.clone();
-        pinch.connect_begin(move |_, _| {
-            if let Some(viewer) = weak.upgrade() {
-                begin.set(viewer.view.get().scale);
-            }
-        });
-        let weak = Rc::downgrade(&viewer);
-        pinch.connect_scale_changed(move |gesture, delta| {
-            if let Some(viewer) = weak.upgrade() {
-                let point = gesture.bounding_box_center().unwrap_or(viewer.centre());
-                viewer.zoom_now(start.get() * delta, point);
-            }
-        });
-        scroll.add_controller(pinch);
-
-        // Double-click: fitted <-> 100 %.
-        let double = gtk::GestureClick::new();
-        let weak = Rc::downgrade(&viewer);
-        double.connect_pressed(move |_, presses, x, y| {
-            if presses != 2 {
-                return;
-            }
-            if let Some(viewer) = weak.upgrade() {
-                if viewer.fitted.get() || (viewer.view.get().scale - 1.0).abs() > 1e-6 {
-                    viewer.zoom_to(1.0, (x, y));
-                } else {
-                    let fitted = viewer.image_size().map_or(1.0, |image| fit_scale(image, viewer.viewport()));
-                    viewer.zoom_to(fitted, (x, y));
-                }
-            }
-        });
-        scroll.add_controller(double);
-
-        // Drag to pan.
-        let drag = gtk::GestureDrag::new();
-        let origin = Rc::new(Cell::new(None::<View>));
-        let weak = Rc::downgrade(&viewer);
-        let from = origin.clone();
-        drag.connect_drag_begin(move |_, _, _| {
-            if let Some(viewer) = weak.upgrade() {
-                viewer.target.set(None);
-                from.set(Some(viewer.view.get()));
-            }
-        });
-        let weak = Rc::downgrade(&viewer);
-        drag.connect_drag_update(move |_, dx, dy| {
-            if let Some(viewer) = weak.upgrade()
-                && !viewer.fitted.get()
-                && let (Some(start), Some(image)) = (origin.get(), viewer.image_size())
-            {
-                viewer.apply(pan_view(image, viewer.viewport(), start, (dx, dy)));
-            }
-        });
-        scroll.add_controller(drag);
+    /// Opens an image at full size in its own window (or brings an open
+    /// viewer of it forward).
+    pub(crate) fn show_image(self: &Rc<Self>, url: &str, preview_url: &str) {
+        let key = format!("image:{url}");
+        if self.present_window(&key) {
+            return;
+        }
+        let picture = self.viewer_picture(url, preview_url);
+        let viewer = zoomable(&picture);
+        let scroll = viewer.scroll.clone();
+        let percent = viewer.percent.clone();
 
         let header = adw::HeaderBar::new();
         let open = icon_button("web-browser-symbolic", "Open in Browser");
@@ -675,6 +803,24 @@ mod tests {
     }
 
     #[test]
+    fn fitting_into_an_inset_area_centres_in_the_whole_view() {
+        // The in-window viewer fits to the view less its bars, but the
+        // image is centred in the whole view.
+        let view = fitted_in(IMAGE, VIEW, (800.0, 600.0));
+        assert_eq!(view.scale, 0.4);
+        assert_eq!(view.origin, (100.0, 200.0));
+        // Zooming out stops at that fitted scale, not the whole view's.
+        let out = zoom_view(IMAGE, VIEW, 0.4, View { scale: 1.0, origin: (0.0, 0.0) }, (500.0, 400.0), 0.1);
+        assert_eq!(out.scale, 0.4);
+    }
+
+    #[test]
+    fn shapes_match_within_rounding() {
+        assert!(same_shape((1600.0, 900.0), (420.0, 236.0)));
+        assert!(!same_shape((400.0, 300.0), (1280.0, 720.0)));
+    }
+
+    #[test]
     fn zooming_keeps_the_point_under_the_pointer() {
         // Fitted at 0.5: the image is 1000x500, centred vertically (150 px
         // above). The pointer is on image pixel (1100, 540), off-centre.
@@ -686,26 +832,26 @@ mod tests {
         // the image never leaves a gap once it fills the window).
         let mut view = fitted;
         for scale in [0.55, 0.6, 0.75, 0.9, 1.0, 2.0, 8.0] {
-            view = zoom_view(IMAGE, VIEW, view, point, scale);
+            view = zoom_view(IMAGE, VIEW, fit_scale(IMAGE, VIEW), view, point, scale);
             let under = ((point.0 - view.origin.0) / view.scale, (point.1 - view.origin.1) / view.scale);
             assert!((under.0 - 1100.0).abs() < 1e-9 && (under.1 - 540.0).abs() < 1e-9, "{scale}: {under:?}");
         }
         assert_eq!(view.scale, MAX_ZOOM);
         // Zooming out reaches the fitted scale (the viewer then centres it).
-        let back = zoom_view(IMAGE, VIEW, view, point, 0.1);
+        let back = zoom_view(IMAGE, VIEW, fit_scale(IMAGE, VIEW), view, point, 0.1);
         assert_eq!(back.scale, 0.5);
     }
 
     #[test]
     fn the_image_never_leaves_a_gap_or_the_window() {
         let start = View { scale: 1.0, origin: (0.0, 0.0) };
-        let huge = zoom_view(IMAGE, VIEW, start, (0.0, 0.0), 100.0);
+        let huge = zoom_view(IMAGE, VIEW, fit_scale(IMAGE, VIEW), start, (0.0, 0.0), 100.0);
         assert_eq!(huge.scale, MAX_ZOOM);
         assert_eq!(huge.origin, (0.0, 0.0));
         // At the far corner, zooming about it keeps the image's far edges
         // at the window's.
         let end = View { scale: 1.0, origin: (-1000.0, -200.0) };
-        let corner = zoom_view(IMAGE, VIEW, end, VIEW, 2.0);
+        let corner = zoom_view(IMAGE, VIEW, fit_scale(IMAGE, VIEW), end, VIEW, 2.0);
         assert_eq!(corner.origin, (1000.0 - 4000.0, 800.0 - 2000.0));
         // Panning stops at the edges; a smaller image stays inside.
         let panned = pan_view(IMAGE, VIEW, start, (300.0, -5000.0));

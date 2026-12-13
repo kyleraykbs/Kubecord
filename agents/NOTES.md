@@ -1194,3 +1194,53 @@ thread as the gateway task does; `KUBECORD_DEMO_SCALE=3` for 300 servers,
   365+143 ms for READY, then the presences freeze).
 - The demo's store listener now continues past `Lagged` as the session's
   does; stopping there had hidden the presence storm at 3x.
+
+## In-window media viewer, video replay, spoiler sizes (2026-12-12)
+
+- `media_overlay.rs`: with `media_in_window` (Features, default on) a
+  click on a picture, GIF (real or gifv) or video file in the chat opens
+  it over the main window: a `gtk::Overlay` added to the window's root
+  overlay (`window.content()`, the one holding the notices; the notices
+  are re-added on top so "Link copied" still shows). `app.stack` gets
+  `.kc-media-behind` (CSS `filter: blur(3px)`) and `can_focus = false`
+  while it is open; the viewer takes the keyboard and hands it back on
+  close. Fades with an `adw::TimedAnimation` (none with Animations off).
+  Top left avatar/name/"Today at …", top right a pill (Zoom, Open in
+  Browser, Pop Out, Save, More = the media menu, Close). Esc, a click
+  off the media, Left/Right and arrows (shown while the pointer moves),
+  "n / m" counter. A page video (YouTube) still plays in place.
+- How a click finds its message's other media: `mark_item` puts an
+  `Rc<MediaItem>` on each media frame (GObject data, class
+  `kc-media-frame`), `mark_owner` puts the author/time on each message
+  body (one call in `chat.rs message_body`). The click walks up to the
+  owner and collects the frames under it in order (still-covered
+  spoilers left out).
+- Zoom/pan is the separate viewer's code, now `image_viewer::zoomable`
+  (+ `Viewer::set_layout`): the overlay fits to the window less an inset
+  (`fitted_in`, room for the bars) but zooms over the whole window, and
+  lays out at the message's width/height (so the small preview shown
+  first is already the final size) unless that has another shape than
+  the picture (`same_shape`). Double-click / Zoom go fitted ↔ 100 %
+  (2× for an image already at its own size). Pop Out opens the separate
+  viewer (or moves the playing `gtk::Video` to a window, like the chat's
+  Pop Out). With the setting off, everything opens as before.
+- Replay was broken for `UriStream` (chat, chat pop-out, overlay): at
+  the end GTK only marks the stream ended; the pipeline stays PLAYING at
+  EOS, so `play()` set PLAYING again, got EOS again at once, and the
+  stream went straight back to ended. `play()` now flush-seeks to 0 first
+  when `is_ended()`. The player window (`gtk::MediaFile`/GstPlay)
+  replayed fine. Checked with `KUBECORD_VIDEO_REPLAY` (presses the
+  controls' own play button): before, 1.93 s → still 1.93 s, ended;
+  after, 0.27 s → 0.77 s playing, in the chat, the window and the overlay.
+- Spoilered pictures/GIFs were not loaded until revealed and an empty
+  `gtk::Picture` with width -1 is as narrow as the "SPOILER" label. The
+  picture now holds `gdk::Paintable::new_empty(display w, h)` until the
+  media replaces it, so it measures exactly as the media will (same
+  `fit`, same clamp, same shrink in a narrow chat). Videos already had a
+  fixed width. Media-gallery components now pass their items' `spoiler`.
+  `KUBECORD_DEMO=media-reveal`: frames 420x236 200x300 420x236 420x210
+  200x300 420x236 both covered and revealed.
+- Shared `target-agents`: `debug/kubecord` is whichever agent linked
+  last. Run your own `debug/deps/kubecord-<hash>` (same inode as
+  `debug/kubecord` right after your build) and never copy the binary
+  (600 MB; it filled the disk once).

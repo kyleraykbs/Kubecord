@@ -1248,17 +1248,33 @@ impl AppState {
                 .to_owned();
             row.append(&play);
             row.append(&label(&name, &[]));
-            let app = self.clone();
-            let target = url.to_owned();
-            play.connect_clicked(move |_| app.show_video(&target, ""));
-            self.attach_media_menu(
+            let links = crate::media_menu::MediaLinks {
+                link: url.to_owned(),
+                file: Some(url.to_owned()),
+                kind: crate::media_menu::MediaType::Video,
+            };
+            crate::media_overlay::mark_item(
                 &row,
-                crate::media_menu::MediaLinks {
-                    link: url.to_owned(),
-                    file: Some(url.to_owned()),
-                    kind: crate::media_menu::MediaType::Video,
+                crate::media_overlay::MediaItem {
+                    kind: crate::media_overlay::ItemKind::Video,
+                    url: url.to_owned(),
+                    preview: String::new(),
+                    size: None,
+                    links: links.clone(),
+                    hidden: None,
                 },
             );
+            let app = self.clone();
+            let target = url.to_owned();
+            let frame = row.downgrade();
+            play.connect_clicked(move |_| {
+                let opened = app.media_in_window()
+                    && frame.upgrade().is_some_and(|frame| app.open_media_overlay(frame.upcast_ref()));
+                if !opened {
+                    app.show_video(&target, "");
+                }
+            });
+            self.attach_media_menu(&row, links);
             return Some(row.upcast());
         }
 
@@ -1309,24 +1325,44 @@ impl AppState {
             tag.set_can_target(false);
             overlay.add_overlay(&tag);
         }
+        let links = crate::media_menu::MediaLinks {
+            link: url.to_owned(),
+            file: Some(url.to_owned()),
+            kind: if kind == LinkMedia::Gif {
+                crate::media_menu::MediaType::Gif
+            } else {
+                crate::media_menu::MediaType::Image
+            },
+        };
+        crate::media_overlay::mark_item(
+            &overlay,
+            crate::media_overlay::MediaItem {
+                kind: if kind == LinkMedia::Gif {
+                    crate::media_overlay::ItemKind::AnimatedGif
+                } else {
+                    crate::media_overlay::ItemKind::Image
+                },
+                url: url.to_owned(),
+                preview: url.to_owned(),
+                size: None,
+                links: links.clone(),
+                hidden: None,
+            },
+        );
         let click = gtk::GestureClick::new();
         let app = self.clone();
         let target = url.to_owned();
-        click.connect_released(move |_, _, _, _| app.show_image(&target, &target));
+        let frame = overlay.downgrade();
+        click.connect_released(move |_, _, _, _| {
+            let opened = app.media_in_window()
+                && frame.upgrade().is_some_and(|frame| app.open_media_overlay(frame.upcast_ref()));
+            if !opened {
+                app.show_image(&target, &target);
+            }
+        });
         picture.add_controller(click);
         picture.set_cursor_from_name(Some("pointer"));
-        self.attach_media_menu(
-            &picture,
-            crate::media_menu::MediaLinks {
-                link: url.to_owned(),
-                file: Some(url.to_owned()),
-                kind: if kind == LinkMedia::Gif {
-                    crate::media_menu::MediaType::Gif
-                } else {
-                    crate::media_menu::MediaType::Image
-                },
-            },
-        );
+        self.attach_media_menu(&picture, links);
         Some(clamp.upcast())
     }
 
@@ -1353,6 +1389,16 @@ impl AppState {
         // video played in it fills it.
         let fixed_width = media.still.is_empty() || matches!(media.kind, MediaKind::Video { .. });
         picture.set_size_request(if fixed_width { display_width } else { -1 }, display_height);
+        // A spoiler is not loaded until revealed, and an empty picture is
+        // as narrow as its cover's text. An empty paintable of the media's
+        // size stands in (until the media replaces it), so the covered
+        // frame measures exactly as the media will, and revealing it does
+        // not move the chat.
+        let placeholder = (media.spoiler && !fixed_width)
+            .then(|| gtk::gdk::Paintable::new_empty(display_width, display_height));
+        if let Some(placeholder) = &placeholder {
+            picture.set_paintable(Some(placeholder));
+        }
         picture.add_css_class("kc-media");
         picture.set_overflow(gtk::Overflow::Hidden);
         if let Some(description) = media.description.filter(|text| !text.is_empty()) {
@@ -1443,9 +1489,10 @@ impl AppState {
                     // cached) is quicker, the still must not cover it, which
                     // left the GIF frozen until clicked.
                     let weak = picture.downgrade();
+                    let placeholder = placeholder.clone();
                     app.images.load(&still, move |texture| {
                         if let Some(picture) = weak.upgrade()
-                            && picture.paintable().is_none()
+                            && picture.paintable().is_none_or(|shown| Some(&shown) == placeholder.as_ref())
                         {
                             picture.set_paintable(Some(texture));
                         }
@@ -1468,6 +1515,7 @@ impl AppState {
             let cover = gtk::Label::new(Some("SPOILER"));
             cover.add_css_class("osd");
             cover.add_css_class("heading");
+            cover.add_css_class("kc-spoiler-cover");
             cover.set_halign(gtk::Align::Fill);
             cover.set_valign(gtk::Align::Fill);
             overlay.add_overlay(&cover);
@@ -1544,9 +1592,36 @@ impl AppState {
                     kind: MediaType::Video,
                 },
             };
+            // What the in-window viewer opens (a page's video plays in
+            // place instead).
+            use crate::media_overlay::{ItemKind, MediaItem};
+            let item = match &media.kind {
+                MediaKind::Image => Some((ItemKind::Image, media.target.to_owned())),
+                MediaKind::AnimatedGif => Some((ItemKind::AnimatedGif, animate_url.clone())),
+                MediaKind::Gif { video_url } => Some((ItemKind::GifVideo, video_url.clone())),
+                MediaKind::Video { file_url: Some(file) } => Some((ItemKind::Video, file.clone())),
+                MediaKind::Video { file_url: None } => None,
+            };
+            if let Some((kind, target)) = item {
+                // A video's still is its poster only when the media proxy
+                // made one (else it is the video file itself).
+                let preview = if video_file && url == media.still { String::new() } else { url.clone() };
+                crate::media_overlay::mark_item(
+                    &overlay,
+                    MediaItem {
+                        kind,
+                        url: target,
+                        preview,
+                        size: Some((media.width, media.height)),
+                        links: links.clone(),
+                        hidden: media.spoiler.then(|| hidden.clone()),
+                    },
+                );
+            }
             self.attach_media_menu(&picture, links);
         }
-        if !matches!(action, OnClick::Nothing) {
+        let in_window = overlay.has_css_class("kc-media-frame");
+        if in_window || !matches!(action, OnClick::Nothing) {
             let click = gtk::GestureClick::new();
             let app = self.clone();
             let preview_url = url.clone();
@@ -1554,6 +1629,14 @@ impl AppState {
             let link = media.target.to_owned();
             click.connect_released(move |_, _, _, _| {
                 if hidden.get() {
+                    return;
+                }
+                // Over the window, as on Discord, when so set.
+                if in_window
+                    && app.media_in_window()
+                    && let Some(frame) = frame.upgrade()
+                    && app.open_media_overlay(frame.upcast_ref())
+                {
                     return;
                 }
                 match &action {
