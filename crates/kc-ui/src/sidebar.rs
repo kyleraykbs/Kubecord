@@ -404,19 +404,24 @@ impl AppState {
             Some(status) => content.append(&avatar_with_status(&avatar, status)),
             None => content.append(&avatar),
         }
-        let text = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        text.set_valign(gtk::Align::Center);
-        text.set_hexpand(true);
-        text.append(&label(&row.title, &["kc-channel-name"]));
-        if row.subtitle.emoji.is_some() || !row.subtitle.text.is_empty() {
-            // Ellipsised; hovering shows the full status (the widget's
-            // tooltip), its emoji drawn even when it is a server's.
-            text.append(&crate::widgets::status_line_widget(
+        let name = label(&row.title, &["kc-channel-name"]);
+        let text = if row.subtitle.emoji.is_some() || !row.subtitle.text.is_empty() {
+            // A second line when the row has room for it, else "…";
+            // hovering shows the full status (the widget's tooltip), its
+            // emoji drawn even when it is a server's.
+            crate::widgets::name_and_status(
                 &self.images,
+                &name,
                 &row.subtitle,
                 &["caption", "dim-label"],
-            ));
-        }
+            )
+        } else {
+            let text = gtk::Box::new(gtk::Orientation::Vertical, 0);
+            text.set_valign(gtk::Align::Center);
+            text.append(&name);
+            text.upcast()
+        };
+        text.set_hexpand(true);
         content.append(&text);
         content.append(&row_badge(row.mentions));
         // Room for the × laid over the row's end.

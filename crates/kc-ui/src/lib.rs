@@ -64,6 +64,7 @@ mod media_stream;
 mod members;
 mod menu;
 mod moderation;
+mod name_status;
 mod notifications;
 mod ping;
 mod player;

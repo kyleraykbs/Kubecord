@@ -282,6 +282,40 @@ pub fn status_line_widget(
     row
 }
 
+/// A name over a status line that takes a second line only when the row
+/// already has the height for it: the status wraps once (then ends in
+/// "…") if the space the row gives it fits two lines, and stays on one line
+/// otherwise. It never asks for more height than the name and one line,
+/// so a row never grows for a long status.
+pub fn name_and_status(
+    images: &crate::images::ImageCache,
+    name: &gtk::Label,
+    line: &kc_state::StatusLine,
+    classes: &[&str],
+) -> gtk::Widget {
+    let one = status_line_widget(images, line, classes);
+    let two = status_line_widget(images, line, classes);
+    // The wrapping copy: its text label (after any emoji) takes two lines.
+    let mut child = two.first_child();
+    while let Some(current) = child {
+        if let Some(text) = current.downcast_ref::<gtk::Label>() {
+            text.set_wrap(true);
+            text.set_wrap_mode(gtk::pango::WrapMode::WordChar);
+            text.set_lines(2);
+            text.set_valign(gtk::Align::Start);
+        }
+        child = current.next_sibling();
+    }
+    // An emoji before the text sits by its first line.
+    if let Some(emoji) = two.first_child().filter(|first| first.downcast_ref::<gtk::Label>().is_none()) {
+        emoji.set_valign(gtk::Align::Start);
+    }
+    let block = crate::name_status::NameStatus::new(name, &one, &two);
+    // Fill the row's height; the widget centres the text in it itself.
+    block.set_valign(gtk::Align::Fill);
+    block.upcast()
+}
+
 /// One status emoji at `size` pixels: an image for a server emoji, text for a
 /// Unicode one.
 pub fn status_emoji_widget(

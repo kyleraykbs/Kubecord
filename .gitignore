@@ -1,5 +1,7 @@
 reference-projects/
 target/
+target-agents/
+.claude/worktrees/
 result
 .direnv/
 *.log

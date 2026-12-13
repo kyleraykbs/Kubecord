@@ -16,6 +16,8 @@
 //! - `mobile`: Ada online on her phone only (a phone for a dot).
 //! - `prefs-<page>`: the app's Settings open on that page (`features`, …).
 //! - `dm`: the DM with Ada open.
+//! - `dm-status`: the DM list, Ada with a long custom status;
+//!   `dm-status-tall` with rows taller than their text (room to wrap).
 //! - `logging-in`: the account connected but not yet sent by Discord
 //!   (user bar spinner, the notice, the Friends page waiting).
 //! - `big-login`: the same, then a busy account's READY arrives a second
@@ -1385,6 +1387,33 @@ impl AppState {
                     );
                 }
                 self.open_channel(general);
+            }
+            // The DM list with statuses: Ada's long enough to need two
+            // lines, the group's a member count.
+            "dm-status" | "dm-status-tall" => {
+                // `-tall`: rows given more height than their text needs,
+                // as larger avatars or another font do, so the status has
+                // room for its second line.
+                if mode == "dm-status-tall" {
+                    let app = self.clone();
+                    glib::timeout_add_local_once(Duration::from_millis(2500), move || {
+                        let mut taller = 0;
+                        for row in descendants::<gtk::Overlay>(&app.channel_box.clone().upcast()) {
+                            if row.has_css_class("kc-dm-row") {
+                                row.set_size_request(-1, 92);
+                                taller += 1;
+                            }
+                        }
+                        eprintln!("demo: {taller} DM rows made taller");
+                    });
+                }
+                store.apply(
+                    "PRESENCE_UPDATE",
+                    &json!({"user": {"id": ADA.to_string()}, "status": "online", "client_status": {"desktop": "online"},
+                            "activities": [{"type": 4, "name": "Custom Status",
+                                            "state": "dude on the move thanks for asking, back in a bit"}]}),
+                );
+                self.open_home();
             }
             "rail" | "rail-sorted" => {
                 // More servers, in folders: "Games" (red, closed, three
