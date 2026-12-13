@@ -208,6 +208,10 @@ pub(crate) struct AppState {
     pub voice_rows: RefCell<HashMap<Snowflake, gtk::Widget>>,
     /// Coalesces bursts of store events into one sidebar redraw.
     pub sidebar_redraw_queued: Cell<bool>,
+    /// A full redraw is waiting for the main loop (see `queue_render_all`).
+    pub render_all_queued: Cell<bool>,
+    /// A Friends page redraw is waiting (see `queue_friends`).
+    pub friends_redraw_queued: Cell<bool>,
     /// Which list the channel sidebar last showed: `(dm_mode, guild)`.
     /// Redrawing the same list keeps its scroll position.
     pub sidebar_shown: Cell<Option<(bool, Option<Snowflake>)>>,
@@ -1069,6 +1073,8 @@ impl AppState {
             speaking: RefCell::new(HashSet::new()),
             voice_rows: RefCell::new(HashMap::new()),
             sidebar_redraw_queued: Cell::new(false),
+            render_all_queued: Cell::new(false),
+            friends_redraw_queued: Cell::new(false),
             sidebar_shown: Cell::new(None),
             rail_fingerprint: Cell::new(None),
             channels_fingerprint: Cell::new(None),

@@ -1168,3 +1168,29 @@ Left (low / uncertain, noted for the user): login Cancel during an in-flight req
 - Demo: `KUBECORD_DEMO=profile` (seeds a made-up profile via
   `HttpClient::seed_profile`), `KUBECORD_DEMO_SCROLL=1` to scroll to the
   end; the logos need the network (public discord.com assets).
+
+## Login freeze (2026-12-12)
+
+Measured with `KUBECORD_DEMO=big-login` (a busy account's READY and
+READY_SUPPLEMENTAL a second after the window shows, applied off the main
+thread as the gateway task does; `KUBECORD_DEMO_SCALE=3` for 300 servers,
+1500 DMs, 900 friends). It turns the performance diagnostics on, and
+`render_all` now logs each part over 5 ms with them on.
+
+- The worst by far: every friend's presence in READY_SUPPLEMENTAL redrew
+  the Friends page (the startup view) at once: 300 friends, 300 rebuilds
+  of a 300-row list, a 35 s freeze (release build). Now `queue_friends`
+  (80 ms, coalesced, like `queue_sidebar`).
+- READY drew everything twice (the store's Ready event and the session's
+  `UiEvent::Ready`). Both now `queue_render_all` (one idle redraw); the
+  session's Ready still clears the user bar's spinner at once.
+- The DM list, the Friends list and the server rail are built a screenful
+  first and the rest in idle batches (frames draw between them). Filling
+  stops when a newer list replaces it (its fingerprint, or the Friends
+  ListBox losing its parent). Only when it cannot jump under the reader:
+  the DM and Friends lists batch only when shown from the top, the rail
+  only when many tiles are new (later rebuilds reuse cached tiles at once).
+- Release build, 3x scale, after: no main-thread stall over 120 ms (was
+  365+143 ms for READY, then the presences freeze).
+- The demo's store listener now continues past `Lagged` as the session's
+  does; stopping there had hidden the presence storm at 3x.

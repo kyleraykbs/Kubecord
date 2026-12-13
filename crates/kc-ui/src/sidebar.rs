@@ -151,7 +151,10 @@ impl AppState {
         {
             GtkWindowExt::set_focus(&self.window, None::<&gtk::Widget>);
         }
-        self.fill_channels(shown);
+        // A list shown from the top may fill in a batch at a time; one
+        // being kept where it was scrolled to is built whole, so it does
+        // not shrink under the reader.
+        self.fill_channels(shown, kept.is_none_or(|value| value <= 0.0));
 
         // Put the list back now, and again once the new rows have been
         // measured, since the viewport clamps the value to its old height
@@ -166,7 +169,11 @@ impl AppState {
         }
     }
 
-    fn fill_channels(self: &Rc<Self>, shown: Option<(bool, Option<Snowflake>, Option<Snowflake>)>) {
+    fn fill_channels(
+        self: &Rc<Self>,
+        shown: Option<(bool, Option<Snowflake>, Option<Snowflake>)>,
+        batched: bool,
+    ) {
         // The clear lives inside each builder, after its fingerprint check,
         // so a redraw that would show the same list leaves it (and its
         // scroll position and hover) untouched.
@@ -178,13 +185,13 @@ impl AppState {
         };
 
         if dm_mode || guild_id.is_none() {
-            self.render_dm_list(selected);
+            self.render_dm_list(selected, batched);
         } else if let Some(guild_id) = guild_id {
             self.render_guild_channels(guild_id, selected);
         }
     }
 
-    fn render_dm_list(self: &Rc<Self>, selected: Option<Snowflake>) {
+    fn render_dm_list(self: &Rc<Self>, selected: Option<Snowflake>, batched: bool) {
         let rows: Vec<DmRow> = self
             .with_session(|session| {
                 session.store.read(|state| {
@@ -343,63 +350,99 @@ impl AppState {
         heading_row.append(&create);
         self.channel_box.append(&heading_row);
 
-        for row in rows {
-            let button = gtk::Button::new();
-            button.set_focus_on_click(false);
-            button.add_css_class("flat");
-            button.add_css_class("kc-channel");
-            if selected == Some(row.channel.id) {
-                button.add_css_class("kc-selected");
-            }
-            if row.unread {
-                button.add_css_class("kc-unread");
-            }
-            let content = gtk::Box::new(gtk::Orientation::Horizontal, 10);
-            let avatar = self.images.avatar(32, &row.title, row.icon.as_deref());
-            match &row.status {
-                Some(status) => content.append(&avatar_with_status(&avatar, status)),
-                None => content.append(&avatar),
-            }
-            let text = gtk::Box::new(gtk::Orientation::Vertical, 0);
-            text.set_valign(gtk::Align::Center);
-            text.set_hexpand(true);
-            text.append(&label(&row.title, &["kc-channel-name"]));
-            if row.subtitle.emoji.is_some() || !row.subtitle.text.is_empty() {
-                // Ellipsised; hovering shows the full status (the widget's
-                // tooltip), its emoji drawn even when it is a server's.
-                text.append(&crate::widgets::status_line_widget(
-                    &self.images,
-                    &row.subtitle,
-                    &["caption", "dim-label"],
-                ));
-            }
-            content.append(&text);
-            content.append(&row_badge(row.mentions));
-            // Room for the × laid over the row's end.
-            let room = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-            room.set_size_request(20, -1);
-            content.append(&room);
-            button.set_child(Some(&content));
-            let app = self.clone();
-            let channel = row.channel.clone();
-            button.connect_clicked(move |_| app.open_channel(channel.clone()));
-            // Right-click a one-to-one DM for the usual user menu.
-            if let Some(recipient) = row.channel.dm_recipient().map(|user| user.id) {
-                self.attach_dm_user_menu(&button, recipient, row.channel.id);
-            } else if row.channel.kind == ChannelType::GroupDm {
-                self.attach_group_menu(&button, row.channel.id);
-            }
-            // The × sits over the row rather than in it: a button takes the
-            // clicks of what is inside it first, which left the × dead.
-            let close = self.dm_close_button(&row.channel);
-            close.set_halign(gtk::Align::End);
-            close.set_margin_end(8);
-            let item = gtk::Overlay::new();
-            item.add_css_class("kc-dm-row");
-            item.set_child(Some(&button));
-            item.add_overlay(&close);
-            self.channel_box.append(&item);
+        // A screenful now, the rest a batch at a time between frames, so
+        // a long list (hundreds of DMs) shows at once instead of holding
+        // the window still while every row is built. A newer list (its
+        // fingerprint differs) stops the filling of this one.
+        const FIRST: usize = 30;
+        const BATCH: usize = 40;
+        let first = if batched { FIRST } else { usize::MAX };
+        let mut rows = rows.into_iter();
+        for row in rows.by_ref().take(first) {
+            self.channel_box.append(&self.dm_row(row, selected));
         }
+        let rest: Vec<DmRow> = rows.collect();
+        if rest.is_empty() {
+            return;
+        }
+        let rest = std::cell::RefCell::new(rest.into_iter());
+        let app = self.clone();
+        glib::idle_add_local(move || {
+            if app.channels_fingerprint.get() != Some(fingerprint) {
+                return glib::ControlFlow::Break;
+            }
+            let mut rest = rest.borrow_mut();
+            let mut added = 0;
+            for row in rest.by_ref().take(BATCH) {
+                app.channel_box.append(&app.dm_row(row, selected));
+                added += 1;
+            }
+            if added < BATCH {
+                glib::ControlFlow::Break
+            } else {
+                glib::ControlFlow::Continue
+            }
+        });
+    }
+
+    /// One DM's row: avatar with status, name and status line, mention
+    /// badge, and the × to close it laid over the end.
+    fn dm_row(self: &Rc<Self>, row: DmRow, selected: Option<Snowflake>) -> gtk::Overlay {
+        let button = gtk::Button::new();
+        button.set_focus_on_click(false);
+        button.add_css_class("flat");
+        button.add_css_class("kc-channel");
+        if selected == Some(row.channel.id) {
+            button.add_css_class("kc-selected");
+        }
+        if row.unread {
+            button.add_css_class("kc-unread");
+        }
+        let content = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+        let avatar = self.images.avatar(32, &row.title, row.icon.as_deref());
+        match &row.status {
+            Some(status) => content.append(&avatar_with_status(&avatar, status)),
+            None => content.append(&avatar),
+        }
+        let text = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        text.set_valign(gtk::Align::Center);
+        text.set_hexpand(true);
+        text.append(&label(&row.title, &["kc-channel-name"]));
+        if row.subtitle.emoji.is_some() || !row.subtitle.text.is_empty() {
+            // Ellipsised; hovering shows the full status (the widget's
+            // tooltip), its emoji drawn even when it is a server's.
+            text.append(&crate::widgets::status_line_widget(
+                &self.images,
+                &row.subtitle,
+                &["caption", "dim-label"],
+            ));
+        }
+        content.append(&text);
+        content.append(&row_badge(row.mentions));
+        // Room for the × laid over the row's end.
+        let room = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        room.set_size_request(20, -1);
+        content.append(&room);
+        button.set_child(Some(&content));
+        let app = self.clone();
+        let channel = row.channel.clone();
+        button.connect_clicked(move |_| app.open_channel(channel.clone()));
+        // Right-click a one-to-one DM for the usual user menu.
+        if let Some(recipient) = row.channel.dm_recipient().map(|user| user.id) {
+            self.attach_dm_user_menu(&button, recipient, row.channel.id);
+        } else if row.channel.kind == ChannelType::GroupDm {
+            self.attach_group_menu(&button, row.channel.id);
+        }
+        // The × sits over the row rather than in it: a button takes the
+        // clicks of what is inside it first, which left the × dead.
+        let close = self.dm_close_button(&row.channel);
+        close.set_halign(gtk::Align::End);
+        close.set_margin_end(8);
+        let item = gtk::Overlay::new();
+        item.add_css_class("kc-dm-row");
+        item.set_child(Some(&button));
+        item.add_overlay(&close);
+        item
     }
 
     fn render_guild_channels(self: &Rc<Self>, guild_id: Snowflake, selected: Option<Snowflake>) {

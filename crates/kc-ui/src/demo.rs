@@ -16,6 +16,11 @@
 //! - `mobile`: Ada online on her phone only (a phone for a dot).
 //! - `logging-in`: the account connected but not yet sent by Discord
 //!   (user bar spinner, the notice, the Friends page waiting).
+//! - `big-login`: the same, then a busy account's READY arrives a second
+//!   later (100 servers of 80 channels, 500 DMs, 300 friends; scale with
+//!   `KUBECORD_DEMO_SCALE`), applied off the main thread as the gateway
+//!   does. Turns on the performance diagnostics, so the log shows what the
+//!   main thread spent on it.
 //! - `rail`: more servers, two of them folders (one closed, one open).
 //!   `rail-sorted`: the same, sorted by use with two items pinned.
 //! - `stream-viewers`: you and Ada live, with people watching each stream
@@ -276,6 +281,84 @@ fn ready() -> Value {
     ready
 }
 
+/// A busy account's READY: `scale` × (100 servers of 80 channels and 40
+/// roles, 500 DMs, 300 friends with presences, a read state per channel).
+fn big_ready(scale: u64) -> Value {
+    let mut ready = ready();
+    let guild_count = 100 * scale;
+    let dm_count = 500 * scale;
+    let friend_count = 300 * scale;
+    let mut users = Vec::new();
+    let mut read_states = Vec::new();
+    let mut guilds = Vec::new();
+    for g in 0..guild_count {
+        let gid = 1_000_000 + g * 1_000;
+        let mut roles = vec![json!({"id": gid.to_string(), "name": "@everyone", "permissions": "1071698660929", "position": 0})];
+        for r in 1..40u64 {
+            roles.push(json!({"id": (gid + 900 + r).to_string(), "name": format!("Role {r}"),
+                              "permissions": "0", "position": r, "color": r * 1000}));
+        }
+        let mut channels = Vec::new();
+        for c in 0..80u64 {
+            let cid = gid + 1 + c;
+            let kind = match c % 10 { 0 => 4, 8 | 9 => 2, _ => 0 };
+            let parent = (gid + 1 + c - c % 10).to_string();
+            let mut channel = json!({"id": cid.to_string(), "type": kind, "name": format!("channel-{c}"),
+                                     "position": c, "last_message_id": (cid * 7).to_string(),
+                                     "permission_overwrites": [{"id": gid.to_string(), "type": 0, "allow": "0", "deny": "0"}]});
+            if kind != 4 {
+                channel["parent_id"] = json!(parent);
+                read_states.push(json!({"id": cid.to_string(), "last_message_id": (cid * 7 - 1).to_string(), "mention_count": 0}));
+            }
+            channels.push(channel);
+        }
+        guilds.push(json!({
+            "id": gid.to_string(), "name": format!("Busy Server {g}"), "owner_id": OWNER.to_string(),
+            "icon": "0000000000000000000000000000000a",
+            "joined_at": "2024-01-01T00:00:00+00:00",
+            "member_count": 5000, "roles": roles, "channels": channels,
+            "emojis": (0..50).map(|e| json!({"id": (gid + 500 + e).to_string(), "name": format!("emoji{e}")})).collect::<Vec<_>>()
+        }));
+    }
+    let mut private = Vec::new();
+    for d in 0..dm_count {
+        let uid = 50_000_000 + d;
+        users.push(json!({"id": uid.to_string(), "username": format!("person{d}"), "global_name": format!("Person {d}"),
+                          "avatar": "0000000000000000000000000000000b"}));
+        let cid = 60_000_000 + d;
+        private.push(json!({"id": cid.to_string(), "type": 1, "recipient_ids": [uid.to_string()],
+                            "last_message_id": (cid * 3).to_string()}));
+        read_states.push(json!({"id": cid.to_string(), "last_message_id": (cid * 3 - (d % 2)).to_string(), "mention_count": d % 3}));
+    }
+    let mut relationships = Vec::new();
+    let mut presences = Vec::new();
+    for f in 0..friend_count {
+        let uid = 50_000_000 + f;
+        relationships.push(json!({"id": uid.to_string(), "type": 1, "user_id": uid.to_string()}));
+        let status = ["online", "idle", "dnd", "offline"][(f % 4) as usize];
+        presences.push(json!({"user_id": uid.to_string(), "status": status,
+                              "client_status": {"desktop": status}, "activities": []}));
+    }
+    let object = ready.as_object_mut().unwrap();
+    object["guilds"].as_array_mut().unwrap().extend(guilds);
+    object["users"].as_array_mut().unwrap().extend(users);
+    object["private_channels"].as_array_mut().unwrap().extend(private);
+    object["relationships"].as_array_mut().unwrap().extend(relationships);
+    object["read_state"] = json!({"entries": read_states});
+    object.insert("merged_presences".to_owned(), json!({"friends": presences, "guilds": []}));
+    ready
+}
+
+/// The READY_SUPPLEMENTAL that follows `big_ready`: the friends' presences.
+fn big_supplemental(ready: &Value) -> Value {
+    json!({
+        "merged_presences": ready["merged_presences"].clone(),
+        "merged_members": [],
+        "guilds": [],
+        "lazy_private_channels": []
+    })
+}
+
 thread_local! {
     /// Made-up REST answers (bans, invites, audit log) for the demo.
     static FAKE_REST: Cell<bool> = const { Cell::new(false) };
@@ -497,7 +580,11 @@ impl AppState {
             label: Some("Demo".to_owned()),
         });
         // `logging-in`: connected, but Discord has not sent the account yet.
-        session.connection = if mode == "logging-in" { ConnState::Connected } else { ConnState::Ready };
+        session.connection = if matches!(mode, "logging-in" | "big-login") {
+            ConnState::Connected
+        } else {
+            ConnState::Ready
+        };
         // Nothing in the demo may reach Discord: requests go nowhere and
         // fail, which also shows how failures look.
         session.http = kc_http::HttpClient::with_base(
@@ -541,8 +628,14 @@ impl AppState {
         let mut events = store.subscribe();
         let app = self.clone();
         glib::MainContext::default().spawn_local(async move {
-            while let Ok(event) = events.recv().await {
-                app.handle_event(session::UiEvent::StoreEvent { account, event });
+            // As the session does: a burst too big for the channel skips
+            // some events, which is fine as each handler re-reads the store.
+            loop {
+                match events.recv().await {
+                    Ok(event) => app.handle_event(session::UiEvent::StoreEvent { account, event }),
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                }
             }
         });
 
@@ -568,6 +661,7 @@ impl AppState {
             return;
         };
         match mode {
+            "big-login" => self.demo_big_login(account, store.clone()),
             "sidebar" => self.demo_sidebar(&store),
             "voice-empty" => {
                 if let Some(room) = channel(EMPTY_VOICE) {
@@ -3232,6 +3326,33 @@ impl AppState {
         };
         send(1500, "Hello! This is the message I just sent.", 0);
         send(3000, "And a second one.", 1);
+    }
+
+    /// `big-login`: a busy account's READY a second after the window shows,
+    /// applied on another thread as the gateway task does, then the Ready
+    /// the session sends the interface.
+    fn demo_big_login(self: &Rc<Self>, account: session::AccountId, store: kc_state::Store) {
+        crate::logging::set_diagnostics(true);
+        let scale = std::env::var("KUBECORD_DEMO_SCALE")
+            .ok()
+            .and_then(|n| n.parse().ok())
+            .unwrap_or(1);
+        let ui = self.ui_tx.clone();
+        glib::timeout_add_local_once(Duration::from_millis(1000), move || {
+            std::thread::spawn(move || {
+                let ready = big_ready(scale);
+                let started = std::time::Instant::now();
+                store.apply("READY", &ready);
+                eprintln!("demo: READY applied off the main thread in {:?}", started.elapsed());
+                let user = store.read(|state| state.me.clone());
+                let _ = ui.send_blocking(session::UiEvent::Ready { account, user });
+                // Discord's second half, a moment later.
+                std::thread::sleep(Duration::from_millis(150));
+                let started = std::time::Instant::now();
+                store.apply("READY_SUPPLEMENTAL", &big_supplemental(&ready));
+                eprintln!("demo: READY_SUPPLEMENTAL applied in {:?}", started.elapsed());
+            });
+        });
     }
 
     fn demo_sidebar(self: &Rc<Self>, store: &kc_state::Store) {

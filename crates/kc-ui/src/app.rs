@@ -1547,18 +1547,48 @@ impl AppState {
 
     // -- rendering -------------------------------------------------------
 
+    /// A full redraw on the next turn of the main loop, once however many
+    /// ask before then: READY asks twice (the store's event and the
+    /// session's), and each full redraw of a busy account is not cheap.
+    pub(crate) fn queue_render_all(self: &Rc<Self>) {
+        if self.render_all_queued.replace(true) {
+            return;
+        }
+        let app = self.clone();
+        glib::idle_add_local_once(move || {
+            if app.render_all_queued.replace(false) {
+                app.render_all();
+            }
+        });
+    }
+
     pub(crate) fn render_all(self: &Rc<Self>) {
-        self.render_account_controls();
-        self.render_user_bar();
-        self.render_guilds();
-        self.render_channels();
-        self.render_channel_header();
-        self.render_messages();
-        self.render_composer();
-        self.render_members();
-        self.render_voice_panel();
-        self.render_typing();
-        self.update_connection();
+        // A redraw now makes a queued one needless.
+        self.render_all_queued.set(false);
+        // With the diagnostics on, each part's time goes to the log.
+        let step = |name: &str, part: &dyn Fn()| {
+            if crate::logging::diagnostics() {
+                let started = std::time::Instant::now();
+                part();
+                let millis = started.elapsed().as_millis() as u64;
+                if millis >= 5 {
+                    tracing::warn!(part = name, millis, "render_all step");
+                }
+            } else {
+                part();
+            }
+        };
+        step("account-controls", &|| self.render_account_controls());
+        step("user-bar", &|| self.render_user_bar());
+        step("guilds", &|| self.render_guilds());
+        step("channels", &|| self.render_channels());
+        step("channel-header", &|| self.render_channel_header());
+        step("messages", &|| self.render_messages());
+        step("composer", &|| self.render_composer());
+        step("members", &|| self.render_members());
+        step("voice-panel", &|| self.render_voice_panel());
+        step("typing", &|| self.render_typing());
+        step("connection", &|| self.update_connection());
     }
 
     /// Records an account's connection coming back, and shows it if active.
@@ -1845,7 +1875,11 @@ impl AppState {
                 }
                 self.resubscribe_after_ready(account);
                 if self.model.borrow().active == Some(account) {
-                    self.render_all();
+                    // The user bar leaves its spinner now; the rest follows
+                    // with the store's own Ready, drawn once for both.
+                    self.render_user_bar();
+                    self.update_connection();
+                    self.queue_render_all();
                     // Warm the favourite-GIF cache so the star on chat GIFs
                     // shows the right state; the picker refreshes it on open.
                     self.prefetch_gif_favorites();
@@ -2275,7 +2309,7 @@ impl AppState {
                     })
                     .unwrap_or(false);
                 let _ = first_run;
-                self.render_all();
+                self.queue_render_all();
             }
             StoreEvent::GuildAdded(_)
             | StoreEvent::GuildUpdated(_)
@@ -2306,7 +2340,7 @@ impl AppState {
             StoreEvent::RelationshipsUpdated => {
                 self.queue_sidebar();
                 if selected_channel.is_none() {
-                    self.render_friends();
+                    self.queue_friends();
                 }
             }
             StoreEvent::MessageAdded {
@@ -2362,7 +2396,7 @@ impl AppState {
                 if selected_guild.is_none() {
                     self.queue_sidebar();
                     if selected_channel.is_none() {
-                        self.render_friends();
+                        self.queue_friends();
                     }
                 }
             }

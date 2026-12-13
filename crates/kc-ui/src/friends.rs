@@ -27,7 +27,30 @@ struct FriendRow {
 }
 
 impl AppState {
+    /// Redraws the Friends page shortly, once for however many changes
+    /// arrive meanwhile. Discord sends every friend's presence one by one
+    /// as an account comes in; redrawn for each, a few hundred friends held
+    /// the window still for half a minute.
+    pub(crate) fn queue_friends(self: &Rc<Self>) {
+        if self.friends_redraw_queued.replace(true) {
+            return;
+        }
+        let app = self.clone();
+        gtk::glib::timeout_add_local_once(std::time::Duration::from_millis(80), move || {
+            if app.friends_redraw_queued.replace(false) {
+                let started = std::time::Instant::now();
+                app.render_friends();
+                let millis = started.elapsed().as_millis() as u64;
+                if millis >= 16 && crate::logging::diagnostics() {
+                    tracing::warn!(millis, "rebuilding the Friends page blocked the main thread");
+                }
+            }
+        });
+    }
+
     pub(crate) fn render_friends(self: &Rc<Self>) {
+        // Drawn now: a queued redraw has nothing left to do.
+        self.friends_redraw_queued.set(false);
         clear_box(&self.friends_box);
         let Some(tab) = self.with_session(|session| session.friends_tab) else {
             return;
@@ -171,10 +194,46 @@ impl AppState {
         list.set_margin_start(16);
         list.set_margin_end(16);
         list.set_margin_bottom(16);
-        for row in rows {
+        self.friends_box.append(&list);
+        // Shown from the top, a screenful now and the rest a batch at a
+        // time between frames: hundreds of friends built at once held the
+        // window still. Scrolled down, the list is built whole so it does
+        // not shrink under the reader. A redraw meanwhile takes the list
+        // off the page, which stops the filling of this one.
+        const FIRST: usize = 30;
+        const BATCH: usize = 40;
+        let at_top = self
+            .friends_box
+            .ancestor(gtk::ScrolledWindow::static_type())
+            .and_downcast::<gtk::ScrolledWindow>()
+            .is_none_or(|scroll| scroll.vadjustment().value() <= 0.0);
+        let first = if at_top { FIRST } else { usize::MAX };
+        let mut rows = rows.into_iter();
+        for row in rows.by_ref().take(first) {
             list.append(&self.friend_row(&row));
         }
-        self.friends_box.append(&list);
+        let rest: Vec<FriendRow> = rows.collect();
+        if rest.is_empty() {
+            return;
+        }
+        let rest = std::cell::RefCell::new(rest.into_iter());
+        let app = self.clone();
+        gtk::glib::idle_add_local(move || {
+            if list.parent().is_none() {
+                return gtk::glib::ControlFlow::Break;
+            }
+            let mut rest = rest.borrow_mut();
+            let mut added = 0;
+            for row in rest.by_ref().take(BATCH) {
+                list.append(&app.friend_row(&row));
+                added += 1;
+            }
+            if added < BATCH {
+                gtk::glib::ControlFlow::Break
+            } else {
+                gtk::glib::ControlFlow::Continue
+            }
+        });
     }
 
     fn friend_row(self: &Rc<Self>, friend: &FriendRow) -> adw::ActionRow {

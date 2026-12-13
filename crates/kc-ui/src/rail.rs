@@ -241,66 +241,130 @@ impl AppState {
         // While sorting, a line between the pinned items and the rest.
         let any_pinned = entries.iter().any(|entry| entry_pin(entry) == Some(true));
         let mut divided = false;
+        let mut pieces: Vec<Option<RailEntry>> = Vec::new();
         for entry in entries {
             if any_pinned && !divided && entry_pin(&entry) == Some(false) {
                 divided = true;
-                let line = gtk::Separator::new(gtk::Orientation::Horizontal);
-                line.set_margin_start(24);
-                line.set_margin_end(24);
-                line.set_tooltip_text(Some("Pinned above; sorted by use below"));
-                self.guild_box.append(&line);
+                pieces.push(None);
             }
-            match entry {
-                RailEntry::Guild(guild) => {
-                    let selected = !dm_mode && selected_guild == Some(guild.id);
-                    self.guild_box
-                        .append(&self.cached_guild_slot(&guild, selected));
-                }
-                RailEntry::Folder {
-                    id,
-                    name,
-                    color,
-                    guilds,
-                    pin,
-                } => {
-                    let open = open_folders.contains(&id);
-                    let unread = guilds.iter().any(|guild| guild.unread);
-                    let mentions: u32 = guilds.iter().map(|guild| guild.mentions).sum();
-                    // A closed folder shows only the call the account is in.
-                    let voice = guilds
-                        .iter()
-                        .filter_map(|guild| guild.voice)
-                        .find(|voice| voice.connected);
-                    let contains_selected =
-                        !dm_mode && guilds.iter().any(|guild| selected_guild == Some(guild.id));
+            pieces.push(Some(entry));
+        }
+        // The first screenful now, the rest a batch at a time between
+        // frames: hundreds of servers built at once held the window still
+        // as an account came in. A newer rail (its fingerprint differs)
+        // stops the filling of this one.
+        // Tiles already made (any later rebuild) go back all at once,
+        // which is cheap and keeps the rail from flickering shorter.
+        const FIRST: usize = 16;
+        const BATCH: usize = 24;
+        let uncached = {
+            let slots = self.guild_slots.borrow();
+            pieces
+                .iter()
+                .flatten()
+                .flat_map(|entry| match entry {
+                    RailEntry::Guild(guild) => vec![guild.id],
+                    RailEntry::Folder { guilds, .. } => guilds.iter().map(|g| g.id).collect(),
+                })
+                .filter(|id| !slots.contains_key(id))
+                .count()
+        };
+        let first = if uncached > FIRST { FIRST } else { usize::MAX };
+        let mut pieces = pieces.into_iter();
+        for piece in pieces.by_ref().take(first) {
+            self.append_rail_piece(piece, dm_mode, selected_guild, &open_folders);
+        }
+        let rest: Vec<Option<RailEntry>> = pieces.collect();
+        if rest.is_empty() {
+            return;
+        }
+        let rest = std::cell::RefCell::new(rest.into_iter());
+        let app = self.clone();
+        glib::idle_add_local(move || {
+            if app.rail_fingerprint.get() != Some(fingerprint) {
+                return glib::ControlFlow::Break;
+            }
+            let mut rest = rest.borrow_mut();
+            let mut added = 0;
+            for piece in rest.by_ref().take(BATCH) {
+                app.append_rail_piece(piece, dm_mode, selected_guild, &open_folders);
+                added += 1;
+            }
+            if added < BATCH {
+                glib::ControlFlow::Break
+            } else {
+                glib::ControlFlow::Continue
+            }
+        });
+    }
 
-                    let folder = self.folder_button(id, name.as_deref(), color, &guilds, open);
-                    if open {
-                        // The folder background is inset from the rail edges;
-                        // the pills of its guilds sit just inside it.
-                        let group = gtk::Box::new(gtk::Orientation::Vertical, 8);
-                        group.add_css_class("kc-folder");
-                        group.set_margin_start(4);
-                        group.set_margin_end(4);
-                        let header = rail_slot(&folder, false, false, 0, None);
-                        self.attach_rail_drop(&header, RailItem::Folder(id), true);
-                        if let Some(pinned) = pin {
-                            self.add_pin(&header, RailItem::Folder(id), pinned);
-                        }
-                        group.append(&header);
-                        for guild in &guilds {
-                            let selected = !dm_mode && selected_guild == Some(guild.id);
-                            group.append(&self.cached_guild_slot(guild, selected));
-                        }
-                        self.guild_box.append(&group);
-                    } else {
-                        let slot = rail_slot(&folder, contains_selected, unread, mentions, voice);
-                        self.attach_rail_drop(&slot, RailItem::Folder(id), false);
-                        if let Some(pinned) = pin {
-                            self.add_pin(&slot, RailItem::Folder(id), pinned);
-                        }
-                        self.guild_box.append(&slot);
+    /// Adds one rail entry (a server, or a folder with its servers when
+    /// open), or the line under the pinned ones (`None`).
+    fn append_rail_piece(
+        self: &Rc<Self>,
+        piece: Option<RailEntry>,
+        dm_mode: bool,
+        selected_guild: Option<Snowflake>,
+        open_folders: &std::collections::HashSet<i64>,
+    ) {
+        let Some(entry) = piece else {
+            let line = gtk::Separator::new(gtk::Orientation::Horizontal);
+            line.set_margin_start(24);
+            line.set_margin_end(24);
+            line.set_tooltip_text(Some("Pinned above; sorted by use below"));
+            self.guild_box.append(&line);
+            return;
+        };
+        match entry {
+            RailEntry::Guild(guild) => {
+                let selected = !dm_mode && selected_guild == Some(guild.id);
+                self.guild_box
+                    .append(&self.cached_guild_slot(&guild, selected));
+            }
+            RailEntry::Folder {
+                id,
+                name,
+                color,
+                guilds,
+                pin,
+            } => {
+                let open = open_folders.contains(&id);
+                let unread = guilds.iter().any(|guild| guild.unread);
+                let mentions: u32 = guilds.iter().map(|guild| guild.mentions).sum();
+                // A closed folder shows only the call the account is in.
+                let voice = guilds
+                    .iter()
+                    .filter_map(|guild| guild.voice)
+                    .find(|voice| voice.connected);
+                let contains_selected =
+                    !dm_mode && guilds.iter().any(|guild| selected_guild == Some(guild.id));
+
+                let folder = self.folder_button(id, name.as_deref(), color, &guilds, open);
+                if open {
+                    // The folder background is inset from the rail edges;
+                    // the pills of its guilds sit just inside it.
+                    let group = gtk::Box::new(gtk::Orientation::Vertical, 8);
+                    group.add_css_class("kc-folder");
+                    group.set_margin_start(4);
+                    group.set_margin_end(4);
+                    let header = rail_slot(&folder, false, false, 0, None);
+                    self.attach_rail_drop(&header, RailItem::Folder(id), true);
+                    if let Some(pinned) = pin {
+                        self.add_pin(&header, RailItem::Folder(id), pinned);
                     }
+                    group.append(&header);
+                    for guild in &guilds {
+                        let selected = !dm_mode && selected_guild == Some(guild.id);
+                        group.append(&self.cached_guild_slot(guild, selected));
+                    }
+                    self.guild_box.append(&group);
+                } else {
+                    let slot = rail_slot(&folder, contains_selected, unread, mentions, voice);
+                    self.attach_rail_drop(&slot, RailItem::Folder(id), false);
+                    if let Some(pinned) = pin {
+                        self.add_pin(&slot, RailItem::Folder(id), pinned);
+                    }
+                    self.guild_box.append(&slot);
                 }
             }
         }
