@@ -1884,6 +1884,17 @@ impl AppState {
             })
             .build();
         security.add(&mfa);
+        let devices = adw::ActionRow::builder()
+            .title("Devices")
+            .subtitle("Where your account is logged in. Log out devices you don't recognise.")
+            .build();
+        let show = gtk::Button::with_label("Show");
+        show.set_valign(gtk::Align::Center);
+        let app = self.clone();
+        show.connect_clicked(move |_| app.show_devices());
+        devices.add_suffix(&show);
+        devices.set_activatable_widget(Some(&show));
+        security.add(&devices);
         page.append(&security);
 
         let note = gtk::Label::new(Some(

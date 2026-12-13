@@ -188,7 +188,7 @@ pub(crate) fn prepare(
 
 /// Whether notifications are only printed (demo runs): nothing reaches the
 /// desktop.
-fn dry_run() -> bool {
+pub(crate) fn dry_run() -> bool {
     std::env::var_os("KUBECORD_DEMO").is_some() || std::env::var_os("KUBECORD_NOTIFY_DRY").is_some()
 }
 
@@ -207,6 +207,7 @@ impl AppState {
             state.open_from_notification(&target);
         });
         app.add_action(&action);
+        self.install_account_actions(app);
         // Looking at the window clears the count in its title.
         let state = Rc::downgrade(self);
         self.window.connect_is_active_notify(move |window| {
@@ -332,8 +333,24 @@ impl AppState {
         icon: Option<std::path::PathBuf>,
         important: bool,
     ) {
+        self.send_desktop_action(id, title, body, OPEN_ACTION, target, icon, important);
+    }
+
+    /// A desktop notification whose click runs the application action
+    /// `action` with `target`.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn send_desktop_action(
+        &self,
+        id: &str,
+        title: &str,
+        body: &str,
+        action: &str,
+        target: &str,
+        icon: Option<std::path::PathBuf>,
+        important: bool,
+    ) {
         if dry_run() {
-            eprintln!("demo: notification id={id} title={title:?} body={body:?} target={target}");
+            eprintln!("demo: notification id={id} title={title:?} body={body:?} action={action} target={target}");
             return;
         }
         let Some(application) = self.window.application() else {
@@ -350,7 +367,7 @@ impl AppState {
             gio::NotificationPriority::Normal
         });
         notification.set_default_action_and_target_value(
-            &format!("app.{OPEN_ACTION}"),
+            &format!("app.{action}"),
             Some(&target.to_variant()),
         );
         application.send_notification(Some(id), &notification);
@@ -431,7 +448,7 @@ impl AppState {
     }
 
     /// One more notification the window has not been looked at since.
-    fn count_unseen(&self) {
+    pub(crate) fn count_unseen(&self) {
         if self.window.is_active() {
             return;
         }

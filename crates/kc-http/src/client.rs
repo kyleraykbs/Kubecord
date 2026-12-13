@@ -1283,6 +1283,31 @@ impl HttpClient {
         Ok(())
     }
 
+    // -- devices ---------------------------------------------------------
+
+    /// Where the account is logged in, as Settings → Devices lists it:
+    /// `GET /auth/sessions` (the bundle's `AUTH_SESSIONS`), answered with
+    /// `{"user_sessions": [...]}`, newest use not guaranteed first.
+    pub async fn auth_sessions(&self) -> Result<Vec<AuthSession>> {
+        let answer = self.get("/auth/sessions").await?;
+        Ok(auth_sessions_from(answer))
+    }
+
+    /// Logs devices out, by their sessions' `id_hash`:
+    /// `POST /auth/sessions/logout {"session_id_hashes": [...]}` (the
+    /// bundle's `AUTH_SESSIONS_LOGOUT`). Discord may ask for two-factor
+    /// first; `mfa` is the token from that.
+    pub async fn logout_auth_sessions(&self, id_hashes: &[String], mfa: Option<&str>) -> Result<()> {
+        self.request_with_mfa(
+            Method::POST,
+            "/auth/sessions/logout",
+            Some(&json!({ "session_id_hashes": id_hashes })),
+            mfa,
+        )
+        .await?;
+        Ok(())
+    }
+
     // -- users -----------------------------------------------------------
 
     /// A user's profile (bio, pronouns, badges and, as `kind` asks, mutual
@@ -3293,6 +3318,42 @@ impl ChannelEdit {
     }
 }
 
+/// One place the account is logged in (`GET /auth/sessions`).
+#[derive(Clone, Debug, Default, PartialEq, serde::Deserialize)]
+pub struct AuthSession {
+    /// What `logout_auth_sessions` takes, and what READY's
+    /// `auth_session_id_hash` names for this connection's own session.
+    pub id_hash: String,
+    /// ISO 8601, rounded by Discord.
+    #[serde(default)]
+    pub approx_last_used_time: Option<String>,
+    #[serde(default)]
+    pub client_info: AuthClientInfo,
+}
+
+/// The device of an [`AuthSession`], as far as Discord knows it.
+#[derive(Clone, Debug, Default, PartialEq, serde::Deserialize)]
+pub struct AuthClientInfo {
+    #[serde(default)]
+    pub os: Option<String>,
+    /// The browser or app (`Chrome`, `Discord Client`, `Discord Android`).
+    #[serde(default)]
+    pub platform: Option<String>,
+    /// Roughly where, from the address it last used (`City, Region, Country`).
+    #[serde(default)]
+    pub location: Option<String>,
+}
+
+/// The sessions out of `GET /auth/sessions`'s answer.
+pub fn auth_sessions_from(answer: Value) -> Vec<AuthSession> {
+    answer["user_sessions"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|session| serde_json::from_value(session.clone()).ok())
+        .collect()
+}
+
 /// A ban: who, and the reason given.
 #[derive(Clone, Debug, serde::Deserialize)]
 pub struct Ban {
@@ -3922,6 +3983,19 @@ fn channel_override(channel_id: Snowflake, entry: Value) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn auth_sessions_are_read_from_their_list() {
+        let sessions = auth_sessions_from(json!({"user_sessions": [
+            {"id_hash": "abc", "approx_last_used_time": "2026-12-01T10:00:00+00:00",
+             "client_info": {"os": "Linux", "platform": "Chrome", "location": "Berlin, Germany"}},
+            {"id_hash": "def", "client_info": {}},
+            {"no_hash": true}
+        ]}));
+        assert_eq!(sessions.len(), 2);
+        assert_eq!(sessions[0].client_info.platform.as_deref(), Some("Chrome"));
+        assert_eq!(sessions[1].client_info.os, None);
+    }
 
     #[test]
     fn nonces_are_snowflakes_for_now_and_never_repeat() {

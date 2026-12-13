@@ -1952,6 +1952,7 @@ impl AppState {
                     .uploads
                     .insert((account, stream), upload);
             }
+            UiEvent::AccountChange { account, change } => self.account_change(account, change),
             UiEvent::RequiredAction { account, action } => {
                 if self.model.borrow().active == Some(account) {
                     match action {
@@ -2480,6 +2481,7 @@ fn event_label(event: &UiEvent) -> &'static str {
         UiEvent::VoiceError { .. } => "voice-error",
         UiEvent::VoicePing { .. } => "voice-ping",
         UiEvent::CallRinging { .. } => "call-ringing",
+        UiEvent::AccountChange { .. } => "account-change",
         UiEvent::Interaction { .. } => "interaction",
         UiEvent::StreamStarted { .. } => "stream-started",
         UiEvent::StreamStopped { .. } => "stream-stopped",

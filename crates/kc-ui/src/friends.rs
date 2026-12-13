@@ -144,7 +144,19 @@ impl AppState {
         top.set_margin_start(16);
         top.set_margin_end(16);
         top.set_margin_bottom(12);
-        top.append(&tabs);
+        // With Removal Notices on: who dropped you, beside the tabs.
+        let tab_row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        tabs.set_hexpand(true);
+        tab_row.append(&tabs);
+        if self.capture.borrow().relationship_notifier {
+            let removals = gtk::Button::with_label("Removals");
+            removals.add_css_class("flat");
+            removals.set_tooltip_text(Some("Friends, group DMs and servers that dropped you"));
+            let app = self.clone();
+            removals.connect_clicked(move |_| app.show_removals());
+            tab_row.append(&removals);
+        }
+        top.append(&tab_row);
         top.append(&add_row);
         self.friends_box.append(&top);
 
@@ -359,9 +371,11 @@ impl AppState {
     /// `location` is where it was done, as the web client reports it
     /// (`Friends`, `ContextMenu`, `DMUserContextMenu`).
     pub(crate) fn remove_relationship(self: &Rc<Self>, user_id: Snowflake, location: &'static str) {
-        let Some((_, http, _)) = self.active() else {
+        let Some((account, http, _)) = self.active() else {
             return;
         };
+        // Not "removed you as a friend" when its event comes back.
+        crate::account_watch::expect_removal(account, user_id);
         self.spawn(
             async move { http.remove_relationship(user_id, location).await },
             |app, result| {

@@ -131,6 +131,17 @@
 //!   `places-groups` (Ada's profile on Mutual Group DMs).
 //! - `history-top`: scrolled to the top once; one page should load and the
 //!   view stay put (rows and scroll position printed).
+//! - `account-removals`: Ada unfriends you, you are taken out of the group
+//!   and the server drops you (one removal done "from here" stays quiet);
+//!   the notifications are printed, then the Removals list opens.
+//!   `account-closed`: a saved snapshot with four more things than READY
+//!   has: one summary notification at login, then the list.
+//! - `account-join`: Settings for New Servers on; a server is joined, the
+//!   settings are "saved" (made-up answers) and the dialog says which.
+//!   `account-server-notifications`: the server's Notification Settings.
+//! - `account-devices`: the Devices list (made-up sessions).
+//!   `account-device-alert`: a new kind of device logs in (notice, and the
+//!   notification printed).
 //!
 //! You are a Moderator (not the owner): Ada is a Member, Grace an Admin
 //! above you, Linus an Artist and Member. The REST client points at an
@@ -395,6 +406,23 @@ where
         .get()
         .then(make)
         .and_then(|value| serde_json::from_value(value).ok())
+}
+
+/// Where the demo account is logged in; `demo-hash` is this login.
+pub(crate) fn fake_auth_sessions() -> Option<Vec<kc_http::AuthSession>> {
+    let ago = |minutes: u64| format!("{}+00:00", millis_to_iso(unix_millis_now() - minutes * 60_000));
+    FAKE_REST.get().then(|| {
+        kc_http::client::auth_sessions_from(json!({"user_sessions": [
+            {"id_hash": "phone-hash", "approx_last_used_time": ago(35),
+             "client_info": {"os": "Android", "platform": "Discord Android", "location": "Leeds, England, United Kingdom"}},
+            {"id_hash": "demo-hash", "approx_last_used_time": ago(0),
+             "client_info": {"os": "Linux", "platform": "Chrome", "location": "Manchester, England, United Kingdom"}},
+            {"id_hash": "desktop-hash", "approx_last_used_time": ago(60 * 26),
+             "client_info": {"os": "Windows", "platform": "Discord Client", "location": "Manchester, England, United Kingdom"}},
+            {"id_hash": "old-hash", "approx_last_used_time": ago(60 * 24 * 40),
+             "client_info": {"os": "Mac OS X", "platform": "Firefox", "location": "Lisbon, Portugal"}}
+        ]}))
+    })
 }
 
 pub(crate) fn fake_bans() -> Option<Vec<kc_http::Ban>> {
@@ -2852,6 +2880,10 @@ impl AppState {
                 self.open_channel(general);
                 self.demo_notify(&store, account);
             }
+            mode if mode.starts_with("account-") => {
+                self.open_home();
+                self.demo_account(&store, account, mode);
+            }
             "sounds" => {
                 if let Some(lounge) = channel(LOUNGE) {
                     self.open_channel(lounge);
@@ -3042,6 +3074,90 @@ impl AppState {
                 self.demo_chat(&store);
             }
         }
+    }
+
+    /// The account features (see the `account-*` modes): gateway events
+    /// go through the account's watch as the gateway task sends them.
+    fn demo_account(self: &Rc<Self>, store: &kc_state::Store, account: session::AccountId, mode: &str) {
+        use crate::account_watch::{Known, Saved, Snapshot, Watch, save};
+        FAKE_REST.set(true);
+        let watch = Rc::new(std::cell::RefCell::new(Watch::default()));
+        // `apply`: whether the store takes it too (READY is already in).
+        let feed = {
+            let (app, store, watch) = (self.clone(), store.clone(), watch.clone());
+            move |name: &str, data: Value, apply: bool| {
+                let changes = watch.borrow_mut().observe(account, name, &data, &store, unix_millis_now());
+                if apply {
+                    store.apply(name, &data);
+                }
+                for change in changes {
+                    eprintln!("demo: account change {change:?}");
+                    app.handle_event(session::UiEvent::AccountChange { account, change });
+                }
+            }
+        };
+        let sessions = |kinds: &[(&str, &str)]| {
+            let mut list = vec![json!({"session_id": "all", "status": "online", "client_info": {"client": "unknown", "os": "unknown"}})];
+            for (index, (os, client)) in kinds.iter().enumerate() {
+                list.push(json!({"session_id": format!("s{index}"), "status": "online",
+                                 "client_info": {"client": client, "os": os, "version": 0}}));
+            }
+            Value::Array(list)
+        };
+        let mut login = ready();
+        login["auth_session_id_hash"] = json!("demo-hash");
+        login["sessions"] = sessions(&[("linux", "web")]);
+        if mode == "account-closed" {
+            // Last time, the account also had these.
+            let mut before = store.read(Snapshot::of);
+            let known = |name: &str| Known { name: name.to_owned(), icon: None };
+            before.friends.insert("77".into(), known("Zed"));
+            before.friends.insert("78".into(), known("Yuri"));
+            before.groups.insert("978".into(), known("Old Gang"));
+            before.guilds.insert("979".into(), known("Gone Server"));
+            save(Snowflake::new(ME), &Saved { snapshot: Some(before), ..Saved::default() });
+        }
+        feed("READY", login, false);
+        let app = self.clone();
+        let mode = mode.to_owned();
+        glib::timeout_add_local_once(Duration::from_millis(800), move || match mode.as_str() {
+            "account-removals" => {
+                // Removed from here: no notice for it.
+                crate::account_watch::expect_removal(account, Snowflake::new(20));
+                feed("RELATIONSHIP_REMOVE", json!({"id": "20", "type": 1}), true);
+                feed("RELATIONSHIP_REMOVE", json!({"id": ADA.to_string(), "type": 1}), true);
+                feed(
+                    "CHANNEL_RECIPIENT_REMOVE",
+                    json!({"channel_id": GROUP.to_string(), "user": {"id": ME.to_string(), "username": "demo"}}),
+                    true,
+                );
+                feed("CHANNEL_DELETE", json!({"id": GROUP.to_string(), "type": 3}), true);
+                feed("GUILD_DELETE", json!({"id": "500", "unavailable": true}), false);
+                feed("GUILD_DELETE", json!({"id": GUILD.to_string()}), true);
+                app.show_removals();
+            }
+            "account-closed" => app.show_removals(),
+            "account-join" => {
+                app.update_prefs(|prefs| {
+                    prefs.new_server_settings = true;
+                    prefs.new_server_popup = true;
+                });
+                let joined = format!("{}+00:00", millis_to_iso(unix_millis_now() - 2_000));
+                feed(
+                    "GUILD_CREATE",
+                    json!({"id": "520", "name": "Rust Programming", "owner_id": OWNER.to_string(),
+                           "joined_at": joined, "channels": [], "roles": []}),
+                    true,
+                );
+            }
+            "account-server-notifications" => app.show_server_notifications(Snowflake::new(GUILD)),
+            "account-devices" => app.show_devices(),
+            _ => feed(
+                "SESSIONS_REPLACE",
+                sessions(&[("linux", "web"), ("windows", "desktop")]),
+                true,
+            ),
+        });
     }
 
     fn demo_notify(self: &Rc<Self>, store: &kc_state::Store, account: session::AccountId) {

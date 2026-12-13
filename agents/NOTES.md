@@ -1303,3 +1303,58 @@ Demos: `KUBECORD_DEMO=places-…` (list at the top of `demo.rs`).
   workspace root, so every worktree's kc-state/kc-ui share artifacts in
   `target-agents`; a build can say "Finished" with another agent's code.
   `touch` your changed crates' sources right before building/running.
+
+## Account features: removal notices, new-server settings, devices (2026-12-12)
+
+- `account_watch.rs`: a `Watch` per account in the gateway task looks at
+  each dispatch *before* `store.apply` (what was removed is only known
+  until then) and sends `UiEvent::AccountChange`s. Removals done from this
+  app are marked first with `expect_removal(account, id)` (Remove Friend /
+  decline / unblock, Leave Server, Delete Server, Leave Group) and stay
+  quiet; the mark lasts 2 minutes. Removals done from another client of
+  the same account (phone) cannot be told apart and do notify.
+- Live: RELATIONSHIP_REMOVE of a type-1 friend (the store's relationship,
+  not the event's type), GUILD_DELETE without `unavailable`, and for group
+  DMs both CHANNEL_RECIPIENT_REMOVE of yourself and CHANNEL_DELETE of a
+  type-3 channel (whichever Discord sends; reported once per group).
+- While closed: `$XDG_DATA_HOME/kubecord/account-watch/<user id>.json`
+  keeps a snapshot (friends, group DMs, servers with names and icon URLs),
+  the Removals list (200 kept) and the device kinds seen. At READY the
+  store is compared with it; the snapshot is redone 3 s after any change
+  and the removed id taken out at once. Unavailable servers keep their old
+  name; an empty READY is not judged. A friend now blocked or pending is
+  not "removed you". More than 3 at one login make one summary
+  notification. Clicks run `app.open-removals` / `app.open-devices`
+  (target: account), registered with the message notification action.
+- Joins: a GUILD_CREATE for an id not seen this session (READY guilds,
+  unavailable ones included), `joined_at` within 10 minutes, not owned by
+  the account. Settings go as one `PATCH /users/@me/guilds/settings
+  {"guilds":{id:{<one key>}}}` each, 2 s after the join and 0.8 s apart,
+  as toggling them in the web dialog would (`updateGuildNotificationSettings`
+  → `saveUserGuildSettings`; `toggleCollapseGuild` sends
+  `{hide_muted_channels}`); only settings the server doesn't already have.
+  Mobile push is Discord-default on, so only "off" is ever sent.
+  `GuildSettings` now has `mute_scheduled_events`, `hide_muted_channels`,
+  `mobile_push` (default true). The server menu has Notification Settings
+  (`show_server_notifications`), also what "Change for This Server" opens.
+- Devices: `GET /auth/sessions` → `user_sessions` (`id_hash`,
+  `approx_last_used_time`, `client_info.os/platform/location`);
+  `POST /auth/sessions/logout {"session_id_hashes":[…]}` through
+  `with_mfa`. Only the route constants (`AUTH_SESSIONS`,
+  `AUTH_SESSIONS_LOGOUT`) are in the captured bundle (the Devices page
+  chunk is not); the shapes are from docs.discord.food. This login is
+  READY's `auth_session_id_hash`. Alerts use READY `sessions` and
+  SESSIONS_REPLACE only (never the REST list): kinds are `os/client`,
+  `all` and headless `h:` sessions skipped; first time learns silently;
+  learned even with alerts off.
+- Demos: `account-removals`, `account-closed`, `account-join`,
+  `account-server-notifications`, `account-devices`, `account-device-alert`.
+- Shared `target-agents`: Cargo hashes path packages by their path
+  *relative to the workspace*, so every worktree's `kc-*` units share one
+  artifact and one dep-info (listing the other worktree's files). A change
+  in your `kc-http`/`kc-state` can go unbuilt (kc-ui then fails on missing
+  items) and builds overwrite each other. Building with
+  `--config 'profile.dev.package.kc-core.codegen-units=253'` (any unusual
+  value) gives all our crates their own hashes; run the binary from
+  `target-agents/debug/deps/kubecord-<hash>`, as `debug/kubecord` is
+  shared.

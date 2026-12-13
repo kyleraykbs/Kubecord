@@ -176,7 +176,7 @@ pub(crate) fn clock_of(time: &glib::DateTime, seconds: bool) -> String {
     )
 }
 
-fn relative_time(unix: i64) -> String {
+pub(crate) fn relative_time(unix: i64) -> String {
     let now = glib::DateTime::now_local().map_or(unix, |now| now.to_unix());
     let delta = unix - now;
     let (amount, unit) = match delta.abs() {
