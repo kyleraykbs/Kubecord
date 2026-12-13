@@ -1062,6 +1062,11 @@ impl AppState {
                 crate::slash::Sent::NotCommand => {}
             }
         }
+        // Remove Link Tracking (Settings → Features), on sending and on
+        // editing alike.
+        if self.capture.borrow().strip_tracking {
+            content = crate::link_tracking::strip_tracking(&content);
+        }
         if content.is_empty() && uploads.is_empty() {
             return;
         }

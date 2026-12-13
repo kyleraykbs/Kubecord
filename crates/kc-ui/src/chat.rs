@@ -1617,6 +1617,10 @@ impl AppState {
                 card.set_margin_top(2);
                 column.append(&card);
             }
+            // Links to Discord messages show those messages.
+            for card in self.message_link_cards(message, state) {
+                column.append(&card);
+            }
             // Links to Discord-hosted media that no embed already shows.
             for link in crate::content::discord_media_links(&message.content) {
                 let same = |url: &Option<String>| {
@@ -2075,6 +2079,7 @@ impl AppState {
         content.append(&gtk::Label::new(Some(&reaction.count.to_string())));
         chip.set_child(Some(&content));
         chip.set_tooltip_text(Some(&format!(":{name}:")));
+        self.attach_who_reacted(&chip, &content, message, reaction, &key);
 
         let app = self.clone();
         let (channel_id, message_id) = (message.channel_id, message.id);
@@ -2252,6 +2257,17 @@ impl AppState {
             inner.popdown();
         });
         menu.append(&id);
+
+        if self.view_raw_on() {
+            let raw = item("View Raw");
+            let app = self.clone();
+            let inner = popover.clone();
+            raw.connect_clicked(move |_| {
+                inner.popdown();
+                app.show_raw(crate::view_raw::RawTarget::Message { channel_id, message_id });
+            });
+            menu.append(&raw);
+        }
 
         // The message commands apps offer here.
         let apps = self.context_commands(kc_http::Command::MESSAGE);

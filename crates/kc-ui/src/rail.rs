@@ -450,11 +450,24 @@ impl AppState {
             mark.add_css_class("flat");
             let app = app.clone();
             let inner = popover.clone();
+            let app_raw = app.clone();
             mark.connect_clicked(move |_| {
                 inner.popdown();
                 app.mark_guild_read(id);
             });
-            popover.set_child(Some(&mark));
+            let items = gtk::Box::new(gtk::Orientation::Vertical, 2);
+            items.append(&mark);
+            if app_raw.view_raw_on() {
+                let raw = gtk::Button::with_label("View Raw");
+                raw.add_css_class("flat");
+                let inner = popover.clone();
+                raw.connect_clicked(move |_| {
+                    inner.popdown();
+                    app_raw.show_raw(crate::view_raw::RawTarget::Guild(id));
+                });
+                items.append(&raw);
+            }
+            popover.set_child(Some(&items));
             popover.connect_closed(|popover| popover.unparent());
             popover.popup();
         });

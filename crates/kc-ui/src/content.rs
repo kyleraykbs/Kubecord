@@ -1040,7 +1040,7 @@ impl AppState {
     /// Opens a save dialog for an attachment and, once a destination is
     /// chosen, downloads the file there (reusing the cache download helper),
     /// reporting success or failure in the status line.
-    fn download_attachment(self: &Rc<Self>, url: &str, filename: &str) {
+    pub(crate) fn download_attachment(self: &Rc<Self>, url: &str, filename: &str) {
         let dialog = gtk::FileDialog::new();
         dialog.set_title("Save Attachment");
         dialog.set_initial_name(Some(filename));

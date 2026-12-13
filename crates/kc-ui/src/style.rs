@@ -729,6 +729,27 @@ button.kc-link-button:hover {
     box-shadow: inset 0 0 0 1px @accent_bg_color;
 }
 
+/* Who Reacted: the first faces inside a reaction, overlapping. */
+.kc-reaction-faces {
+    margin-left: 2px;
+}
+.kc-reaction-face {
+    margin-left: -4px;
+    border-radius: 9999px;
+    box-shadow: 0 0 0 2px @window_bg_color;
+}
+.kc-reaction-faces .kc-reaction-face:first-child {
+    margin-left: 0;
+}
+.kc-reactors {
+    padding: 2px;
+}
+
+/* A preview of a linked message: clickable, so it answers the pointer. */
+.kc-message-link:hover {
+    background-color: alpha(@window_fg_color, 0.08);
+}
+
 /* Code blocks: monospace on a block darker than the chat behind it. */
 .kc-codeblock {
     padding: 8px 10px;

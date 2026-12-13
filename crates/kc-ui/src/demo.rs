@@ -112,6 +112,10 @@
 //!   requests, and one opened.
 //! - `stage`: a live stage; `soundboard`: in a call with the soundboard open.
 //! - `embed`: your own message with a link preview (hover for its ×).
+//! - `chat-extras`: the Chat features: linked-message previews, reactors'
+//!   faces beside reactions, a voice message's Download button;
+//!   `chat-reactors` also shows who reacted (`<screenshot>.menu.png`),
+//!   `view-raw` a message's View Raw dialog.
 //! - `gif-rebuild`: two GIFs, their rows redrawn while a re-check waits,
 //!   then a third; with `RUST_LOG=kc_ui::animation=debug` every player
 //!   should log "gif player started".
@@ -956,6 +960,83 @@ impl AppState {
                             eprintln!("history-top: +{ms}ms rows={rows} value={value:.0}");
                         });
                     }
+                });
+            }
+            "chat-extras" | "chat-reactors" | "view-raw" => {
+                // The Chat features: previews of linked messages (one
+                // loaded, one in a channel never loaded, which the demo
+                // cannot fetch, so it shows nothing), reactions with the
+                // reactors' faces, a voice message with its Download
+                // button; `chat-reactors` also shows who reacted (saved to
+                // `<screenshot>.menu.png`), `view-raw` a message's View Raw.
+                self.capture.borrow_mut().who_reacted_inline = true;
+                let general_id = Snowflake::new(GENERAL);
+                let linked = store.read(|state| {
+                    state.messages.get(&general_id).map(|buffer| buffer.messages()[buffer.messages().len() - 4].id)
+                });
+                let Some(linked) = linked else {
+                    return;
+                };
+                let reacted = id_at(120_000, 30);
+                let mut posted = message(
+                    reacted,
+                    3,
+                    &format!(
+                        "As said before: https://discord.com/channels/{GUILD}/{GENERAL}/{linked} and \
+                         https://canary.discord.com/channels/{GUILD}/602/{}",
+                        id_at(7_200_000, 1)
+                    ),
+                );
+                posted["reactions"] = json!([
+                    {"count": 5, "me": true, "emoji": {"name": "👍"}, "count_details": {"normal": 5, "burst": 0}},
+                    {"count": 2, "me": false, "emoji": {"name": "🎉"}}
+                ]);
+                let users: Vec<kc_state::User> = [(ME, "demo", "Demo User"), (ADA, "ada", "Ada"), (GRACE, "grace", "Grace")]
+                    .iter()
+                    .filter_map(|(id, name, global)| {
+                        serde_json::from_value(json!({"id": id.to_string(), "username": name, "global_name": global})).ok()
+                    })
+                    .collect();
+                crate::who_reacted::demo_seed(account, Snowflake::new(reacted), "👍", 5, users.clone());
+                crate::who_reacted::demo_seed(account, Snowflake::new(reacted), "🎉", 2, users[1..].to_vec());
+                store.apply("MESSAGE_CREATE", &posted);
+                use base64::Engine as _;
+                let waveform: Vec<u8> = (0..120).map(|i: u32| ((i * 37 % 200) + 40 + (i % 7) * 2) as u8).collect();
+                let mut voice = message(id_at(60_000, 31), 2, "");
+                voice["flags"] = json!(8192);
+                voice["attachments"] = json!([{
+                    "id": "900", "filename": "voice-message.ogg", "size": 30000,
+                    "url": "https://cdn.discordapp.com/attachments/1/900/voice-message.ogg",
+                    "proxy_url": "", "content_type": "audio/ogg", "duration_secs": 14.6,
+                    "waveform": base64::engine::general_purpose::STANDARD.encode(&waveform)
+                }]);
+                store.apply("MESSAGE_CREATE", &voice);
+                self.open_channel(general.clone());
+                let app = self.clone();
+                let mode = mode.to_owned();
+                glib::timeout_add_local_once(Duration::from_millis(1500), move || match mode.as_str() {
+                    "view-raw" => app.show_raw(crate::view_raw::RawTarget::Message {
+                        channel_id: general_id,
+                        message_id: Snowflake::new(reacted),
+                    }),
+                    "chat-reactors" => {
+                        let chip = descendants::<gtk::ToggleButton>(&app.window.clone().upcast())
+                            .into_iter()
+                            .find(|chip| chip.has_css_class("kc-reaction"));
+                        let Some(chip) = chip else {
+                            eprintln!("demo: no reaction");
+                            return;
+                        };
+                        let popover = app.demo_reactors_popover(chip.upcast_ref(), "thumbsup", general_id, 5, users);
+                        if let Ok(path) = std::env::var("KUBECORD_SCREENSHOT") {
+                            glib::timeout_add_local_once(Duration::from_millis(1500), move || {
+                                if let Err(error) = crate::app::save_window_png(&popover, std::path::Path::new(&format!("{path}.menu.png"))) {
+                                    eprintln!("demo: could not save who reacted: {error}");
+                                }
+                            });
+                        }
+                    }
+                    _ => {}
                 });
             }
             "embed" => {

@@ -1458,6 +1458,14 @@ impl State {
     }
 
     fn reaction(&mut self, data: &Value, removed: bool, events: &mut Vec<StoreEvent>) {
+        /// One more (or fewer) normal or super reaction in the split count.
+        fn count_reaction(details: &mut Option<crate::message::ReactionCountDetails>, burst: bool, added: bool) {
+            if let Some(details) = details {
+                let count = if burst { &mut details.burst } else { &mut details.normal };
+                *count = if added { *count + 1 } else { count.saturating_sub(1) };
+            }
+        }
+
         let (Some(channel_id), Some(message_id), Some(user_id)) = (
             snowflake(data, "channel_id"),
             snowflake(data, "message_id"),
@@ -1471,6 +1479,8 @@ impl State {
             return;
         };
         let me = self.me.as_ref().map(|me| me.id) == Some(user_id);
+        // A super reaction (`burst`, or `type` 1).
+        let burst = data["burst"].as_bool().unwrap_or(false) || data["type"].as_u64() == Some(1);
 
         let Some(buffer) = self.messages.get_mut(&channel_id) else {
             return;
@@ -1486,6 +1496,7 @@ impl State {
             if let Some(reaction) = message.reactions.iter_mut().find(|reaction| same(reaction)) {
                 if removed {
                     reaction.count = reaction.count.saturating_sub(1);
+                    count_reaction(&mut reaction.count_details, burst, false);
                     if me {
                         reaction.me = false;
                     }
@@ -1493,6 +1504,7 @@ impl State {
                     // The server echoes our own optimistic reaction.
                     if !(me && reaction.me) {
                         reaction.count += 1;
+                        count_reaction(&mut reaction.count_details, burst, true);
                     }
                     if me {
                         reaction.me = true;
@@ -1504,6 +1516,10 @@ impl State {
                     count: 1,
                     me,
                     emoji: emoji.clone(),
+                    count_details: Some(crate::message::ReactionCountDetails {
+                        burst: u32::from(burst),
+                        normal: u32::from(!burst),
+                    }),
                 });
             }
         });
@@ -2238,6 +2254,28 @@ mod tests {
             let messages = state.messages(Snowflake(10));
             assert!(messages[0].reactions.is_empty());
         });
+    }
+
+    #[test]
+    fn super_reactions_are_counted_apart() {
+        let store = Store::new();
+        store.apply("MESSAGE_CREATE", &message(100, 10, "hello"));
+        let react = |name: &str, user: &str, burst: bool| {
+            store.apply(
+                name,
+                &json!({"channel_id": "10", "message_id": "100", "user_id": user, "emoji": {"name": "🔥"}, "burst": burst}),
+            );
+        };
+        react("MESSAGE_REACTION_ADD", "1", true);
+        store.read(|state| assert!(state.messages(Snowflake(10))[0].reactions[0].burst_only()));
+        react("MESSAGE_REACTION_ADD", "2", false);
+        store.read(|state| {
+            let reaction = &state.messages(Snowflake(10))[0].reactions[0];
+            assert_eq!(reaction.count, 2);
+            assert!(!reaction.burst_only());
+        });
+        react("MESSAGE_REACTION_REMOVE", "2", false);
+        store.read(|state| assert!(state.messages(Snowflake(10))[0].reactions[0].burst_only()));
     }
 
     #[test]

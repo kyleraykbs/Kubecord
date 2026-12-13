@@ -169,6 +169,14 @@ impl AppState {
             }),
             self,
         );
+        if self.view_raw_on() {
+            add(
+                "View Raw",
+                false,
+                Box::new(move |app| app.show_raw(crate::view_raw::RawTarget::Guild(guild_id))),
+                self,
+            );
+        }
         if !info.owner {
             let name = info.name.clone();
             add(

@@ -1141,6 +1141,16 @@ impl Profile {
                 profile.app.set_status("User ID copied");
             }),
         ));
+        if self.app.view_raw_on() {
+            let guild = model.guild;
+            entries.push((
+                "View Raw",
+                false,
+                Box::new(move |profile| {
+                    profile.app.show_raw(crate::view_raw::RawTarget::User { user_id, guild });
+                }),
+            ));
+        }
         for (title, danger, action) in entries {
             let button = gtk::Button::with_label(title);
             button.add_css_class("flat");

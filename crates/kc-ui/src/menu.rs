@@ -49,6 +49,8 @@ fn menu_icon(text: &str) -> Option<&'static str> {
         "Copy User ID" | "Copy Message ID" | "Copy Channel ID" | "Copy Server ID" | "Copy Text" | "Copy Link" => {
             &["edit-copy-symbolic"]
         }
+        "View Raw" => &["text-x-generic-symbolic", "document-properties-symbolic"],
+        "Download" => &["folder-download-symbolic", "document-save-symbolic"],
         "Add Friend" | "Accept Friend Request" => &["contact-new-symbolic", "list-add-symbolic"],
         "Remove Friend" | "Cancel Friend Request" => &["list-remove-symbolic"],
         "Block" => &["action-unavailable-symbolic", "dialog-error-symbolic"],
@@ -551,6 +553,15 @@ impl AppState {
             }),
             self,
         );
+        if self.view_raw_on() {
+            let guild = ctx.guild;
+            add(
+                "View Raw",
+                false,
+                Box::new(move |app| app.show_raw(crate::view_raw::RawTarget::User { user_id, guild })),
+                self,
+            );
+        }
 
         // -- relationships -----------------------------------------------
         if !ctx.is_me && !ctx.bot {

@@ -2500,17 +2500,23 @@ impl HttpClient {
         self.set_favorite_gif(url, "", 0, 0, 0, false).await
     }
 
-    /// Users who reacted with an emoji (first 25).
+    /// The first `limit` people who reacted with an emoji: normal
+    /// reactions, or super (burst) ones. Pointing at a reaction, the web
+    /// client asks for 3 (`MessageReactionsStore.getReactions(…, 3, type)`,
+    /// query `limit`, then `type`: 0 normal, 1 burst).
     pub async fn reactors(
         &self,
         channel_id: Snowflake,
         message_id: Snowflake,
         emoji: &str,
+        limit: u8,
+        burst: bool,
     ) -> Result<Vec<User>> {
         let value = self
             .get(&format!(
-                "/channels/{channel_id}/messages/{message_id}/reactions/{}?limit=25&type=0",
-                encode_emoji(emoji)
+                "/channels/{channel_id}/messages/{message_id}/reactions/{}?limit={limit}&type={}",
+                encode_emoji(emoji),
+                u8::from(burst)
             ))
             .await?;
         Self::parse(value, StatusCode::OK)
