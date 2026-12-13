@@ -158,6 +158,12 @@ impl AppState {
             Box::new(move |app| app.set_guild_muted(guild_id, !muted)),
             self,
         );
+        add(
+            "Notification Settings",
+            false,
+            Box::new(move |app| app.show_server_notifications(guild_id)),
+            self,
+        );
 
         separator();
         add(
@@ -211,9 +217,10 @@ impl AppState {
             if response != "leave" {
                 return;
             }
-            let Some((_, http, _)) = app.active() else {
+            let Some((account, http, _)) = app.active() else {
                 return;
             };
+            crate::account_watch::expect_removal(account, guild_id);
             app.spawn(
                 async move { http.leave_guild(guild_id).await },
                 |app, result| match result {

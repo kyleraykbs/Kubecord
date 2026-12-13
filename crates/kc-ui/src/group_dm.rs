@@ -469,9 +469,10 @@ impl AppState {
 
     /// Closes a DM or leaves a group DM, and leaves its page if it is open.
     pub(crate) fn close_private_channel(self: &Rc<Self>, channel_id: Snowflake) {
-        let Some((_, http, store)) = self.active() else {
+        let Some((account, http, store)) = self.active() else {
             return;
         };
+        crate::account_watch::expect_removal(account, channel_id);
         self.spawn(
             async move { http.close_dm(channel_id).await },
             move |app, result| match result {

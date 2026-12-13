@@ -149,6 +149,16 @@ impl AppState {
             |p| p.notify_server_removed,
             |p, on| p.notify_server_removed = on,
         );
+        let removals = adw::ActionRow::new();
+        removals.set_title("Removals");
+        removals.set_subtitle("Everyone and everything that dropped you, and when.");
+        let show = gtk::Button::with_label("Show");
+        show.set_valign(gtk::Align::Center);
+        let app = self.clone();
+        show.connect_clicked(move |_| app.show_removals());
+        removals.add_suffix(&show);
+        removals.set_activatable_widget(Some(&show));
+        notifier.add_row(&removals);
 
         let joined = self.feature(
             &account,

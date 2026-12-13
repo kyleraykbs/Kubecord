@@ -395,9 +395,10 @@ impl AppState {
         let parent = panel.dialog.clone();
         let (app, panel) = (self.clone(), panel.clone());
         dialog.connect_response(Some("delete"), move |_, _| {
-            let Some((_, http, _)) = app.active() else {
+            let Some((account, http, _)) = app.active() else {
                 return;
             };
+            crate::account_watch::expect_removal(account, guild);
             let panel = panel.clone();
             app.with_mfa(
                 "delete this server",

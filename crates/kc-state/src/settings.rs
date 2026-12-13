@@ -129,9 +129,23 @@ pub struct GuildSettings {
     /// or a guild without settings: the server's default).
     pub message_notifications: u8,
     pub channel_overrides: HashMap<Snowflake, ChannelOverride>,
+    /// No notices for the server's new events.
+    pub mute_scheduled_events: bool,
+    /// Muted channels are left out of the channel list.
+    pub hide_muted_channels: bool,
+    /// The server's notifications also go to your phone. Discord's default
+    /// is on; a guild with no settings entry has it on too (see
+    /// [`GuildSettings::mobile_push_of`]).
+    pub mobile_push: bool,
 }
 
 impl GuildSettings {
+    /// Whether a guild's notifications reach the phone, given its settings
+    /// entry if it has one (none means Discord's default: on).
+    pub fn mobile_push_of(settings: Option<&Self>) -> bool {
+        settings.is_none_or(|settings| settings.mobile_push)
+    }
+
     /// Parses one `user_guild_settings` entry; returns the guild id (`None`
     /// for the DM settings) with the settings.
     pub fn parse(value: &Value) -> (Option<Snowflake>, Self) {
@@ -166,6 +180,9 @@ impl GuildSettings {
                     .as_u64()
                     .map_or(level::INHERIT, |level| level as u8),
                 channel_overrides,
+                mute_scheduled_events: value["mute_scheduled_events"].as_bool().unwrap_or(false),
+                hide_muted_channels: value["hide_muted_channels"].as_bool().unwrap_or(false),
+                mobile_push: value["mobile_push"].as_bool().unwrap_or(true),
             },
         )
     }
@@ -218,6 +235,18 @@ mod tests {
             serde_json::from_value(json!({"id": "123", "name": "x", "guild_ids": ["1"]})).unwrap();
         assert!(folder.is_folder());
         assert_eq!(folder.id, Some(123));
+    }
+
+    #[test]
+    fn the_other_server_toggles_are_read() {
+        let (_, settings) = GuildSettings::parse(&json!({
+            "guild_id": "1", "mute_scheduled_events": true, "hide_muted_channels": true, "mobile_push": false
+        }));
+        assert!(settings.mute_scheduled_events && settings.hide_muted_channels && !settings.mobile_push);
+        // Without the field, and without an entry at all: Discord's default.
+        let (_, bare) = GuildSettings::parse(&json!({"guild_id": "1"}));
+        assert!(bare.mobile_push && !bare.mute_scheduled_events && !bare.hide_muted_channels);
+        assert!(GuildSettings::mobile_push_of(None));
     }
 
     #[test]

@@ -559,6 +559,12 @@ pub enum UiEvent {
         name: String,
         data: serde_json::Value,
     },
+    /// Something for the account features: a removal, a join, the
+    /// account's devices (see [`crate::account_watch`]).
+    AccountChange {
+        account: AccountId,
+        change: crate::account_watch::AccountChange,
+    },
     /// A DM call started or stopped ringing us.
     CallRinging {
         account: AccountId,
@@ -935,6 +941,7 @@ fn spawn_account(
             registry.insert(account, handle.clone());
         }
         let (control_tx, mut control_rx) = mpsc::unbounded_channel::<VoiceControl>();
+        let mut watch = crate::account_watch::Watch::default();
         let saved_volumes = crate::volumes::Volumes::load();
         let mut voice = VoiceRuntime {
             handle,
@@ -991,7 +998,19 @@ fn spawn_account(
                             // Seen by the message logger before the store
                             // drops a deleted message.
                             crate::logger::observe(account, &name, &data, &store);
+                            // Removals, joins and devices, judged against
+                            // the store as it was before the event.
+                            let watched = watch.observe(
+                                account,
+                                &name,
+                                &data,
+                                &store,
+                                kc_state::time::unix_millis_now(),
+                            );
                             store.apply(&name, &data);
+                            for change in watched {
+                                let _ = ui.send(UiEvent::AccountChange { account, change }).await;
+                            }
                             // Activities already running when we connect.
                             for instance in running_activities(&name, &data) {
                                 let _ = ui

@@ -1,6 +1,7 @@
 //! GTK4/libadwaita interface for kubecord.
 
 mod account_notice;
+mod account_watch;
 mod add_app;
 mod activities;
 mod activity_mods;
@@ -39,6 +40,7 @@ mod composer;
 mod upload_compress;
 mod connection_icons;
 mod devices;
+mod new_server;
 mod content;
 mod declared;
 mod decorations;
@@ -65,6 +67,7 @@ mod members;
 mod menu;
 mod moderation;
 mod notifications;
+mod removals;
 mod ping;
 mod player;
 mod profile;
