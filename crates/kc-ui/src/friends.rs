@@ -214,12 +214,14 @@ impl AppState {
         // off the page, which stops the filling of this one.
         const FIRST: usize = 30;
         const BATCH: usize = 40;
-        let at_top = self
-            .friends_box
-            .ancestor(gtk::ScrolledWindow::static_type())
-            .and_downcast::<gtk::ScrolledWindow>()
-            .is_none_or(|scroll| scroll.vadjustment().value() <= 0.0);
-        let first = if at_top { FIRST } else { usize::MAX };
+        // Only a tab newly shown fills in batches; a redraw of the tab on
+        // screen (a presence change) is built whole, so it doesn't shrink
+        // and jump under the reader.
+        thread_local! {
+            static SHOWN: std::cell::Cell<Option<FriendsTab>> = const { std::cell::Cell::new(None) };
+        }
+        let fresh = SHOWN.replace(Some(tab)) != Some(tab);
+        let first = if fresh { FIRST } else { usize::MAX };
         let mut rows = rows.into_iter();
         for row in rows.by_ref().take(first) {
             list.append(&self.friend_row(&row));

@@ -16,6 +16,8 @@
 //! - `mobile`: Ada online on her phone only (a phone for a dot).
 //! - `prefs-<page>`: the app's Settings open on that page (`features`, …).
 //! - `dm`: the DM with Ada open.
+//! - `dm-scroll`: a long DM scrolled up by hand; prints where the view
+//!   stays every 100 ms.
 //! - `dm-status`: the DM list, Ada with a long custom status;
 //!   `dm-status-tall` with rows taller than their text (room to wrap).
 //! - `logging-in`: the account connected but not yet sent by Discord
@@ -2189,6 +2191,34 @@ impl AppState {
                 if let Some(dm) = channel(DM) {
                     self.open_channel(dm);
                 }
+            }
+            // `dm-scroll`: a long DM, scrolled up by hand a moment after it
+            // opens; prints where the view is every 100 ms after (it must
+            // stay where it was put).
+            "dm-scroll" => {
+                for index in 0..80u64 {
+                    let id = id_at(6_000_000 - index * 60_000, index);
+                    let mut value = message(id, 1 + index % 2, &format!("DM message {index} with some words to wrap a little"));
+                    value["channel_id"] = json!(DM.to_string());
+                    value.as_object_mut().map(|object| object.remove("guild_id"));
+                    store.apply("MESSAGE_CREATE", &value);
+                }
+                if let Some(dm) = channel(DM) {
+                    self.open_channel(dm);
+                }
+                let app = self.clone();
+                glib::timeout_add_local_once(Duration::from_millis(2500), move || {
+                    let adjustment = app.messages_scroll.vadjustment();
+                    let target = (adjustment.upper() - adjustment.page_size() - 900.0).max(0.0);
+                    eprintln!("demo: scroll to {target:.0} (upper {:.0})", adjustment.upper());
+                    adjustment.set_value(target);
+                    let ticks = std::cell::Cell::new(0);
+                    glib::timeout_add_local(Duration::from_millis(100), move || {
+                        eprintln!("demo: value {:.0} upper {:.0}", adjustment.value(), adjustment.upper());
+                        ticks.set(ticks.get() + 1);
+                        if ticks.get() < 25 { glib::ControlFlow::Continue } else { glib::ControlFlow::Break }
+                    });
+                });
             }
             "font-toggle" => {
                 // Theming's "Use Discord's Font" switched on and off by its

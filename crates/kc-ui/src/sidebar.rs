@@ -156,10 +156,12 @@ impl AppState {
         {
             GtkWindowExt::set_focus(&self.window, None::<&gtk::Widget>);
         }
-        // A list shown from the top may fill in a batch at a time; one
-        // being kept where it was scrolled to is built whole, so it does
-        // not shrink under the reader.
-        self.fill_channels(shown, kept.is_none_or(|value| value <= 0.0));
+        // A list newly shown (the first after login, or switching to it)
+        // may fill in a batch at a time. A rebuild of the list already on
+        // screen (a status or unread change, often several a second) is
+        // built whole: refilled in batches it shrank and grew under the
+        // reader, and the view jumped.
+        self.fill_channels(shown, !same_list);
 
         // Put the list back now, and again once the new rows have been
         // measured, since the viewport clamps the value to its old height

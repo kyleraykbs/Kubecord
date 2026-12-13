@@ -192,6 +192,21 @@ fn select(text: &gtk::Widget, from: usize, to: usize) {
     }
 }
 
+/// Drops GTK's own selection inside one text widget, if it has one.
+fn unselect_native(text: &gtk::Widget) {
+    if let Some(label) = text.downcast_ref::<gtk::Label>() {
+        if label.selection_bounds().is_some() {
+            label.select_region(0, 0);
+        }
+    } else if let Some(view) = text.downcast_ref::<gtk::TextView>() {
+        let buffer = view.buffer();
+        if buffer.has_selection() {
+            let at = buffer.iter_at_mark(&buffer.get_insert());
+            buffer.select_range(&at, &at);
+        }
+    }
+}
+
 /// The text view tag that highlights a selection across messages.
 const SELECTED_TAG: &str = "kc-selected-across";
 
@@ -257,8 +272,10 @@ impl AppState {
         });
     }
 
-    /// Clears a selection across messages.
-    fn clear_selection(&self) {
+    /// Clears a selection across messages, and any selection left inside
+    /// one message's text, everywhere in the chat: rows redrawn since, or
+    /// a selection GTK made itself, must not linger beside a new one.
+    pub(crate) fn clear_selection(&self) {
         let marked = SELECTION.with_borrow_mut(|selection| {
             selection.across = false;
             selection.start = None;
@@ -267,6 +284,28 @@ impl AppState {
         });
         for text in marked {
             select(&text, 0, 0);
+        }
+        let bodies: Vec<gtk::Widget> =
+            self.chat.borrow().rows.iter().map(|entry| entry.body.clone().upcast()).collect();
+        for body in bodies {
+            for text in texts_of(&body) {
+                unselect_native(&text);
+                if let Some(label) = text.downcast_ref::<gtk::Label>() {
+                    if label.attributes().is_some() {
+                        label.set_attributes(None);
+                    }
+                } else if let Some(view) = text.downcast_ref::<gtk::TextView>() {
+                    let buffer = view.buffer();
+                    if let Some(tag) = buffer.tag_table().lookup(SELECTED_TAG) {
+                        let (start, end) = buffer.bounds();
+                        let mut probe = start;
+                        if probe.has_tag(&tag) || probe.forward_to_tag_toggle(Some(&tag)) {
+                            buffer.remove_tag(&tag, &start, &end);
+                            crate::content::settle_height(view);
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -355,15 +394,40 @@ impl AppState {
                     return;
                 }
                 // Into another message (or from a message's text into its
-                // code block): the drag is ours from here.
+                // code block): the drag is ours from here. The start text's
+                // own selection gives way to ours (two highlights otherwise).
                 gesture.set_state(gtk::EventSequenceState::Claimed);
                 SELECTION.with_borrow_mut(|selection| selection.across = true);
+                let chat = app.chat.borrow();
+                if let Some(entry) = chat.rows.get(start.row) {
+                    for text in texts_of(entry.body.upcast_ref()) {
+                        unselect_native(&text);
+                    }
+                }
             }
             SELECTION.with_borrow_mut(|selection| selection.end = Some(point));
             app.show_selection(start, point);
             app.scroll_near_edge(y);
         });
         self.messages_list.add_controller(drag);
+
+        // A press anywhere outside the chat drops the selection too.
+        let outside = gtk::GestureClick::new();
+        outside.set_button(0);
+        outside.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let app = Rc::downgrade(self);
+        outside.connect_pressed(move |gesture, _, x, y| {
+            let Some(app) = app.upgrade() else { return };
+            let inside = gesture
+                .widget()
+                .and_then(|window| window.pick(x, y, gtk::PickFlags::DEFAULT))
+                .is_some_and(|picked| picked.is_ancestor(&app.messages_list) || picked == *app.messages_list.upcast_ref::<gtk::Widget>());
+            let any = SELECTION.with_borrow(|selection| !selection.marked.is_empty());
+            if !inside && any {
+                app.clear_selection();
+            }
+        });
+        self.window.add_controller(outside);
 
         // Ctrl+C copies a selection across messages.
         let keys = gtk::EventControllerKey::new();
@@ -438,5 +502,33 @@ impl AppState {
         self.show_selection(start, end);
         eprintln!("demo: selected {start:?} to {end:?}");
         eprintln!("demo: copies {:?}", self.selected_across());
+        eprintln!("demo: highlighted texts {}", self.highlighted_count());
+        // A second selection, as a new press starts one: only it may show.
+        if std::env::var_os("KUBECORD_SELECT_AGAIN").is_some() {
+            self.clear_selection();
+            eprintln!("demo: after a new press, highlighted texts {}", self.highlighted_count());
+            if let (Some((x1, y1)), Some((x2, y2))) = (middle(2), middle(1))
+                && let (Some(start), Some(end)) = (self.select_point(x1, y1), self.select_point(x2, y2))
+            {
+                SELECTION.with_borrow_mut(|selection| {
+                    selection.start = Some((x1, y1, start));
+                    selection.end = Some(end);
+                    selection.across = true;
+                });
+                self.show_selection(start, end);
+                eprintln!("demo: second selection, highlighted texts {}", self.highlighted_count());
+            }
+        }
+    }
+
+    /// How many message texts in the chat show a highlight (demo check).
+    fn highlighted_count(&self) -> usize {
+        self.chat
+            .borrow()
+            .rows
+            .iter()
+            .flat_map(|entry| texts_of(entry.body.upcast_ref()))
+            .filter(|text| text.downcast_ref::<gtk::Label>().is_some_and(|label| label.attributes().is_some()))
+            .count()
     }
 }
