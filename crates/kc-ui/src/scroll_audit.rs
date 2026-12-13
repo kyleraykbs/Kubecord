@@ -193,6 +193,10 @@ struct Findings {
     /// The list's place in the scrolled content.
     list_top: Option<f64>,
     rows: usize,
+    /// Each row's height as last painted (by the row's address).
+    heights: std::collections::HashMap<usize, i32>,
+    /// Rows out of view that changed height after they were first painted.
+    resized_out_of_view: u32,
 }
 
 impl AppState {
@@ -319,6 +323,50 @@ impl AppState {
         }
         seen.rows = rows;
 
+        // The content is drawn where the scroll value says.
+        if !crate::scroll_anchor::placed(&self.messages_scroll) {
+            let fault = format!("frame {}: the list was painted placed for another scroll value (value {value:.0})", seen.frames);
+            seen.faults.push(fault);
+        }
+
+        // A message in view keeps the height it was first painted with:
+        // one changing pushes everything under it. (Out of view they may,
+        // as the first message does when older ones go in above it; the
+        // view is held through that.)
+        {
+            use glib::translate::ToGlibPtr;
+            let page = adjustment.page_size();
+            let chat = self.chat.borrow();
+            let mut changed = Vec::new();
+            for entry in &chat.rows {
+                let height = entry.row.height();
+                if height <= 0 || !entry.row.is_mapped() {
+                    continue;
+                }
+                let stash: glib::translate::Stash<'_, *mut gtk::ffi::GtkListBoxRow, _> = entry.row.to_glib_none();
+                if let Some(before) = seen.heights.insert(stash.0 as usize, height)
+                    && before != height
+                    && let Some(bounds) = entry.row.compute_bounds(&self.messages_scroll)
+                {
+                    let top = f64::from(bounds.y());
+                    let in_view = top < page && top + f64::from(before.max(height)) > 0.0;
+                    changed.push((entry.id, before, height, top, in_view));
+                }
+            }
+            drop(chat);
+            for (id, before, height, top, in_view) in changed {
+                if in_view {
+                    let fault = format!(
+                        "frame {}: message {id} in view (at {top:.0}) went from {before} to {height} px high",
+                        seen.frames
+                    );
+                    seen.faults.push(fault);
+                } else {
+                    seen.resized_out_of_view += 1;
+                }
+            }
+        }
+
         // The list's place in the scrolled content.
         if let Some(column) = self.messages_list.parent()
             && let Some(bounds) = self.messages_list.compute_bounds(&column)
@@ -335,8 +383,11 @@ impl AppState {
         }
 
         // The followed message: where it is on screen.
+        // From where GTK really put it in the window, not from the scroll
+        // value: the value can be right while the list is still placed for
+        // the old one.
         let place = |row: &gtk::ListBoxRow| {
-            row.compute_bounds(&self.messages_list).map(|bounds| f64::from(bounds.y()) - value)
+            row.compute_bounds(&self.messages_scroll).map(|bounds| f64::from(bounds.y()))
         };
         let current = seen
             .followed
@@ -426,8 +477,8 @@ impl AppState {
             problems += 1;
         }
         eprintln!(
-            "scroll-audit: profile {profile}: {} frames ({} gliding), {} loads, {} rows, {} faults",
-            seen.frames, seen.gliding_frames, seen.loads, seen.rows, problems
+            "scroll-audit: profile {profile}: {} frames ({} gliding), {} loads, {} rows, {} resized out of view, {} faults",
+            seen.frames, seen.gliding_frames, seen.loads, seen.rows, seen.resized_out_of_view, problems
         );
         eprintln!("scroll-audit: {}", if problems == 0 { "PASS" } else { "FAIL" });
         std::process::exit(if problems == 0 { 0 } else { 1 });

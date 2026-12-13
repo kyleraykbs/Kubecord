@@ -280,40 +280,32 @@ impl AppState {
             keeper.borrow_mut().painted(&app.messages_list, &app.messages_scroll);
         };
         let take_anchor = Rc::new(take_anchor);
-        // After each layout (GTK's own runs first), before the paint: where
-        // the message being read really is. A row's height measured before
-        // layout can differ from the one it is given (text that settles its
-        // wrapping as it is laid out), so the place worked out in
-        // `connect_changed` below can be off; this puts it right from the
-        // real places, and GTK lays out again before painting.
-        let settle_anchor = {
+        // After each layout (GTK's own runs first: its handler was there
+        // before this one), before the paint: the view is put where the
+        // bottom or the message being read stays in place, and GTK lays
+        // out again before painting.
+        let settle = {
             let app = Rc::downgrade(self);
             move || {
                 if let Some(app) = app.upgrade() {
-                    app.hold_anchor_after_layout();
+                    app.settle_scroll_after_layout();
                 }
             }
         };
-        let settle_anchor = Rc::new(settle_anchor);
-        let after_paint = {
-            let take_anchor = take_anchor.clone();
-            move |clock: &gtk::gdk::FrameClock| {
+        let settle = Rc::new(settle);
+        let watch_frames = move |window: &adw::ApplicationWindow| {
+            if let Some(clock) = window.frame_clock() {
                 let take_anchor = take_anchor.clone();
                 clock.connect_after_paint(move |_| take_anchor());
-                let settle_anchor = settle_anchor.clone();
-                clock.connect_layout(move |_| settle_anchor());
+                let settle = settle.clone();
+                clock.connect_layout(move |_| settle());
             }
         };
-        match self.window.frame_clock() {
-            Some(clock) => after_paint(&clock),
-            None => {
-                self.window.connect_realize(move |window| {
-                    if let Some(clock) = window.frame_clock() {
-                        after_paint(&clock);
-                    }
-                });
-            }
+        // A window realized again has a new frame clock.
+        if self.window.is_realized() {
+            watch_frames(&self.window);
         }
+        self.window.connect_realize(watch_frames);
         let app = self.clone();
         adjustment.connect_value_changed(move |adjustment| {
             let distance = adjustment.upper() - adjustment.page_size() - adjustment.value();
@@ -372,31 +364,14 @@ impl AppState {
         self.connect_cross_select();
 
         // The content height changes when rows are added and when images
-        // finish loading; keep the reading position through both.
-        // This runs while the list is being laid out, before the frame is
-        // drawn: the view is put right now, so no frame shows it moved.
+        // finish loading. The view is not moved here: GTK emits this at the
+        // end of the viewport's allocation and would leave the list drawn
+        // for the old value. It is noted, and put right after the layout
+        // (`settle_scroll_after_layout`), before the frame is painted.
         let app = self.clone();
-        adjustment.connect_changed(move |adjustment| {
-            use crate::scroll_anchor::{Hold, hold};
-            let (how, keeper) = {
-                let chat = app.chat.borrow();
-                let pinned = chat.pin.is_some_and(|(_, until)| std::time::Instant::now() < until);
-                let anchored = chat.keeper.borrow().anchor().is_some();
-                (hold(pinned, chat.at_bottom, anchored), chat.keeper.clone())
-            };
-            let wanted = match how {
-                Hold::Bottom => Some(adjustment.upper() - adjustment.page_size()),
-                Hold::Anchor => keeper.borrow().wanted(&app.messages_list, &app.messages_scroll),
-                Hold::Pinned | Hold::Free => None,
-            };
-            if let Some(wanted) = wanted {
-                let moved = wanted - adjustment.value();
-                if moved.abs() > 0.5 {
-                    crate::scroll_anchor::Keeper::hold_to(&keeper, adjustment, wanted);
-                    // A glide under way goes on from the moved view.
-                    crate::smooth_scroll::shift(&app.messages_scroll, moved);
-                }
-            }
+        adjustment.connect_changed(move |_| {
+            let keeper = app.chat.borrow().keeper.clone();
+            keeper.borrow_mut().resized();
             app.queue_scroll_settle();
         });
 
@@ -945,27 +920,21 @@ impl AppState {
         keeper.borrow_mut().replaced(&old.row, &row);
     }
 
-    /// Moves the view so the message being read is where it was, from the
-    /// places just laid out (see `connect_chat`).
-    fn hold_anchor_after_layout(&self) {
-        use crate::scroll_anchor::{Hold, hold};
+    /// After each layout, before the paint: keeps the bottom or the message
+    /// being read where it was, from the places just laid out (see
+    /// [`crate::scroll_anchor::settle`]).
+    fn settle_scroll_after_layout(&self) {
+        use crate::scroll_anchor::{hold, settle};
         let (how, keeper) = {
             let chat = self.chat.borrow();
             let pinned = chat.pin.is_some_and(|(_, until)| std::time::Instant::now() < until);
             let anchored = chat.keeper.borrow().anchor().is_some();
             (hold(pinned, chat.at_bottom, anchored), chat.keeper.clone())
         };
-        if how != Hold::Anchor {
-            return;
-        }
-        let wanted = keeper.borrow().laid_out(&self.messages_list, &self.messages_scroll);
-        let adjustment = self.messages_scroll.vadjustment();
-        if let Some(wanted) = wanted {
-            let moved = wanted - adjustment.value();
-            if moved.abs() > 0.5 {
-                crate::scroll_anchor::Keeper::hold_to(&keeper, &adjustment, wanted);
-                crate::smooth_scroll::shift(&self.messages_scroll, moved);
-            }
+        let moved = settle(&keeper, &self.messages_scroll, how);
+        if moved != 0.0 {
+            // A glide under way goes on from the moved view.
+            crate::smooth_scroll::shift(&self.messages_scroll, moved);
         }
     }
 

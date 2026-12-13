@@ -1412,16 +1412,30 @@ Demos: `KUBECORD_DEMO=places-…` (list at the top of `demo.rs`).
 ## Scroll anchoring, smooth scrolling, and tests for what broke (2026-12-13)
 
 - Chat scroll anchoring (`scroll_anchor.rs`, `Keeper` in `ChatView`): the
-  message at the top of the view and its offset are kept; on every
-  `adjustment::changed` (emitted while the viewport is laid out, before the
-  frame is drawn) the row's new top is worked out from the rows' measured
-  heights (`ListBox` lays rows out at their *minimum* height for the
-  width) and the view set in the same frame. Anything later (idle, a tick
-  callback: ticks run before layout) shows one frame wrong. The offset
-  follows every user scroll by the value delta; the anchor is re-taken
-  only after a paint (frame clock `after-paint`), never between a change
-  and its layout (rows in but not placed: base came out −1480 and
-  cancelled the correction). Replaced rows hand the anchor on.
+  message at the top of the view and its offset are kept. After every
+  layout, before the paint (frame clock `layout`, connected after the
+  window is realized so GTK's own handler runs first), `settle` reads
+  where that row was really put and sets the value so it shows where it
+  was; GTK lays out again before painting (it loops the layout phase up
+  to 4 times). Following the bottom goes through the same `settle`, only
+  when `changed` reported a new height. The offset follows every user
+  scroll by the value delta; the anchor is re-taken only after a paint
+  (`after-paint`), never between a change and its layout. Replaced rows
+  hand the anchor on.
+- NEVER set the adjustment's value from its `changed` signal (see "the
+  reallocation the new value queues is dropped" far above: this was known
+  and done again anyway). The viewport emits `changed` at the end of its
+  allocation, after placing the list for the old value, and
+  `gtk_widget_allocate` clears `alloc_needed` afterwards: the value is
+  right, the list is drawn where it was, for a frame or until the next
+  scroll. For a while the chat predicted the value in `changed` and
+  corrected after layout; a frame was only right when the prediction was
+  wrong (the correction then re-placed the list). `settle` also checks
+  `placed()` (the viewport's child is at −value) and queues an allocate
+  if not, and a test pins GTK's behaviour.
+- Measure a row's place on screen with `compute_bounds(&scroll)`, never
+  `compute_bounds(&list).y − value`: the second is blind to the list
+  being placed for another value, and passed while frames were wrong.
 - Tests that see painted frames must use `after-paint`; a tick-callback
   check passed with a late correction. The GTK test in `scroll_anchor`
   fails (862–890 px) with either regression put back. In GTK tests keep
@@ -1446,7 +1460,10 @@ Demos: `KUBECORD_DEMO=places-…` (list at the top of `demo.rs`).
   every painted frame checks the followed message's place + the glide's
   remaining distance never changes between wheel steps, that the glide
   never stalls (≥1.5 px expected and nothing moved), goes back or stops
-  early, and that the list never moves in its column. Exit 0 = PASS.
+  early, and that the list never moves in its column. Places are taken
+  from where rows are drawn in the scrolled window (not from the value),
+  the content must be `placed()` every frame, and no message in view may
+  change height after it was first painted. Exit 0 = PASS.
 - `cargo test -p kubecord --test scroll_audit` runs it in headless Weston
   (`--renderer=pixman --refresh-rate`, socket in `$XDG_RUNTIME_DIR`: the
   scratch path is too long for a socket) at 144 and 60 Hz. Skips without

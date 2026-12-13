@@ -84,3 +84,13 @@ fn scrolling_through_history_is_perfect_at_144_hz_with_everything_slow() {
 fn scrolling_through_history_is_perfect_at_60_hz() {
     audit("mixed", 60);
 }
+
+#[test]
+fn scrolling_through_history_is_perfect_at_60_hz_with_everything_slow() {
+    audit("slow", 60);
+}
+
+#[test]
+fn scrolling_through_history_is_perfect_at_240_hz() {
+    audit("fast", 240);
+}
