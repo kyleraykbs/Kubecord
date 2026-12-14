@@ -1518,3 +1518,19 @@ Demos: `KUBECORD_DEMO=places-…` (list at the top of `demo.rs`).
   (`remember_past_top`), and a step that turns back starts from the view,
   not the aim. Elsewhere (the DM list) spinning up at the top piled up aim
   that a scroll down had to undo before anything moved.
+
+## The first load's hitch: code highlighting compiled on the main thread (2026-12-13)
+
+- `KUBECORD_DEMO=scroll-audit KUBECORD_AUDIT_COLD=1` (release build) times
+  building and measuring one message of each kind, cold then warm. The
+  first code block in a language cost 13-37 ms (syntect compiles a
+  language's rules when first reached; `warm()` only loaded the set), so
+  the first older page holding code dropped 2-5 frames at 144 Hz.
+- `code::warm` (a thread at start) now highlights a sample in the common
+  languages and both themes; `code::ready` says whether a language has
+  been highlighted all through once. `content::code_block` highlights a
+  ready language at once, and shows any other plain, colouring it in from
+  `gio::spawn_blocking` (colours only: the height does not change). Now
+  0.25-0.7 ms. Still cold: a first quote, 3.4 ms.
+- `KC_TIMING=1` also prints each history load's parts and every gap over
+  10 ms between painted frames in the audit.

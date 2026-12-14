@@ -2275,7 +2275,11 @@ impl AppState {
                 message_id,
             },
             StoreEvent::HistoryLoaded(channel_id) => {
+                let timing = std::time::Instant::now();
                 self.merge_logged(account, channel_id);
+                if std::env::var_os("KC_TIMING").is_some() {
+                    eprintln!("timing: merge_logged {:.1} ms", timing.elapsed().as_secs_f64() * 1000.0);
+                }
                 StoreEvent::HistoryLoaded(channel_id)
             }
             // An edit replaced the message: its earlier versions go back on.
@@ -2396,7 +2400,11 @@ impl AppState {
                 message_id,
             } => self.message_deleted(channel_id, message_id),
             StoreEvent::HistoryLoaded(channel_id) => {
+                let timing = std::time::Instant::now();
                 self.history_loaded(channel_id);
+                if std::env::var_os("KC_TIMING").is_some() {
+                    eprintln!("timing: history_loaded {:.1} ms", timing.elapsed().as_secs_f64() * 1000.0);
+                }
                 if selected_channel == Some(channel_id) {
                     self.ack_channel(channel_id);
                 }

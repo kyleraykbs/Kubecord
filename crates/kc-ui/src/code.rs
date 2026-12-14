@@ -3,7 +3,8 @@
 //! C/C++/C#, Java, Kotlin, Go, shell, SQL, JSON, YAML, TOML, Nix, Lua,
 //! HTML/CSS, Dockerfile, Zig, and many more), turned into Pango markup.
 
-use std::sync::LazyLock;
+use std::collections::HashSet;
+use std::sync::{LazyLock, Mutex};
 
 use gtk::glib;
 use syntect::easy::HighlightLines;
@@ -19,9 +20,45 @@ static THEMES: LazyLock<EmbeddedLazyThemeSet> = LazyLock::new(two_face::theme::e
 /// huge paste cannot stall the window.
 const MAX_HIGHLIGHT: usize = 20_000;
 
-/// Loads the languages ahead of the first code block (off the main thread).
+/// The languages (by syntax name) highlighted once already: their rules
+/// are compiled, so highlighting more in them is quick. The first block in
+/// a language compiles its rules: 13 to 37 ms for Rust, Python or
+/// JavaScript, which on the main thread dropped frames of a scroll.
+static READY: LazyLock<Mutex<HashSet<&'static str>>> = LazyLock::new(Mutex::default);
+
+/// Languages made ready at start, off the main thread: the ones most code
+/// blocks are in.
+const COMMON: &[&str] = &[
+    "rust", "python", "javascript", "typescript", "c", "cpp", "cs", "java", "go", "bash", "json",
+    "yaml", "toml", "nix", "lua", "html", "css", "sql", "diff", "kotlin", "ruby", "php", "markdown",
+    "xml", "swift", "dockerfile",
+];
+
+/// Loads the languages and themes ahead of the first code block, and
+/// compiles the common languages' rules (off the main thread).
 pub fn warm() {
     LazyLock::force(&SYNTAXES);
+    for language in COMMON {
+        prepare(language);
+    }
+}
+
+/// Whether a block in `language` highlights quickly now: its rules are
+/// compiled (or it is not a language known: nothing to compile).
+pub(crate) fn ready(language: &str) -> bool {
+    syntax_for(language).is_none_or(|syntax| READY.lock().is_ok_and(|ready| ready.contains(syntax.name.as_str())))
+}
+
+/// A little of what code blocks hold in most languages (names, calls,
+/// strings, numbers, comments of each kind): highlighting it compiles the
+/// rules a language uses most, each compiled when first reached.
+const SAMPLE: &str = "let x = f(\"s\", 'c', 1.5) // c\n# c\n/* c */ -- c\nfn g() { return [x]; }\n<a b=\"c\">d</a>\n";
+
+/// Compiles `language`'s rules and both themes, by highlighting a sample.
+pub(crate) fn prepare(language: &str) {
+    for dark in [true, false] {
+        let _ = highlight(SAMPLE, language, dark);
+    }
 }
 
 /// The syntax for a code block's language tag: a name (`rust`), a file
@@ -94,6 +131,10 @@ pub(crate) fn highlight(code: &str, language: &str, dark: bool) -> Option<String
             markup.push_str("</span>");
         }
     }
+    // All of it done: what it used is compiled.
+    if let Ok(mut ready) = READY.lock() {
+        ready.insert(syntax.name.as_str());
+    }
     // The final line break would show as a blank line.
     while markup.ends_with("\n</span>") {
         let cut = markup.len() - "\n</span>".len();
@@ -105,6 +146,33 @@ pub(crate) fn highlight(code: &str, language: &str, dark: bool) -> Option<String
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_language_is_ready_once_highlighted() {
+        // Unknown: nothing to compile, always ready.
+        assert!(ready("not-a-language"));
+        // A language no test highlights before this one.
+        assert!(!ready("haskell"));
+        prepare("haskell");
+        assert!(ready("haskell"));
+        // By any of its names.
+        assert!(ready("hs"));
+    }
+
+    #[test]
+    fn a_prepared_language_highlights_far_quicker_than_a_cold_one() {
+        let block = "local x = \"a\" -- note\nfunction f(y) return y * 2 end\nprint(f(x))\n";
+        let timed = |language: &str| {
+            let started = std::time::Instant::now();
+            assert!(highlight(block, language, true).is_some());
+            started.elapsed()
+        };
+        // Two languages no other test touches: one cold, one prepared.
+        let cold = timed("erlang");
+        prepare("scala");
+        let prepared = timed("scala");
+        assert!(prepared * 4 < cold, "prepared {prepared:?}, cold {cold:?}");
+    }
 
     #[test]
     fn common_languages_and_aliases_are_known() {

@@ -600,8 +600,15 @@ fn code_block(code: &str, language: Option<&str>) -> gtk::Widget {
     let block = gtk::Box::new(gtk::Orientation::Vertical, 2);
     block.add_css_class("kc-codeblock");
     let dark = adw::StyleManager::default().is_dark();
-    let highlighted = language.and_then(|language| crate::code::highlight(code, language, dark));
-    if let Some(language) = language.filter(|_| highlighted.is_some()) {
+    // A language whose rules are not compiled yet would hold the window
+    // while they are: shown plain now, coloured in from a worker thread.
+    let known = language.is_some_and(|language| crate::code::syntax_for(language).is_some());
+    let later = known && language.is_some_and(|language| !crate::code::ready(language));
+    let highlighted = match language {
+        Some(language) if !later => crate::code::highlight(code, language, dark),
+        _ => None,
+    };
+    if let Some(language) = language.filter(|_| highlighted.is_some() || later) {
         let tag = gtk::Label::new(Some(language));
         tag.add_css_class("kc-code-language");
         tag.set_xalign(0.0);
@@ -618,6 +625,15 @@ fn code_block(code: &str, language: Option<&str>) -> gtk::Widget {
     match highlighted {
         Some(markup) => text.set_markup(&markup),
         None => text.set_text(code),
+    }
+    if later && let Some(language) = language {
+        let (code, language, label) = (code.to_owned(), language.to_owned(), text.downgrade());
+        glib::MainContext::default().spawn_local(async move {
+            let markup = gtk::gio::spawn_blocking(move || crate::code::highlight(&code, &language, dark)).await;
+            if let (Ok(Some(markup)), Some(label)) = (markup, label.upgrade()) {
+                label.set_markup(&markup);
+            }
+        });
     }
     block.append(&text);
     block.upcast()

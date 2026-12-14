@@ -783,7 +783,7 @@ impl AppState {
         );
     }
 
-    fn build_entry(
+    pub(crate) fn build_entry(
         self: &Rc<Self>,
         message: &Message,
         previous: Option<&Message>,
@@ -1063,7 +1063,11 @@ impl AppState {
                 return glib::ControlFlow::Break;
             }
             let budget = slice_budget(clock.refresh_info(clock.frame_time()).0);
+            let timing = std::time::Instant::now();
             let built = app.build_older_slice(channel_id, left.get(), budget, first.replace(false));
+            if std::env::var_os("KC_TIMING").is_some() {
+                eprintln!("timing: slice of {built} rows {:.1} ms", timing.elapsed().as_secs_f64() * 1000.0);
+            }
             left.set(left.get().saturating_sub(built));
             if built > 0 && left.get() > 0 {
                 return glib::ControlFlow::Continue;

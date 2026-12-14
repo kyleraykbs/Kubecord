@@ -202,7 +202,80 @@ struct Findings {
     waits: Vec<(f64, usize)>,
 }
 
+/// Messages of every kind, each the first of its kind the window builds,
+/// for timing what a first one costs (`KUBECORD_AUDIT_COLD`).
+fn cold_samples(pictures: &[(String, u32, u32)]) -> Vec<(&'static str, Value)> {
+    let base = |id: u64, content: &str| {
+        let mut value = varied(0, id, pictures, None);
+        value["content"] = json!(content);
+        value
+    };
+    let mut samples = vec![
+        ("plain text", base(9_000_001 << 22, "hello there")),
+        ("unicode emoji", base(9_000_002 << 22, "nice 😀🎉👍🏽")),
+        ("emoji only", base(9_000_003 << 22, "🔥")),
+        ("custom emoji", base(9_000_004 << 22, "look <:blob:123456789012345678>")),
+        ("link", base(9_000_005 << 22, "see https://example.com/page?x=1")),
+        ("invite", base(9_000_006 << 22, "join discord.gg/abcdef")),
+        ("spoiler", base(9_000_007 << 22, "||secret|| text")),
+        ("rust code", base(9_000_008 << 22, "```rust\nfn main() {}\n```")),
+        ("python code", base(9_000_009 << 22, "```py\nprint(1)\n```")),
+        ("js code", base(9_000_010 << 22, "```js\nlet a = 1;\n```")),
+        ("erlang code (cold)", base(9_000_015 << 22, "```erlang\n-module(m).\nf(X) -> X * 2.\n```")),
+        ("inline code", base(9_000_011 << 22, "use `cargo` here")),
+        ("heading", base(9_000_012 << 22, "# Big title\nand text")),
+        ("timestamp", base(9_000_013 << 22, "at <t:1700000000:R>")),
+        ("role mention", base(9_000_014 << 22, "hey <@&55> and <#77000>")),
+    ];
+    for (name, n) in [("attachment", 3u64), ("embed with image", 4), ("rich embed", 5), ("reactions", 7), ("two attachments", 8), ("quote", 9)] {
+        samples.push((name, varied(n, (9_000_100 + n) << 22, pictures, None)));
+    }
+    let mut video = base(9_000_200 << 22, "");
+    video["attachments"] = json!([{"id": "1", "filename": "clip.mp4", "size": 1000, "url": "file:///nonexistent/clip.mp4",
+        "proxy_url": "", "content_type": "video/mp4", "width": 640, "height": 360}]);
+    samples.push(("video", video));
+    let mut gifv = base(9_000_201 << 22, "https://tenor.com/view/x-1");
+    gifv["embeds"] = json!([{"type": "gifv", "url": "https://tenor.com/view/x-1",
+        "thumbnail": {"url": "file:///nonexistent/x.png", "width": 200, "height": 200},
+        "video": {"url": "file:///nonexistent/x.mp4", "width": 200, "height": 200}}]);
+    samples.push(("gifv", gifv));
+    let mut sticker = base(9_000_202 << 22, "");
+    sticker["sticker_items"] = json!([{"id": "749054660769218631", "name": "Wave", "format_type": 1}]);
+    samples.push(("sticker", sticker));
+    let mut poll = base(9_000_203 << 22, "");
+    poll["poll"] = json!({"question": {"text": "Lunch?"}, "answers": [
+        {"answer_id": 1, "poll_media": {"text": "Pizza"}}, {"answer_id": 2, "poll_media": {"text": "Soup"}}],
+        "expiry": "2030-01-01T00:00:00+00:00", "allow_multiselect": false, "layout_type": 1});
+    samples.push(("poll", poll));
+    samples
+}
+
 impl AppState {
+    /// Times building a row of each kind of message, cold then warm, and
+    /// prints them (`KUBECORD_AUDIT_COLD`): what a first one of a kind
+    /// costs the frame that builds it.
+    pub(crate) fn audit_cold(self: &Rc<Self>, store: &kc_state::Store, pictures: &[(String, u32, u32)]) {
+        let samples = cold_samples(pictures);
+        let messages: Vec<(&str, kc_state::Message)> =
+            samples.iter().filter_map(|(name, value)| Some((*name, parse(value)?))).collect();
+        eprintln!("cold: {} of {} samples parsed", messages.len(), samples.len());
+        for round in ["cold", "warm"] {
+            for (name, message) in &messages {
+                let started = Instant::now();
+                let entry = store.read(|state| self.build_entry(message, None, state));
+                let built = started.elapsed().as_secs_f64() * 1000.0;
+                // And what styling and laying it out costs.
+                let list = crate::chat::new_message_list();
+                list.append(&entry.row);
+                let started = Instant::now();
+                let _ = list.measure(gtk::Orientation::Vertical, 600);
+                let measured = started.elapsed().as_secs_f64() * 1000.0;
+                eprintln!("cold: {round} {name:>18}: build {built:6.2} ms, measure {measured:6.2} ms");
+            }
+        }
+        std::process::exit(0);
+    }
+
     /// Runs the audit (see the module).
     pub(crate) fn scroll_audit(self: &Rc<Self>, store: &kc_state::Store) {
         let profile = match std::env::var("KUBECORD_AUDIT_PROFILE").as_deref() {
@@ -214,6 +287,12 @@ impl AppState {
         let dir = std::env::temp_dir().join(format!("kubecord-audit-{}", std::process::id()));
         let pictures = Rc::new(make_pictures(&dir, 12));
         crate::images::set_delivery_delay(Some(image_delay));
+        if std::env::var_os("KUBECORD_AUDIT_COLD").is_some_and(|cold| !cold.is_empty()) {
+            let app = self.clone();
+            let store = store.clone();
+            glib::timeout_add_local_once(Duration::from_millis(1500), move || app.audit_cold(&store, &pictures));
+            return;
+        }
 
         // The DM, its newest 60 messages, older pages on request.
         store.apply(
@@ -356,6 +435,9 @@ impl AppState {
             && glide.is_some()
         {
             let wait = now.duration_since(before).as_secs_f64() * 1000.0;
+            if wait > 10.0 && std::env::var_os("KC_TIMING").is_some() {
+                eprintln!("timing: GAP {wait:.1} ms before frame {} ({rows} rows)", seen.frames);
+            }
             seen.waits.push((wait, rows));
             seen.waits.sort_by(|a, b| b.0.total_cmp(&a.0));
             seen.waits.truncate(12);
