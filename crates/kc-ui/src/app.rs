@@ -173,6 +173,10 @@ pub fn run() -> glib::ExitCode {
                 let started = std::time::Instant::now();
                 ui_state.handle_event(event);
                 let elapsed = started.elapsed();
+                // Anything over a millisecond, for the hitch record.
+                if elapsed >= Duration::from_millis(1) {
+                    crate::stalls::mark(label, Some(elapsed));
+                }
                 if elapsed >= Duration::from_millis(16) && crate::logging::diagnostics() {
                     tracing::warn!(
                         event = label,
@@ -2275,11 +2279,9 @@ impl AppState {
                 message_id,
             },
             StoreEvent::HistoryLoaded(channel_id) => {
-                let timing = std::time::Instant::now();
-                self.merge_logged(account, channel_id);
-                if std::env::var_os("KC_TIMING").is_some() {
-                    eprintln!("timing: merge_logged {:.1} ms", timing.elapsed().as_secs_f64() * 1000.0);
-                }
+                // Off the main thread: what the log adds comes a moment
+                // after the rows (the log can be busy, and is big).
+                self.merge_logged_later(account, channel_id);
                 StoreEvent::HistoryLoaded(channel_id)
             }
             // An edit replaced the message: its earlier versions go back on.

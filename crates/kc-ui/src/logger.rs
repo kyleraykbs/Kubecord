@@ -12,6 +12,7 @@
 //! it; it is pruned as entries expire.
 
 use std::collections::HashMap;
+use std::rc::Rc;
 use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -411,30 +412,49 @@ const SCHEMA: &str = "
     );
 ";
 
+/// A connection to the log, set up (made the first time).
+fn open_db() -> Option<Connection> {
+    let dir = folder()?;
+    std::fs::create_dir_all(&dir).ok()?;
+    let connection = Connection::open(dir.join("log.sqlite3"))
+        .inspect_err(|error| tracing::warn!(%error, "could not open the message log"))
+        .ok()?;
+    // Reading goes on while another connection writes; a write waits its
+    // turn rather than failing.
+    let _ = connection.pragma_update(None, "journal_mode", "WAL");
+    let _ = connection.busy_timeout(std::time::Duration::from_secs(10));
+    connection
+        .execute_batch(SCHEMA)
+        .inspect_err(|error| tracing::warn!(%error, "could not set up the message log"))
+        .ok()?;
+    // Columns added later: absent from a log made before them (the
+    // error for one already there is expected).
+    for column in [
+        "ALTER TABLE logged ADD COLUMN kind INTEGER NOT NULL DEFAULT 2",
+        "ALTER TABLE logged_media ADD COLUMN size INTEGER NOT NULL DEFAULT 0",
+    ] {
+        let _ = connection.execute(column, []);
+    }
+    Some(connection)
+}
+
 /// Runs `work` on the open log (opening it the first time).
 fn with_db<T>(work: impl FnOnce(&Connection) -> rusqlite::Result<T>) -> Option<T> {
     let mut db = LOGGER.db.lock().ok()?;
     if db.is_none() {
-        let dir = folder()?;
-        std::fs::create_dir_all(&dir).ok()?;
-        let connection = Connection::open(dir.join("log.sqlite3"))
-            .inspect_err(|error| tracing::warn!(%error, "could not open the message log"))
-            .ok()?;
-        connection
-            .execute_batch(SCHEMA)
-            .inspect_err(|error| tracing::warn!(%error, "could not set up the message log"))
-            .ok()?;
-        // Columns added later: absent from a log made before them (the
-        // error for one already there is expected).
-        for column in [
-            "ALTER TABLE logged ADD COLUMN kind INTEGER NOT NULL DEFAULT 2",
-            "ALTER TABLE logged_media ADD COLUMN size INTEGER NOT NULL DEFAULT 0",
-        ] {
-            let _ = connection.execute(column, []);
-        }
-        *db = Some(connection);
+        *db = Some(open_db()?);
     }
     work(db.as_ref()?)
+        .inspect_err(|error| tracing::warn!(%error, "message log"))
+        .ok()
+}
+
+/// Runs `work` on a connection of its own: for the clean-up passes, which
+/// take a second or more on a big log and must not hold everything else
+/// that uses the log (the window waited on them).
+fn with_own_db<T>(work: impl FnOnce(&Connection) -> rusqlite::Result<T>) -> Option<T> {
+    let connection = open_db()?;
+    work(&connection)
         .inspect_err(|error| tracing::warn!(%error, "message log"))
         .ok()
 }
@@ -639,7 +659,7 @@ fn held_since(db: &Connection, since: i64) -> rusqlite::Result<i64> {
 /// earlier versions). Only the kinds whose clean-up is on are touched; past
 /// that, a limit is left exceeded.
 pub(crate) fn enforce_limits(prefs: &LoggerPrefs) {
-    let paths = with_db(|db| enforce_on(db, prefs, now())).unwrap_or_default();
+    let paths = with_own_db(|db| enforce_on(db, prefs, now())).unwrap_or_default();
     remove_media_files(&paths);
 }
 
@@ -988,7 +1008,7 @@ pub(crate) fn prune() {
     let prefs = LOGGER.settings.lock().map(|settings| settings.0).unwrap_or_default();
     enforce_limits(&prefs);
     let now = now();
-    let paths: Vec<String> = with_db(|db| {
+    let paths: Vec<String> = with_own_db(|db| {
         let mut query = db.prepare(
             "SELECT m.path FROM logged_media m JOIN logged l ON l.id = m.message_id
              WHERE l.media_until IS NOT NULL AND l.media_until < ?1",
@@ -1131,44 +1151,155 @@ impl crate::shell::AppState {
         }
     }
 
+    fn store_of(&self, account: AccountId) -> Option<kc_state::Store> {
+        self.model.borrow().sessions.get(&account).map(|session| session.store.clone())
+    }
+
     /// Adds the logged deleted messages of `channel` that fall in its loaded
     /// stretch (after history replaced or grew it), and the earlier versions
-    /// of the edited ones.
+    /// of the edited ones. Waits for the log: for a channel opening, before
+    /// its rows are built (see [`AppState::merge_logged_later`]).
     pub(crate) fn merge_logged(&self, account: AccountId, channel: Snowflake) {
-        let store = self
-            .model
-            .borrow()
-            .sessions
-            .get(&account)
-            .map(|session| session.store.clone());
-        let Some(store) = store else {
+        let Some(store) = self.store_of(account) else {
             return;
         };
-        store.write(|state| {
-            let Some(buffer) = state.messages.get_mut(&channel) else {
-                return;
-            };
-            let messages = buffer.messages();
-            let (Some(first), Some(last)) = (messages.first().map(|m| m.id), messages.last().map(|m| m.id)) else {
-                return;
-            };
-            let high = if buffer.is_detached() { last } else { Snowflake::new(i64::MAX as u64) };
-            let missing: Vec<Message> = deleted_between(channel, first, high)
-                .into_iter()
-                .filter(|message| buffer.get(message.id).is_none())
-                .collect();
-            if !missing.is_empty() {
-                buffer.extend(missing);
-            }
-            for (id, found) in edits_between(channel, first, high) {
-                buffer.update_with(id, |message| {
-                    if message.edits.is_empty() {
-                        message.edits = found;
-                    }
-                });
+        let Some((low, high)) = store.read(|state| logged_span(state, channel)) else {
+            return;
+        };
+        let found = (deleted_between(channel, low, high), edits_between(channel, low, high));
+        store.write(|state| apply_logged(state, channel, found));
+    }
+
+    /// [`AppState::merge_logged`] with the log asked off the main thread
+    /// (a page of history: the log is big, and another pass may be using
+    /// it), and what it adds then put in the chat if it is open.
+    pub(crate) fn merge_logged_later(self: &Rc<Self>, account: AccountId, channel: Snowflake) {
+        let Some(store) = self.store_of(account) else {
+            return;
+        };
+        let Some((low, high)) = store.read(|state| logged_span(state, channel)) else {
+            return;
+        };
+        self.spawn(
+            async move {
+                tokio::task::spawn_blocking(move || (deleted_between(channel, low, high), edits_between(channel, low, high)))
+                    .await
+                    .ok()
+            },
+            move |app, found| {
+                let Some(found) = found else {
+                    return;
+                };
+                let Some(store) = app.store_of(account) else {
+                    return;
+                };
+                let (added, edited) = store.write(|state| apply_logged(state, channel, found));
+                crate::stalls::mark(format!("log: {} deleted, {} edited added", added.len(), edited.len()), None);
+                for id in added {
+                    app.message_added(channel, id);
+                }
+                for id in edited {
+                    app.message_updated(channel, id);
+                }
+            },
+        );
+    }
+}
+
+/// The stretch of `channel` loaded, for asking the log about: from its
+/// oldest message to its newest (or on to the present when it reaches it).
+fn logged_span(state: &kc_state::State, channel: Snowflake) -> Option<(Snowflake, Snowflake)> {
+    let buffer = state.messages.get(&channel)?;
+    let messages = buffer.messages();
+    let (first, last) = (messages.first()?.id, messages.last()?.id);
+    let high = if buffer.is_detached() { last } else { Snowflake::new(i64::MAX as u64) };
+    Some((first, high))
+}
+
+/// Puts what the log has (`deleted` messages, earlier versions by message)
+/// into `channel`'s messages; returns the ids added and those given their
+/// earlier versions.
+fn apply_logged(
+    state: &mut kc_state::State,
+    channel: Snowflake,
+    (deleted, edits): (Vec<Message>, HashMap<Snowflake, Vec<kc_state::MessageEdit>>),
+) -> (Vec<Snowflake>, Vec<Snowflake>) {
+    let Some(buffer) = state.messages.get_mut(&channel) else {
+        return (Vec::new(), Vec::new());
+    };
+    let missing: Vec<Message> = deleted.into_iter().filter(|message| buffer.get(message.id).is_none()).collect();
+    let added: Vec<Snowflake> = missing.iter().map(|message| message.id).collect();
+    if !missing.is_empty() {
+        buffer.extend(missing);
+    }
+    let mut edited = Vec::new();
+    for (id, found) in edits {
+        let mut given = false;
+        buffer.update_with(id, |message| {
+            if message.edits.is_empty() {
+                message.edits = found;
+                given = true;
             }
         });
+        if given {
+            edited.push(id);
+        }
     }
+    (added, edited)
+}
+
+/// For the scroll audit (`KUBECORD_AUDIT_LOGGER`): times what a page of
+/// history asks of the log, in the channel logged most, and the clean-up
+/// pass, against whatever log is in the data folder.
+pub(crate) fn audit_timings() {
+    let timed = |what: &str, work: &mut dyn FnMut()| {
+        let started = std::time::Instant::now();
+        work();
+        eprintln!("logger: {what}: {:.1} ms", started.elapsed().as_secs_f64() * 1000.0);
+    };
+    let mut busiest = None;
+    timed("open", &mut || {
+        busiest = with_db(|db| {
+            db.query_row(
+                "SELECT channel_id, MIN(id), MAX(id), COUNT(*) FROM logged GROUP BY channel_id ORDER BY COUNT(*) DESC LIMIT 1",
+                [],
+                |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?, row.get::<_, i64>(2)?, row.get::<_, i64>(3)?)),
+            )
+            .optional()
+        })
+        .flatten();
+    });
+    let Some((channel, low, high, count)) = busiest else {
+        eprintln!("logger: nothing logged");
+        return;
+    };
+    eprintln!("logger: busiest channel has {count} messages");
+    let channel = Snowflake::new(channel as u64);
+    // Pages from the newest back, as scrolling up asks for them: from the
+    // first message of the page to the present.
+    let span = (high - low) / 10;
+    for page in 1..=3 {
+        let from = Snowflake::new((high - span * page) as u64);
+        let top = Snowflake::new(i64::MAX as u64);
+        timed(&format!("page {page}: deleted_between"), &mut || {
+            let _ = deleted_between(channel, from, top);
+        });
+        timed(&format!("page {page}: edits_between"), &mut || {
+            let _ = edits_between(channel, from, top);
+        });
+    }
+    // The clean-up on a thread, as at start, while the window asks the log
+    // for a page: how long the asking waits.
+    let cleanup = std::thread::spawn(prune);
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    let from = Snowflake::new((high - span) as u64);
+    timed("a page asked during the clean-up", &mut || {
+        let _ = deleted_between(channel, from, Snowflake::new(i64::MAX as u64));
+        let _ = edits_between(channel, from, Snowflake::new(i64::MAX as u64));
+    });
+    let started = std::time::Instant::now();
+    let _ = cleanup.join();
+    eprintln!("logger: the clean-up finished {:.1} ms later", started.elapsed().as_secs_f64() * 1000.0);
 }
 
 #[cfg(test)]

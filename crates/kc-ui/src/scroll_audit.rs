@@ -287,6 +287,10 @@ impl AppState {
         let dir = std::env::temp_dir().join(format!("kubecord-audit-{}", std::process::id()));
         let pictures = Rc::new(make_pictures(&dir, 12));
         crate::images::set_delivery_delay(Some(image_delay));
+        if std::env::var_os("KUBECORD_AUDIT_LOGGER").is_some_and(|on| !on.is_empty()) {
+            crate::logger::audit_timings();
+            std::process::exit(0);
+        }
         if std::env::var_os("KUBECORD_AUDIT_COLD").is_some_and(|cold| !cold.is_empty()) {
             let app = self.clone();
             let store = store.clone();
@@ -421,6 +425,11 @@ impl AppState {
     fn audit_frame(&self, findings: &Rc<RefCell<Findings>>) {
         let mut seen = findings.borrow_mut();
         seen.frames += 1;
+        // KC_AUDIT_STALL: hold the window once, to see the hitch record.
+        if seen.frames == 600 && std::env::var_os("KC_AUDIT_STALL").is_some() {
+            crate::stalls::mark("the audit holds the window on purpose", None);
+            std::thread::sleep(Duration::from_millis(60));
+        }
         let adjustment = self.messages_scroll.vadjustment();
         let value = adjustment.value();
         let glide = crate::smooth_scroll::glide_state(&self.messages_scroll);

@@ -284,10 +284,16 @@ impl Inner {
         let callbacks = self.waiting.borrow_mut().remove(&url).unwrap_or_default();
         match texture {
             Some(texture) => {
+                let started = Instant::now();
                 self.remember(&url, &texture);
+                let count = callbacks.len();
                 for callback in callbacks {
                     callback(&texture);
                 }
+                crate::stalls::mark(
+                    format!("image {}x{} shown in {count} place(s)", texture.width(), texture.height()),
+                    Some(started.elapsed()),
+                );
             }
             None => {
                 self.failed.borrow_mut().insert(url, Instant::now());

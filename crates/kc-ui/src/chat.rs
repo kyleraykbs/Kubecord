@@ -327,10 +327,34 @@ impl AppState {
         let settle = Rc::new(settle);
         let watch_frames = move |window: &adw::ApplicationWindow| {
             if let Some(clock) = window.frame_clock() {
+                // How long a frame's update and layout (styling, text, the
+                // tick callbacks) and its paint take, for the hitch record
+                // when one is long.
+                const NOTED: std::time::Duration = std::time::Duration::from_millis(8);
+                let phase = Rc::new(std::cell::Cell::new(None::<std::time::Instant>));
+                let started = phase.clone();
+                clock.connect_before_paint(move |_| started.set(Some(std::time::Instant::now())));
                 let take_anchor = take_anchor.clone();
-                clock.connect_after_paint(move |_| take_anchor());
+                let painted = phase.clone();
+                clock.connect_after_paint(move |_| {
+                    if let Some(since) = painted.take()
+                        && since.elapsed() >= NOTED
+                    {
+                        crate::stalls::mark("paint", Some(since.elapsed()));
+                    }
+                    take_anchor();
+                });
                 let settle = settle.clone();
-                clock.connect_layout(move |_| settle());
+                let laid_out = phase.clone();
+                clock.connect_layout(move |_| {
+                    if let Some(since) = laid_out.get()
+                        && since.elapsed() >= NOTED
+                    {
+                        crate::stalls::mark("update, style and layout", Some(since.elapsed()));
+                    }
+                    laid_out.set(Some(std::time::Instant::now()));
+                    settle();
+                });
             }
         };
         // A window realized again has a new frame clock.
@@ -1065,6 +1089,7 @@ impl AppState {
             let budget = slice_budget(clock.refresh_info(clock.frame_time()).0);
             let timing = std::time::Instant::now();
             let built = app.build_older_slice(channel_id, left.get(), budget, first.replace(false));
+            crate::stalls::mark(format!("built {built} older rows"), Some(timing.elapsed()));
             if std::env::var_os("KC_TIMING").is_some() {
                 eprintln!("timing: slice of {built} rows {:.1} ms", timing.elapsed().as_secs_f64() * 1000.0);
             }

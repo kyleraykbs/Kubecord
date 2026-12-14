@@ -99,6 +99,7 @@ mod slash;
 mod smooth_scroll;
 mod sounds;
 mod spelling;
+mod stalls;
 mod style;
 mod theme;
 mod tile_grid;

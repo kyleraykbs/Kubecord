@@ -176,6 +176,11 @@ pub(crate) fn glide_by(scroll: &gtk::ScrolledWindow, steps: f64) -> bool {
                 return glib::ControlFlow::Break;
             }
             let now = clock.frame_time();
+            // Frames come one after another while gliding: a long gap is
+            // the window being held (written down, with what held it).
+            if let Some(before) = state.frame_time {
+                crate::stalls::frame_gap(now - before, clock.refresh_info(now).0);
+            }
             // The first frame moves by one frame's worth.
             let dt = state.frame_time.map_or(1.0 / 60.0, |before| (now - before) as f64 / 1_000_000.0);
             state.frame_time = Some(now);

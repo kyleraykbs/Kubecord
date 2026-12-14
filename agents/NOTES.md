@@ -1534,3 +1534,26 @@ Demos: `KUBECORD_DEMO=places-…` (list at the top of `demo.rs`).
   0.25-0.7 ms. Still cold: a first quote, 3.4 ms.
 - `KC_TIMING=1` also prints each history load's parts and every gap over
   10 ms between painted frames in the audit.
+
+## The message log held the window; a record of hitches (2026-12-13)
+
+- The log (369 MB on Kyle's machine) has one `Mutex<Connection>`. `prune`
+  at start (and hourly) took 1.4 s on it, holding the lock; the main
+  thread's `merge_logged` on every history page waited on it. Clean-up
+  passes now open a connection of their own (`with_own_db`; WAL and a busy
+  timeout on every connection): a page asked during the clean-up waited
+  3.7 ms instead of the whole pass. History pages merge logged deletions
+  and edits from a worker (`merge_logged_later`), then add/rebuild those
+  rows; a channel opening still merges before building.
+- `KUBECORD_DEMO=scroll-audit KUBECORD_AUDIT_LOGGER=1` with XDG_DATA_HOME
+  on a copy of a real log times the log's queries and the clean-up.
+- `stalls.rs`: while a smooth scroll glides, a gap of 3+ frames (and 25+
+  ms) between frames is written to `~/.cache/kubecord/stalls.log` with
+  the marks of what came just before (store events over 1 ms, older-row
+  slices, images shown, log merges, update/layout and paint over 8 ms).
+  Read it after a hitch instead of guessing. `KC_AUDIT_STALL=1` holds the
+  audit once on purpose, to see a record.
+- In headless Weston a first paint of ~150 ms appears with cold shader
+  caches (llvmpipe compiling pipelines); with the caches kept between runs
+  (as a real machine keeps them) it is gone. Don't chase it: point
+  MESA_SHADER_CACHE_DIR and XDG_CACHE_HOME at a kept folder when timing.
