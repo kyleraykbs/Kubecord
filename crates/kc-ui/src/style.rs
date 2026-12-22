@@ -1650,6 +1650,14 @@ image.kc-server-muted {
 .kc-spoiler-cover {
     border-radius: 8px;
 }
+/* Several pictures as one: rounded outside, nearly square between them. */
+.kc-mosaic {
+    border-radius: 8px;
+}
+.kc-mosaic .kc-media,
+.kc-mosaic .kc-spoiler-cover {
+    border-radius: 3px;
+}
 .kc-media-video {
     border-radius: 8px;
     background-color: black;

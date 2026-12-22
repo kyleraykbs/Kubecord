@@ -1808,8 +1808,8 @@ impl AppState {
             if let Some(text) = self.text_widget(&snapshot.message.content, guild, state) {
                 forwarded.append(&text);
             }
-            for attachment in &snapshot.message.attachments {
-                forwarded.append(&self.attachment_widget(attachment));
+            for widget in self.attachment_widgets(&snapshot.message.attachments) {
+                forwarded.append(&widget);
             }
             for embed in &snapshot.message.embeds {
                 if let Some(widget) = self.embed_widget(embed, guild, state) {
@@ -1819,8 +1819,7 @@ impl AppState {
             column.append(&forwarded);
         }
 
-        for attachment in &message.attachments {
-            let widget = self.attachment_widget(attachment);
+        for widget in self.attachment_widgets(&message.attachments) {
             widget.set_margin_top(2);
             column.append(&widget);
         }

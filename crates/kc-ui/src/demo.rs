@@ -61,6 +61,8 @@
 //!   `gif-video` a bare Klipy MP4 link (a `video` embed with only the video).
 //! - `file`: a message with a non-image file attachment, so the file card
 //!   (left-aligned name and size, Download button on the right) can be seen.
+//! - `mosaic`: messages of several pictures (`KUBECORD_MOSAIC`, e.g.
+//!   `ww,twv`: wide, tall, video, `s` spoiler; files as for `media`).
 //! - `media`: local pictures and a video (`KUBECORD_DEMO_MEDIA`, a folder
 //!   with wide.png, tall.png, spoiler.png, short.mp4), three of them
 //!   spoilers; prints each media frame's size. `media-reveal` uncovers the
@@ -1759,6 +1761,37 @@ impl AppState {
                 // can be seen.
                 let id = id_at(0, 42);
                 store.apply("MESSAGE_CREATE", &file_message(id, ADA));
+                self.open_channel(general);
+            }
+            "mosaic" => {
+                // Messages of several pictures (files as for `media`):
+                // KUBECORD_MOSAIC lists each message's, `w` wide, `t` tall,
+                // `s` a wide spoiler, `v` a video.
+                let dir = std::env::var("KUBECORD_DEMO_MEDIA").unwrap_or_else(|_| "/tmp".to_owned());
+                let sets = std::env::var("KUBECORD_MOSAIC").unwrap_or_else(|_| "ww,twv,wsttw".to_owned());
+                for (at, set) in sets.split(',').enumerate() {
+                    let files: Vec<serde_json::Value> = set
+                        .chars()
+                        .enumerate()
+                        .map(|(index, shape)| {
+                            let (name, path, kind, width, height) = match shape {
+                                't' => ("tall.png", "tall.png", "image/png", 600, 900),
+                                's' => ("SPOILER_zone.png", "spoiler.png", "image/png", 800, 400),
+                                'v' => ("short.mp4", "short.mp4", "video/mp4", 640, 360),
+                                _ => ("wide.png", "wide.png", "image/png", 1600, 900),
+                            };
+                            json!({
+                                "id": (1000 + at * 20 + index).to_string(), "filename": name, "size": 100000,
+                                "url": format!("file://{dir}/{path}"), "proxy_url": "",
+                                "content_type": kind, "width": width, "height": height,
+                            })
+                        })
+                        .collect();
+                    let author = if at % 2 == 0 { ADA } else { GRACE };
+                    let mut posted = message(id_at(60_000 - 1000 * at as u64, 30 + at as u64), author, set);
+                    posted["attachments"] = json!(files);
+                    store.apply("MESSAGE_CREATE", &posted);
+                }
                 self.open_channel(general);
             }
             "media" | "media-reveal" | "media-viewer" => {

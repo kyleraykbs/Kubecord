@@ -1557,3 +1557,18 @@ Demos: `KUBECORD_DEMO=places-…` (list at the top of `demo.rs`).
   caches (llvmpipe compiling pipelines); with the caches kept between runs
   (as a real machine keeps them) it is gone. Don't chase it: point
   MESA_SHADER_CACHE_DIR and XDG_CACHE_HOME at a kept folder when timing.
+
+## Mosaic of several pictures (2026-12-22)
+
+- Two or more pictures/videos in one message (also forwarded ones and bot
+  galleries) share a mosaic. `kc-state/src/mosaic.rs` places the tiles from
+  the pictures' sizes alone (no GTK, for the Android app too): the cheapest
+  sequence of full-width blocks (rows of 1-5, or one large beside a stack of
+  2-3), costed on cropping, uneven areas and tiles too small.
+  `kc-ui/src/mosaic.rs` is the widget; its height is known before anything
+  loads, so the scroll anchoring is not disturbed.
+- A video in a mosaic opens in the viewer even with "in window" off: a tile
+  has no room for the controls.
+- `KUBECORD_DEMO=mosaic KUBECORD_MOSAIC=ww,twv,wsttw` renders mixes. The
+  "Allocation width too small" CRITICALs at startup (sidebar's paned) come
+  once per layout pass and were there before.

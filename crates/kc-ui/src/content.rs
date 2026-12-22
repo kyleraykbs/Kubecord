@@ -406,6 +406,14 @@ fn fit(width: u32, height: u32) -> (i32, i32) {
     )
 }
 
+/// The size at which media covers a tile, at its own aspect and never
+/// larger than it is.
+fn cover(width: u32, height: u32, tile: (i32, i32)) -> (i32, i32) {
+    let (width, height) = (f64::from(width.max(1)), f64::from(height.max(1)));
+    let scale = (f64::from(tile.0) / width).max(f64::from(tile.1) / height).min(1.0);
+    ((width * scale).ceil().max(1.0) as i32, (height * scale).ceil().max(1.0) as i32)
+}
+
 /// Marks where a link starts and ends in markup put into a text view.
 const LINK_OPEN: char = '\u{e000}';
 const LINK_CLOSE: char = '\u{e001}';
@@ -958,8 +966,43 @@ impl AppState {
         flush(&mut run);
     }
 
+    /// A message's attachments, in order. Two or more pictures and videos
+    /// share one mosaic, where the first of them would be.
+    pub(crate) fn attachment_widgets(self: &Rc<Self>, attachments: &[Attachment]) -> Vec<gtk::Widget> {
+        let size = |attachment: &Attachment| {
+            let visual = !attachment.is_voice_message() && (attachment.is_image() || attachment.is_video());
+            visual.then_some(attachment.width.zip(attachment.height)).flatten()
+        };
+        let sizes: Vec<(u32, u32)> = attachments.iter().filter_map(size).collect();
+        if sizes.len() < 2 {
+            return attachments.iter().map(|attachment| self.attachment_widget(attachment)).collect();
+        }
+        let (places, _) = kc_state::mosaic::arrange(&sizes, crate::mosaic::WIDTH);
+        let mut places = places.into_iter();
+        let mut tiles = Vec::with_capacity(sizes.len());
+        let mut widgets = Vec::new();
+        let mut at = None;
+        for attachment in attachments {
+            if let (Some(size), Some(place)) = (size(attachment), size(attachment).and_then(|_| places.next())) {
+                at.get_or_insert(widgets.len());
+                tiles.push((self.attachment_tile(attachment, Some((place.width, place.height))), size));
+            } else {
+                widgets.push(self.attachment_widget(attachment));
+            }
+        }
+        let mosaic = max_width(&crate::mosaic::Mosaic::new(tiles), crate::mosaic::WIDTH);
+        widgets.insert(at.unwrap_or(0), mosaic.upcast());
+        widgets
+    }
+
     /// An image, video poster, audio or file card for one attachment.
     pub(crate) fn attachment_widget(self: &Rc<Self>, attachment: &Attachment) -> gtk::Widget {
+        self.attachment_tile(attachment, None)
+    }
+
+    /// [`Self::attachment_widget`], or with `tile` (its usual size there)
+    /// a picture that fills its place in a mosaic.
+    fn attachment_tile(self: &Rc<Self>, attachment: &Attachment, tile: Option<(i32, i32)>) -> gtk::Widget {
         if attachment.is_voice_message() {
             return self.voice_message_widget(attachment);
         }
@@ -998,7 +1041,7 @@ impl AppState {
                     width,
                     height,
                 }),
-            });
+            }, tile);
         }
 
         let card = gtk::Box::new(gtk::Orientation::Horizontal, 10);
@@ -1382,9 +1425,13 @@ impl AppState {
         Some(clamp.upcast())
     }
 
-    /// A preview of an image, video or GIF, sized to keep its aspect.
-    fn media_preview(self: &Rc<Self>, media: Media) -> gtk::Widget {
-        let (display_width, display_height) = fit(media.width, media.height);
+    /// A preview of an image, video or GIF, sized to keep its aspect; or,
+    /// with `tile`, one that fills a mosaic's tile of about that size.
+    fn media_preview(self: &Rc<Self>, media: Media, tile: Option<(i32, i32)>) -> gtk::Widget {
+        let (display_width, display_height) = match tile {
+            Some(tile) => cover(media.width, media.height, tile),
+            None => fit(media.width, media.height),
+        };
         let scale = self.window.scale_factor().max(1) as u32;
         let (pixel_width, pixel_height) =
             (display_width as u32 * scale, display_height as u32 * scale);
@@ -1403,8 +1450,11 @@ impl AppState {
         // A video's frame keeps its size before its poster arrives (or when
         // it has none), so the play badge sits in the middle of it and the
         // video played in it fills it.
-        let fixed_width = media.still.is_empty() || matches!(media.kind, MediaKind::Video { .. });
-        picture.set_size_request(if fixed_width { display_width } else { -1 }, display_height);
+        let fixed_width =
+            tile.is_some() || media.still.is_empty() || matches!(media.kind, MediaKind::Video { .. });
+        if tile.is_none() {
+            picture.set_size_request(if fixed_width { display_width } else { -1 }, display_height);
+        }
         // A spoiler is not loaded until revealed, and an empty picture is
         // as narrow as its cover's text. An empty paintable of the media's
         // size stands in (until the media replaces it), so the covered
@@ -1543,6 +1593,9 @@ impl AppState {
             cover.add_css_class("osd");
             cover.add_css_class("heading");
             cover.add_css_class("kc-spoiler-cover");
+            if tile.is_some() {
+                cover.set_ellipsize(gtk::pango::EllipsizeMode::End);
+            }
             cover.set_halign(gtk::Align::Fill);
             cover.set_valign(gtk::Align::Fill);
             overlay.add_overlay(&cover);
@@ -1661,9 +1714,11 @@ impl AppState {
                 if hidden.get() {
                     return;
                 }
-                // Over the window, as on Discord, when so set.
+                // Over the window, as on Discord, when so set. A video in a
+                // mosaic always: its tile has no room for the controls.
+                let small_video = tile.is_some() && matches!(action, OnClick::Inline(_));
                 if in_window
-                    && app.media_in_window()
+                    && (app.media_in_window() || small_video)
                     && let Some(frame) = frame.upgrade()
                     && app.open_media_overlay(frame.upcast_ref())
                 {
@@ -1683,6 +1738,9 @@ impl AppState {
             picture.set_cursor_from_name(Some("pointer"));
         }
 
+        if tile.is_some() {
+            return overlay.upcast();
+        }
         max_width(&overlay, display_width).upcast()
     }
 
@@ -1782,7 +1840,7 @@ impl AppState {
                             width: *width,
                             height: *height,
                         }),
-                }),
+                }, None),
             );
         }
 
@@ -1821,7 +1879,7 @@ impl AppState {
                     width,
                     height,
                 }),
-            }));
+            }, None));
         }
 
         let card = gtk::Box::new(gtk::Orientation::Vertical, 4);
@@ -1942,7 +2000,7 @@ impl AppState {
                 spoiler: false,
                 description: None,
                 favorite: None,
-            });
+            }, None);
             preview.set_margin_top(4);
             card.append(&preview);
         }
