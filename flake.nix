@@ -125,7 +125,8 @@
           # Crane builds the dependencies from a copy of the source with every
           # crate in it stubbed out. The patched http2 in vendor/ is one of
           # those dependencies, so it keeps its real source there.
-          cargoArtifacts = craneLib.buildDepsOnly (builtins.removeAttrs commonArgs [ "src" ] // {
+          # Without the commit: with it, every commit rebuilt every dependency.
+          cargoArtifacts = craneLib.buildDepsOnly (builtins.removeAttrs commonArgs [ "src" "GIT_HASH" ] // {
             dummySrc = craneLib.mkDummySrc {
               inherit src;
               extraDummyScript = ''
