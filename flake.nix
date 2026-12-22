@@ -197,6 +197,52 @@
             '';
           };
 
+          # Building for Android: `nix develop .#android`. Its own nixpkgs, as
+          # Google's SDK is unfree and its licence has to be accepted.
+          devShells.android =
+            let
+              androidPkgs = import inputs.nixpkgs {
+                inherit system;
+                overlays = [ (import inputs.rust-overlay) ];
+                config = {
+                  allowUnfree = true;
+                  android_sdk.accept_license = true;
+                };
+              };
+              sdk =
+                (androidPkgs.androidenv.composeAndroidPackages {
+                  platformVersions = [ "36" ];
+                  buildToolsVersions = [ "36.0.0" ];
+                  includeNDK = true;
+                  abiVersions = [ "arm64-v8a" ];
+                }).androidsdk;
+              sdkRoot = "${sdk}/libexec/android-sdk";
+            in
+            androidPkgs.mkShell {
+              packages = [
+                (androidPkgs.rust-bin.stable.latest.default.override {
+                  extensions = [ "rust-src" ];
+                  targets = [ "aarch64-linux-android" ];
+                })
+                sdk
+                androidPkgs.cargo-ndk
+                androidPkgs.gradle
+                androidPkgs.jdk21
+                # BoringSSL and Opus are built from source for the phone.
+                androidPkgs.cmake
+                androidPkgs.ninja
+                androidPkgs.git
+                androidPkgs.pkg-config
+              ];
+              ANDROID_HOME = sdkRoot;
+              ANDROID_NDK_HOME = "${sdkRoot}/ndk-bundle";
+              ANDROID_NDK_ROOT = "${sdkRoot}/ndk-bundle";
+              LIBCLANG_PATH = "${androidPkgs.llvmPackages.libclang.lib}/lib";
+              JAVA_HOME = "${androidPkgs.jdk21}";
+              # Gradle's own copy of aapt2 is not built for NixOS.
+              GRADLE_OPTS = "-Dorg.gradle.project.android.aapt2FromMavenOverride=${sdkRoot}/build-tools/36.0.0/aapt2";
+            };
+
           formatter = pkgs.nixfmt;
 
           checks = {
