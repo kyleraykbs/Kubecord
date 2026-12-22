@@ -381,7 +381,7 @@ impl LoginPage {
 
         let forms = gtk::Stack::new();
         forms.set_vhomogeneous(false);
-        forms.set_transition_type(gtk::StackTransitionType::Crossfade);
+        crate::motion::fade_pages(&forms);
         forms.add_named(&password_form, Some("password"));
         forms.add_named(&code_form, Some("code"));
         forms.add_named(&token_form, Some("token"));

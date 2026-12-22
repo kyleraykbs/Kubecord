@@ -186,6 +186,15 @@ pub struct CapturePreferences {
     /// Interface motion (menus popping in, page changes, effects). The
     /// system's reduce-motion setting wins when it asks for none.
     pub animations: bool,
+    /// How fast it is: one of [`crate::motion::MOTION_SPEEDS`].
+    pub motion_speed: crate::motion::MotionSpeed,
+    /// How much what is dragged swings from the pointer: one of
+    /// [`crate::motion::DRAG_WOBBLES`].
+    pub drag_wobble: crate::motion::DragWobble,
+    /// Buttons give under the pointer and spring back.
+    pub button_motion: bool,
+    /// People joining a call, reactions and new messages move in.
+    pub arrival_motion: bool,
     /// A mouse wheel's steps glide rather than jump (only with motion on).
     pub smooth_scrolling: bool,
     /// Show Discord's captchas in kubecord instead of sending the user to
@@ -444,6 +453,10 @@ impl Default for CapturePreferences {
             send_bitrate_kbps: 0,
             send_loss_percent: 10,
             animations: true,
+            motion_speed: crate::motion::MotionSpeed::Normal,
+            drag_wobble: crate::motion::DragWobble::Normal,
+            button_motion: true,
+            arrival_motion: true,
             smooth_scrolling: true,
             captcha_in_app: true,
             safety_limits: true,
@@ -699,7 +712,7 @@ impl CapturePreferences {
 
     /// Pushes the chosen devices and volumes into the media pipelines.
     pub fn apply_devices(&self) {
-        crate::motion::apply(self.animations);
+        crate::motion::apply(self);
         crate::smooth_scroll::set(self.smooth_scrolling);
         kc_media::processing::set(self.voice_processing());
         kc_media::audio::set_sending(kc_media::audio::Sending {

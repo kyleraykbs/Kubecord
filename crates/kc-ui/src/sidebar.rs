@@ -98,6 +98,13 @@ struct DmRow {
     pinned: bool,
 }
 
+thread_local! {
+    /// Who was in each voice channel when last drawn, to bring in those who
+    /// join (or are dragged there).
+    static VOICE_NEWCOMERS: std::cell::RefCell<crate::motion::Newcomers<Snowflake, Snowflake>> =
+        std::cell::RefCell::new(crate::motion::Newcomers::new());
+}
+
 impl AppState {
     /// Redraws the sidebar shortly after, coalescing however many events
     /// asked. A short delay (rather than the next idle) collapses the bursts
@@ -659,8 +666,15 @@ impl AppState {
                 } else {
                     self.channel_box.append(&button);
                 }
-                for user in &row.voice {
-                    self.channel_box.append(&self.voice_user_row(user, &row.channel));
+                let ids = row.voice.iter().map(|user| user.id).collect();
+                let new = VOICE_NEWCOMERS
+                    .with_borrow_mut(|lists| lists.seen(row.channel.id, ids, std::time::Instant::now()));
+                for (user, new) in row.voice.iter().zip(new) {
+                    let person = self.voice_user_row(user, &row.channel);
+                    if new {
+                        crate::motion::arrive(&person, "kc-arrive-person");
+                    }
+                    self.channel_box.append(&person);
                 }
             }
         }
@@ -1082,8 +1096,7 @@ impl AppState {
         drag.connect_drag_begin(move |source, drag| {
             let avatar = app.images.avatar(32, &name, Some(&avatar));
             let card = crate::channel_drag::drag_card(avatar.upcast(), &name);
-            gtk::DragIcon::for_drag(drag).set_child(Some(&card));
-            drag.set_hotspot(6, 6);
+            crate::wobble::carry(source, drag, &card);
             if let Some(widget) = source.widget() {
                 widget.add_css_class("kc-dragging");
             }

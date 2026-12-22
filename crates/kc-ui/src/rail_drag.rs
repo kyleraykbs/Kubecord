@@ -308,8 +308,7 @@ impl AppState {
             Some(gtk::gdk::ContentProvider::for_value(&item.payload().to_value()))
         });
         source.connect_drag_begin(move |source, drag| {
-            gtk::DragIcon::for_drag(drag).set_child(Some(&card()));
-            drag.set_hotspot(6, 6);
+            crate::wobble::carry(source, drag, &card());
             if let Some(widget) = source.widget() {
                 widget.add_css_class("kc-dragging");
             }

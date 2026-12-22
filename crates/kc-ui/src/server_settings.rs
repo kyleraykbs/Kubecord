@@ -438,7 +438,7 @@ impl AppState {
         self.settings_reads(guild, &[SettingsRead::NewMemberWelcome, SettingsRead::Templates]);
 
         let pages = gtk::Stack::new();
-        pages.set_transition_type(gtk::StackTransitionType::Crossfade);
+        crate::motion::fade_pages(&pages);
         for (id, _, _, _) in &shown {
             let content = match *id {
                 "overview" => self.overview_page(&panel),

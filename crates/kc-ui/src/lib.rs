@@ -29,6 +29,7 @@ mod soundboard_effect;
 mod stage;
 mod stickers;
 mod mosaic;
+mod wobble;
 mod motion;
 mod rail_drag;
 mod stream_preview;

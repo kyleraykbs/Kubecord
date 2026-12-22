@@ -172,8 +172,7 @@ impl AppState {
         source.connect_drag_begin(move |source, drag| {
             let icon = gtk::Image::from_icon_name(crate::widgets::first_icon(&["view-pin-symbolic", "pin-symbolic"]));
             let card = crate::channel_drag::drag_card(icon.upcast(), &title);
-            gtk::DragIcon::for_drag(drag).set_child(Some(&card));
-            drag.set_hotspot(6, 6);
+            crate::wobble::carry(source, drag, &card);
             if let Some(widget) = source.widget() {
                 widget.add_css_class("kc-dragging");
             }

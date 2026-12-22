@@ -1572,3 +1572,21 @@ Demos: `KUBECORD_DEMO=places-…` (list at the top of `demo.rs`).
 - `KUBECORD_DEMO=mosaic KUBECORD_MOSAIC=ww,twv,wsttw` renders mixes. The
   "Allocation width too small" CRITICALs at startup (sidebar's paned) come
   once per layout pass and were there before.
+
+## Motion: springs, speeds and switches (2026-12-22)
+
+- `motion.rs` writes a stylesheet for the Motion settings (speed, springy
+  buttons, arrivals) over the app's own; it is replaced only when one of them
+  changes. Everything still obeys `gtk-enable-animations`. New stacks:
+  `motion::fade_pages`, so they follow the speed.
+- Button effects transform the button's child, never the button: shrinking
+  the button itself loses clicks near its edge.
+- Lists here are rebuilt on every change, so "just arrived" is worked out by
+  `motion::Newcomers` (who was in the list last time; still new when redrawn
+  within 120 ms). New messages only fade: a transform would fight the scroll
+  anchoring.
+- `wobble.rs`: a drag's card on a spring. During a drag the window gets no
+  pointer motion, only `DropControllerMotion`; outside the window there is
+  none and the card just settles. The icon is larger than the card (room to
+  lean) and the hotspot moves with it. `KUBECORD_DEMO=wobble` shows it; a real
+  drag has to be tried by hand.

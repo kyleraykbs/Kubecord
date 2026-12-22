@@ -196,6 +196,10 @@ Kubecord uses when neither the app nor your configuration sets a value.
 | `new_device_alerts` | `true` | Features: alert when a device not seen before logs in to the account. |
 | `media_in_window` | `true` | Features: open pictures, videos and GIFs over the window instead of in a window of their own. |
 | `animations` | `true` | Interface motion (menus, page changes, effects); the system's reduce-motion setting always wins. |
+| `motion_speed` | `"normal"` | How fast it is: `"fast"`, `"normal"` or `"relaxed"`. |
+| `drag_wobble` | `"normal"` | How much what you drag swings from the pointer: `"off"`, `"gentle"`, `"normal"` or `"wild"`. |
+| `button_motion` | `true` | Buttons give when pressed and spring back. |
+| `arrival_motion` | `true` | People joining a voice channel, reactions and new messages move in. |
 | `smooth_scrolling` | `true` | A mouse wheel's steps glide instead of jumping (touchpads are untouched); only while `animations` is on. |
 | `auto_sort_servers` | `false` | Keep the server list sorted by how often you use each server (pinned servers first); the order is saved to Discord. |
 | `spellcheck` | `true` | Underline misspelled words in the message box. |

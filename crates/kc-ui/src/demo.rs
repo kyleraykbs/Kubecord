@@ -61,6 +61,7 @@
 //!   `gif-video` a bare Klipy MP4 link (a `video` embed with only the video).
 //! - `file`: a message with a non-image file attachment, so the file card
 //!   (left-aligned name and size, Download button on the right) can be seen.
+//! - `wobble`: drag cards swinging back and forth over the window.
 //! - `mosaic`: messages of several pictures (`KUBECORD_MOSAIC`, e.g.
 //!   `ww,twv`: wide, tall, video, `s` spoiler; files as for `media`).
 //! - `media`: local pictures and a video (`KUBECORD_DEMO_MEDIA`, a folder
@@ -1762,6 +1763,17 @@ impl AppState {
                 let id = id_at(0, 42);
                 store.apply("MESSAGE_CREATE", &file_message(id, ADA));
                 self.open_channel(general);
+            }
+            "wobble" => {
+                self.open_channel(general);
+                let page = adw::prelude::AdwApplicationWindowExt::content(&self.window);
+                if let Some(page) = page.and_downcast::<gtk::Overlay>() {
+                    let cards = ["Grace", "Ada", "Linus"].map(|name| {
+                        let avatar = self.images.avatar(32, name, None);
+                        crate::channel_drag::drag_card(avatar.upcast(), name).upcast()
+                    });
+                    crate::wobble::demo(&page, cards.into());
+                }
             }
             "mosaic" => {
                 // Messages of several pictures (files as for `media`):

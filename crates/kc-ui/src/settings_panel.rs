@@ -184,7 +184,7 @@ impl AppState {
         });
 
         let pages = gtk::Stack::new();
-        pages.set_transition_type(gtk::StackTransitionType::Crossfade);
+        crate::motion::fade_pages(&pages);
         // Sized by the page showing, not the largest: hidden pages are
         // never measured.
         pages.set_hhomogeneous(false);
@@ -394,6 +394,35 @@ impl AppState {
         row.connect_active_notify(move |row| {
             let active = row.is_active();
             app.update_prefs(|prefs| set(prefs, active));
+        });
+        row
+    }
+
+    /// A setting with a few named choices.
+    fn pref_choice<T: Copy + PartialEq + 'static>(
+        self: &Rc<Self>,
+        title: &str,
+        subtitle: &str,
+        choices: &'static [(T, &'static str)],
+        get: fn(&CapturePreferences) -> T,
+        set: fn(&mut CapturePreferences, T),
+        key: &str,
+    ) -> adw::ComboRow {
+        let row = adw::ComboRow::new();
+        mark_declared(&row, key);
+        row.set_title(title);
+        row.set_subtitle(subtitle);
+        row.set_subtitle_lines(0);
+        let names: Vec<&str> = choices.iter().map(|(_, name)| *name).collect();
+        row.set_model(Some(&gtk::StringList::new(&names)));
+        let current = get(&self.capture.borrow());
+        let selected = choices.iter().position(|(choice, _)| *choice == current);
+        row.set_selected(selected.unwrap_or(0) as u32);
+        let app = self.clone();
+        row.connect_selected_notify(move |row| {
+            if let Some((choice, _)) = choices.get(row.selected() as usize) {
+                app.update_prefs(|prefs| set(prefs, *choice));
+            }
         });
         row
     }
@@ -1500,6 +1529,36 @@ impl AppState {
             |prefs, on| prefs.animations = on,
             "animations",
         ));
+        motion.add(&self.pref_choice(
+            "Speed",
+            "Clicks never wait for it.",
+            &crate::motion::MOTION_SPEEDS,
+            |prefs| prefs.motion_speed,
+            |prefs, speed| prefs.motion_speed = speed,
+            "motion_speed",
+        ));
+        motion.add(&self.pref_choice(
+            "Drag Wobble",
+            "What you drag swings from the pointer.",
+            &crate::motion::DRAG_WOBBLES,
+            |prefs| prefs.drag_wobble,
+            |prefs, wobble| prefs.drag_wobble = wobble,
+            "drag_wobble",
+        ));
+        motion.add(&self.pref_switch(
+            "Springy Buttons",
+            "Buttons give when pressed and spring back.",
+            |prefs| prefs.button_motion,
+            |prefs, on| prefs.button_motion = on,
+            "button_motion",
+        ));
+        motion.add(&self.pref_switch(
+            "Arrivals",
+            "People joining a voice channel slide in, reactions pop and new messages fade in.",
+            |prefs| prefs.arrival_motion,
+            |prefs, on| prefs.arrival_motion = on,
+            "arrival_motion",
+        ));
         motion.add(&self.pref_switch(
             "Smooth Scrolling",
             "A mouse wheel's steps glide instead of jumping. Touchpads already scroll smoothly. Needs Animations on.",
@@ -2248,7 +2307,7 @@ impl AppState {
         section.append(&heading);
         let tabs = gtk::Stack::new();
         tabs.set_vhomogeneous(false);
-        tabs.set_transition_type(gtk::StackTransitionType::Crossfade);
+        crate::motion::fade_pages(&tabs);
         tabs.add_titled(&self.sending_group(), Some("mic"), "Your Mic");
         tabs.add_titled(&self.playback_group(), Some("others"), "Hearing Others");
         tabs.set_visible_child_name("mic");

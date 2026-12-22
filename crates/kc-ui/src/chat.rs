@@ -266,6 +266,16 @@ fn remove_row(row: &gtk::ListBoxRow) {
     }
 }
 
+/// A reaction as [`NEW_REACTIONS`] tells them apart: one more of the same
+/// counts as new.
+type SeenReaction = (Option<Snowflake>, Option<String>, u32);
+
+thread_local! {
+    /// Each message's reactions when last drawn, to pop in the new ones.
+    static NEW_REACTIONS: std::cell::RefCell<crate::motion::Newcomers<Snowflake, SeenReaction>> =
+        std::cell::RefCell::new(crate::motion::Newcomers::new());
+}
+
 impl AppState {
     /// Wires the scroll behaviour of the message list. Called once.
     pub(crate) fn connect_chat(self: &Rc<Self>) {
@@ -872,6 +882,8 @@ impl AppState {
             return;
         };
         self.show_message_list();
+        // Only fades: a message moving into place would fight the scrolling.
+        crate::motion::arrive(&entry.row, "kc-arrive-message");
         self.place_row(position, &entry.row);
         self.chat.borrow_mut().rows.insert(position, entry);
         self.refresh_grouping(channel_id, position + 1);
@@ -1888,8 +1900,16 @@ impl AppState {
         for sticker in &message.sticker_items {
             column.append(&self.sticker_widget(sticker));
         }
+        // Asked even with none, so that a message's first one is new.
+        let reactions = message
+            .reactions
+            .iter()
+            .map(|reaction| (reaction.emoji.id, reaction.emoji.name.clone(), reaction.count))
+            .collect();
+        let new = NEW_REACTIONS
+            .with_borrow_mut(|lists| lists.seen(message.id, reactions, std::time::Instant::now()));
         if !message.reactions.is_empty() {
-            column.append(&self.reactions_row(message));
+            column.append(&self.reactions_row(message, new));
         }
         // Deleted on Discord, kept by the message logger: says so, and a
         // right-click can take it out of the log.
@@ -2277,13 +2297,17 @@ impl AppState {
         row
     }
 
-    fn reactions_row(self: &Rc<Self>, message: &Message) -> adw::WrapBox {
+    fn reactions_row(self: &Rc<Self>, message: &Message, new: Vec<bool>) -> adw::WrapBox {
         let wrap = adw::WrapBox::new();
         wrap.set_child_spacing(4);
         wrap.set_line_spacing(4);
         wrap.set_margin_top(4);
-        for reaction in &message.reactions {
-            wrap.append(&self.reaction_chip(message, reaction));
+        for (reaction, new) in message.reactions.iter().zip(new) {
+            let chip = self.reaction_chip(message, reaction);
+            if new {
+                crate::motion::arrive(&chip, "kc-arrive-chip");
+            }
+            wrap.append(&chip);
         }
         wrap
     }

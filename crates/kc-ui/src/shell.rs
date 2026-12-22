@@ -250,7 +250,7 @@ impl AppState {
         crate::style::install();
 
         let stack = gtk::Stack::new();
-        stack.set_transition_type(gtk::StackTransitionType::Crossfade);
+        crate::motion::fade_pages(&stack);
 
         // -- login -------------------------------------------------------
         let login = crate::login::LoginPage::new();
@@ -912,7 +912,7 @@ impl AppState {
         split.set_sidebar_position(gtk::PackType::End);
         split.set_content(Some(&chat_column));
         let sidebar_stack = gtk::Stack::new();
-        sidebar_stack.set_transition_type(gtk::StackTransitionType::Crossfade);
+        crate::motion::fade_pages(&sidebar_stack);
         sidebar_stack.add_named(&members_panel, Some("members"));
         split.set_sidebar(Some(&sidebar_stack));
         split.set_min_sidebar_width(220.0);
