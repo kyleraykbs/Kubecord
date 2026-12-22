@@ -238,6 +238,9 @@
               ANDROID_NDK_HOME = "${sdkRoot}/ndk-bundle";
               ANDROID_NDK_ROOT = "${sdkRoot}/ndk-bundle";
               LIBCLANG_PATH = "${androidPkgs.llvmPackages.libclang.lib}/lib";
+              # The NDK's headers want the Android version in the target, which
+              # bindgen leaves out (29: Android 10, the oldest supported).
+              BINDGEN_EXTRA_CLANG_ARGS_aarch64_linux_android = "--target=aarch64-linux-android29";
               JAVA_HOME = "${androidPkgs.jdk21}";
               # Gradle's own copy of aapt2 is not built for NixOS.
               GRADLE_OPTS = "-Dorg.gradle.project.android.aapt2FromMavenOverride=${sdkRoot}/build-tools/36.0.0/aapt2";
