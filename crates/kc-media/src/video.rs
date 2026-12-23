@@ -1701,8 +1701,16 @@ mod tests {
         let source =
             VideoSource::start_pipeline_with(&description, 33, |_: EncodedFrame| {}, |_| Ok(()))
                 .unwrap();
-        std::thread::sleep(Duration::from_millis(500));
-        let (captured, encoded) = capture_formats(&source.pipeline);
+        // Known once pictures flow, which takes a while on a busy computer.
+        let mut formats = capture_formats(&source.pipeline);
+        for _ in 0..100 {
+            if formats.0 != "unknown" && formats.1 != "unknown" {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+            formats = capture_formats(&source.pipeline);
+        }
+        let (captured, encoded) = formats;
         drop(source);
         assert!(captured.starts_with("BGRx"), "{captured}");
         // A screen is sent in limited range, which is what decoders assume.
