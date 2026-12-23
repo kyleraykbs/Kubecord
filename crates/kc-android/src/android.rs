@@ -5,7 +5,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::OnceLock;
 
 use jni::objects::{JClass, JObject, JString, JValue};
-use jni::sys::{jbyteArray, jstring};
+use jni::sys::{jbyteArray, jlong, jstring};
 use jni::{JNIEnv, JavaVM};
 
 use crate::app::App;
@@ -80,6 +80,25 @@ pub extern "system" fn Java_io_github_kyleraykbs_kubecord_Core_media(
         let url: String = env.get_string(&url).ok()?.into();
         let app = APP.get()?;
         let bytes = catch_unwind(AssertUnwindSafe(|| app.media(&url))).ok()??;
+        env.byte_array_from_slice(&bytes).ok()
+    })();
+    bytes.map_or(std::ptr::null_mut(), |array| array.into_raw())
+}
+
+/// Part of a video ([`App::media_part`]). Blocks. `null` on a failure.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_github_kyleraykbs_kubecord_Core_mediaPart(
+    mut env: JNIEnv,
+    _: JClass,
+    url: JString,
+    start: jlong,
+    end: jlong,
+) -> jbyteArray {
+    let bytes = (|| {
+        let url: String = env.get_string(&url).ok()?.into();
+        let (start, end) = (u64::try_from(start).ok()?, u64::try_from(end).ok()?);
+        let app = APP.get().filter(|_| start <= end)?;
+        let bytes = catch_unwind(AssertUnwindSafe(|| app.media_part(&url, start, end))).ok()??;
         env.byte_array_from_slice(&bytes).ok()
     })();
     bytes.map_or(std::ptr::null_mut(), |array| array.into_raw())

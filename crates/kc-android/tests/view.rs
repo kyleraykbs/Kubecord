@@ -131,6 +131,12 @@ fn requests_are_understood() {
         json!({"do": "chat", "channel": "5", "width": 300, "scale": 2.5}),
         json!({"do": "focus", "focused": true}),
         json!({"do": "window", "height": 800}),
+        json!({"do": "network", "id": "100"}),
+        json!({"do": "awake"}),
+        json!({"do": "notified", "channels": ["5"]}),
+        json!({"do": "markRead", "channel": "5"}),
+        json!({"do": "serverOf", "channel": "5"}),
+        json!({"do": "reading", "reading": false, "shown": false}),
         json!({"do": "retry", "channel": "5", "nonce": "1"}),
         json!({"do": "nonsense"}),
     ] {
@@ -142,4 +148,77 @@ fn requests_are_understood() {
     assert_eq!(form["busy"], false);
     assert!(form["loginError"].is_string() && form["passwordError"].is_string(), "{form}");
     let _ = std::fs::remove_dir_all(folder);
+}
+
+#[test]
+fn gifs_of_each_kind_name_what_to_play() {
+    let session = session();
+    let media = |url: &str| json!({"url": url, "proxy_url": format!("https://images-ext-1.discordapp.net/{}", url.len()), "width": 400, "height": 200});
+    // From the GIF picker: a video with a still, and its link as the text.
+    let page = "https://tenor.com/view/cat-1";
+    say(&session, 1_000, 2, json!({"content": page, "embeds": [{"type": "gifv", "url": page,
+        "thumbnail": media("https://media.tenor.com/cat.png"), "video": media("https://media.tenor.com/cat.mp4")}]}));
+    // An uploaded GIF.
+    say(&session, 2_000, 2, json!({"attachments": [{"id": "1", "filename": "a.gif", "content_type": "image/gif", "size": 1,
+        "url": "https://cdn.discordapp.com/a.gif", "proxy_url": "https://media.discordapp.net/a.gif", "width": 100, "height": 100}]}));
+    // A link to a GIF, with words beside it.
+    say(&session, 3_000, 2, json!({"content": "look https://example.com/b.gif", "embeds": [{"type": "image",
+        "url": "https://example.com/b.gif", "thumbnail": media("https://example.com/b.gif")}]}));
+    // A link to a GIF site's video file.
+    let file = "https://static.klipy.com/c.mp4";
+    say(&session, 4_000, 2, json!({"content": file, "embeds": [{"type": "video", "url": file, "video": media(file)}]}));
+    // A real video still opens instead.
+    say(&session, 5_000, 2, json!({"content": "x", "embeds": [{"type": "video", "url": "https://youtu.be/1", "title": "Talk",
+        "thumbnail": media("https://i.ytimg.com/1.jpg"), "video": media("https://www.youtube.com/embed/1")}]}));
+    // Videos played here: an upload, and a bare link to a file.
+    say(&session, 6_000, 2, json!({"attachments": [{"id": "2", "filename": "v.mp4", "content_type": "video/mp4", "size": 1,
+        "url": "https://cdn.discordapp.com/v.mp4", "proxy_url": "https://media.discordapp.net/v.mp4", "width": 640, "height": 360}]}));
+    let link = "https://example.com/w.mp4";
+    say(&session, 7_000, 2, json!({"content": link, "embeds": [{"type": "video", "url": link, "video": media(link)}]}));
+    let rows = chat(&session);
+    let row = |index: usize| &rows["messages"][index];
+    let card = |index: usize| &row(index)["cards"][0]["picture"];
+    assert_eq!(card(0)["clip"], "https://images-ext-1.discordapp.net/31");
+    assert_eq!(card(0)["video"], false);
+    assert_eq!(row(0)["text"], json!([]));
+    assert_eq!(row(1)["pictures"][0]["moving"], "https://cdn.discordapp.com/a.gif");
+    assert_eq!(card(2)["moving"], "https://example.com/b.gif");
+    assert_ne!(row(2)["text"], json!([]));
+    assert_eq!(card(3)["clip"], file);
+    assert_eq!(row(3)["text"], json!([]));
+    assert_eq!(card(4)["video"], true);
+    assert_eq!(card(4)["clip"], Value::Null);
+    assert_eq!(card(4)["full"], "https://youtu.be/1");
+    assert_eq!(card(4)["play"], Value::Null);
+    assert_eq!(row(5)["pictures"][0]["play"], "https://cdn.discordapp.com/v.mp4");
+    assert_eq!(card(6)["play"], link);
+    assert_eq!(card(6)["clip"], Value::Null);
+}
+
+#[test]
+fn own_messages_can_be_edited_and_reactions_say_what_to_send() {
+    let session = session();
+    session.store.apply("READY", &json!({"user": {"id": "2", "username": "ann"}, "guilds": [], "private_channels": [
+        {"id": "10", "type": 1, "recipients": [{"id": "3", "username": "sam"}]}]}));
+    say(&session, 1_000, 2, json!({"content": "**mine**"}));
+    say(&session, 2_000, 3, json!({"content": "theirs", "reactions": [
+        {"count": 2, "me": true, "emoji": {"id": null, "name": "🌱"}},
+        {"count": 1, "me": false, "emoji": {"id": "77", "name": "rose"}}]}));
+    let rows = chat(&session);
+    assert_eq!(rows["messages"][0]["raw"], "**mine**");
+    assert_eq!(rows["messages"][1]["raw"], Value::Null);
+    assert_eq!(rows["messages"][1]["reactions"][0]["key"], "🌱");
+    assert_eq!(rows["messages"][1]["reactions"][1]["key"], "rose:77");
+    assert_eq!(rows["canReact"], true);
+    assert_eq!(rows["canAttach"], true);
+    assert_eq!(rows["canManage"], false);
+    assert_eq!(rows["uploadLimit"], 10 * 1024 * 1024);
+}
+
+#[test]
+fn standard_emoji_are_found_by_name() {
+    let groups = serde_json::to_value(view::emojis(&session())).unwrap();
+    let all: Vec<&Value> = groups.as_array().unwrap().iter().flat_map(|group| group["emojis"].as_array().unwrap()).collect();
+    assert!(all.len() > 1000);
+    assert!(all.iter().any(|emoji| emoji["key"] == "👍" && emoji["name"].as_str().unwrap().contains("thumbs")));
 }

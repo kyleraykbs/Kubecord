@@ -6,7 +6,8 @@
 //! encrypted with a Keystore key) and goes back to it once, on signing in; it
 //! is never written to disk or logged here.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -16,6 +17,7 @@ use kc_app::session::{self, AccountId, Command, ConnState, Session, UiEvent};
 use kc_app::{captcha, pages};
 use kc_core::account::Account;
 use kc_core::{Snowflake, Token};
+use kc_gateway::link::{self, Pulse};
 use kc_http::auth::{AuthClient, AuthResponse, Password};
 use kc_http::client::CaptchaAnswer;
 use kc_http::{Error, Outgoing};
@@ -24,6 +26,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::sync::{Notify, oneshot};
 
+use crate::notify::{self, Notice, Seen};
 use crate::view;
 
 /// How long changes gather before the interface hears of them, so a burst
@@ -33,6 +36,8 @@ const GATHER: Duration = Duration::from_millis(30);
 const TYPING_THROTTLE: Duration = Duration::from_secs(8);
 const TYPING_TIMEOUT: Duration = Duration::from_secs(10);
 const ACK_DELAY: Duration = Duration::from_secs(3);
+/// How long a reply from a notification waits for the connection.
+const REPLY_PATIENCE: Duration = Duration::from_secs(20);
 /// The longest message Discord takes without Nitro.
 const LONGEST: usize = 2000;
 
@@ -87,15 +92,75 @@ enum Request {
     /// Opening a server: answers the channel to show in it.
     OpenServer { server: Snowflake },
     OpenChannel { channel: Snowflake },
-    /// Whether the open channel is on screen, at its newest message.
-    Reading { reading: bool },
+    /// Whether the open channel is on screen (`shown`), and its newest
+    /// message with it (`reading`).
+    Reading { reading: bool, shown: bool },
     Chat { channel: Snowflake, width: i32, scale: f32 },
     Older { channel: Snowflake },
     Typing,
     TypingLine,
-    Send { channel: Snowflake, text: String, reply_to: Option<Snowflake> },
+    Send {
+        channel: Snowflake,
+        text: String,
+        reply_to: Option<Snowflake>,
+        #[serde(default)]
+        files: Vec<Upload>,
+    },
+    Edit { channel: Snowflake, message: Snowflake, text: String },
+    Delete { channel: Snowflake, message: Snowflake },
+    React {
+        channel: Snowflake,
+        message: Snowflake,
+        /// `name:id` for a server's emoji, the character otherwise.
+        emoji: String,
+        add: bool,
+        /// Whether a reaction already there was tapped.
+        inline: bool,
+    },
+    /// The emoji to react with here.
+    Emojis,
     Retry { channel: Snowflake, nonce: String },
     Discard { channel: Snowflake, nonce: String },
+
+    /// The network in use: another name is another network, none is none.
+    Network { id: Option<String> },
+    /// The phone was woken for the connection.
+    Awake,
+    /// The channels with a notification up, once after a start.
+    Notified { channels: Vec<Snowflake> },
+    /// A reply written in a notification.
+    Reply { channel: Snowflake, text: String },
+    MarkRead { channel: Snowflake },
+    /// The server a channel is in.
+    ServerOf { channel: Snowflake },
+}
+
+/// A file picked to send, copied where only this app can read it. The copy
+/// goes once it is sent or given up.
+#[derive(Clone, Deserialize)]
+struct Upload {
+    path: String,
+    name: String,
+    size: u64,
+    /// A picture's size, to show it while it is sent.
+    width: Option<u32>,
+    height: Option<u32>,
+}
+
+/// What a message that is not confirmed yet was made from, to try it again.
+#[derive(Clone)]
+struct Draft {
+    text: String,
+    reply_to: Option<Snowflake>,
+    files: Vec<Upload>,
+}
+
+impl Draft {
+    fn forget_files(&self) {
+        for file in &self.files {
+            let _ = std::fs::remove_file(&file.path);
+        }
+    }
 }
 
 /// An ack already sent for a channel, and whether another waits.
@@ -135,10 +200,18 @@ struct Inner {
     sign_in: SignIn,
     acks: HashMap<Snowflake, AckSlot>,
     /// Failed or unconfirmed sends, to try again: text and reply target.
-    unsent: HashMap<String, (String, Option<Snowflake>)>,
+    unsent: HashMap<String, Draft>,
     window_height: i32,
     focused: bool,
     reading: bool,
+    /// Whether the open channel's chat is what the app shows.
+    shown: bool,
+    network: Option<String>,
+    /// Channels that may have a notification up.
+    notified: HashSet<Snowflake>,
+    /// Messages told of lately, so none is told twice.
+    told: VecDeque<Snowflake>,
+    seen: Seen,
 }
 
 struct Shared {
@@ -148,6 +221,10 @@ struct Shared {
     tell: Box<dyn Fn(&str) + Send + Sync>,
     dirty: AtomicU32,
     wake: Notify,
+    /// A session became ready.
+    ready: Notify,
+    /// Where the newest message seen is written down.
+    seen_file: PathBuf,
 }
 
 pub struct App {
@@ -156,7 +233,8 @@ pub struct App {
 }
 
 impl App {
-    /// Starts the core. `config` is `{"files", "cache", "timezone"}` (and
+    /// Starts the core. `config` is `{"files", "cache", "timezone"}`, with
+    /// `"focused": false` when no screen is up yet (and
     /// `"offline": true` in tests, to ask nothing of discord.com); `tell`
     /// gets events as JSON, from any thread.
     pub fn start(config: &str, tell: impl Fn(&str) + Send + Sync + 'static) -> Self {
@@ -174,6 +252,9 @@ impl App {
                 unsafe { std::env::set_var(variable, value) };
             }
         }
+        let focused = config["focused"] != false;
+        kc_app::focus::set_window_focused(focused);
+        kc_core::super_properties::set_app_focused(focused);
         // The message log has no screen here yet, so it keeps nothing.
         kc_app::logger::set_prefs(keep_nothing(), Default::default());
 
@@ -202,15 +283,24 @@ impl App {
                 acks: HashMap::new(),
                 unsent: HashMap::new(),
                 window_height: 800,
-                focused: true,
+                focused,
                 reading: false,
+                shown: false,
+                network: None,
+                notified: HashSet::new(),
+                told: VecDeque::new(),
+                seen: Seen::default(),
             }),
             commands,
             runtime: runtime.handle().clone(),
             tell: Box::new(tell),
             dirty: AtomicU32::new(0),
             wake: Notify::new(),
+            ready: Notify::new(),
+            seen_file: PathBuf::from(config["files"].as_str().unwrap_or_default()).join("newest-message"),
         });
+        let pulses = shared.clone();
+        link::on_pulse(move |pulse| pulses.pulse(pulse));
         let events = shared.clone();
         runtime.spawn(async move {
             while let Ok(event) = ui_rx.recv().await {
@@ -253,6 +343,24 @@ impl App {
     /// A picture's bytes. Blocks until they are in.
     pub fn media(&self, url: &str) -> Option<Vec<u8>> {
         self.runtime.block_on(kc_http::cdn::fetch(url)).ok()
+    }
+
+    /// Bytes `start..=end` of a video, after the whole file's length (8
+    /// bytes, big-endian; 0 when the server did not say). Blocks.
+    pub fn media_part(&self, url: &str, start: u64, end: u64) -> Option<Vec<u8>> {
+        self.runtime.block_on(async {
+            let mut piece = kc_http::cdn::fetch_range(url, &[], start, end).await.ok()?;
+            let mut bytes = piece.total.unwrap_or(0).to_be_bytes().to_vec();
+            // A server that ignores the range sends the file from its start.
+            let most = usize::try_from(end - start + 1).ok()? + 8;
+            while bytes.len() < most
+                && let Some(more) = piece.next().await.ok()?
+            {
+                bytes.extend(more);
+            }
+            bytes.truncate(most);
+            Some(bytes)
+        })
     }
 }
 
@@ -336,7 +444,7 @@ impl Shared {
             Request::Dms => return self.draw(|session| to_json(session.store.read(view::dms))),
             Request::OpenServer { server } => return self.open_server(server),
             Request::OpenChannel { channel } => self.open_channel(channel),
-            Request::Reading { reading } => self.set_reading(reading),
+            Request::Reading { reading, shown } => self.set_reading(reading, shown),
             Request::Chat { channel, width, scale } => {
                 return self.draw(|session| {
                     let channel = session.store.read(|state| state.channels.get(&channel).cloned());
@@ -348,19 +456,54 @@ impl Shared {
             Request::Older { channel } => self.load_older(channel),
             Request::Typing => self.send_typing(),
             Request::TypingLine => return self.typing_line(),
-            Request::Send { channel, text, reply_to } => {
-                return Value::Bool(self.send(channel, &text, reply_to));
+            Request::Send { channel, text, reply_to, files } => {
+                return Value::Bool(self.send(channel, Draft { text, reply_to, files }));
             }
+            Request::Edit { channel, message, text } => return Value::Bool(self.edit(channel, message, &text)),
+            Request::Delete { channel, message } => self.act("Could not delete the message", move |http| async move {
+                http.delete_message(channel, message).await
+            }),
+            Request::React { channel, message, emoji, add, inline } => {
+                let place = if inline { "Message Inline Button" } else { "Message Reaction Picker" };
+                self.act("Reaction failed", move |http| async move {
+                    if add {
+                        http.add_reaction(channel, message, &emoji, place).await
+                    } else {
+                        http.remove_reaction(channel, message, &emoji, place).await
+                    }
+                });
+            }
+            Request::Emojis => return self.draw(|session| to_json(view::emojis(session))),
             Request::Retry { channel, nonce } => {
                 let draft = self.lock().unsent.remove(&nonce);
                 self.drop_pending(channel, &nonce);
-                if let Some((text, reply_to)) = draft {
-                    self.send(channel, &text, reply_to);
+                if let Some(draft) = draft {
+                    self.send(channel, draft);
                 }
             }
             Request::Discard { channel, nonce } => {
-                self.lock().unsent.remove(&nonce);
+                if let Some(draft) = self.lock().unsent.remove(&nonce) {
+                    draft.forget_files();
+                }
                 self.drop_pending(channel, &nonce);
+            }
+
+            Request::Network { id } => self.set_network(id),
+            Request::Awake => link::woke(),
+            Request::Notified { channels } => {
+                for channel in channels {
+                    self.lock().notified.insert(channel);
+                    self.tell_read(channel);
+                }
+            }
+            Request::Reply { channel, text } => self.reply(channel, text),
+            Request::MarkRead { channel } => self.mark_read(channel),
+            Request::ServerOf { channel } => {
+                return self.draw(|session| {
+                    to_json(session.store.read(|state| {
+                        state.channels.get(&channel)?.guild_id.map(|id| id.to_string())
+                    }))
+                });
             }
         }
         Value::Null
@@ -607,6 +750,7 @@ impl Shared {
             inner.session = Some(session);
             inner.acks.clear();
             inner.unsent.clear();
+            inner.seen = Seen::load(self.seen_file.clone());
             store
         };
         self.command(Command::StartAccount {
@@ -625,6 +769,9 @@ impl Shared {
         inner.session = None;
         inner.acks.clear();
         inner.unsent.clear();
+        inner.notified.clear();
+        inner.told.clear();
+        inner.seen.forget();
         kc_core::page::show_home();
         self.mark(changed::ALL);
     }
@@ -657,6 +804,9 @@ impl Shared {
             return;
         }
         kc_core::super_properties::set_app_focused(focused);
+        if focused {
+            link::came_back();
+        }
         if let Ok(gateways) = session::GATEWAYS.lock() {
             for gateway in gateways.values() {
                 gateway.set_focused(focused);
@@ -697,6 +847,8 @@ impl Shared {
                     session.user = Some(user);
                 }
                 self.after_ready(account);
+                self.tell_missed();
+                self.ready.notify_waiters();
                 self.mark(changed::ALL & !changed::LOGIN);
             }
             UiEvent::GatewayClosed {
@@ -706,6 +858,10 @@ impl Shared {
                 fatal,
             } => {
                 let signed_out = fatal && code == Some(4004);
+                if fatal && self.lock().account == Some(account) {
+                    let state = if signed_out { "signedOut" } else { "stopped" };
+                    self.say(json!({"type": "link", "state": state}));
+                }
                 self.set_connection(
                     account,
                     match (signed_out, fatal) {
@@ -812,6 +968,7 @@ impl Shared {
                 message_id,
             } => {
                 self.stopped_typing(channel_id, message_id);
+                self.notify(channel_id, message_id);
                 if selected == Some(channel_id) {
                     self.read_open_channel();
                     changed::MESSAGES | changed::TYPING | changed::LISTS
@@ -820,6 +977,14 @@ impl Shared {
                 }
             }
             StoreEvent::MessageUpdated { channel_id, .. } | StoreEvent::MessageDeleted { channel_id, .. } => {
+                if let StoreEvent::MessageDeleted { message_id, .. } = event
+                    && self.lock().notified.contains(&channel_id)
+                {
+                    self.say(to_json(Notice::Deleted {
+                        channel: channel_id.to_string(),
+                        message: message_id.to_string(),
+                    }));
+                }
                 if selected != Some(channel_id) {
                     return;
                 }
@@ -854,8 +1019,11 @@ impl Shared {
             // Names and colours in the open channel.
             StoreEvent::GuildMembersUpdated(_) => changed::MESSAGES,
             StoreEvent::PresenceUpdated { guild_id: None, .. } | StoreEvent::RelationshipsUpdated => changed::DMS,
-            StoreEvent::ReadStateUpdated(_)
-            | StoreEvent::SettingsUpdated
+            StoreEvent::ReadStateUpdated(channel) => {
+                self.tell_read(channel);
+                changed::LISTS
+            }
+            StoreEvent::SettingsUpdated
             | StoreEvent::GuildAdded(_)
             | StoreEvent::GuildUpdated(_)
             | StoreEvent::GuildRemoved(_)
@@ -882,6 +1050,178 @@ impl Shared {
         if let (Some(author), Some(typing)) = (author, session.typing.get_mut(&channel)) {
             typing.retain(|(id, _)| *id != author);
         }
+    }
+
+    // -- the connection and notifications -------------------------------------
+
+    /// What the gateway is up to, passed on for the alarm, the wakelock and
+    /// the "connected" notification.
+    fn pulse(&self, pulse: Pulse) {
+        let state = match pulse {
+            Pulse::Due(wait) => {
+                return self.say(json!({"type": "due", "inMs": wait.as_millis() as u64}));
+            }
+            Pulse::Quiet => return self.say(json!({"type": "quiet"})),
+            Pulse::Connecting => "connecting",
+            Pulse::Up => "connected",
+            Pulse::Down => {
+                let mut inner = self.lock();
+                inner.seen.save();
+                "down"
+            }
+        };
+        self.say(json!({"type": "link", "state": state}));
+    }
+
+    fn set_network(&self, id: Option<String>) {
+        link::set_online(id.is_some());
+        let Some(id) = id else { return };
+        let before = self.lock().network.replace(id.clone());
+        if before.is_some_and(|before| before != id) {
+            link::network_changed();
+        }
+    }
+
+    /// Whether this channel's chat is on this phone's screen.
+    fn viewing(&self, channel: Snowflake) -> bool {
+        let inner = self.lock();
+        let open = inner.session.as_ref().and_then(|session| session.selected_channel);
+        inner.focused && inner.shown && open == Some(channel)
+    }
+
+    /// A message arrived: tell the phone, if it should be told.
+    fn notify(&self, channel: Snowflake, message: Snowflake) {
+        let viewing = self.viewing(channel);
+        let mut inner = self.lock();
+        let Some(session) = &inner.session else { return };
+        let notice = session.store.read(|state| notify::message(state, channel, message, viewing));
+        // Pending messages have ids of their own making.
+        let real = session.store.read(|state| {
+            let message = state.messages.get(&channel)?.get(message)?;
+            Some(message.send_state == SendState::Sent)
+        });
+        if real != Some(true) {
+            return;
+        }
+        inner.seen.note(message, notice.is_some());
+        let Some(notice) = notice else { return };
+        if inner.told.contains(&message) {
+            return;
+        }
+        inner.told.push_back(message);
+        if inner.told.len() > 64 {
+            inner.told.pop_front();
+        }
+        inner.notified.insert(channel);
+        drop(inner);
+        self.say(to_json(notice));
+    }
+
+    /// After a session that could not be resumed: what came in meanwhile.
+    fn tell_missed(&self) {
+        let missed = {
+            let mut inner = self.lock();
+            let Some(session) = &inner.session else { return };
+            let seen = inner.seen.newest();
+            let (missed, newest) = session.store.read(|state| {
+                let newest = state.channels.values().filter_map(|channel| channel.last_message_id).max();
+                // Nothing seen yet: a new login, and all of it is old.
+                (seen.map(|seen| notify::missed(state, seen)).unwrap_or_default(), newest)
+            });
+            for notice in &missed {
+                if let Notice::Missed { place, .. } = notice
+                    && let Ok(channel) = place.channel.parse()
+                {
+                    inner.notified.insert(channel);
+                }
+            }
+            if let Some(newest) = newest {
+                inner.seen.note(newest, true);
+            }
+            missed
+        };
+        for notice in missed {
+            self.say(to_json(notice));
+        }
+        // Kotlin answers with what it still shows, to clear what was read.
+        self.say(json!({"type": "synced"}));
+    }
+
+    /// A channel's read mark moved: its notification goes, or loses what
+    /// was read.
+    fn tell_read(&self, channel: Snowflake) {
+        let up_to = {
+            let mut inner = self.lock();
+            if !inner.notified.contains(&channel) {
+                return;
+            }
+            let Some(session) = &inner.session else { return };
+            let (read, newest) = session.store.read(|state| {
+                let read = state.read_states.get(&channel).and_then(|read| read.last_message_id);
+                (read, state.last_message_id(channel))
+            });
+            let Some(read) = read else { return };
+            if Some(read) >= newest {
+                inner.notified.remove(&channel);
+            }
+            read
+        };
+        self.say_read(channel, up_to);
+    }
+
+    fn say_read(&self, channel: Snowflake, up_to: Snowflake) {
+        self.say(to_json(Notice::Read {
+            channel: channel.to_string(),
+            up_to: up_to.to_string(),
+        }));
+    }
+
+    /// "Mark as read" on a notification, as the desktop's menu does it.
+    fn mark_read(&self, channel: Snowflake) {
+        let mut inner = self.lock();
+        let Some(session) = &inner.session else { return };
+        let (http, store) = (session.http.clone(), session.store.clone());
+        let Some(message_id) = store.read(|state| state.last_message_id(channel)) else { return };
+        store.mark_read(channel, message_id);
+        inner.notified.remove(&channel);
+        drop(inner);
+        self.command(Command::Ack {
+            http,
+            channel,
+            message_id,
+        });
+        self.say_read(channel, message_id);
+        self.mark(changed::LISTS);
+    }
+
+    /// Sends a reply from a notification, which may have started the app:
+    /// then it waits for the connection first.
+    fn reply(self: &Arc<Self>, channel: Snowflake, text: String) {
+        let shared = self.clone();
+        self.runtime.spawn(async move {
+            let known = tokio::time::timeout(REPLY_PATIENCE, async {
+                loop {
+                    let ready = shared.ready.notified();
+                    tokio::pin!(ready);
+                    // Counts from here on, so a READY just now is not missed.
+                    ready.as_mut().enable();
+                    let found = shared.lock().session.as_ref().is_some_and(|session| {
+                        session.store.read(|state| state.channels.contains_key(&channel))
+                    });
+                    if found {
+                        return;
+                    }
+                    ready.await;
+                }
+            })
+            .await;
+            if known.is_err() || !shared.send(channel, Draft { text: text.clone(), reply_to: None, files: Vec::new() }) {
+                shared.say(to_json(Notice::Unsent {
+                    channel: channel.to_string(),
+                    text,
+                }));
+            }
+        });
     }
 
     // -- servers and channels ------------------------------------------------
@@ -963,6 +1303,7 @@ impl Shared {
                 gateway.subscribe_guild(guild);
             }
             inner.reading = true;
+            inner.shown = true;
         }
         self.read_open_channel();
         self.mark(changed::MESSAGES | changed::TYPING);
@@ -1035,8 +1376,12 @@ impl Shared {
         });
     }
 
-    fn set_reading(self: &Arc<Self>, reading: bool) {
-        self.lock().reading = reading;
+    fn set_reading(self: &Arc<Self>, reading: bool, shown: bool) {
+        {
+            let mut inner = self.lock();
+            inner.reading = reading;
+            inner.shown = shown;
+        }
         self.read_open_channel();
     }
 
@@ -1064,6 +1409,9 @@ impl Shared {
         let Some(message_id) = newest else { return };
         store.mark_read(channel, message_id);
         self.mark(changed::LISTS);
+        if inner.notified.remove(&channel) {
+            self.say_read(channel, message_id);
+        }
         let wait = match inner.acks.get_mut(&channel) {
             None => Duration::ZERO,
             // It sends what is read by then.
@@ -1154,14 +1502,10 @@ impl Shared {
     /// The desktop's `dispatch_send`: shown at once under the web client's
     /// nonce, then confirmed or marked failed. False when nothing was sent
     /// (the text stays in the message box).
-    fn send(self: &Arc<Self>, channel: Snowflake, text: &str, reply_to: Option<Snowflake>) -> bool {
-        let content = text.trim().to_owned();
-        if content.is_empty() {
-            return false;
-        }
-        let length = content.chars().count();
-        if length > LONGEST {
-            self.notice(format!("That message is {} characters too long", length - LONGEST));
+    fn send(self: &Arc<Self>, channel: Snowflake, draft: Draft) -> bool {
+        let content = draft.text.trim().to_owned();
+        let reply_to = draft.reply_to;
+        if content.is_empty() && draft.files.is_empty() || self.too_long(&content) {
             return false;
         }
         let mut inner = self.lock();
@@ -1172,6 +1516,7 @@ impl Shared {
             let nonce = kc_http::HttpClient::new_nonce();
             let id = Snowflake(nonce.parse().unwrap_or_default());
             let mut message = Message::pending(id, channel, me, content.clone(), nonce.clone());
+            message.attachments = pending_attachments(&draft.files);
             if let Some(target) = reply_to {
                 message.kind = Message::REPLY;
                 message.message_reference = Some(kc_state::MessageReference {
@@ -1187,7 +1532,7 @@ impl Shared {
             nonce
         });
         if let Some(nonce) = &nonce {
-            inner.unsent.insert(nonce.clone(), (content.clone(), reply_to));
+            inner.unsent.insert(nonce.clone(), draft.clone());
         }
         drop(inner);
         self.mark(changed::MESSAGES);
@@ -1196,16 +1541,26 @@ impl Shared {
         let guild_id = store.read(|state| state.channels.get(&channel)?.guild_id);
         let shared = self.clone();
         self.runtime.spawn(async move {
-            let outgoing = Outgoing {
-                content,
-                reply_to,
-                mention_reply: true,
-                nonce: nonce.clone(),
-                guild_id,
-                ..Outgoing::default()
+            let sent = async {
+                let outgoing = Outgoing {
+                    content,
+                    reply_to,
+                    mention_reply: true,
+                    attachments: upload(&http, channel, &draft.files).await?,
+                    nonce: nonce.clone(),
+                    guild_id,
+                    ..Outgoing::default()
+                };
+                http.send(channel, &outgoing).await.map_err(|error| match error.slowmode_wait() {
+                    Some(wait) => {
+                        format!("slowmode is on, you can send again in {} s", wait.max(1.0).ceil())
+                    }
+                    None => error.to_string(),
+                })
             };
-            match http.send(channel, &outgoing).await {
+            match sent.await {
                 Ok(message) => {
+                    draft.forget_files();
                     if let Some(nonce) = &nonce {
                         shared.lock().unsent.remove(nonce);
                     }
@@ -1218,20 +1573,81 @@ impl Shared {
                     if let Some(nonce) = &nonce {
                         store.set_send_state(channel, nonce, SendState::Failed);
                     }
-                    let current = shared.lock().account;
-                    if current == account {
-                        shared.notice(match error.slowmode_wait() {
-                            Some(wait) => format!(
-                                "Message not sent: slowmode is on, you can send again in {} s",
-                                wait.max(1.0).ceil()
-                            ),
-                            None => format!("Message not sent: {error}"),
-                        });
+                    if shared.lock().account != account {
+                        return;
+                    }
+                    if !shared.viewing(channel) {
+                        shared.say(to_json(Notice::Unsent {
+                            channel: channel.to_string(),
+                            text: draft.text,
+                        }));
+                    } else {
+                        shared.notice(format!("Message not sent: {error}"));
                     }
                 }
             }
         });
         true
+    }
+
+    fn too_long(&self, content: &str) -> bool {
+        let length = content.chars().count();
+        if length > LONGEST {
+            self.notice(format!("That message is {} characters too long", length - LONGEST));
+        }
+        length > LONGEST
+    }
+
+    /// Changes a message's text. False when it cannot be sent as it is (the
+    /// text stays in the message box).
+    fn edit(self: &Arc<Self>, channel: Snowflake, id: Snowflake, text: &str) -> bool {
+        let content = text.trim().to_owned();
+        if content.is_empty() || self.too_long(&content) {
+            return false;
+        }
+        let known = self.draw(|session| {
+            session.store.read(|state| {
+                let Some(message) = state.messages.get(&channel).and_then(|buffer| buffer.get(id)) else {
+                    return Value::Null;
+                };
+                // A reply that did not ping its author: the web client says so
+                // again with the edit.
+                let ping_off = message.kind == Message::REPLY
+                    && message.referenced_message.as_ref().is_some_and(|replied| {
+                        Some(replied.author.id) != state.my_id()
+                            && !message.mentions.iter().any(|user| user.id == replied.author.id)
+                    });
+                json!({"same": message.content == content, "pingOff": ping_off})
+            })
+        });
+        if known["same"] != true {
+            let ping_off = known["pingOff"] == true;
+            self.act("Could not edit the message", move |http| async move {
+                http.edit_message(channel, id, &content, ping_off).await.map(|_| ())
+            });
+        }
+        true
+    }
+
+    /// Runs a request whose result comes over the gateway; a failure is told.
+    fn act<F>(self: &Arc<Self>, failure: &'static str, run: impl FnOnce(kc_http::HttpClient) -> F)
+    where
+        F: Future<Output = kc_http::Result<()>> + Send + 'static,
+    {
+        let (http, account) = {
+            let inner = self.lock();
+            let Some(session) = &inner.session else { return };
+            (session.http.clone(), inner.account)
+        };
+        let work = run(http);
+        let shared = self.clone();
+        self.runtime.spawn(async move {
+            if let Err(error) = work.await
+                && shared.lock().account == account
+            {
+                shared.notice(format!("{failure}: {error}"));
+            }
+        });
     }
 
     fn drop_pending(&self, channel: Snowflake, nonce: &str) {
@@ -1241,4 +1657,44 @@ impl Shared {
         }
         self.mark(changed::MESSAGES);
     }
+}
+
+/// Uploads the files in order, as the desktop does; what the message says of
+/// each.
+async fn upload(http: &kc_http::HttpClient, channel: Snowflake, files: &[Upload]) -> Result<Vec<Value>, String> {
+    let mut attachments = Vec::with_capacity(files.len());
+    for (index, file) in files.iter().enumerate() {
+        let bytes = tokio::fs::read(&file.path).await.map_err(|_| format!("{} could not be read", file.name))?;
+        let mut handle =
+            http.upload_attachment(channel, &file.name, bytes).await.map_err(|error| error.to_string())?;
+        attachments.push(json!({
+            "id": index.to_string(),
+            "filename": file.name,
+            "uploaded_filename": handle["upload_filename"].take(),
+            "original_content_type": kc_http::client::content_type(&file.name),
+        }));
+    }
+    Ok(attachments)
+}
+
+/// The files as the message shows them until Discord has them.
+fn pending_attachments(files: &[Upload]) -> Vec<kc_state::Attachment> {
+    files
+        .iter()
+        .enumerate()
+        .filter_map(|(index, file)| {
+            let known = kc_http::client::content_type(&file.name);
+            let kind = if known.is_empty() && file.width.is_some() { "image/png" } else { known };
+            serde_json::from_value(json!({
+                "id": index.to_string(),
+                "filename": file.name,
+                "size": file.size,
+                "url": format!("file://{}", file.path),
+                "content_type": (!kind.is_empty()).then_some(kind),
+                "width": file.width,
+                "height": file.height,
+            }))
+            .ok()
+        })
+        .collect()
 }

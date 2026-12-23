@@ -1,5 +1,7 @@
 package io.github.kyleraykbs.kubecord
 
+import android.content.Context
+import android.net.Uri
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
@@ -12,6 +14,7 @@ import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.serializer
+import org.json.JSONArray
 
 /** Discord wants a captcha: the page showing it, and the browser it is for. */
 class Captcha(val page: String, val userAgent: String)
@@ -20,7 +23,13 @@ class Captcha(val page: String, val userAgent: String)
  * What the screens show, read again from the Rust side whenever it says
  * something changed. It lives as long as the process, not a screen.
  */
-class AppModel(private val tokens: TokenStore, private val bridge: Bridge = Core) : Core.Listener {
+class AppModel(
+    private val tokens: TokenStore,
+    /** Whether a screen is up: without one, nothing is read for it. */
+    private var inFront: Boolean = true,
+    private val onLogOut: () -> Unit = {},
+    private val bridge: Bridge = Core,
+) : Core.Listener {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     /** One at a time, so requests reach the Rust side in the order made. */
@@ -58,9 +67,24 @@ class AppModel(private val tokens: TokenStore, private val bridge: Bridge = Core
     /** What was typed and not sent, per channel. */
     val drafts = mutableStateMapOf<String, String>()
     val replies = mutableStateMapOf<String, MessageRow>()
+    /** The files picked to go with it. */
+    val uploads = mutableStateMapOf<String, List<Upload>>()
+
+    /** The message being edited in the open channel, and its new text. */
+    var editing by mutableStateOf<MessageRow?>(null)
+        private set
+    var editText by mutableStateOf("")
+        private set
 
     private val noticeQueue = Channel<String>(Channel.BUFFERED)
     val notices = noticeQueue.receiveAsFlow()
+
+    /** What changed while no screen was up. */
+    private val missed = linkedSetOf<String>()
+
+    /** A channel to open once it is known. */
+    private var wanted: String? = null
+    private var atNewest = false
 
     private var chatWidth = 300
     private var chatScale = 3f
@@ -81,7 +105,7 @@ class AppModel(private val tokens: TokenStore, private val bridge: Bridge = Core
         if (event.type == "signedIn") tokens.save(event.token, event.name)
         scope.launch {
             when (event.type) {
-                "changed" -> refresh(event.what)
+                "changed" -> if (inFront) refresh(event.what) else missed += event.what
                 "captcha" -> captcha = Captcha(event.page, event.userAgent)
                 "notice" -> noticeQueue.send(event.text)
                 "signedIn" -> captcha = null
@@ -99,6 +123,7 @@ class AppModel(private val tokens: TokenStore, private val bridge: Bridge = Core
             "messages" -> readChat()
             "typing" -> typing = read<String>("typingLine").orEmpty()
         }
+        if ("servers" in what || "session" in what) openWanted()
     }
 
     private suspend inline fun <reified T : Any> read(what: String, vararg fields: Pair<String, Any?>): T? =
@@ -137,11 +162,13 @@ class AppModel(private val tokens: TokenStore, private val bridge: Bridge = Core
     /** Forgets the login on this phone. */
     fun logOut() {
         tokens.clear()
+        onLogOut()
         closeAll()
         tell("logOut")
     }
 
     private fun closeAll() {
+        wanted = null
         server = null
         channel = null
         chat = null
@@ -149,6 +176,9 @@ class AppModel(private val tokens: TokenStore, private val bridge: Bridge = Core
         channels = emptyList()
         drafts.clear()
         replies.clear()
+        for (files in uploads.values) files.forEach { it.file.delete() }
+        uploads.clear()
+        editing = null
     }
 
     // -- moving around
@@ -169,6 +199,7 @@ class AppModel(private val tokens: TokenStore, private val bridge: Bridge = Core
         if (channel != id) {
             chat = null
             typing = ""
+            editing = null
         }
         channel = id
         chatShown = true
@@ -178,13 +209,43 @@ class AppModel(private val tokens: TokenStore, private val bridge: Bridge = Core
 
     fun showChat(shown: Boolean) {
         chatShown = shown && channel != null
-        if (!chatShown) reading(false)
+        reading(atNewest)
+    }
+
+    /** From a notification, which may have started the app. */
+    fun openFromOutside(id: String) {
+        wanted = id
+        scope.launch { openWanted() }
+    }
+
+    private suspend fun openWanted() {
+        val id = wanted ?: return
+        // Not known before Discord has sent the account: tried again then.
+        read<Chat>("chat", "channel" to id, "width" to chatWidth, "scale" to chatScale) ?: return
+        val inServer = read<String>("serverOf", "channel" to id)
+        if (wanted != id) return
+        wanted = null
+        val found = servers.flatMap { it.servers }.firstOrNull { it.id == inServer }
+        if (found == null) showDms() else showServer(found)
+        openChannel(id)
     }
 
     /** Whether the newest message is in view: only then is the channel read. */
-    fun reading(reading: Boolean) = tell("reading", "reading" to (reading && chatShown))
+    fun reading(reading: Boolean) {
+        atNewest = reading
+        tell("reading", "reading" to (reading && chatShown), "shown" to chatShown)
+    }
 
-    fun setFocused(focused: Boolean) = tell("focus", "focused" to focused)
+    fun setFocused(focused: Boolean) {
+        tell("focus", "focused" to focused)
+        inFront = focused
+        if (focused && missed.isNotEmpty()) {
+            val what = missed.toList()
+            missed.clear()
+            scope.launch { refresh(what) }
+        }
+    }
+
     fun setWindowHeight(dp: Int) = tell("window", "height" to dp)
 
     fun setChatSize(width: Int, scale: Float) {
@@ -202,6 +263,10 @@ class AppModel(private val tokens: TokenStore, private val bridge: Bridge = Core
 
     fun edited(text: String) {
         val open = channel ?: return
+        if (editing != null) {
+            editText = text
+            return
+        }
         drafts[open] = text
         // As the web client: nothing while the text starts with a slash.
         if (text.isNotBlank() && !text.startsWith("/")) tell("typing")
@@ -209,23 +274,84 @@ class AppModel(private val tokens: TokenStore, private val bridge: Bridge = Core
 
     fun send() {
         val open = channel ?: return
+        if (editing != null) return saveEdit(open)
         val text = drafts[open].orEmpty()
-        if (text.isBlank()) return
+        val files = uploads[open].orEmpty()
+        if (text.isBlank() && files.isEmpty()) return
         val reply = replies.remove(open)
         drafts.remove(open)
+        uploads.remove(open)
         scope.launch {
-            val sent = read<Boolean>("send", "channel" to open, "text" to text, "replyTo" to reply?.id) == true
+            val sent = read<Boolean>(
+                "send", "channel" to open, "text" to text, "replyTo" to reply?.id,
+                "files" to JSONArray(files.map(Upload::toJson)),
+            ) == true
             // Not sent (too long, say): the text goes back unless something
             // new was typed.
             if (!sent) {
                 if (drafts[open].isNullOrEmpty()) drafts[open] = text
                 if (reply != null) replies.putIfAbsent(open, reply)
+                if (files.isNotEmpty()) uploads[open] = files + uploads[open].orEmpty()
             }
         }
     }
 
+    private fun saveEdit(open: String) {
+        val message = editing ?: return
+        val text = editText
+        if (text.isBlank()) return
+        editing = null
+        scope.launch {
+            val taken = read<Boolean>("edit", "channel" to open, "message" to message.id, "text" to text) == true
+            if (!taken && editing == null && channel == open) {
+                editing = message
+                editText = text
+            }
+        }
+    }
+
+    fun edit(message: MessageRow?) {
+        editing = message
+        editText = message?.raw.orEmpty()
+    }
+
+    fun delete(message: MessageRow) {
+        if (editing?.id == message.id) editing = null
+        tell("delete", "channel" to channel, "message" to message.id)
+    }
+
+    /** [inline]: by tapping a reaction that is there. */
+    fun react(message: MessageRow, emoji: String, add: Boolean, inline: Boolean) =
+        tell("react", "channel" to channel, "message" to message.id, "emoji" to emoji, "add" to add, "inline" to inline)
+
+    suspend fun emojis(): List<EmojiGroup> = read<List<EmojiGroup>>("emojis").orEmpty()
+
+    fun attach(context: Context, picked: List<Uri>) {
+        val open = channel ?: return
+        val limit = chat?.uploadLimit ?: return
+        val app = context.applicationContext
+        scope.launch {
+            for (uri in picked) {
+                if (uploads[open].orEmpty().size >= Upload.MOST) {
+                    noticeQueue.send("A message can carry at most ${Upload.MOST} files")
+                    break
+                }
+                withContext(Dispatchers.IO) { Upload.copy(app, uri, limit) }
+                    .onSuccess { uploads[open] = uploads[open].orEmpty() + it }
+                    .onFailure { noticeQueue.send((it as? TooLarge)?.message ?: "That file could not be read") }
+            }
+        }
+    }
+
+    fun detach(upload: Upload) {
+        val open = channel ?: return
+        uploads[open] = uploads[open].orEmpty() - upload
+        upload.file.delete()
+    }
+
     fun reply(message: MessageRow?) {
         val open = channel ?: return
+        editing = null
         if (message == null) replies.remove(open) else replies[open] = message
     }
 

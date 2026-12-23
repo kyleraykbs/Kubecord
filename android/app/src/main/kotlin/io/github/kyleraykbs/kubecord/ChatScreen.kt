@@ -30,6 +30,7 @@ import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -52,6 +53,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -192,7 +194,7 @@ private fun Messages(model: AppModel, chat: Chat, view: (Picture) -> Unit, choos
                 val newDay = above == null && chat.reachedTop || above != null && dayOf(above.millis) != day
                 Column(Modifier.animateItem(fadeInSpec = Motion.quick(), placementSpec = Motion.quick(), fadeOutSpec = Motion.quick())) {
                     if (newDay) DayLine(day)
-                    Message(row, row.continued && !newDay, view) { choose(row) }
+                    Message(row, row.continued && !newDay, view, { if (chat.canReact || it.mine) model.react(row, it.key, !it.mine, inline = true) }) { choose(row) }
                 }
             }
             if (chat.loading) item("loading") {
@@ -253,7 +255,9 @@ private fun DayLine(day: LocalDate) {
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun Message(row: MessageRow, continued: Boolean, view: (Picture) -> Unit, choose: () -> Unit) {
+private fun Message(
+    row: MessageRow, continued: Boolean, view: (Picture) -> Unit, react: (ReactionChip) -> Unit, choose: () -> Unit,
+) {
     val dim = MaterialTheme.colorScheme.onSurfaceVariant
     if (row.system != null) {
         Text(
@@ -302,11 +306,11 @@ private fun Message(row: MessageRow, continued: Boolean, view: (Picture) -> Unit
                 if (sticker.url != null) RemotePicture(sticker.url, sticker.name, Modifier.size(150.dp), ContentScale.Fit)
                 else Text("Sticker: ${sticker.name}", color = dim)
             }
-            for (file in row.files) FileCard(file)
+            for (file in row.files) FileCard(file, view)
             for (card in row.cards) EmbedCard(card, view)
             if (row.reactions.isNotEmpty()) FlowRow(
                 Modifier.padding(top = 2.dp), Arrangement.spacedBy(6.dp), Arrangement.spacedBy(6.dp),
-            ) { for (reaction in row.reactions) Reaction(reaction) }
+            ) { for (reaction in row.reactions) Reaction(reaction) { react(reaction) } }
             if (row.sent == "failed") Text(
                 "Not sent. Hold to try again or delete it.",
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error,
@@ -316,16 +320,19 @@ private fun Message(row: MessageRow, continued: Boolean, view: (Picture) -> Unit
 }
 
 @Composable
-private fun Reaction(reaction: ReactionChip) {
+private fun Reaction(reaction: ReactionChip, toggle: () -> Unit) {
     Row(
-        Modifier.clip(CircleShape)
+        Modifier.pressable(sink = 0.9f, onClick = toggle).clip(CircleShape)
             .background(if (reaction.mine) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh)
             .padding(horizontal = 9.dp, vertical = 4.dp),
         Arrangement.spacedBy(5.dp), Alignment.CenterVertically,
     ) {
         if (reaction.emoji != null) RemotePicture(reaction.emoji, reaction.text, Modifier.size(18.dp), ContentScale.Fit)
         else Text(reaction.text, fontSize = 15.sp)
-        Text("${reaction.count}", style = MaterialTheme.typography.labelMedium)
+        Text(
+            "${reaction.count}", style = MaterialTheme.typography.labelMedium,
+            color = if (reaction.mine) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
+        )
     }
 }
 
@@ -347,7 +354,7 @@ private fun PictureTile(picture: Picture, modifier: Modifier, view: (Picture) ->
         modifier.clip(RoundedCornerShape(6.dp)).background(MaterialTheme.colorScheme.surfaceContainerHigh).pressable {
             when {
                 hidden -> hidden = false
-                picture.video -> context.open(picture.full)
+                picture.video && picture.play == null -> context.open(picture.full)
                 else -> view(picture)
             }
         },
@@ -356,7 +363,13 @@ private fun PictureTile(picture: Picture, modifier: Modifier, view: (Picture) ->
         if (hidden) {
             Text("Spoiler", fontWeight = FontWeight.SemiBold)
         } else {
-            RemotePicture(picture.url, picture.alt ?: if (picture.video) "Video" else "Picture", Modifier.fillMaxSize())
+            val moves = rememberMotionAllowed()
+            val name = picture.alt ?: if (picture.video) "Video" else if (picture.clip != null || picture.moving != null) "GIF" else "Picture"
+            RemotePicture(picture.url, name, Modifier.fillMaxSize(), still = !moves || picture.moving != null)
+            if (moves) {
+                picture.moving?.let { RemotePicture(it, null, Modifier.fillMaxSize()) }
+                picture.clip?.let { Clip(it, Modifier.fillMaxSize()) }
+            }
             if (picture.video) Icon(
                 painterResource(R.drawable.play), null,
                 Modifier.size(48.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.6f)).padding(10.dp), Color.White,
@@ -373,11 +386,14 @@ fun android.content.Context.open(url: String) {
 }
 
 @Composable
-private fun FileCard(file: FileRow) {
+private fun FileCard(file: FileRow, view: (Picture) -> Unit) {
     val context = LocalContext.current
     Row(
         Modifier.widthIn(max = 360.dp).fillMaxWidth().clip(RoundedCornerShape(12.dp))
-            .background(MaterialTheme.colorScheme.surfaceContainerHigh).pressable { context.open(file.url) }.padding(12.dp),
+            .background(MaterialTheme.colorScheme.surfaceContainerHigh).pressable {
+                if (file.plays) view(Picture(0, 0, 16, 9, "", file.url, video = true, play = file.url, alt = file.name))
+                else context.open(file.url)
+            }.padding(12.dp),
         Arrangement.spacedBy(10.dp), Alignment.CenterVertically,
     ) {
         Icon(painterResource(R.drawable.file), null)
@@ -432,7 +448,9 @@ private fun EmbedCard(card: Card, view: (Picture) -> Unit) {
 @Composable
 private fun Composer(model: AppModel, chat: Chat?) {
     val channel = model.channel ?: return
-    val text = model.drafts[channel].orEmpty()
+    val editing = model.editing
+    val text = if (editing != null) model.editText else model.drafts[channel].orEmpty()
+    val uploads = if (editing != null) emptyList() else model.uploads[channel].orEmpty()
     val reply = model.replies[channel]
     val canSend = chat?.canSend != false
     Surface(color = MaterialTheme.colorScheme.surfaceContainer) {
@@ -444,7 +462,14 @@ private fun Composer(model: AppModel, chat: Chat?) {
                     maxLines = 1, overflow = TextOverflow.Ellipsis,
                 )
             }
-            AnimatedVisibility(reply != null, enter = expandVertically(Motion.quick()) + fadeIn(), exit = shrinkVertically(Motion.quick()) + fadeOut()) {
+            AnimatedVisibility(editing != null, enter = expandVertically(Motion.quick()) + fadeIn(), exit = shrinkVertically(Motion.quick()) + fadeOut()) {
+                Row(Modifier.fillMaxWidth().padding(start = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text("Editing Message", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                    IconButton({ model.edit(null) }) { Icon(painterResource(R.drawable.close), "Stop Editing", Modifier.size(20.dp)) }
+                }
+            }
+            if (uploads.isNotEmpty()) UploadTray(uploads, model::detach)
+            AnimatedVisibility(reply != null && editing == null, enter = expandVertically(Motion.quick()) + fadeIn(), exit = shrinkVertically(Motion.quick()) + fadeOut()) {
                 Row(Modifier.fillMaxWidth().padding(start = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                     // Keeps the name while it closes.
                     var name by remember { mutableStateOf("") }
@@ -454,6 +479,7 @@ private fun Composer(model: AppModel, chat: Chat?) {
                 }
             }
             Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(8.dp), Alignment.Bottom) {
+                if (chat?.canAttach == true && editing == null) AttachButton(model)
                 BasicTextField(
                     text, model::edited,
                     Modifier.weight(1f).clip(RoundedCornerShape(24.dp)).background(MaterialTheme.colorScheme.surfaceContainerHighest)
@@ -471,7 +497,7 @@ private fun Composer(model: AppModel, chat: Chat?) {
                         field()
                     },
                 )
-                AnimatedVisibility(text.isNotBlank() && canSend, enter = scaleIn(Motion.bouncy()) + fadeIn(), exit = scaleOut(Motion.quick()) + fadeOut()) {
+                AnimatedVisibility((text.isNotBlank() || uploads.isNotEmpty()) && canSend, enter = scaleIn(Motion.bouncy()) + fadeIn(), exit = scaleOut(Motion.quick()) + fadeOut()) {
                     Box(
                         Modifier.size(48.dp).pressable(sink = 0.85f, onClick = model::send).clip(CircleShape)
                             .background(MaterialTheme.colorScheme.primary),
@@ -486,6 +512,26 @@ private fun Composer(model: AppModel, chat: Chat?) {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun MessageMenu(model: AppModel, row: MessageRow, close: () -> Unit) {
+    var choosing by remember { mutableStateOf(false) }
+    var deleting by remember { mutableStateOf(false) }
+    val react = { emoji: String ->
+        // A second time takes it off, as tapping it under the message does.
+        val mine = row.reactions.any { it.mine && it.key == emoji }
+        model.react(row, emoji, !mine, inline = false)
+    }
+    if (choosing) return EmojiSheet(model, react, close)
+    if (deleting) return AlertDialog(
+        close,
+        confirmButton = {
+            TextButton({
+                model.delete(row)
+                close()
+            }) { Text("Delete", color = MaterialTheme.colorScheme.error) }
+        },
+        dismissButton = { TextButton(close) { Text("Cancel") } },
+        title = { Text("Delete Message?") },
+        text = { Text("This cannot be undone.") },
+    )
     val clipboard = LocalClipboard.current
     val scope = rememberCoroutineScope()
     @Composable
@@ -505,11 +551,22 @@ private fun MessageMenu(model: AppModel, row: MessageRow, close: () -> Unit) {
                 Choice("Try Again") { model.retry(row) }
                 Choice("Delete", MaterialTheme.colorScheme.error) { model.discard(row) }
             }
-            if (row.sent == "sent" && model.chat?.canSend == true) Choice("Reply") { model.reply(row) }
+            val chat = model.chat
+            val here = row.sent == "sent"
+            if (here && chat?.canReact == true) QuickReactions({
+                react(it)
+                close()
+            }) { choosing = true }
+            if (here && chat?.canSend == true) Choice("Reply") { model.reply(row) }
+            if (here && !row.raw.isNullOrEmpty()) Choice("Edit") { model.edit(row) }
             val text = plainText(row.text)
             if (text.isNotBlank()) Choice("Copy Text") {
                 scope.launch { clipboard.setClipEntry(ClipEntry(ClipData.newPlainText("Message", text))) }
             }
+            if (here && (row.mine || chat?.canManage == true)) Text(
+                "Delete", Modifier.fillMaxWidth().pressable { deleting = true }.padding(horizontal = 24.dp, vertical = 15.dp),
+                color = MaterialTheme.colorScheme.error,
+            )
         }
     }
 }
@@ -517,6 +574,7 @@ private fun MessageMenu(model: AppModel, row: MessageRow, close: () -> Unit) {
 /** One picture over everything: pinch to zoom, tap to close. */
 @Composable
 private fun Viewer(picture: Picture, close: () -> Unit) {
+    if (picture.play != null) return VideoScreen(picture, picture.play, close)
     BackHandler(onBack = close)
     val arrive = remember { Animatable(0f) }
     LaunchedEffect(Unit) { arrive.animateTo(1f, Motion.quick()) }
@@ -549,7 +607,10 @@ private fun Viewer(picture: Picture, close: () -> Unit) {
         }
         // The tile's copy until the whole picture is in.
         RemotePicture(picture.url, picture.alt, shape, ContentScale.Fit)
-        RemotePicture(picture.full, picture.alt, shape, ContentScale.Fit)
+        // A GIF opened on purpose plays even when animations are off.
+        if (picture.clip != null) Box(shape, Alignment.Center) {
+            Clip(picture.clip, Modifier.aspectRatio(picture.width.toFloat() / picture.height))
+        } else RemotePicture(picture.moving ?: picture.full, picture.alt, shape, ContentScale.Fit, still = false)
     }
 }
 

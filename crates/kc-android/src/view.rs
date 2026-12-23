@@ -2,11 +2,12 @@
 //! Kotlin as JSON. Ids are strings (they do not fit a JSON number), lengths
 //! are in dp, pictures' addresses are for the screen's own pixels.
 
+use kc_app::links;
 use kc_app::rich::{self, Mention, Piece};
 use kc_app::session::Session;
 use kc_core::Snowflake;
 use kc_http::cdn;
-use kc_state::{Channel, ChannelType, GuildEntry, Message, SendState, State};
+use kc_state::{permissions, Channel, ChannelType, GuildEntry, Message, SendState, State};
 use serde::Serialize;
 
 /// Icons are asked for at this many pixels, enough for 48 dp on any phone.
@@ -232,11 +233,11 @@ fn style_bits(from: &rich::Style) -> u32 {
 }
 
 /// Names for the ids in a message, as seen in `guild` (or a DM).
-struct Names<'a> {
-    state: &'a State,
-    guild: Option<Snowflake>,
+pub(crate) struct Names<'a> {
+    pub state: &'a State,
+    pub guild: Option<Snowflake>,
     /// People the message mentions, who may not be in the store.
-    mentions: &'a [kc_state::User],
+    pub mentions: &'a [kc_state::User],
 }
 
 impl rich::Resolver for Names<'_> {
@@ -309,7 +310,14 @@ pub struct Picture {
     pub url: String,
     /// The whole picture (or video), to open.
     pub full: String,
+    /// A video, not one that is a GIF.
     pub video: bool,
+    /// The video's file, to play here; without one, `full` is opened.
+    pub play: Option<String>,
+    /// The moving picture `url` is a still of.
+    pub moving: Option<String>,
+    /// The silent, looping video `url` is a still of: most GIFs.
+    pub clip: Option<String>,
     pub spoiler: bool,
     pub alt: Option<String>,
 }
@@ -318,6 +326,8 @@ pub struct Picture {
 #[serde(rename_all = "camelCase")]
 pub struct File {
     pub name: String,
+    /// Sound, or a video of unknown size: played here.
+    pub plays: bool,
     pub size: u64,
     pub url: String,
 }
@@ -355,6 +365,8 @@ pub struct Sticker {
 pub struct ReactionChip {
     pub text: String,
     pub emoji: Option<String>,
+    /// What to react with to add to it: `name:id`, or the character.
+    pub key: String,
     pub count: u32,
     pub mine: bool,
 }
@@ -401,6 +413,8 @@ pub struct MessageRow {
     pub nonce: Option<String>,
     pub mentions_me: bool,
     pub mine: bool,
+    /// The text to edit, of a message that can be.
+    pub raw: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -411,6 +425,12 @@ pub struct Chat {
     pub private: bool,
     pub topic: Option<String>,
     pub can_send: bool,
+    pub can_attach: bool,
+    pub can_react: bool,
+    /// Whether others' messages can be deleted too.
+    pub can_manage: bool,
+    /// The largest file that can be sent here, in bytes.
+    pub upload_limit: u64,
     pub loading: bool,
     pub reached_top: bool,
     /// Whether anything was loaded yet: an empty channel differs from one
@@ -427,12 +447,18 @@ pub fn chat(session: &Session, channel: &Channel, width: i32, scale: f32) -> Cha
         let messages = state.messages.get(&channel.id).map(|buffer| buffer.messages());
         let screen = Screen { width: width.max(120), scale: scale.clamp(1.0, 4.0) };
         let list = messages.unwrap_or_default();
+        let granted = state.permissions_in(channel.id);
         Chat {
             id: channel.id.to_string(),
             title: state.channel_title(channel),
             private: channel.is_private(),
             topic: channel.topic.clone().filter(|topic| !topic.trim().is_empty()),
             can_send: channel.is_private() || state.can_send(channel.id),
+            can_attach: channel.is_private()
+                || state.can_send(channel.id) && granted & permissions::ATTACH_FILES != 0,
+            can_react: channel.is_private() || granted & permissions::ADD_REACTIONS != 0,
+            can_manage: !channel.is_private() && granted & permissions::MANAGE_MESSAGES != 0,
+            upload_limit: upload_limit(session, state, channel),
             loading: history.loading,
             reached_top: history.reached_top,
             loaded: messages.is_some() && !history.loading || !list.is_empty(),
@@ -446,6 +472,86 @@ pub fn chat(session: &Session, channel: &Channel, width: i32, scale: f32) -> Cha
                 .collect(),
         }
     })
+}
+
+/// The account's own limit, or the server's when that is higher.
+fn upload_limit(session: &Session, state: &State, channel: &Channel) -> u64 {
+    const MIB: u64 = 1024 * 1024;
+    let own = match session.user.as_ref().and_then(|user| user.premium_type) {
+        Some(2) => 500 * MIB,
+        Some(1 | 3) => 50 * MIB,
+        _ => 10 * MIB,
+    };
+    let server = channel.guild_id.and_then(|guild| state.guilds.get(&guild)).map(|guild| guild.boost_upload_limit());
+    own.max(server.unwrap_or(0))
+}
+
+/// Emoji to choose from, under a heading.
+#[derive(Debug, Serialize)]
+pub struct EmojiGroup {
+    pub name: String,
+    pub emojis: Vec<EmojiChoice>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct EmojiChoice {
+    /// What to react with.
+    pub key: String,
+    /// What it is found by.
+    pub name: String,
+    /// A server emoji's picture.
+    pub url: Option<String>,
+}
+
+/// The servers' emoji usable in the open channel, then the standard ones.
+pub fn emojis(session: &Session) -> Vec<EmojiGroup> {
+    let guild = session.selected_guild.filter(|_| !session.dm_mode);
+    let nitro = session.user.as_ref().is_some_and(|user| user.has_nitro());
+    let mut groups: Vec<EmojiGroup> = session.store.read(|state| {
+        state
+            .sendable_emojis(guild, nitro)
+            .into_iter()
+            .map(|(guild, emojis)| EmojiGroup {
+                name: guild.name.clone(),
+                emojis: emojis
+                    .into_iter()
+                    .map(|emoji| EmojiChoice {
+                        key: format!("{}:{}", emoji.name, emoji.id),
+                        name: emoji.name.clone(),
+                        url: Some(cdn::emoji(emoji.id, false, 64)),
+                    })
+                    .collect(),
+            })
+            .filter(|group| !group.emojis.is_empty())
+            .collect()
+    });
+    groups.extend(emojis::Group::iter().map(|group| EmojiGroup {
+        name: match group {
+            emojis::Group::SmileysAndEmotion => "Smileys",
+            emojis::Group::PeopleAndBody => "People",
+            emojis::Group::AnimalsAndNature => "Nature",
+            emojis::Group::FoodAndDrink => "Food",
+            emojis::Group::TravelAndPlaces => "Travel",
+            emojis::Group::Activities => "Activities",
+            emojis::Group::Objects => "Objects",
+            emojis::Group::Symbols => "Symbols",
+            emojis::Group::Flags => "Flags",
+        }
+        .to_owned(),
+        emojis: group
+            .emojis()
+            .filter(|emoji| {
+                emoji.skin_tone().is_none_or(|tone| tone == emojis::SkinTone::Default)
+                    && emoji.unicode_version() <= emojis::UnicodeVersion::new(15, 1)
+            })
+            .map(|emoji| EmojiChoice {
+                key: emoji.as_str().to_owned(),
+                name: std::iter::once(emoji.name()).chain(emoji.shortcodes()).collect::<Vec<_>>().join(" "),
+                url: None,
+            })
+            .collect(),
+    }));
+    groups
 }
 
 #[derive(Clone, Copy)]
@@ -507,7 +613,7 @@ fn row(state: &State, guild: Option<Snowflake>, message: &Message, above: Option
             },
             None => Reply { name: String::new(), text: "The original message was deleted".to_owned() },
         }),
-        text: spans(&pieces, &names),
+        text: if only_a_media_link(message, screen) { Vec::new() } else { spans(&pieces, &names) },
         jumbo: rich::is_emoji_only(&pieces),
         edited: message.edited_timestamp.is_some(),
         pictures,
@@ -515,7 +621,7 @@ fn row(state: &State, guild: Option<Snowflake>, message: &Message, above: Option
         files: attachments
             .iter()
             .filter(|file| !shown(file))
-            .map(|file| File { name: file.filename.clone(), size: file.size, url: file.url.clone() })
+            .map(|file| File { name: file.filename.clone(), plays: file.is_audio() || file.is_video(), size: file.size, url: file.url.clone() })
             .collect(),
         cards: if message.flags & Message::FLAG_SUPPRESS_EMBEDS != 0 {
             Vec::new()
@@ -540,6 +646,10 @@ fn row(state: &State, guild: Option<Snowflake>, message: &Message, above: Option
             .iter()
             .filter(|reaction| reaction.count > 0)
             .map(|reaction| ReactionChip {
+                key: match (reaction.emoji.id, reaction.emoji.name.as_deref().unwrap_or_default()) {
+                    (Some(id), name) => format!("{name}:{id}"),
+                    (None, name) => name.to_owned(),
+                },
                 text: reaction.emoji.name.clone().unwrap_or_default(),
                 emoji: reaction.emoji.id.map(|id| cdn::emoji(id, reaction.emoji.animated, 48)),
                 count: reaction.count,
@@ -555,6 +665,10 @@ fn row(state: &State, guild: Option<Snowflake>, message: &Message, above: Option
         mentions_me: me != Some(message.author.id)
             && (message.mention_everyone || message.mentions.iter().any(|user| Some(user.id) == me)),
         mine: me == Some(message.author.id),
+        raw: (me == Some(message.author.id)
+            && matches!(message.kind, Message::DEFAULT | Message::REPLY)
+            && message.message_snapshots.is_empty())
+        .then(|| message.content.clone()),
         name,
     }
 }
@@ -601,6 +715,9 @@ fn mosaic(files: &[&kc_state::Attachment], screen: Screen) -> (Vec<Picture>, i32
                 },
                 full: file.url.clone(),
                 video,
+                play: video.then(|| file.url.clone()),
+                moving: (!video && file.is_gif()).then(|| file.url.clone()),
+                clip: None,
                 spoiler: file.is_spoiler(),
                 alt: file.description.clone(),
             }
@@ -627,8 +744,24 @@ fn cover((width, height): (u32, u32), tile: kc_state::mosaic::Tile, screen: Scre
 }
 
 fn card(embed: &kc_state::Embed, names: &Names, screen: Screen) -> Option<Card> {
+    let kind = embed.kind.as_deref();
     let inner = Screen { width: screen.width - 28, ..screen };
+    if let Some(picture) = lone_video(embed, inner) {
+        return Some(Card::only(picture));
+    }
     let media = embed.image.as_ref().or(embed.thumbnail.as_ref());
+    // The proxy's thumbnail of a GIF is a still.
+    let moving = [&embed.thumbnail, &embed.image]
+        .into_iter()
+        .flatten()
+        .find(|media| media.is_animated_gif())
+        .and_then(|media| media.url.clone())
+        .filter(|_| kind != Some("gifv"));
+    let clip = embed
+        .video
+        .as_ref()
+        .filter(|_| kind == Some("gifv"))
+        .and_then(|video| video.proxy_url.clone().or_else(|| video.url.clone()));
     let picture = media.and_then(|media| {
         let size = (media.width?, media.height?);
         let source = media.proxy_url.as_ref().or(media.url.as_ref())?;
@@ -641,14 +774,22 @@ fn card(embed: &kc_state::Embed, names: &Names, screen: Screen) -> Option<Card> 
             width,
             height,
             url: cdn::resized(source, across, down),
-            full: embed.url.clone().or_else(|| media.url.clone())?,
-            video: embed.video.is_some(),
+            // A video opens its page; a picture is shown here.
+            full: if embed.video.is_some() && clip.is_none() {
+                embed.url.clone().or_else(|| media.url.clone())?
+            } else {
+                source.clone()
+            },
+            video: embed.video.is_some() && clip.is_none(),
+            play: None,
+            moving,
+            clip,
             spoiler: false,
             alt: None,
         })
     });
     // A link straight to a picture or GIF is only the picture.
-    let bare = matches!(embed.kind.as_deref(), Some("image" | "gifv"));
+    let bare = matches!(kind, Some("image" | "gifv"));
     let formatted = |text: &str| spans(&rich::parse(text), names);
     let card = Card {
         color: embed.color,
@@ -664,6 +805,67 @@ fn card(embed: &kc_state::Embed, names: &Names, screen: Screen) -> Option<Card> 
     let empty = card.picture.is_none() && card.title.is_none() && card.text.is_empty()
         && card.fields.is_empty() && card.author.is_none();
     (!empty).then_some(card)
+}
+
+impl Card {
+    fn only(picture: Picture) -> Self {
+        Self {
+            color: None,
+            site: None,
+            author: None,
+            title: None,
+            url: None,
+            text: Vec::new(),
+            fields: Vec::new(),
+            picture: Some(picture),
+            footer: None,
+        }
+    }
+}
+
+/// A bare link to a video file: an embed with only the video in it. From a
+/// GIF site it is a GIF.
+fn lone_video(embed: &kc_state::Embed, screen: Screen) -> Option<Picture> {
+    if embed.kind.as_deref() != Some("video")
+        || embed.title.is_some()
+        || embed.description.is_some()
+        || embed.thumbnail.is_some()
+        || embed.image.is_some()
+    {
+        return None;
+    }
+    let video = embed.video.as_ref()?;
+    let source = video.url.as_ref().or(video.proxy_url.as_ref())?;
+    let gif = links::is_gif_host(source);
+    let (width, height) = fit((video.width.unwrap_or(400), video.height.unwrap_or(300)), screen);
+    let tile = kc_state::mosaic::Tile { x: 0, y: 0, width, height };
+    let (across, down) = cover((video.width.unwrap_or(400), video.height.unwrap_or(300)), tile, screen);
+    let poster = video.proxy_url.as_deref().filter(|url| url.starts_with(cdn::MEDIA_BASE));
+    Some(Picture {
+        x: 0,
+        y: 0,
+        width,
+        height,
+        url: poster.map(|url| cdn::video_poster(url, across, down)).unwrap_or_default(),
+        full: source.clone(),
+        video: !gif,
+        play: (!gif).then(|| source.clone()),
+        moving: None,
+        clip: gif.then(|| source.clone()),
+        spoiler: false,
+        alt: None,
+    })
+}
+
+/// Whether the message is only a link to the picture or GIF shown under it:
+/// then the link is left out, as in Discord.
+fn only_a_media_link(message: &Message, screen: Screen) -> bool {
+    let [embed] = message.embeds.as_slice() else { return false };
+    message.flags & Message::FLAG_SUPPRESS_EMBEDS == 0
+        && ((matches!(embed.kind.as_deref(), Some("image" | "gifv"))
+            && [&embed.image, &embed.thumbnail].into_iter().flatten().any(|media| media.width.is_some() && media.height.is_some()))
+            || lone_video(embed, screen).is_some())
+        && embed.url.as_deref().is_some_and(|url| links::same_link(url, message.content.trim()))
 }
 
 /// The lines Discord writes itself, worded as on the desktop.

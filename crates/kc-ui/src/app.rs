@@ -1763,6 +1763,7 @@ impl AppState {
                 None => Some("Waiting to connect"),
                 Some(ConnState::Connecting) => Some("Connecting…"),
                 Some(ConnState::Connected) => Some("Logging in…"),
+                Some(ConnState::Disconnected) => Some("Reconnecting…"),
                 _ => None,
             };
             if let Some(what) = busy {

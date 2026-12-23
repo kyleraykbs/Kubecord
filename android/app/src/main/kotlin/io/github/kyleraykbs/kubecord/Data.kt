@@ -109,12 +109,18 @@ data class Picture(
     val url: String,
     val full: String,
     val video: Boolean = false,
+    /** The video's file, to play here; without one, [full] is opened. */
+    val play: String? = null,
+    /** The moving picture [url] is a still of. */
+    val moving: String? = null,
+    /** The silent, looping video [url] is a still of. */
+    val clip: String? = null,
     val spoiler: Boolean = false,
     val alt: String? = null,
 )
 
 @Immutable @Serializable
-data class FileRow(val name: String, val size: Long = 0, val url: String)
+data class FileRow(val name: String, val size: Long = 0, val url: String, val plays: Boolean = false)
 
 @Immutable @Serializable
 data class Field(val name: String, val text: List<Span> = emptyList())
@@ -136,7 +142,21 @@ data class Card(
 data class Sticker(val name: String, val url: String? = null)
 
 @Immutable @Serializable
-data class ReactionChip(val text: String, val emoji: String? = null, val count: Int, val mine: Boolean = false)
+data class ReactionChip(
+    val text: String,
+    val emoji: String? = null,
+    val count: Int,
+    val mine: Boolean = false,
+    /** What to react with to add to it. */
+    val key: String = text,
+)
+
+@Immutable @Serializable
+data class EmojiGroup(val name: String, val emojis: List<EmojiChoice>)
+
+/** [name] is what it is found by; [url] a server emoji's picture. */
+@Immutable @Serializable
+data class EmojiChoice(val key: String, val name: String, val url: String? = null)
 
 @Immutable @Serializable
 data class Reply(val name: String, val text: String)
@@ -167,6 +187,8 @@ data class MessageRow(
     val nonce: String? = null,
     val mentionsMe: Boolean = false,
     val mine: Boolean = false,
+    /** The text to edit, of a message that can be. */
+    val raw: String? = null,
 )
 
 @Immutable @Serializable
@@ -176,11 +198,18 @@ data class Chat(
     val private: Boolean = false,
     val topic: String? = null,
     val canSend: Boolean = false,
+    val canAttach: Boolean = false,
+    val canReact: Boolean = false,
+    val canManage: Boolean = false,
+    val uploadLimit: Long = 0,
     val loading: Boolean = false,
     val reachedTop: Boolean = false,
     val loaded: Boolean = false,
     val messages: List<MessageRow> = emptyList(),
 )
+
+@Serializable
+data class Sender(val id: String, val name: String, val avatar: String)
 
 @Serializable
 data class Event(
@@ -191,6 +220,19 @@ data class Event(
     val userAgent: String = "",
     val token: String = "",
     val name: String = "",
+    // The connection.
+    val inMs: Long = 0,
+    val state: String = "",
+    // Notifications.
+    val channel: String = "",
+    val kind: String = "",
+    val title: String = "",
+    val group: Boolean = false,
+    val picture: String? = null,
+    val message: String = "",
+    val sender: Sender? = null,
+    val millis: Long = 0,
+    val upTo: String = "",
 ) {
     // Holds the token once: never let it be printed.
     override fun toString() = "Event($type)"

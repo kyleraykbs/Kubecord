@@ -2,6 +2,8 @@ package io.github.kyleraykbs.kubecord
 
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.ImageDecoder
+import android.graphics.drawable.AnimatedImageDrawable
 import android.util.LruCache
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
@@ -24,8 +26,11 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
 import java.io.File
+import java.nio.ByteBuffer
 import java.security.MessageDigest
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Pictures, downloaded by the Rust side (so they look to Discord as the
@@ -34,6 +39,7 @@ import java.security.MessageDigest
 object Media {
     private const val DISK_LIMIT = 150L * 1024 * 1024
     private const val LONGEST_SIDE = 2560
+    private const val LONGEST_MOVING_SIDE = 1280
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val downloads = Semaphore(6)
@@ -81,22 +87,75 @@ object Media {
     }
 
     private suspend fun read(url: String): ImageBitmap? {
+        if (url.isEmpty()) return null
+        // A picture being sent.
+        if (url.startsWith("file://")) return local(File(url.removePrefix("file://")))
         val file = folder?.resolve(name(url))
         if (file != null && file.exists()) {
             file.setLastModified(System.currentTimeMillis())
-            decode(file.readBytes())?.let { return it }
+            decode(url, file.readBytes())?.let { return it }
         }
         val bytes = downloads.withPermit { source(url) } ?: return null
-        val picture = decode(bytes) ?: return null
-        if (file != null) runCatching {
-            val part = File.createTempFile("part", null, file.parentFile)
-            part.writeBytes(bytes)
-            part.renameTo(file)
-        }
+        val picture = decode(url, bytes) ?: return null
+        if (file != null) keep(bytes, file)
         return picture
     }
 
-    private fun decode(bytes: ByteArray): ImageBitmap? {
+    /** A picture on this phone, turned the way its camera says. */
+    private fun local(file: File): ImageBitmap? = runCatching {
+        ImageDecoder.decodeBitmap(pictureIn(file)) { decoder, info, _ ->
+            var sample = 1
+            while (maxOf(info.size.width, info.size.height) / sample > LONGEST_MOVING_SIDE) sample *= 2
+            decoder.setTargetSampleSize(sample)
+        }.asImageBitmap()
+    }.getOrNull()
+
+    private fun keep(bytes: ByteArray, file: File) = runCatching {
+        val part = File.createTempFile("part", null, file.parentFile)
+        part.writeBytes(bytes)
+        part.renameTo(file)
+    }.getOrDefault(false)
+
+    /** The pictures loaded so far that move. */
+    private val moving: MutableSet<String> = ConcurrentHashMap.newKeySet()
+
+    /** A player of the moving picture at [url]; nothing if it is a still. */
+    suspend fun player(url: String): AnimatedImageDrawable? {
+        load(url) ?: return null
+        if (url !in moving) return null
+        return withContext(Dispatchers.IO) {
+            val bytes = folder?.resolve(name(url))?.takeIf { it.exists() }?.readBytes()
+                ?: downloads.withPermit { source(url) } ?: return@withContext null
+            runCatching {
+                ImageDecoder.decodeDrawable(ImageDecoder.createSource(ByteBuffer.wrap(bytes))) { decoder, info, _ ->
+                    var sample = 1
+                    while (maxOf(info.size.width, info.size.height) / sample > LONGEST_MOVING_SIDE) sample *= 2
+                    decoder.setTargetSampleSize(sample)
+                } as? AnimatedImageDrawable
+            }.getOrNull()
+        }
+    }
+
+    /** A video GIF, in the disk cache. */
+    suspend fun clip(url: String): File? = withContext(Dispatchers.IO) {
+        val file = folder?.resolve(name(url)) ?: return@withContext null
+        if (file.exists()) {
+            file.setLastModified(System.currentTimeMillis())
+            return@withContext file
+        }
+        val bytes = downloads.withPermit { source(url) } ?: return@withContext null
+        file.takeIf { keep(bytes, it) }
+    }
+
+    /** Whether these are the bytes of a GIF or an animated WebP. */
+    fun moves(bytes: ByteArray): Boolean {
+        fun at(start: Int, text: String) =
+            bytes.size >= start + text.length && text.indices.all { bytes[start + it] == text[it].code.toByte() }
+        return at(0, "GIF8") || (at(0, "RIFF") && at(8, "WEBPVP8X") && bytes.size > 20 && bytes[20].toInt() and 2 != 0)
+    }
+
+    private fun decode(url: String, bytes: ByteArray): ImageBitmap? {
+        if (moves(bytes)) moving += url
         val size = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(bytes, 0, bytes.size, size)
         var sample = 1
@@ -113,13 +172,15 @@ object Media {
         MessageDigest.getInstance("SHA-256").digest(url.toByteArray()).joinToString("") { "%02x".format(it) }
 }
 
-/** A picture from the network, fading in unless it was already loaded. */
+/** A picture from the network, fading in unless it was already loaded, and
+ * playing if it moves, unless [still]. */
 @Composable
 fun RemotePicture(
     url: String,
     description: String?,
     modifier: Modifier = Modifier,
     scale: ContentScale = ContentScale.Crop,
+    still: Boolean = !rememberMotionAllowed(),
 ) {
     var picture by remember(url) { mutableStateOf(Media.ready(url)) }
     val shown = remember(url) { Animatable(if (picture != null) 1f else 0f) }
@@ -130,6 +191,9 @@ fun RemotePicture(
         }
     }
     picture?.let {
-        Image(it, description, modifier.graphicsLayer { alpha = shown.value }, contentScale = scale)
+        val playing = if (still) null else rememberPlayer(url)
+        val shape = modifier.graphicsLayer { alpha = shown.value }
+        if (playing != null) Image(playing, description, shape, contentScale = scale)
+        else Image(it, description, shape, contentScale = scale)
     }
 }

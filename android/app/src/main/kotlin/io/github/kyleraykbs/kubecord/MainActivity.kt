@@ -1,5 +1,6 @@
 package io.github.kyleraykbs.kubecord
 
+import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -30,12 +31,26 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
         setContent { KubecordTheme { Root(model) } }
+        // Not again when Android brings the screen back later.
+        if (savedInstanceState == null) follow(intent)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        follow(intent)
+    }
+
+    /** A tapped notification or shortcut names its channel. */
+    private fun follow(intent: Intent) {
+        if (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) return
+        intent.data?.takeIf { it.scheme == "kubecord" }?.schemeSpecificPart?.let(model::openFromOutside)
     }
 
     // In front means the user is at the app, which Discord is told.
     override fun onStart() {
         super.onStart()
         model.setFocused(true)
+        ConnectionService.start(this)
     }
 
     override fun onStop() {

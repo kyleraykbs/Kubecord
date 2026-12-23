@@ -18,7 +18,7 @@ fun interface Bridge {
 }
 
 object Core : Bridge {
-    interface Listener {
+    fun interface Listener {
         /** Called from any thread. */
         fun onEvent(event: String)
     }
@@ -34,4 +34,7 @@ object Core : Bridge {
 
     /** A picture's bytes; blocks until they are in. */
     @JvmStatic external fun media(url: String): ByteArray?
+
+    /** Bytes [start]..[end] of a video, after its whole length (8 bytes); blocks. */
+    @JvmStatic external fun mediaPart(url: String, start: Long, end: Long): ByteArray?
 }
