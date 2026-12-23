@@ -4,6 +4,7 @@
 mod captcha;
 mod instance;
 mod picker;
+mod screens;
 mod toasts;
 mod webview;
 
@@ -59,6 +60,7 @@ pub(crate) fn install(app: &Rc<AppState>) {
     picker::install(app);
     instance::present_when_asked(app);
     toasts::register();
+    screens::watch(app);
     // When its first frame is drawn, not only asked for.
     app.window.connect_map(|window| {
         static ONCE: std::sync::Once = std::sync::Once::new();

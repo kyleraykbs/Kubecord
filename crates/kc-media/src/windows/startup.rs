@@ -166,9 +166,44 @@ pub fn running_for() -> Duration {
     BEGAN.get().map(Instant::elapsed).unwrap_or_default()
 }
 
+/// Lets every wait in this process end within a millisecond. Windows' own
+/// step is 15.6 ms, about a whole frame at 60 a second: pictures and sound
+/// would come unevenly. GTK asks for this only while something is animated.
+fn exact_waits() {
+    use windows::Win32::Media::timeBeginPeriod;
+    use windows::Win32::System::Threading::{
+        GetCurrentProcess, PROCESS_POWER_THROTTLING_CURRENT_VERSION, PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION,
+        PROCESS_POWER_THROTTLING_STATE, ProcessPowerThrottling, SetProcessInformation,
+    };
+    // Windows 11 would go back to its own step while the window is covered or
+    // minimized, with a call still going on.
+    let keep = PROCESS_POWER_THROTTLING_STATE {
+        Version: PROCESS_POWER_THROTTLING_CURRENT_VERSION,
+        ControlMask: PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION,
+        StateMask: 0,
+    };
+    // SAFETY: plain calls; `keep` outlives the one it is passed to.
+    let (kept, asked) = unsafe {
+        let kept = SetProcessInformation(
+            GetCurrentProcess(),
+            ProcessPowerThrottling,
+            std::ptr::from_ref(&keep).cast(),
+            size_of_val(&keep) as u32,
+        );
+        (kept.is_ok(), timeBeginPeriod(1))
+    };
+    let began = Instant::now();
+    for _ in 0..5 {
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let five_waits_ms = began.elapsed().as_secs_f32() * 1000.0;
+    tracing::info!(granted = asked == 0, kept_when_covered = kept, five_waits_ms, "waits of a millisecond");
+}
+
 /// Starts media on a thread of its own. Call it on the main thread.
 pub fn start() {
     let _ = MAIN.set(std::thread::current().id());
+    exact_waits();
     set(State::Starting);
     std::thread::spawn(|| {
         let places = Places::find();

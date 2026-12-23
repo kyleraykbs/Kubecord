@@ -6,12 +6,14 @@ find their plugins and data relative to themselves).
     nix develop .#windows -c python3 packaging/windows/bundle.py \\
         target/x86_64-pc-windows-gnullvm/release/kubecord.exe target/windows
 
-Needs WINDOWS_SYSROOT (the shell sets it). Only DLLs something here really
+Needs WINDOWS_SYSROOT and WINDOWS_GTK, our own build of GTK (the shell sets
+them). Only DLLs something here really
 links are copied, so nothing has to be listed by hand.
 """
 import os, pathlib, shutil, subprocess, sys, tomllib, zipfile
 
 SYSROOT = pathlib.Path(os.environ["WINDOWS_SYSROOT"])
+GTK = pathlib.Path(os.environ["WINDOWS_GTK"])
 OBJDUMP = "x86_64-w64-mingw32-objdump"
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 APP = "io.github.kyleraykbs.Kubecord"
@@ -95,6 +97,8 @@ def main():
                     continue
                 todo.append(put(source, f"{module}/{source.name}"))
     available = {path.name.lower(): path for path in (SYSROOT / "bin").glob("*.dll")}
+    # GTK with our patches (nix/windows/gtk) in place of MSYS2's.
+    available |= {path.name.lower(): path for path in (GTK / "bin").glob("*.dll")}
     seen, system = set(), set()
     while todo:
         for name in imports(todo.pop()):

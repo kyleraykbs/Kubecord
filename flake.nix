@@ -273,6 +273,7 @@
 
           # Building for Windows: `nix develop .#windows` (nix/windows).
           devShells.windows = windows.shell;
+          packages.gtk-windows = windows.gtk;
 
           formatter = pkgs.nixfmt;
 

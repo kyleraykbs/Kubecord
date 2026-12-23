@@ -161,9 +161,73 @@ let
     '';
     dontFixup = true;
   };
+
+  mesonCross = pkgs.writeText "windows-cross.ini" ''
+    [host_machine]
+    system = 'windows'
+    cpu_family = 'x86_64'
+    cpu = 'x86_64'
+    endian = 'little'
+    [binaries]
+    c = '${tools}/bin/x86_64-w64-mingw32-clang'
+    cpp = '${tools}/bin/x86_64-w64-mingw32-clang++'
+    ar = '${tools}/bin/x86_64-w64-mingw32-ar'
+    strip = '${tools}/bin/x86_64-w64-mingw32-strip'
+    windres = '${tools}/bin/x86_64-w64-mingw32-windres'
+    dlltool = '${tools}/bin/x86_64-w64-mingw32-dlltool'
+    pkg-config = '${tools}/bin/x86_64-w64-mingw32-pkg-config'
+    glslc = '${pkgs.shaderc.bin}/bin/glslc'
+    glib-compile-resources = '${pkgs.glib.dev}/bin/glib-compile-resources'
+    glib-compile-schemas = '${pkgs.glib.dev}/bin/glib-compile-schemas'
+    glib-mkenums = '${pkgs.glib.dev}/bin/glib-mkenums'
+    glib-genmarshal = '${pkgs.glib.dev}/bin/glib-genmarshal'
+    [built-in options]
+    c_args = ['-I${pkgs.vulkan-headers}/include', '-I${sysroot}/include/freetype2']
+    cpp_args = ['-I${pkgs.vulkan-headers}/include', '-I${sysroot}/include/freetype2']
+  '';
+
+  # MSYS2's GTK with our patches: only its DLL is taken from here
+  # (bundle.py). Same version and options as the package in the sysroot.
+  gtk = pkgs.stdenvNoCC.mkDerivation {
+    pname = "gtk-windows";
+    version = "4.24.2";
+    src = pkgs.fetchurl {
+      url = "https://download.gnome.org/sources/gtk/4.24/gtk-4.24.2.tar.xz";
+      sha256 = "05561abc25d1b1400136bf79ab68830cb4b053d1922ae97e551b3f19755bf3cb";
+    };
+    patches = [
+      # MSYS2's own: font hinting.
+      ./gtk/font-rendering.patch
+      ./gtk/fractional-scale.patch
+    ];
+    nativeBuildInputs = [
+      pkgs.meson
+      pkgs.ninja
+      pkgs.python3
+      pkgs.sassc
+      pkgs.gettext
+      pkgs.glib.dev
+      tools
+    ];
+    # The build runs its own Python and shell helpers.
+    postPatch = "patchShebangs build-aux gdk gsk gtk";
+    dontUseMesonConfigure = true;
+    buildPhase = ''
+      meson setup build --cross-file ${mesonCross} --prefix=$out --buildtype=release \
+        --wrap-mode=nodownload --auto-features=enabled \
+        -Dbuild-demos=false -Dbuild-examples=false -Dbuild-tests=false -Dbuild-testsuite=false \
+        -Dman-pages=false -Ddocumentation=false -Dintrospection=disabled \
+        -Dmacos-backend=false -Dx11-backend=false -Dwayland-backend=false -Dwin32-backend=true \
+        -Dmedia-gstreamer=enabled -Dvulkan=enabled || { tail -60 build/meson-logs/meson-log.txt; exit 1; }
+      ninja -C build -j4 gtk/libgtk-4-1.dll
+    '';
+    installPhase = "install -Dm644 build/gtk/libgtk-4-1.dll $out/bin/libgtk-4-1.dll";
+    dontFixup = true;
+  };
 in
 {
   inherit
+    gtk
     sysroot
     rlottie
     tools
@@ -199,6 +263,7 @@ in
     LIBCLANG_PATH = "${lib.getLib llvm.libclang}/lib";
     "BINDGEN_EXTRA_CLANG_ARGS_${target_}" = flags;
     WINDOWS_SYSROOT = "${sysroot}";
+    WINDOWS_GTK = "${gtk}";
 
     # The compilers write source paths into the program (panic messages,
     # __FILE__). These would name whoever builds it, so they are shortened;
