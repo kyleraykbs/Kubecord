@@ -94,6 +94,7 @@ Section "Uninstall"
   DeleteRegKey HKCU "Software\Kubecord"
   DeleteRegKey HKCU "${UNINSTALL}"
   DeleteRegKey HKCU "Software\Classes\AppUserModelId\io.github.kyleraykbs.Kubecord"
+  DeleteRegKey HKCU "Software\Classes\CLSID\{5E0B6C0D-7E1C-4C53-9B1F-4B1C0E7D2A91}"
   MessageBox MB_YESNO|MB_ICONQUESTION "Remove your Kubecord login, settings and saved messages from this PC too?$\r$\n$\r$\nChoose No to keep them for the next time you install it." /SD IDNO IDNO keep
   RMDir /r "$APPDATA\kubecord"
   RMDir /r "$LOCALAPPDATA\kubecord"

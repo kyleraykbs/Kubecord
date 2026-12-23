@@ -12,6 +12,9 @@ use windows::Win32::System::Registry::{HKEY_CURRENT_USER, REG_SZ, RegSetKeyValue
 use windows::Win32::UI::Shell::SetCurrentProcessExplicitAppUserModelID;
 use windows::core::{HSTRING, PCWSTR, w};
 
+use super::activation;
+use crate::shell::AppState;
+
 /// What Windows knows Kubecord by.
 const APP_ID: PCWSTR = w!("io.github.kyleraykbs.Kubecord");
 
@@ -31,24 +34,40 @@ pub(crate) struct Notification<'a> {
     pub important: bool,
 }
 
-/// Tells Windows the name toasts are shown under. Installed programs do it
-/// with a Start menu entry; this also works for the unpacked zip.
-pub(super) fn register() {
-    let name: Vec<u16> = "Kubecord\0".encode_utf16().collect();
-    // SAFETY: NUL-terminated constants, and `name` outlives the call.
-    unsafe {
-        let _ = SetCurrentProcessExplicitAppUserModelID(APP_ID);
-        let result = RegSetKeyValueW(
+/// Tells Windows the name toasts are shown under, and whom to tell of a
+/// click. Installed programs do it with a Start menu entry; this also works
+/// for the unpacked zip.
+pub(super) fn register(app: &AppState) {
+    const KEY: &str = r"Software\Classes\AppUserModelId\io.github.kyleraykbs.Kubecord";
+    // SAFETY: a NUL-terminated constant.
+    let _ = unsafe { SetCurrentProcessExplicitAppUserModelID(APP_ID) };
+    set_registry(KEY, Some("DisplayName"), "Kubecord");
+    if let Some(application) = app.window.application() {
+        activation::set_application(&application);
+    }
+    if activation::serve(&app.window) {
+        set_registry(KEY, Some("CustomActivator"), &activation::class_id());
+    }
+}
+
+/// Writes a text to the user's part of the registry; `None` is a key's
+/// default value.
+pub(super) fn set_registry(key: &str, name: Option<&str>, value: &str) {
+    let name = name.map(HSTRING::from);
+    let value: Vec<u16> = value.encode_utf16().chain([0]).collect();
+    // SAFETY: all texts are NUL-terminated and outlive the call.
+    let result = unsafe {
+        RegSetKeyValueW(
             HKEY_CURRENT_USER,
-            w!("Software\\Classes\\AppUserModelId\\io.github.kyleraykbs.Kubecord"),
-            w!("DisplayName"),
+            &HSTRING::from(key),
+            name.as_ref().map_or(PCWSTR::null(), |name| PCWSTR(name.as_ptr())),
             REG_SZ.0,
-            Some(name.as_ptr().cast()),
-            (name.len() * 2) as u32,
-        );
-        if result.is_err() {
-            tracing::warn!(?result, "could not register for notifications");
-        }
+            Some(value.as_ptr().cast()),
+            (value.len() * 2) as u32,
+        )
+    };
+    if result.is_err() {
+        tracing::warn!(?result, "could not register for notifications");
     }
 }
 
@@ -62,6 +81,11 @@ fn escaped(text: &str) -> String {
     glib::markup_escape_text(&clean).to_string()
 }
 
+/// What a toast hands back when it is clicked: the action and its target.
+fn launch(shown: &Notification) -> String {
+    format!("{} {}", shown.action, shown.target)
+}
+
 fn xml(shown: &Notification) -> String {
     let icon = shown
         .icon
@@ -73,7 +97,8 @@ fn xml(shown: &Notification) -> String {
         .unwrap_or_default();
     // Silent: Kubecord plays the sounds itself.
     format!(
-        r#"<toast><visual><binding template="ToastGeneric"><text>{}</text><text>{}</text>{icon}</binding></visual><audio silent="true"/></toast>"#,
+        r#"<toast launch="{}"><visual><binding template="ToastGeneric"><text>{}</text><text>{}</text>{icon}</binding></visual><audio silent="true"/></toast>"#,
+        escaped(&launch(shown)),
         escaped(shown.title),
         escaped(shown.body),
     )
@@ -92,16 +117,12 @@ fn show(application: &gtk::Application, shown: &Notification) -> windows::core::
     if shown.important {
         toast.SetPriority(ToastNotificationPriority::High)?;
     }
-    // The click arrives on a thread of Windows'.
-    let (action, target) = (shown.action.to_owned(), shown.target.to_owned());
-    let application = glib::SendWeakRef::from(application.downgrade());
+    // Should the activator (see `activation`) be missing. The click arrives
+    // on a thread of Windows' here too.
+    activation::set_application(application);
+    let clicked = launch(shown);
     toast.Activated(&TypedEventHandler::new(move |_, _| {
-        let (action, target, application) = (action.clone(), target.clone(), application.clone());
-        glib::MainContext::default().invoke(move || {
-            if let Some(application) = application.upgrade() {
-                application.activate_action(&action, Some(&target.to_variant()));
-            }
-        });
+        activation::clicked(&clicked, "event");
         Ok(())
     }))?;
     // SAFETY: a NUL-terminated constant.
@@ -137,6 +158,7 @@ mod tests {
             icon: Some("C:\\a & b.png".into()),
             important: false,
         });
+        assert!(toast.starts_with(r#"<toast launch="open 1"><visual>"#), "{toast}");
         assert!(toast.contains("<text>A &amp; &lt;b&gt;</text>"), "{toast}");
         assert!(toast.contains("<text>line&quot;quoted&quot;\nnext</text>"), "{toast}");
         assert!(toast.contains(r#"src="C:\a &amp; b.png""#), "{toast}");

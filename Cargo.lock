@@ -2360,6 +2360,7 @@ dependencies = [
  "webkit6",
  "webview2-com",
  "windows",
+ "windows-core",
  "woff2-patched",
 ]
 

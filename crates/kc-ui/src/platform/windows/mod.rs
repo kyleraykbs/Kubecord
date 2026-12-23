@@ -1,6 +1,7 @@
 //! Windows: Kubecord's own screen picker, toasts from the system, and a
 //! named event that keeps it to one instance.
 
+mod activation;
 mod captcha;
 mod files;
 mod instance;
@@ -72,7 +73,7 @@ pub(crate) fn when_media_ready(play: impl FnOnce() + 'static) {
 pub(crate) fn install(app: &Rc<AppState>) {
     picker::install(app);
     instance::present_when_asked(app);
-    toasts::register();
+    toasts::register(app);
     screens::watch(app);
     // When its first frame is drawn, not only asked for.
     app.window.connect_map(|window| {

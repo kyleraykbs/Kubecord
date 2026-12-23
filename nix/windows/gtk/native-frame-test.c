@@ -268,6 +268,27 @@ main (void)
   settle (500);
   CHECK (same (outer (), before), "%s, was %s", text (outer ()), text (before));
 
+  /* Presenting it brings it back from minimized, maximized as it was, and in
+   * front of another window
+   */
+  gtk_window_maximize (GTK_WINDOW (window));
+  settle (300);
+  gtk_window_minimize (GTK_WINDOW (window));
+  settle (300);
+  {
+    HWND other = CreateWindowW (L"STATIC", L"other", WS_OVERLAPPEDWINDOW | WS_VISIBLE, 0, 0, 300, 300, NULL, NULL, NULL, NULL);
+    SetForegroundWindow (other);
+    settle (100);
+    CHECK (IsIconic (hwnd) && GetForegroundWindow () == other);
+    gtk_window_present (GTK_WINDOW (window));
+    settle (400);
+    CHECK (!IsIconic (hwnd) && gtk_window_is_maximized (GTK_WINDOW (window)) && GetForegroundWindow () == hwnd);
+    DestroyWindow (other);
+  }
+  gtk_window_unmaximize (GTK_WINDOW (window));
+  settle (500);
+  CHECK (same (outer (), before), "%s, was %s", text (outer ()), text (before));
+
   /* Dragging by the title bar */
   title = place_of (gtk_window_get_titlebar (GTK_WINDOW (window)));
   drag_by (title, 120, 90);
