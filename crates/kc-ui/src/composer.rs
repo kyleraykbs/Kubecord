@@ -801,6 +801,11 @@ impl AppState {
             let channel_id = session.selected_channel?;
             session.store.read(|state| {
                 let channel = state.channels.get(&channel_id)?;
+                // Nothing can be written in a forum itself, or a kind of
+                // channel that is not known.
+                if !channel.kind.holds_messages() {
+                    return None;
+                }
                 // A voice channel's chat has a box only while it shows.
                 if channel.kind.is_voice() && !channel.kind.is_text() && !self.side_chat.get() {
                     return None;

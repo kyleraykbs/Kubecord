@@ -8,7 +8,7 @@ use crate::channel::{Channel, ChannelType};
 use crate::guild::{Emoji, Guild, Member, Presence, Relationship, Role, VoiceState};
 use crate::message::Message;
 use crate::permissions;
-use crate::settings::GuildEntry;
+use crate::settings::{ChannelOverride, GuildEntry, GuildSettings};
 use crate::state::State;
 use crate::user::User;
 
@@ -33,6 +33,16 @@ pub struct ChannelSection {
     pub category: Option<Channel>,
     /// Channels in order; a joined thread follows its parent channel.
     pub channels: Vec<Channel>,
+}
+
+/// Whether a channel is kept out of the list (see [`State::left_out`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LeftOut {
+    No,
+    /// Until it is open or mentions the account.
+    UntilWanted,
+    /// Until it is open.
+    Always,
 }
 
 impl State {
@@ -122,6 +132,77 @@ impl State {
         self.channel_tree_with_hidden(guild_id, false)
     }
 
+    /// [`State::channel_tree`] without what the account left out of its list
+    /// (see [`State::left_out`]); but `open`, the channels it has open, stay.
+    pub fn channel_list(&self, guild_id: Snowflake, open: &[Snowflake]) -> Vec<ChannelSection> {
+        let mut sections = self.channel_tree(guild_id);
+        for section in &mut sections {
+            // What its threads have for it brings a channel back.
+            let wanted: HashSet<Snowflake> = section
+                .channels
+                .iter()
+                .filter(|thread| thread.kind.is_thread() && (open.contains(&thread.id) || self.unread(thread.id)))
+                .filter_map(|thread| thread.parent_id)
+                .collect();
+            let gone: HashSet<Snowflake> = section
+                .channels
+                .iter()
+                .filter(|channel| !open.contains(&channel.id))
+                .filter(|channel| match self.left_out(channel) {
+                    LeftOut::No => false,
+                    LeftOut::UntilWanted => !wanted.contains(&channel.id) && self.mention_count(channel.id) == 0,
+                    LeftOut::Always => !wanted.contains(&channel.id),
+                })
+                .map(|channel| channel.id)
+                .collect();
+            section.channels.retain(|channel| {
+                !gone.contains(&channel.id)
+                    && !(channel.kind.is_thread() && channel.parent_id.is_some_and(|parent| gone.contains(&parent)))
+            });
+        }
+        sections.retain(|section| !section.channels.is_empty());
+        sections
+    }
+
+    /// Whether a channel the account may view is kept out of its list, as the
+    /// web client does: not picked in Browse Channels where the account picks
+    /// (a community's voice channels are listed all the same), a page of the
+    /// server's guide, or muted while muted ones are hidden.
+    fn left_out(&self, channel: &Channel) -> LeftOut {
+        let settings = channel.guild_id.and_then(|guild| self.guild_settings.get(&Some(guild)));
+        let Some(settings) = settings.filter(|_| !channel.kind.is_thread()) else {
+            return LeftOut::No;
+        };
+        if self.picks_channels(channel.guild_id) {
+            let guide = channel.flags & Channel::RESOURCE != 0
+                && channel.guild_id.and_then(|guild| self.guilds.get(&guild)).is_some_and(|guild| {
+                    ["GUILD_ONBOARDING", "GUILD_SERVER_GUIDE"]
+                        .iter()
+                        .all(|feature| guild.features.iter().any(|has| has == feature))
+                });
+            if guide {
+                return LeftOut::Always;
+            }
+            let picked = |id: Snowflake| {
+                settings.channel_overrides.get(&id).is_some_and(|own| own.flags & ChannelOverride::CHOSEN != 0)
+            };
+            if !channel.kind.is_voice() && !picked(channel.id) && !channel.parent_id.is_some_and(picked) {
+                return LeftOut::UntilWanted;
+            }
+        }
+        if settings.hide_muted_channels && self.mute_active(channel.guild_id, channel.id, &crate::time::now_iso()) {
+            return LeftOut::UntilWanted;
+        }
+        LeftOut::No
+    }
+
+    /// Whether the account picks which channels of this server it lists.
+    fn picks_channels(&self, guild_id: Option<Snowflake>) -> bool {
+        let settings = self.guild_settings.get(&guild_id);
+        settings.is_some_and(|settings| settings.flags & GuildSettings::CHOOSES_CHANNELS != 0)
+            && guild_id.and_then(|guild| self.guilds.get(&guild)).is_some_and(Guild::is_community)
+    }
+
     /// [`State::channel_tree`], with `hidden` also listing the channels the
     /// account may not view (Settings → Features → Show Hidden Channels), in
     /// their category and position. Discord sends a user account every
@@ -174,7 +255,8 @@ impl State {
                 .iter()
                 .copied()
                 .filter(|channel| {
-                    !channel.kind.is_category()
+                    channel.kind.is_listed()
+                        && !channel.kind.is_category()
                         && !channel.kind.is_thread()
                         && channel.parent_id == parent
                         && visible(channel)
@@ -323,10 +405,11 @@ impl State {
 
     /// Whether the account may post in a channel.
     pub fn can_send(&self, channel_id: Snowflake) -> bool {
-        let is_thread = self
-            .channels
-            .get(&channel_id)
-            .is_some_and(|channel| channel.kind.is_thread());
+        let kind = self.channels.get(&channel_id).map(|channel| channel.kind);
+        if kind.is_some_and(|kind| !kind.holds_messages()) {
+            return false;
+        }
+        let is_thread = kind.is_some_and(ChannelType::is_thread);
         let needed = if is_thread {
             permissions::SEND_MESSAGES_IN_THREADS
         } else {
@@ -493,7 +576,7 @@ impl State {
         if self.mention_count(channel_id) > 0 {
             return true;
         }
-        !self.is_muted(channel_id) && self.has_unread(channel)
+        !self.is_muted(channel_id) && self.has_unread(channel) && self.left_out(channel) == LeftOut::No
     }
 
     /// `(has unread, mention count)` for a guild's rail icon. A muted guild
@@ -509,7 +592,12 @@ impl State {
                 continue;
             }
             mentions += self.mention_count(channel.id);
-            if !unread && !muted && !self.is_muted(channel.id) && self.has_unread(channel) {
+            if !unread
+                && !muted
+                && !self.is_muted(channel.id)
+                && self.has_unread(channel)
+                && self.left_out(channel) == LeftOut::No
+            {
                 unread = true;
             }
         }

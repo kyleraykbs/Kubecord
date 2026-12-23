@@ -1913,3 +1913,21 @@ Demos: `KUBECORD_DEMO=places-…` (list at the top of `demo.rs`).
 - Interface Size (`interface_size.rs`) replaces `measure` and `size_allocate` in GtkWindow's class and `show` in GtkPopover's. `window.width()` and `default_size()` stay in the system's pixels: use `inner_size` for something inside the window, `picture_scale` for the pixels to fetch.
 - `KUBECORD_DEMO=picture-sizes` prints text and picture sizes. `KC_SCALE=2 scripts/headless` for a dense screen. The desktop's own font comes through the portal even with `GSETTINGS_BACKEND=memory`; `GDK_DEBUG=no-portals` stops that.
 - Wine draws letters with parts missing, in other fonts than Tahoma too, and did before this: look at sizes there, not at letter shapes. Its message font is 11 px unless `WindowMetrics\\MessageFont` is set.
+
+## Leave sounds, text heights, what is listed (2026-12-23)
+
+- `State::voice_snapshot` changes whenever Discord tells anew who is in a
+  voice channel (READY_SUPPLEMENTAL, GUILD_CREATE, GUILD_DELETE, CALL_CREATE):
+  the sounds take a difference across it as nobody coming or going. Voice
+  states are replaced there, never added to.
+- STREAM_UPDATE is partial (merged into the stream kept); `Stream::opened`
+  tells a stream made again from the one before with the same key.
+- `GtkTextView` measures as the height last worked out, whatever the width
+  asked about, and a resize it queues inside its own allocation is lost.
+  `rich_text::RichText` works the whole text out when allocated and asks for
+  another layout in the same frame. `KUBECORD_DEMO=row-heights` checks every
+  part of every kind of message for blank space.
+- Channel type 20 (a server's "space") is not a channel in Discord's list; it
+  and unknown types are left out (`ChannelType::is_listed`). The sidebar uses
+  `State::channel_list` (Browse Channels picks, the server guide's pages,
+  hidden muted ones); `channel_tree` has everything viewable, for `#` and `in:`.

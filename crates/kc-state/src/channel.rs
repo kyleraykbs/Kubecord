@@ -19,6 +19,11 @@ pub enum ChannelType {
     GuildDirectory,
     GuildForum,
     GuildMedia,
+    /// What a server's new "space" is kept in: an entry of its own above the
+    /// channels in Discord's client, not one of them, without messages.
+    GuildSpace,
+    /// An app's own channel, with messages like any other.
+    GuildApp,
     Unknown(u8),
 }
 
@@ -38,6 +43,8 @@ impl ChannelType {
             14 => Self::GuildDirectory,
             15 => Self::GuildForum,
             16 => Self::GuildMedia,
+            20 => Self::GuildSpace,
+            21 => Self::GuildApp,
             other => Self::Unknown(other),
         }
     }
@@ -57,6 +64,8 @@ impl ChannelType {
             Self::GuildDirectory => 14,
             Self::GuildForum => 15,
             Self::GuildMedia => 16,
+            Self::GuildSpace => 20,
+            Self::GuildApp => 21,
             Self::Unknown(value) => value,
         }
     }
@@ -74,7 +83,21 @@ impl ChannelType {
                 | Self::PrivateThread
                 | Self::GuildForum
                 | Self::GuildMedia
+                | Self::GuildApp
         )
+    }
+
+    /// Channels messages are written in: not a forum (its posts are threads),
+    /// nor what is no channel to talk in at all.
+    pub const fn holds_messages(self) -> bool {
+        (self.is_text() || self.is_voice()) && !matches!(self, Self::GuildForum | Self::GuildMedia)
+    }
+
+    /// Whether it belongs in a server's channel list: not a space or a
+    /// directory (Discord's client shows those elsewhere), nor a kind that
+    /// is not known, which nothing here could open.
+    pub const fn is_listed(self) -> bool {
+        self.is_text() || self.is_voice() || self.is_category()
     }
 
     /// Channels that can be joined for voice/video.
@@ -192,12 +215,18 @@ pub struct Channel {
     /// Voice channels: most people at once; 0 is no limit.
     #[serde(default)]
     pub user_limit: Option<u32>,
+    /// See [`Channel::RESOURCE`].
+    #[serde(default, deserialize_with = "crate::serde_util::null_default")]
+    pub flags: u64,
     /// Present on a thread the current user has joined.
     #[serde(default, skip_serializing)]
     pub member: Option<serde_json::Value>,
 }
 
 impl Channel {
+    /// In [`Channel::flags`]: one of the pages of the server's guide.
+    pub const RESOURCE: u64 = 1 << 7;
+
     /// Discord no longer tells user accounts the names of channels they
     /// cannot view: they come with this name instead.
     pub const WITHHELD_NAME: &'static str = "___hidden___";

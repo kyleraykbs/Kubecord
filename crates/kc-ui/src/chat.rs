@@ -9,7 +9,7 @@ use libadwaita::prelude::*;
 
 use kc_core::Snowflake;
 use kc_http::cdn;
-use kc_state::{Message, Reaction, SendState, State, permissions};
+use kc_state::{ChannelType, Message, Reaction, SendState, State, permissions};
 
 use crate::content::{day_key, format_time, gutter_time, long_date};
 use crate::rich;
@@ -166,6 +166,25 @@ fn show_flash(body: &gtk::Box, started: std::time::Instant) {
         // Rebuilt during the fade: shown as already faded.
         body.add_css_class("kc-flash-out");
         clear_after(body, FLASH_HOLD + FLASH_FADE - elapsed);
+    }
+}
+
+/// What an open channel without messages to show says.
+fn empty_channel(state: &State, channel_id: Snowflake) -> (&'static str, &'static str) {
+    let channel = state.channels.get(&channel_id);
+    match channel.map(|channel| channel.kind) {
+        Some(ChannelType::GuildForum | ChannelType::GuildMedia) => (
+            "Posts Are Not Listed Here Yet",
+            "The posts you follow are under this channel in the channel list.",
+        ),
+        Some(kind) if !kind.holds_messages() => ("Nothing to Show Here", "Kubecord does not know this kind of channel."),
+        // Discord answers with no messages at all.
+        Some(_) if state.permissions_in(channel_id) & permissions::READ_MESSAGE_HISTORY == 0 => (
+            "No Message History",
+            "You are not allowed to see what was written here before.",
+        ),
+        Some(_) if !state.can_send(channel_id) => ("No Messages Yet", "Nothing was written here so far."),
+        _ => ("No Messages Yet", "Say something to start the conversation."),
     }
 }
 
@@ -730,10 +749,11 @@ impl AppState {
         if entries.is_empty() && failed {
             self.show_history_failed(channel_id);
         } else if entries.is_empty() && !loading {
+            let (title, description) = store.read(|state| empty_channel(state, channel_id));
             self.show_placeholder(
                 crate::widgets::first_icon(&["chat-bubbles-empty-symbolic", "user-available-symbolic"]),
-                "No Messages Yet",
-                "Say something to start the conversation.",
+                title,
+                description,
             );
         } else {
             self.show_message_list();
@@ -1107,12 +1127,13 @@ impl AppState {
     /// The first messages of `channel_id` could not be fetched, after
     /// several tries. It counts as not opened yet, so opening it again asks
     /// again; if it is open, it says so and offers to.
-    pub(crate) fn history_failed(self: &Rc<Self>, account: crate::session::AccountId, channel_id: Snowflake) {
+    pub(crate) fn history_failed(self: &Rc<Self>, account: crate::session::AccountId, channel_id: Snowflake, refused: bool) {
         self.with_account_session_mut(account, |session| {
             session.fetched.remove(&channel_id);
             let history = session.history.entry(channel_id).or_default();
             history.loading = false;
             history.failed = true;
+            history.refused = refused;
         });
         let open = self.active().is_some_and(|(active, ..)| active == account)
             && self.chat.borrow().channel == Some(channel_id);
@@ -1126,6 +1147,15 @@ impl AppState {
     }
 
     fn show_history_failed(self: &Rc<Self>, channel_id: Snowflake) {
+        let refused = self.with_session(|session| session.history.get(&channel_id).is_some_and(|history| history.refused));
+        if refused.unwrap_or(false) {
+            self.show_placeholder(
+                crate::widgets::first_icon(&["channel-secure-symbolic", "dialog-warning-symbolic"]),
+                "You Can't Read This Channel",
+                "Discord did not allow its messages to be read.",
+            );
+            return;
+        }
         self.show_placeholder(
             crate::widgets::first_icon(&["network-error-symbolic", "dialog-warning-symbolic"]),
             "Messages Did Not Load",
@@ -3193,6 +3223,32 @@ fn typing_text(names: &[String]) -> String {
 #[cfg(test)]
 mod typing_tests {
     use super::*;
+
+    #[test]
+    fn an_empty_channel_asks_for_a_message_only_where_one_can_be_sent() {
+        let mut state = State::default();
+        let says = |state: &mut State, kind: u8, everyone: u64| {
+            state.apply(
+                "READY",
+                &serde_json::json!({
+                    "user": {"id": "1", "username": "me"},
+                    "guilds": [{"id": "5", "name": "g", "owner_id": "2",
+                        "roles": [{"id": "5", "name": "@everyone", "permissions": everyone.to_string()}],
+                        "channels": [{"id": "10", "type": kind, "name": "c"}]}]
+                }),
+            );
+            empty_channel(state, Snowflake(10)).0
+        };
+        let (view, send, history) = (permissions::VIEW_CHANNEL, permissions::SEND_MESSAGES, permissions::READ_MESSAGE_HISTORY);
+        assert_eq!(says(&mut state, 0, view | send | history), "No Messages Yet");
+        assert!(empty_channel(&state, Snowflake(10)).1.starts_with("Say something"));
+        assert_eq!(says(&mut state, 0, view | history), "No Messages Yet");
+        assert!(!empty_channel(&state, Snowflake(10)).1.starts_with("Say something"));
+        assert_eq!(says(&mut state, 0, view | send), "No Message History");
+        // A server's space, and a forum.
+        assert_eq!(says(&mut state, 20, view | send | history), "Nothing to Show Here");
+        assert_eq!(says(&mut state, 15, view | send | history), "Posts Are Not Listed Here Yet");
+    }
 
     fn names(list: &[&str]) -> Vec<String> {
         list.iter().map(|name| (*name).to_owned()).collect()

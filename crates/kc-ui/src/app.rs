@@ -2306,7 +2306,7 @@ impl AppState {
                     self.render_voice_panel();
                 }
             }
-            UiEvent::HistoryFailed { account, channel } => self.history_failed(account, channel),
+            UiEvent::HistoryFailed { account, channel, refused } => self.history_failed(account, channel, refused),
             UiEvent::Error { account, message } => {
                 let active = self.model.borrow().active;
                 if account.is_none() || account == active {

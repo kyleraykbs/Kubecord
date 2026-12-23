@@ -948,6 +948,17 @@ impl State {
         }
 
         if let Some(guilds) = data["guilds"].as_array() {
+            // Every server the account is in: one left (or a channel deleted,
+            // below) while we were away is not here.
+            let still: HashSet<Snowflake> = guilds.iter().filter_map(|guild| snowflake(guild, "id")).collect();
+            let gone: Vec<Snowflake> = self.guilds.keys().copied().filter(|id| !still.contains(id)).collect();
+            for id in gone {
+                self.guilds.remove(&id);
+                self.guild_order.retain(|guild| *guild != id);
+                self.channels.retain(|_, channel| channel.guild_id != Some(id));
+                self.member_lists.remove(&id);
+                events.push(StoreEvent::GuildRemoved(id));
+            }
             for guild in guilds {
                 let Some(id) = snowflake(guild, "id") else {
                     continue;
@@ -975,6 +986,9 @@ impl State {
                     continue;
                 };
                 if let Some(channels) = parsed.channels.take() {
+                    if guild["data_mode"] != "partial" {
+                        self.forget_channels_but(id, &channels, events);
+                    }
                     self.merge_guild_channels(id, channels);
                 }
                 for thread in guild["threads"].as_array().into_iter().flatten() {
@@ -1194,6 +1208,9 @@ impl State {
         }
         self.guilds.insert(id, guild);
 
+        if data["data_mode"] != "partial" {
+            self.forget_channels_but(id, &channels, events);
+        }
         self.merge_guild_channels(id, channels);
         for thread in data["threads"].as_array().into_iter().flatten() {
             if let Ok(thread) = serde_json::from_value::<Channel>(thread.clone()) {
@@ -1798,6 +1815,23 @@ impl State {
             self.index_recipients(&channel);
             self.channels.insert(channel.id, channel);
         }
+    }
+
+    /// Drops a server's channels that are not in its whole list any more:
+    /// deleted while we were away. An empty list is a server told in part;
+    /// threads come apart from it.
+    fn forget_channels_but(&mut self, guild_id: Snowflake, channels: &[Channel], events: &mut Vec<StoreEvent>) {
+        if channels.is_empty() {
+            return;
+        }
+        let still: HashSet<Snowflake> = channels.iter().map(|channel| channel.id).collect();
+        self.channels.retain(|id, channel| {
+            let gone = channel.guild_id == Some(guild_id) && !channel.kind.is_thread() && !still.contains(id);
+            if gone {
+                events.push(StoreEvent::ChannelRemoved(*id));
+            }
+            !gone
+        });
     }
 
     /// READY_SUPPLEMENTAL carries live voice states, the rest of the merged
@@ -3132,6 +3166,101 @@ mod tests {
             let me = state.me.clone().unwrap();
             assert_eq!(state.display_name(Some(Snowflake(50)), &me), "Me Here");
         });
+    }
+
+    /// A community with these channels, and these settings for it.
+    fn community(channels: Value, settings: Value) -> State {
+        let mut state = State::default();
+        let mut settings = settings;
+        settings["guild_id"] = json!("50");
+        state.apply(
+            "READY",
+            &json!({
+                "user": {"id": "1", "username": "me"},
+                "guilds": [{
+                    "id": "50", "name": "g", "owner_id": "2", "roles": [{"id": "50", "name": "@everyone", "permissions": "68608"}],
+                    "features": ["COMMUNITY", "GUILD_ONBOARDING", "GUILD_SERVER_GUIDE"], "channels": channels
+                }],
+                "user_guild_settings": [settings]
+            }),
+        );
+        state
+    }
+
+    fn listed(state: &State, open: &[u64]) -> Vec<u64> {
+        let open: Vec<Snowflake> = open.iter().copied().map(Snowflake).collect();
+        let sections = state.channel_list(Snowflake(50), &open);
+        sections.into_iter().flat_map(|section| section.channels).map(|channel| channel.id.get()).collect()
+    }
+
+    #[test]
+    fn what_is_no_channel_to_open_is_not_listed_or_written_in() {
+        let channels: Vec<Value> = [0, 5, 14, 15, 20, 21, 77, 2]
+            .iter()
+            .enumerate()
+            .map(|(at, kind)| json!({"id": (60 + at).to_string(), "type": kind, "name": "c", "position": at, "last_message_id": "900"}))
+            .collect();
+        let state = community(json!(channels), json!({}));
+        // A directory (62), a space (64) and an unknown kind (66) are not.
+        assert_eq!(listed(&state, &[]), [60, 61, 63, 65, 67]);
+        let all = state.channel_tree_with_hidden(Snowflake(50), true);
+        assert_eq!(all[0].channels.len(), 5);
+        let writable: Vec<u64> = (60..68).filter(|id| state.can_send(Snowflake(*id))).collect();
+        assert_eq!(writable, [60, 61, 65, 67]);
+        assert!(!state.unread(Snowflake(64)) && !state.unread(Snowflake(66)));
+    }
+
+    #[test]
+    fn the_list_has_the_channels_the_account_picked() {
+        let channels = json!([
+            {"id": "60", "type": 0, "name": "picked", "position": 0, "last_message_id": "900"},
+            {"id": "61", "type": 0, "name": "not", "position": 1, "last_message_id": "900"},
+            {"id": "62", "type": 0, "name": "guide", "position": 2, "flags": 128},
+            {"id": "63", "type": 2, "name": "voice", "position": 0},
+            {"id": "70", "type": 4, "name": "picked whole", "position": 0},
+            {"id": "71", "type": 0, "name": "in it", "position": 0, "parent_id": "70"}
+        ]);
+        let picks = json!({"flags": 16384, "channel_overrides": [
+            {"channel_id": "60", "flags": 4096}, {"channel_id": "70", "flags": 4096}, {"channel_id": "62", "flags": 4096}
+        ]});
+        let mut state = community(channels.clone(), picks);
+        assert_eq!(listed(&state, &[]), [60, 63, 71]);
+        assert!(state.unread(Snowflake(60)) && !state.unread(Snowflake(61)));
+        // One that is open stays, and so does one that mentions the account.
+        assert_eq!(listed(&state, &[61]), [60, 61, 63, 71]);
+        assert_eq!(listed(&state, &[62]), [60, 62, 63, 71]);
+        state.read_states.insert(Snowflake(61), ReadState { mention_count: 1, ..ReadState::default() });
+        assert_eq!(listed(&state, &[]), [60, 61, 63, 71]);
+        // Typing # still finds the others.
+        assert_eq!(state.channel_tree(Snowflake(50)).iter().map(|section| section.channels.len()).sum::<usize>(), 5);
+        // "Show All Channels": all of them.
+        let state = community(channels.clone(), json!({"flags": 0}));
+        assert_eq!(listed(&state, &[]), [60, 61, 62, 63, 71]);
+        // Muted ones hidden.
+        let hides = json!({"hide_muted_channels": true, "channel_overrides": [{"channel_id": "61", "muted": true}]});
+        let state = community(channels, hides);
+        assert_eq!(listed(&state, &[]), [60, 62, 63, 71]);
+        assert_eq!(listed(&state, &[61]), [60, 61, 62, 63, 71]);
+    }
+
+    #[test]
+    fn what_was_deleted_while_away_goes_with_the_next_session() {
+        let channel = |id: &str| json!({"id": id, "type": 0, "name": "c"});
+        let mut state = community(json!([channel("60"), channel("61")]), json!({}));
+        state.apply("GUILD_CREATE", &json!({"id": "51", "name": "left later", "channels": [channel("80")]}));
+        state.apply("THREAD_CREATE", &json!({"id": "65", "type": 11, "guild_id": "50", "parent_id": "61", "name": "t"}));
+        let events = state.apply(
+            "READY",
+            &json!({"user": {"id": "1", "username": "me"}, "guilds": [{"id": "50", "name": "g", "channels": [channel("61")]}]}),
+        );
+        assert!(events.iter().any(|event| matches!(event, StoreEvent::ChannelRemoved(id) if id.get() == 60)));
+        assert!(events.iter().any(|event| matches!(event, StoreEvent::GuildRemoved(id) if id.get() == 51)));
+        let mut left: Vec<u64> = state.channels.keys().map(|id| id.get()).collect();
+        left.sort_unstable();
+        assert_eq!(left, [61, 65]);
+        // A server told in part keeps its channels.
+        state.apply("GUILD_CREATE", &json!({"id": "50", "name": "g"}));
+        assert_eq!(state.channels.len(), 2);
     }
 
     #[test]
