@@ -536,9 +536,11 @@ impl AppState {
         let served = Rc::new(Cell::new(0u32));
         {
             let (pictures, served) = (pictures.clone(), served.clone());
+            let began = Instant::now();
             crate::chat::set_history_source(Some(Rc::new(move |_channel, before: Snowflake, limit: u32| {
                 let page = served.get();
                 served.set(page + 1);
+                eprintln!("scroll-audit: page {} asked for at {:.1} s", page + 1, began.elapsed().as_secs_f32());
                 let count = if page + 1 >= PAGES { limit / 3 } else { limit };
                 let mut values: Vec<Value> = Vec::new();
                 let mut previous: Option<Value> = None;
@@ -560,6 +562,15 @@ impl AppState {
 
         let findings = Rc::new(RefCell::new(Findings::default()));
         let started = Instant::now();
+        // KUBECORD_AUDIT_BUSY: something always moves and every frame takes
+        // this many ms, as on a computer that paints slowly.
+        if let Some(busy) = std::env::var("KUBECORD_AUDIT_BUSY").ok().and_then(|ms| ms.parse().ok()) {
+            self.window.add_tick_callback(move |window, _| {
+                window.queue_draw();
+                std::thread::sleep(Duration::from_millis(busy));
+                glib::ControlFlow::Continue
+            });
+        }
         // Measure after every painted frame.
         let watch = {
             let (app, findings) = (self.clone(), findings.clone());
