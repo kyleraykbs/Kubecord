@@ -95,6 +95,9 @@ class AppModel(
     /** The voice message being recorded. */
     val voice = VoiceRecorder(scope, calls)
 
+    /** Plays the voice messages. */
+    val player = VoicePlayer(calls)
+
     /** Saves and shares what is in messages. */
     val saver = Saver(scope, ::tellUser)
 
@@ -206,7 +209,7 @@ class AppModel(
     }
 
     private fun keepDraft(channel: String) =
-        tell("keepDraft", "channel" to channel, "text" to drafts[channel].orEmpty(), "tokens" to talk.tokensFor(channel))
+        tell("keepDraft", "account" to draftsOf, "channel" to channel, "text" to drafts[channel].orEmpty(), "tokens" to talk.tokensFor(channel))
 
     private suspend inline fun <reified T : Any> read(what: String, vararg fields: Pair<String, Any?>): T? =
         withContext(order) { json.decodeFromString(serializer<T?>(), bridge.ask(what, *fields)) }
@@ -276,6 +279,7 @@ class AppModel(
 
     private fun closeAll() {
         voice.discard()
+        player.close()
         tooLarge = emptyList()
         draftsOf = null
         wantedServer = null
@@ -531,7 +535,8 @@ class AppModel(
                 withContext(Dispatchers.IO) { Upload.copy(app, uri, limit) }
                     .onSuccess { uploads[open] = uploads[open].orEmpty() + it }
                     .onFailure {
-                        if (it is TooLarge) tooLarge = tooLarge + it.also { large -> large.channel = open }
+                        if (it is TooLarge && !it.still) noticeQueue.send(it.message.orEmpty())
+                        else if (it is TooLarge) tooLarge = tooLarge + it.also { large -> large.channel = open }
                         else noticeQueue.send("That file could not be read")
                     }
             }
@@ -569,9 +574,16 @@ class AppModel(
      * with it. */
     fun record(context: Context) {
         val open = channel ?: return
+        player.pause()
         if (calls.call != null) return tellUser("You can record once the call has ended.")
         if (voice.start(context.applicationContext, open, replies[open])) replies.remove(open)
         else tellUser("The microphone could not be used")
+    }
+
+    fun discardVoice() {
+        val (open, reply) = voice.channel to voice.replyTo
+        voice.discard()
+        if (open != null && reply != null) replies.putIfAbsent(open, reply)
     }
 
     fun detach(upload: Upload) {

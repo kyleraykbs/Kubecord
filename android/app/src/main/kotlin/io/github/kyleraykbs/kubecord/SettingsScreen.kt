@@ -254,7 +254,7 @@ fun Heading(text: String) = Text(
 )
 
 @Composable
-private fun Chevron() = Icon(
+fun Chevron() = Icon(
     painterResource(R.drawable.chevron), null, Modifier.size(20.dp).rotate(-90f), MaterialTheme.colorScheme.onSurfaceVariant,
 )
 

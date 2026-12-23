@@ -53,6 +53,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.compose.LifecycleStartEffect
 import java.io.IOException
+import java.io.RandomAccessFile
 import java.nio.ByteBuffer
 import kotlinx.coroutines.delay
 
@@ -61,6 +62,8 @@ import kotlinx.coroutines.delay
  * Rust side: a player's own connection would not look like the desktop's.
  */
 class RemoteFile(private val url: String) : MediaDataSource() {
+    /** One the message log kept. */
+    private val local = if (url.startsWith("file://")) LocalFiles.at(url)?.let { RandomAccessFile(it, "r") } ?: throw IOException("not ours") else null
     private val parts = object : LinkedHashMap<Long, ByteArray>(16, 0.75f, true) {
         override fun removeEldestEntry(eldest: Map.Entry<Long, ByteArray>) = size > KEPT
     }
@@ -78,12 +81,19 @@ class RemoteFile(private val url: String) : MediaDataSource() {
     }
 
     override fun getSize(): Long {
+        local?.let { return it.length() }
         if (length < 0) part(0)
         return if (length > 0) length else -1
     }
 
     override fun readAt(position: Long, buffer: ByteArray, offset: Int, size: Int): Int {
         if (size == 0) return 0
+        local?.let {
+            synchronized(it) {
+                it.seek(position)
+                return it.read(buffer, offset, size)
+            }
+        }
         if (position < 0 || (getSize() in 0..position)) return -1
         val part = part(position / PART)
         val from = (position % PART).toInt()
@@ -95,6 +105,7 @@ class RemoteFile(private val url: String) : MediaDataSource() {
 
     override fun close() {
         closed = true
+        local?.close()
     }
 
     companion object {
@@ -139,7 +150,7 @@ private class Playback(url: String, audio: AudioManager, calls: CallModel) : Tex
     var length by mutableIntStateOf(0)
     var shape by mutableFloatStateOf(0f)
 
-    private val file = RemoteFile(url)
+    private var file: RemoteFile? = null
     private val player = MediaPlayer()
     private var surface: Surface? = null
     private var released = false
@@ -174,7 +185,7 @@ private class Playback(url: String, audio: AudioManager, calls: CallModel) : Tex
             true
         }
         runCatching {
-            player.setDataSource(file)
+            player.setDataSource(RemoteFile(url).also { file = it })
             player.prepareAsync()
         }.onFailure { fail() }
     }
@@ -215,7 +226,7 @@ private class Playback(url: String, audio: AudioManager, calls: CallModel) : Tex
         pause()
         released = true
         // First, so a read still waiting for the network ends.
-        file.close()
+        file?.close()
         // Waits for that read: not on the main thread.
         val surface = surface
         Thread {
@@ -245,7 +256,7 @@ private class Playback(url: String, audio: AudioManager, calls: CallModel) : Tex
 
 /** A video (or a sound) over everything: tap for the controls. */
 @Composable
-fun VideoScreen(picture: Picture, url: String, calls: CallModel, close: () -> Unit) {
+fun VideoScreen(picture: Picture, url: String, calls: CallModel, savable: Savable? = null, close: () -> Unit) {
     BackHandler(onBack = close)
     val context = LocalContext.current
     val playback = remember(url) { Playback(url, context.getSystemService(AudioManager::class.java), calls) }
@@ -296,7 +307,8 @@ fun VideoScreen(picture: Picture, url: String, calls: CallModel, close: () -> Un
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     IconButton(close) { Icon(painterResource(R.drawable.close), "Close", tint = Color.White) }
-                    Text(picture.alt.orEmpty(), color = Color.White, maxLines = 1)
+                    Text(picture.alt.orEmpty(), Modifier.weight(1f), color = Color.White, maxLines = 1)
+                    savable?.let { SaveButtons(it) }
                 }
                 if (playback.ready) {
                     if (!playback.waiting) IconButton(

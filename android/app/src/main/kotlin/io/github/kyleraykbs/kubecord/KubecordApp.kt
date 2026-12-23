@@ -37,6 +37,8 @@ open class KubecordApp : Application() {
     override fun onCreate() {
         super.onCreate()
         Prefs.load(this)
+        // What the message log kept of deleted messages (kc-app's logger).
+        LocalFiles.allow(filesDir.resolve("kubecord/logger/media"))
         Upload.clear(this)
         Saver.clear(this)
         VoiceRecorder.clear(this)

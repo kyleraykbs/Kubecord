@@ -47,6 +47,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
@@ -72,7 +73,10 @@ import kotlinx.coroutines.launch
 
 /** Servers and channels, with the chat sliding over them. */
 @Composable
-fun HomeScreen(model: AppModel) {
+fun HomeScreen(model: AppModel) = CompositionLocalProvider(LocalModel provides model) { Home(model) }
+
+@Composable
+private fun Home(model: AppModel) {
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val width = constraints.maxWidth.toFloat()
         // How far the chat is out of view: 0 open, 1 closed.

@@ -230,12 +230,9 @@ class ChatModel(
     // -- what a message's cards look up
 
     suspend fun linked(link: Link, width: Int, scale: Float) =
-        find<Linked?>("linked", "channel" to link.channel, "message" to link.message, "width" to width, "scale" to scale).getOrNull()
+        find<LinkedMessage?>("linked", "channel" to link.channel, "message" to link.message, "width" to width, "scale" to scale).getOrNull()
 
     suspend fun invitation(code: String) = find<Invitation?>("invite", "code" to code)
-
-    fun join(message: MessageRow, code: String) =
-        tell("joinFrom", "channel" to channel(), "message" to message.id, "code" to code)
 
     fun wave(message: MessageRow) = tell("wave", "channel" to channel(), "message" to message.id)
 

@@ -23,7 +23,14 @@ class Upload(val file: File, val name: String, val width: Int?, val height: Int?
         /** As many as one message carries. */
         const val MOST = 10
 
-        private fun folder(context: Context) = context.cacheDir.resolve("uploads")
+        private fun folder(context: Context) = context.cacheDir.resolve("uploads").also(LocalFiles::allow)
+
+        /** A picture made here to be sent. */
+        fun of(context: Context, bytes: ByteArray, name: String, width: Int, height: Int): Upload {
+            val file = folder(context).apply { mkdirs() }.resolve(UUID.randomUUID().toString())
+            file.writeBytes(bytes)
+            return Upload(file, name, width, height)
+        }
 
         /** Copies left by an app that was closed while sending. */
         fun clear(context: Context) {
@@ -34,8 +41,11 @@ class Upload(val file: File, val name: String, val width: Int?, val height: Int?
          * cannot be read. Slow. */
         fun copy(context: Context, uri: Uri, limit: Long): Result<Upload> = runCatching {
             val resolver = context.contentResolver
-            val name = resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
-                if (it.moveToFirst()) it.getString(0) else null
+            var said = 0L
+            val name = resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)?.use {
+                if (!it.moveToFirst()) return@use null
+                said = it.getColumnIndex(OpenableColumns.SIZE).let { at -> if (at < 0 || it.isNull(at)) 0 else it.getLong(at) }
+                it.getColumnIndex(OpenableColumns.DISPLAY_NAME).let { at -> if (at < 0) null else it.getString(at) }
             }.orEmpty().ifBlank { uri.lastPathSegment.orEmpty() }.substringAfterLast('/').ifBlank { "file" }
             val file = folder(context).apply { mkdirs() }.resolve(UUID.randomUUID().toString())
             try {
@@ -47,8 +57,14 @@ class Upload(val file: File, val name: String, val width: Int?, val height: Int?
                             val count = from.read(buffer)
                             if (count < 0) break
                             total += count
-                            if (total > limit) throw TooLarge(name, limit)
                             to.write(buffer, 0, count)
+                            if (total > limit) {
+                                val picture = isPicture(resolver.getType(uri), name)
+                                to.flush()
+                                val moves = picture && moves(file)
+                                // The size is not always told: at least this.
+                                throw TooLarge(name, maxOf(said, total), limit, uri, picture && !moves, moves)
+                            }
                         }
                     }
                 }
@@ -59,6 +75,8 @@ class Upload(val file: File, val name: String, val width: Int?, val height: Int?
             val size = if (isPicture(resolver.getType(uri), name)) pictureSize(file) else null
             Upload(file, name, size?.width, size?.height)
         }
+
+        private fun moves(file: File) = Media.moves(ByteArray(32).also { head -> file.inputStream().use { it.read(head) } })
 
         private fun isPicture(type: String?, name: String): Boolean {
             val kind = type ?: URLConnection.guessContentTypeFromName(name)
@@ -80,6 +98,3 @@ class Upload(val file: File, val name: String, val width: Int?, val height: Int?
 /** Mapped, not read: a photo can be large. */
 fun pictureIn(file: File): ImageDecoder.Source =
     ImageDecoder.createSource(FileInputStream(file).use { it.channel.map(FileChannel.MapMode.READ_ONLY, 0, file.length()) })
-
-class TooLarge(name: String, limit: Long) :
-    Exception("$name is over the ${limit / (1024 * 1024)} MB limit here")

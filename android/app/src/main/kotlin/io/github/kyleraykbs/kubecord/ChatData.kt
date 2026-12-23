@@ -173,7 +173,7 @@ data class Game(val name: String, val icon: String? = null)
 
 /** The message a link leads to; [instead] of text, what it holds. */
 @Immutable @Serializable
-data class Linked(
+data class LinkedMessage(
     val channel: String,
     val message: String,
     val name: String,

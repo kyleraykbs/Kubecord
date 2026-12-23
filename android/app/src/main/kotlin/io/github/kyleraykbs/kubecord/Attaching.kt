@@ -1,10 +1,12 @@
 package io.github.kyleraykbs.kubecord
 
+import android.Manifest
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts.OpenMultipleDocuments
 import androidx.activity.result.contract.ActivityResultContracts.PickMultipleVisualMedia
+import androidx.activity.result.contract.ActivityResultContracts.RequestPermission
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -47,6 +49,10 @@ fun AttachButton(model: AppModel) {
     val attach = { picked: List<Uri> -> if (picked.isNotEmpty()) model.attach(context, picked) }
     val media = rememberLauncherForActivityResult(PickMultipleVisualMedia(Upload.MOST), attach)
     val files = rememberLauncherForActivityResult(OpenMultipleDocuments(), attach)
+    val microphone = rememberLauncherForActivityResult(RequestPermission()) { allowed ->
+        if (allowed) model.record(context)
+        else model.say("Recording needs the microphone. You can allow it for Kubecord in the phone's settings.")
+    }
     Box {
         Box(
             Modifier.size(48.dp).pressable(sink = 0.85f) { open = true }.clip(CircleShape)
@@ -61,6 +67,14 @@ fun AttachButton(model: AppModel) {
             if (chat?.canAttach == true) DropdownMenuItem({ Text("Files") }, {
                 open = false
                 files.launch(arrayOf("*/*"))
+            })
+            if (chat?.canVoice == true) DropdownMenuItem({ Text("Voice Message") }, {
+                open = false
+                when {
+                    model.calls.call != null -> model.say("You can record once the call has ended.")
+                    VoiceRecorder.allowed(context) -> model.record(context)
+                    else -> microphone.launch(Manifest.permission.RECORD_AUDIO)
+                }
             })
             if (chat?.canPoll == true) DropdownMenuItem({ Text("Poll") }, {
                 open = false
