@@ -253,6 +253,10 @@ pub(crate) mod tests {
 
     #[gtk::test]
     fn a_gif_video_plays_on_the_processor() {
+        // No display (the sandboxed build): nothing to play into.
+        if !gtk::is_initialized() {
+            return;
+        }
         kc_media::init().unwrap();
         let file = std::env::temp_dir().join(format!("kc-gif-video-{}.mp4", std::process::id()));
         let made = gst::parse::launch(&format!(
