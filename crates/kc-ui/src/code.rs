@@ -26,21 +26,11 @@ const MAX_HIGHLIGHT: usize = 20_000;
 /// JavaScript, which on the main thread dropped frames of a scroll.
 static READY: LazyLock<Mutex<HashSet<&'static str>>> = LazyLock::new(Mutex::default);
 
-/// Languages made ready at start, off the main thread: the ones most code
-/// blocks are in.
-const COMMON: &[&str] = &[
-    "rust", "python", "javascript", "typescript", "c", "cpp", "cs", "java", "go", "bash", "json",
-    "yaml", "toml", "nix", "lua", "html", "css", "sql", "diff", "kotlin", "ruby", "php", "markdown",
-    "xml", "swift", "dockerfile",
-];
-
-/// Loads the languages and themes ahead of the first code block, and
-/// compiles the common languages' rules (off the main thread).
+/// Loads the list of languages ahead of the first code block (off the main
+/// thread). Their rules are compiled when a block needs them and then kept:
+/// about 5 MB a language, so 26 of them ready from the start held 140 MB.
 pub fn warm() {
     LazyLock::force(&SYNTAXES);
-    for language in COMMON {
-        prepare(language);
-    }
 }
 
 /// Whether a block in `language` highlights quickly now: its rules are
@@ -52,10 +42,12 @@ pub(crate) fn ready(language: &str) -> bool {
 /// A little of what code blocks hold in most languages (names, calls,
 /// strings, numbers, comments of each kind): highlighting it compiles the
 /// rules a language uses most, each compiled when first reached.
+#[cfg(test)]
 const SAMPLE: &str = "let x = f(\"s\", 'c', 1.5) // c\n# c\n/* c */ -- c\nfn g() { return [x]; }\n<a b=\"c\">d</a>\n";
 
 /// Compiles `language`'s rules and both themes, by highlighting a sample.
-pub(crate) fn prepare(language: &str) {
+#[cfg(test)]
+fn prepare(language: &str) {
     for dark in [true, false] {
         let _ = highlight(SAMPLE, language, dark);
     }

@@ -40,6 +40,95 @@ fn in_use() -> Option<(u64, u64)> {
     done.as_bool().then_some((counters.WorkingSetSize as u64, counters.PrivateUsage as u64))
 }
 
+/// What the program's own memory is made of, for the log. Walks the whole
+/// address space: not for the main thread.
+#[cfg(windows)]
+fn parts() -> Option<String> {
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
+    use windows::Win32::System::Memory::{
+        GetProcessHeaps, MEM_COMMIT, MEM_IMAGE, MEM_MAPPED, MEM_PRIVATE, MEMORY_BASIC_INFORMATION, VirtualQuery,
+    };
+    #[repr(C)]
+    #[derive(Default)]
+    struct Summary {
+        size: u32,
+        allocated: usize,
+        committed: usize,
+        reserved: usize,
+        most: usize,
+    }
+    type HeapSummary = unsafe extern "system" fn(HANDLE, u32, *mut Summary) -> i32;
+    let (mut used, mut held, mut heaps) = (0u64, 0u64, 0usize);
+    // SAFETY: the function has this signature on every Windows that has it;
+    // it fills the structure whose size it is given.
+    unsafe {
+        let kernel = GetModuleHandleW(windows::core::w!("kernel32.dll")).ok()?;
+        if let Some(call) = GetProcAddress(kernel, windows::core::s!("HeapSummary")) {
+            let call: HeapSummary = std::mem::transmute(call);
+            let mut list = [HANDLE::default(); 256];
+            heaps = (GetProcessHeaps(&mut list) as usize).min(list.len());
+            for heap in &list[..heaps] {
+                let mut summary = Summary { size: size_of::<Summary>() as u32, ..Default::default() };
+                if call(*heap, 0, &mut summary) != 0 {
+                    used += summary.allocated as u64;
+                    held += summary.committed as u64;
+                }
+            }
+        }
+    }
+    let (mut private, mut files, mut mapped) = (0u64, 0u64, 0u64);
+    // Pieces of the private memory by size: pictures, video frames and what
+    // a graphics driver keeps are large, small things are not.
+    let (mut large, mut large_count) = (0u64, 0u32);
+    let mut at = 0usize;
+    let mut region = MEMORY_BASIC_INFORMATION::default();
+    // SAFETY: only asks about addresses, whatever is there.
+    while unsafe { VirtualQuery(Some(at as *const _), &mut region, size_of::<MEMORY_BASIC_INFORMATION>()) } != 0 {
+        let size = region.RegionSize as u64;
+        if region.State == MEM_COMMIT {
+            match region.Type {
+                MEM_PRIVATE => {
+                    private += size;
+                    if size >= MB {
+                        large += size;
+                        large_count += 1;
+                    }
+                }
+                MEM_IMAGE => files += size,
+                MEM_MAPPED => mapped += size,
+                _ => {}
+            }
+        }
+        let next = (region.BaseAddress as usize).saturating_add(region.RegionSize);
+        if next <= at {
+            break;
+        }
+        at = next;
+    }
+    Some(format!(
+        "heaps={heaps} heap_used_mb={} heap_held_mb={} private_mb={} large_mb={} large={large_count} files_mb={} mapped_mb={}",
+        used / MB,
+        held / MB,
+        private / MB,
+        large / MB,
+        files / MB,
+        mapped / MB,
+    ))
+}
+
+/// What the program's own memory is made of, for the log.
+#[cfg(target_os = "linux")]
+fn parts() -> Option<String> {
+    // SAFETY: only reads the allocator's counters.
+    let info = unsafe { libc::mallinfo2() };
+    Some(format!(
+        "heap_used_mb={} heap_held_mb={}",
+        (info.uordblks + info.hblkhd) as u64 / MB,
+        (info.arena + info.hblkhd) as u64 / MB,
+    ))
+}
+
 impl AppState {
     /// One line of what is used and kept.
     ///
@@ -68,13 +157,18 @@ impl AppState {
     pub(crate) fn watch_memory(self: &Rc<Self>) {
         let app = Rc::downgrade(self);
         let last = Cell::new(0u64);
-        glib::timeout_add_seconds_local(60, move || {
+        // Dev aid: `KUBECORD_MEMORY_EVERY=<seconds>`, changed or not.
+        let every = std::env::var("KUBECORD_MEMORY_EVERY").ok().and_then(|every| every.parse::<u32>().ok());
+        glib::timeout_add_seconds_local(every.unwrap_or(60).max(1), move || {
             let Some(app) = app.upgrade() else { return glib::ControlFlow::Break };
             if let Some((used, line)) = app.memory_line()
-                && used.abs_diff(last.get()) >= (last.get() / 20).max(MB)
+                && (every.is_some() || used.abs_diff(last.get()) >= (last.get() / 20).max(MB))
             {
                 last.set(used);
-                tracing::info!("memory {line}");
+                // Beside the main loop: the walk takes some milliseconds.
+                std::thread::spawn(move || {
+                    tracing::info!("memory {line} {}", parts().unwrap_or_default());
+                });
             }
             glib::ControlFlow::Continue
         });
@@ -128,7 +222,7 @@ impl AppState {
             glib::timeout_future(Duration::from_millis(2000)).await;
             let say = |app: &Rc<Self>, when: &str| {
                 if let Some((_, line)) = app.memory_line() {
-                    eprintln!("memory: {when}: {line}");
+                    eprintln!("memory: {when}: {line} {}", parts().unwrap_or_default());
                 }
             };
             say(&app, "start");
@@ -157,5 +251,20 @@ mod tests {
     fn the_memory_used_is_known() {
         let (resident, own) = super::in_use().unwrap();
         assert!(resident > super::MB && own > super::MB / 2, "{resident} {own}");
+    }
+
+    #[test]
+    fn a_large_piece_of_memory_shows_in_the_parts() {
+        let read = |name: &str| -> u64 {
+            let parts = super::parts().unwrap();
+            let value = parts.split_whitespace().find_map(|part| part.strip_prefix(name)?.strip_prefix('='));
+            value.unwrap_or_else(|| panic!("no {name} in {parts}")).parse().unwrap()
+        };
+        let name = if cfg!(windows) { "private_mb" } else { "heap_used_mb" };
+        let before = read(name);
+        let held = std::hint::black_box(vec![1u8; 200 << 20]);
+        let after = read(name);
+        assert!(after >= before + 150, "{before} {after}");
+        drop(held);
     }
 }

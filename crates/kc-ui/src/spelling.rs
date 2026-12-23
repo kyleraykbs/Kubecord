@@ -15,45 +15,87 @@ use std::sync::{LazyLock, RwLock};
 static ENABLED: AtomicBool = AtomicBool::new(true);
 
 /// The bundled dictionary, decompressed on first use.
-static BUILTIN: LazyLock<HashSet<String>> = LazyLock::new(|| {
-    let compressed: &[u8] = include_bytes!("../assets/words.txt.gz");
-    let mut text = String::new();
-    if flate2::read::GzDecoder::new(compressed)
-        .read_to_string(&mut text)
-        .is_err()
-    {
-        return HashSet::new();
-    }
-    text.lines()
-        .map(str::trim)
-        .filter(|word| !word.is_empty())
-        .map(str::to_owned)
-        .collect()
+static BUILTIN: LazyLock<Words> = LazyLock::new(|| {
+    Words::new(
+        &unpacked(include_bytes!("../assets/words.txt.gz")),
+        &unpacked(include_bytes!("../assets/word_tiers.txt.gz")),
+    )
 });
 
-/// How common words are, as SCOWL size levels (10 = the most common; see
-/// assets/SCOWL-COPYRIGHT.txt), for ranking suggestions.
-static TIERS: LazyLock<std::collections::HashMap<String, u8>> = LazyLock::new(|| {
-    let compressed: &[u8] = include_bytes!("../assets/word_tiers.txt.gz");
+fn unpacked(compressed: &[u8]) -> String {
     let mut text = String::new();
-    if flate2::read::GzDecoder::new(compressed)
-        .read_to_string(&mut text)
-        .is_err()
-    {
-        return std::collections::HashMap::new();
+    match flate2::read::GzDecoder::new(compressed).read_to_string(&mut text) {
+        Ok(_) => text,
+        Err(_) => String::new(),
     }
-    let mut tier = u8::MAX;
-    let mut tiers = std::collections::HashMap::new();
-    for line in text.lines() {
-        match line.strip_prefix('#') {
-            Some(level) => tier = level.parse().unwrap_or(u8::MAX),
-            None => {
-                tiers.insert(line.to_owned(), tier);
+}
+
+/// Hundreds of thousands of words, end to end in one text. Each as a string
+/// of its own, in a set, took over 100 MB on Windows; this takes 6.
+struct Words {
+    /// Sorted, with nothing between them.
+    text: String,
+    /// Where each word starts, and the end of the last.
+    starts: Vec<u32>,
+    /// How common each is, as SCOWL size levels (10 = the most common; see
+    /// assets/SCOWL-COPYRIGHT.txt), for ranking suggestions.
+    tiers: Vec<u8>,
+}
+
+impl Words {
+    /// `words` has one a line; `tiers` too, below `#<level>` lines.
+    fn new(words: &str, tiers: &str) -> Self {
+        let mut list: Vec<&str> = words.lines().map(str::trim).filter(|word| !word.is_empty()).collect();
+        list.sort_unstable();
+        list.dedup();
+        let mut text = String::with_capacity(list.iter().map(|word| word.len()).sum());
+        let mut starts = Vec::with_capacity(list.len() + 1);
+        for word in &list {
+            starts.push(text.len() as u32);
+            text.push_str(word);
+        }
+        starts.push(text.len() as u32);
+        let mut all = Self { text, starts, tiers: vec![u8::MAX; list.len()] };
+        let mut tier = u8::MAX;
+        for line in tiers.lines() {
+            match line.strip_prefix('#') {
+                Some(level) => tier = level.parse().unwrap_or(u8::MAX),
+                None => {
+                    if let Some(at) = all.find(line) {
+                        all.tiers[at] = tier;
+                    }
+                }
             }
         }
+        all
     }
-    tiers
-});
+
+    fn len(&self) -> usize {
+        self.tiers.len()
+    }
+
+    fn word(&self, at: usize) -> &str {
+        &self.text[self.starts[at] as usize..self.starts[at + 1] as usize]
+    }
+
+    fn find(&self, word: &str) -> Option<usize> {
+        let (mut low, mut high) = (0, self.len());
+        while low < high {
+            let middle = low + (high - low) / 2;
+            match self.word(middle).cmp(word) {
+                std::cmp::Ordering::Equal => return Some(middle),
+                std::cmp::Ordering::Less => low = middle + 1,
+                std::cmp::Ordering::Greater => high = middle,
+            }
+        }
+        None
+    }
+
+    /// Every word with how common it is.
+    fn iter(&self) -> impl Iterator<Item = (&str, u8)> {
+        (0..self.len()).map(|at| (self.word(at), self.tiers[at]))
+    }
+}
 
 /// Words the user has added, mirrored to disk.
 static USER: LazyLock<RwLock<HashSet<String>>> =
@@ -72,7 +114,6 @@ pub(crate) fn enabled() -> bool {
 pub(crate) fn warm() {
     LazyLock::force(&BUILTIN);
     LazyLock::force(&USER);
-    LazyLock::force(&TIERS);
 }
 
 /// Whether `word` is spelled correctly (case-insensitive).
@@ -91,7 +132,7 @@ pub(crate) fn is_known(word: &str) -> bool {
 }
 
 fn in_dictionaries(word: &str) -> bool {
-    BUILTIN.contains(word)
+    BUILTIN.find(word).is_some()
         || USER
             .read()
             .map(|user| user.contains(word))
@@ -202,7 +243,7 @@ pub(crate) fn suggestions(word: &str, limit: usize) -> Vec<String> {
     letters.sort_unstable();
     let user = USER.read().map(|user| user.clone()).unwrap_or_default();
     let mut scored: Vec<(usize, u8, bool, bool, usize, &str)> = Vec::new();
-    for candidate in BUILTIN.iter().chain(user.iter()) {
+    for (candidate, tier) in BUILTIN.iter().chain(user.iter().map(|word| (word.as_str(), 0))) {
         let length = candidate.chars().count();
         if length.abs_diff(target.len()) > 2 {
             continue;
@@ -217,18 +258,14 @@ pub(crate) fn suggestions(word: &str, limit: usize) -> Vec<String> {
         // the user added count as common.
         let mut sorted = chars.clone();
         sorted.sort_unstable();
-        let tier = if user.contains(candidate) {
-            0
-        } else {
-            TIERS.get(candidate).copied().unwrap_or(u8::MAX)
-        };
+        let tier = if user.contains(candidate) { 0 } else { tier };
         scored.push((
             distance,
             tier,
             sorted != letters,
             chars.first() != target.first(),
             length.abs_diff(target.len()),
-            candidate.as_str(),
+            candidate,
         ));
     }
     scored.sort();
@@ -354,6 +391,20 @@ mod tests {
         assert_eq!(suggestions("mesage", 3).first().map(String::as_str), Some("message"));
         assert_eq!(suggestions("seperate", 3).first().map(String::as_str), Some("separate"));
         assert!(suggestions("teh", 5).len() <= 5);
+    }
+
+    #[test]
+    fn every_bundled_word_is_found_with_how_common_it_is() {
+        let lines = unpacked(include_bytes!("../assets/words.txt.gz"));
+        let all: HashSet<&str> = lines.lines().map(str::trim).filter(|word| !word.is_empty()).collect();
+        assert!(all.len() > 300_000);
+        assert_eq!(BUILTIN.len(), all.len());
+        assert!(all.iter().all(|word| BUILTIN.find(word).is_some_and(|at| BUILTIN.word(at) == *word)));
+        let tier = |word: &str| BUILTIN.find(word).map(|at| BUILTIN.tiers[at]);
+        assert_eq!(tier("the"), Some(10));
+        assert!(BUILTIN.find("teh").is_none() && BUILTIN.find("").is_none());
+        let words = Words::new("b\na\n b \n\nc", "#10\nc\nmissing\n#35\na");
+        assert_eq!(words.iter().collect::<Vec<_>>(), [("a", 35), ("b", u8::MAX), ("c", 10)]);
     }
 
     #[test]
