@@ -1,0 +1,90 @@
+import org.jetbrains.kotlin.gradle.dsl.JvmTarget
+
+plugins {
+    id("com.android.application")
+    id("org.jetbrains.kotlin.android")
+    id("org.jetbrains.kotlin.plugin.compose")
+    id("org.jetbrains.kotlin.plugin.serialization")
+}
+
+val repository = rootDir.parentFile
+// One version for every Kubecord: the workspace's.
+val version = Regex("""(?m)^version = "([^"]+)"""").find(repository.resolve("Cargo.toml").readText())!!.groupValues[1]
+val rustTarget = "aarch64-linux-android"
+val rustOut = layout.buildDirectory.dir("rust")
+
+// The Rust library, built by cargo inside `nix develop .#android`, and the
+// NDK's C++ library BoringSSL needs. Always optimised: a debug build of it is
+// hundreds of megabytes.
+val buildRust by tasks.registering {
+    val cargoTarget = System.getenv("CARGO_TARGET_DIR")?.let(::file) ?: repository.resolve("target")
+    val ndk = System.getenv("ANDROID_NDK_HOME")
+    val exec = serviceOf<ExecOperations>()
+    outputs.dir(rustOut)
+    outputs.upToDateWhen { false }
+    doLast {
+        requireNotNull(ndk) { "Build inside `nix develop .#android`" }
+        exec.exec {
+            workingDir = repository
+            environment("CARGO_PROFILE_RELEASE_STRIP", "symbols")
+            commandLine("cargo", "build", "-j", "8", "--release", "--locked", "-p", "kc-android", "--target", rustTarget)
+        }
+        val libraries = rustOut.get().dir("arm64-v8a").asFile.apply { mkdirs() }
+        val sysroot = "$ndk/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/$rustTarget"
+        for (library in listOf(cargoTarget.resolve("$rustTarget/release/libkubecord.so"), file("$sysroot/libc++_shared.so"))) {
+            library.copyTo(libraries.resolve(library.name), overwrite = true).setWritable(true)
+        }
+    }
+}
+
+inline fun <reified T : Any> serviceOf(): T =
+    (project as org.gradle.api.internal.project.ProjectInternal).services.get(T::class.java)
+
+android {
+    namespace = "io.github.kyleraykbs.kubecord"
+    compileSdk = 36
+    buildToolsVersion = "36.0.0"
+
+    defaultConfig {
+        applicationId = "io.github.kyleraykbs.kubecord"
+        minSdk = 29
+        targetSdk = 36
+        versionName = version
+        versionCode = version.split(".").fold(0) { code, part -> code * 1000 + part.toInt() }
+        ndk { abiFilters += "arm64-v8a" }
+    }
+    buildTypes {
+        release { isMinifyEnabled = false }
+    }
+    sourceSets["main"].jniLibs.srcDir(rustOut)
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+    buildFeatures { compose = true }
+    testOptions { unitTests.isIncludeAndroidResources = true }
+    // Already stripped by cargo.
+    packaging { jniLibs.keepDebugSymbols += "**/*.so" }
+}
+
+kotlin { compilerOptions { jvmTarget = JvmTarget.JVM_17 } }
+
+tasks.named("preBuild") { dependsOn(buildRust) }
+
+dependencies {
+    implementation(platform("androidx.compose:compose-bom:2025.12.00"))
+    implementation("androidx.compose.ui:ui")
+    implementation("androidx.compose.foundation:foundation")
+    implementation("androidx.compose.material3:material3")
+    implementation("androidx.core:core-ktx:1.17.0")
+    implementation("androidx.activity:activity-compose:1.12.1")
+    implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.10.0")
+    implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.9.0")
+
+    // The screens, drawn on the PC (src/test).
+    testImplementation("junit:junit:4.13.2")
+    testImplementation("org.robolectric:robolectric:4.16")
+    testImplementation(platform("androidx.compose:compose-bom:2025.12.00"))
+    testImplementation("androidx.compose.ui:ui-test-junit4")
+    debugImplementation("androidx.compose.ui:ui-test-manifest")
+}

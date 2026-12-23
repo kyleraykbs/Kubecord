@@ -1,0 +1,448 @@
+package io.github.kyleraykbs.kubecord
+
+import androidx.activity.compose.PredictiveBackHandler
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.draggable
+import androidx.compose.foundation.gestures.rememberDraggableState
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import kotlin.coroutines.cancellation.CancellationException
+import kotlinx.coroutines.launch
+
+/** Servers and channels, with the chat sliding over them. */
+@Composable
+fun HomeScreen(model: AppModel) {
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        val width = constraints.maxWidth.toFloat()
+        // How far the chat is out of view: 0 open, 1 closed.
+        val away = remember { Animatable(if (model.chatShown) 0f else 1f) }
+        val scope = rememberCoroutineScope()
+        val focus = LocalFocusManager.current
+        LaunchedEffect(model.chatShown) {
+            if (!model.chatShown) focus.clearFocus()
+            away.animateTo(if (model.chatShown) 0f else 1f, Motion.quick())
+        }
+        val settle = { velocity: Float ->
+            val open = if (kotlin.math.abs(velocity) > 900f) velocity < 0 else away.value < 0.5f
+            model.showChat(open)
+            scope.launch { away.animateTo(if (model.chatShown) 0f else 1f, Motion.quick(), velocity / width) }
+            Unit
+        }
+        val drag = rememberDraggableState { moved ->
+            scope.launch { away.snapTo((away.value + moved / width).coerceIn(0f, 1f)) }
+        }
+        val sideways = Modifier.draggable(
+            drag, Orientation.Horizontal, enabled = model.channel != null, onDragStopped = { settle(it) },
+        )
+
+        Row(
+            Modifier.fillMaxSize().then(sideways).graphicsLayer {
+                // The list follows a little behind the chat.
+                translationX = -(1f - away.value) * width * 0.18f
+                alpha = 0.35f + 0.65f * away.value
+            },
+        ) {
+            Rail(model)
+            Column(Modifier.weight(1f).fillMaxHeight()) {
+                Box(Modifier.weight(1f)) {
+                    AnimatedContent(
+                        model.server?.id,
+                        transitionSpec = {
+                            (fadeIn() + slideInVertically(Motion.quick()) { it / 24 }) togetherWith fadeOut()
+                        },
+                        label = "list",
+                    ) { if (it == null) DmList(model) else ChannelList(model) }
+                }
+                Me(model)
+            }
+        }
+
+        if (model.channel != null) {
+            PredictiveBackHandler(model.chatShown) { progress ->
+                try {
+                    progress.collect { away.snapTo(it.progress * 0.3f) }
+                    model.showChat(false)
+                } catch (cancelled: CancellationException) {
+                    scope.launch { away.animateTo(0f, Motion.quick()) }
+                    throw cancelled
+                }
+            }
+            Surface(
+                Modifier.fillMaxSize().graphicsLayer {
+                    translationX = away.value * width
+                    shadowElevation = 12.dp.toPx() * (1f - away.value).coerceIn(0f, 1f)
+                }.then(sideways),
+            ) { ChatScreen(model) }
+        }
+    }
+}
+
+private val bars @Composable get() = WindowInsets.systemBars.asPaddingValues()
+
+@Composable
+private fun Rail(model: AppModel) {
+    val open = remember { mutableStateMapOf<String, Boolean>() }
+    LazyColumn(
+        Modifier.width(72.dp).fillMaxHeight().background(MaterialTheme.colorScheme.surfaceContainerLowest),
+        contentPadding = PaddingValues(top = bars.calculateTopPadding() + 8.dp, bottom = bars.calculateBottomPadding() + 8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        item("dms") {
+            RailSlot(
+                selected = model.server == null,
+                unread = model.dms.any { it.unread },
+                mentions = model.dms.sumOf { it.mentions },
+                click = model::showDms,
+            ) { Icon(painterResource(R.drawable.messages), "Direct Messages") }
+        }
+        for (entry in model.servers) {
+            val folder = entry.folder
+            if (folder == null) {
+                items(entry.servers, { it.id }) { ServerSlot(model, it, Modifier.animateItem()) }
+                continue
+            }
+            item("folder-$folder") {
+                RailSlot(
+                    selected = open[folder] != true && entry.servers.any { it.id == model.server?.id },
+                    unread = entry.servers.any { it.unread },
+                    mentions = entry.servers.sumOf { it.mentions },
+                    click = { open[folder] = open[folder] != true },
+                    modifier = Modifier.animateItem(),
+                ) { FolderFace(entry, open[folder] == true) }
+            }
+            if (open[folder] == true) {
+                items(entry.servers, { it.id }) { ServerSlot(model, it, Modifier.animateItem()) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ServerSlot(model: AppModel, server: Server, modifier: Modifier) {
+    RailSlot(
+        model.server?.id == server.id, server.unread, server.mentions, { model.showServer(server) }, modifier,
+    ) { Face(server.icon, server.name, Modifier.fillMaxSize()) }
+}
+
+/** Four small icons, or the folder's colour while it is open. */
+@Composable
+private fun FolderFace(folder: RailItem, open: Boolean) {
+    val tint = folder.color?.let { Color(0xFF000000 or it.toLong()) } ?: MaterialTheme.colorScheme.primary
+    Box(Modifier.fillMaxSize().background(tint.copy(alpha = 0.28f)), Alignment.Center) {
+        if (open) {
+            Icon(painterResource(R.drawable.chevron), folder.name ?: "Folder", Modifier.size(28.dp).rotate(180f), tint)
+        } else {
+            Column(Modifier.padding(7.dp), Arrangement.spacedBy(3.dp)) {
+                for (row in folder.servers.take(4).chunked(2)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                        for (server in row) Face(server.icon, server.name, Modifier.size(15.dp).clip(CircleShape), 8)
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** An icon in the rail: rounder when idle, with a bar growing from its dot. */
+@Composable
+private fun RailSlot(
+    selected: Boolean,
+    unread: Boolean,
+    mentions: Int,
+    click: () -> Unit,
+    modifier: Modifier = Modifier,
+    face: @Composable () -> Unit,
+) {
+    val corner by animateDpAsState(if (selected) 15.dp else 24.dp, Motion.bouncy(), label = "corner")
+    val bar by animateDpAsState(if (selected) 36.dp else if (unread) 8.dp else 0.dp, Motion.bouncy(), label = "bar")
+    Box(modifier.fillMaxWidth().height(48.dp)) {
+        Box(
+            Modifier.align(Alignment.CenterStart).width(4.dp).height(bar.coerceAtLeast(0.dp))
+                .clip(RoundedCornerShape(topEnd = 4.dp, bottomEnd = 4.dp))
+                .background(MaterialTheme.colorScheme.onSurface),
+        )
+        Box(
+            Modifier.align(Alignment.Center).size(48.dp).pressable(sink = 0.88f, onClick = click)
+                .clip(RoundedCornerShape(corner.coerceAtLeast(0.dp)))
+                .background(MaterialTheme.colorScheme.surfaceContainerHigh),
+            Alignment.Center,
+        ) { face() }
+        Badge(mentions, Modifier.align(Alignment.BottomEnd).padding(end = 8.dp))
+    }
+}
+
+@Composable
+fun Badge(count: Int, modifier: Modifier = Modifier) {
+    AnimatedVisibility(count > 0, modifier, scaleIn(Motion.bouncy()), scaleOut(Motion.quick())) {
+        // Keeps its number while it shrinks away.
+        var shown by remember { mutableStateOf(count) }
+        if (count > 0) shown = count
+        Box(
+            Modifier.clip(CircleShape).background(MaterialTheme.colorScheme.error).padding(horizontal = 6.dp, vertical = 1.dp),
+            Alignment.Center,
+        ) {
+            Text(
+                if (shown > 99) "99+" else "$shown",
+                color = MaterialTheme.colorScheme.onError, fontSize = 11.sp, lineHeight = 15.sp, fontWeight = FontWeight.Bold,
+            )
+        }
+    }
+}
+
+/** An icon, or the name's first letters until (or unless) there is one. */
+@Composable
+fun Face(url: String?, name: String, modifier: Modifier = Modifier, letters: Int = 14) {
+    Box(modifier.background(MaterialTheme.colorScheme.secondaryContainer), Alignment.Center) {
+        Text(
+            name.split(' ').filter { it.isNotEmpty() }.take(2).joinToString("") { it.take(1) },
+            color = MaterialTheme.colorScheme.onSecondaryContainer, fontSize = letters.sp, lineHeight = letters.sp, maxLines = 1,
+        )
+        if (url != null) RemotePicture(url, null, Modifier.fillMaxSize())
+    }
+}
+
+@Composable
+private fun ListTitle(text: String) {
+    Text(
+        text,
+        Modifier.padding(start = 16.dp, end = 16.dp, top = bars.calculateTopPadding() + 16.dp, bottom = 10.dp),
+        style = MaterialTheme.typography.titleLarge, maxLines = 1, overflow = TextOverflow.Ellipsis,
+    )
+}
+
+@Composable
+private fun DmList(model: AppModel) {
+    Column {
+        ListTitle("Direct Messages")
+        if (model.dms.isEmpty()) return@Column Waiting(model, "No conversations yet")
+        LazyColumn(contentPadding = PaddingValues(horizontal = 8.dp)) {
+            items(model.dms, { it.id }) { dm ->
+                ListRow(dm.id == model.channel, { model.openChannel(dm.id) }, Modifier.animateItem(), 56) {
+                    Box {
+                        Face(dm.avatar, dm.name, Modifier.size(40.dp).clip(CircleShape))
+                        dm.status?.let { StatusDot(it, Modifier.align(Alignment.BottomEnd)) }
+                    }
+                    Column(Modifier.weight(1f)) {
+                        RowName(dm.name, dm.unread)
+                        dm.people?.let {
+                            Text(
+                                "$it members", style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                    Badge(dm.mentions)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ChannelList(model: AppModel) {
+    val closed = remember { mutableStateMapOf<String, Boolean>() }
+    Column {
+        ListTitle(model.server?.name.orEmpty())
+        if (model.channels.isEmpty()) return@Column Waiting(model, "No channels to show")
+        LazyColumn(contentPadding = PaddingValues(start = 8.dp, end = 8.dp, bottom = 12.dp)) {
+            for (section in model.channels) {
+                val shut = section.id != null && closed[section.id] == true
+                if (section.name != null) item("section-${section.id}") {
+                    val turn by animateFloatAsState(if (shut) -90f else 0f, Motion.bouncy(), label = "chevron")
+                    Row(
+                        Modifier.animateItem().fillMaxWidth().padding(top = 12.dp).clip(RoundedCornerShape(8.dp))
+                            .pressable { section.id?.let { closed[it] = !shut } }.padding(8.dp, 6.dp),
+                        Arrangement.spacedBy(4.dp), Alignment.CenterVertically,
+                    ) {
+                        Icon(
+                            painterResource(R.drawable.chevron), null, Modifier.size(16.dp).rotate(turn),
+                            MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Text(
+                            section.name, style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+                // A closed category still shows what is unread or open.
+                items(section.channels.filter { !shut || it.unread || it.id == model.channel }, { it.id }) { channel ->
+                    ListRow(
+                        channel.id == model.channel, { model.openChannel(channel.id) },
+                        Modifier.animateItem().alpha(if (!channel.opens || channel.muted) 0.5f else 1f), 44, channel.opens,
+                    ) {
+                        if (channel.kind == "thread") Spacer(Modifier.width(12.dp))
+                        Icon(
+                            painterResource(
+                                when (channel.kind) {
+                                    "voice", "stage" -> R.drawable.voice_channel
+                                    "forum" -> R.drawable.forum_channel
+                                    "thread" -> R.drawable.thread_channel
+                                    "announcement" -> R.drawable.announcement_channel
+                                    else -> R.drawable.text_channel
+                                },
+                            ),
+                            null, Modifier.size(20.dp), MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        RowName(channel.name, channel.unread, Modifier.weight(1f))
+                        Badge(channel.mentions)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ListRow(
+    selected: Boolean,
+    click: () -> Unit,
+    modifier: Modifier,
+    height: Int,
+    enabled: Boolean = true,
+    content: @Composable androidx.compose.foundation.layout.RowScope.() -> Unit,
+) {
+    val fill by animateColorAsState(
+        if (selected) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0f),
+        label = "row",
+    )
+    Row(
+        modifier.fillMaxWidth().height(height.dp).pressable(enabled, sink = 0.97f, onClick = click)
+            .clip(RoundedCornerShape(12.dp)).background(fill).padding(horizontal = 8.dp),
+        Arrangement.spacedBy(10.dp), Alignment.CenterVertically, content,
+    )
+}
+
+@Composable
+private fun RowName(name: String, unread: Boolean, modifier: Modifier = Modifier) {
+    Text(
+        name, modifier,
+        color = if (unread) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+        fontWeight = if (unread) FontWeight.SemiBold else FontWeight.Normal,
+        maxLines = 1, overflow = TextOverflow.Ellipsis,
+    )
+}
+
+@Composable
+private fun StatusDot(status: String, modifier: Modifier) {
+    val color = when (status) {
+        "online", "online-mobile" -> Color(0xFF3BA55D)
+        "idle" -> Color(0xFFF0B232)
+        "dnd" -> Color(0xFFED4245)
+        else -> return
+    }
+    Box(modifier.size(14.dp).clip(CircleShape).background(MaterialTheme.colorScheme.surface).padding(2.5.dp)) {
+        Box(Modifier.fillMaxSize().clip(CircleShape).background(color))
+    }
+}
+
+@Composable
+private fun Waiting(model: AppModel, empty: String) {
+    Box(Modifier.fillMaxSize(), Alignment.Center) {
+        if (model.session.ready) {
+            Text(empty, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        } else {
+            CircularProgressIndicator()
+        }
+    }
+}
+
+/** The account, how its connection is doing, and the way out. */
+@Composable
+private fun Me(model: AppModel) {
+    var asking by remember { mutableStateOf(false) }
+    val session = model.session
+    Surface(color = MaterialTheme.colorScheme.surfaceContainer) {
+        Row(
+            Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp, top = 6.dp, bottom = 6.dp + bars.calculateBottomPadding()),
+            Arrangement.spacedBy(10.dp), Alignment.CenterVertically,
+        ) {
+            Face(session.avatar, session.name.orEmpty(), Modifier.size(36.dp).clip(CircleShape))
+            Column(Modifier.weight(1f)) {
+                Text(session.name.orEmpty(), maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.Medium)
+                AnimatedVisibility(!session.ready, enter = expandVertically() + fadeIn(), exit = shrinkVertically() + fadeOut()) {
+                    Text(
+                        session.connection, style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+            IconButton({ asking = true }) { Icon(painterResource(R.drawable.log_out), "Log Out") }
+        }
+    }
+    if (asking) AlertDialog(
+        onDismissRequest = { asking = false },
+        title = { Text("Log out of ${session.name ?: "this account"}?") },
+        text = { Text("This removes the saved login from this phone. You will need to log in again to use it.") },
+        confirmButton = {
+            TextButton({
+                asking = false
+                model.logOut()
+            }) { Text("Log Out", color = MaterialTheme.colorScheme.error) }
+        },
+        dismissButton = { TextButton({ asking = false }) { Text("Cancel") } },
+    )
+}

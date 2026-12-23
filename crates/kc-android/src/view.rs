@@ -1,0 +1,702 @@
+//! What the phone's screens draw, made from the store: plain data, sent to
+//! Kotlin as JSON. Ids are strings (they do not fit a JSON number), lengths
+//! are in dp, pictures' addresses are for the screen's own pixels.
+
+use kc_app::rich::{self, Mention, Piece};
+use kc_app::session::Session;
+use kc_core::Snowflake;
+use kc_http::cdn;
+use kc_state::{Channel, ChannelType, GuildEntry, Message, SendState, State};
+use serde::Serialize;
+
+/// Icons are asked for at this many pixels, enough for 48 dp on any phone.
+const ICON: u32 = 128;
+/// Messages from one person this close together share a header.
+const GROUP_WINDOW_MS: u64 = 7 * 60 * 1000;
+/// The tallest a picture on its own gets.
+const TALLEST: f64 = 380.0;
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Server {
+    pub id: String,
+    pub name: String,
+    pub icon: Option<String>,
+    pub unread: bool,
+    pub mentions: u32,
+}
+
+/// A server (`servers` holds it alone) or a folder of them.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RailItem {
+    pub folder: Option<String>,
+    pub name: Option<String>,
+    pub color: Option<u32>,
+    pub servers: Vec<Server>,
+}
+
+pub fn servers(state: &State) -> Vec<RailItem> {
+    let server = |id: Snowflake| {
+        let guild = state.guild(id)?;
+        let (unread, mentions) = state.guild_unread(id);
+        Some(Server {
+            id: id.to_string(),
+            name: match guild.name.as_str() {
+                "" => "Unavailable server".to_owned(),
+                name => name.to_owned(),
+            },
+            icon: guild.icon.as_deref().map(|hash| cdn::guild_icon(id, hash, ICON)),
+            unread,
+            mentions,
+        })
+    };
+    state
+        .guild_entries()
+        .into_iter()
+        .filter_map(|entry| match entry {
+            GuildEntry::Guild(id) => Some(RailItem {
+                folder: None,
+                name: None,
+                color: None,
+                servers: vec![server(id)?],
+            }),
+            GuildEntry::Folder { id, name, color, guild_ids } => Some(RailItem {
+                folder: Some(id.to_string()),
+                name,
+                color,
+                servers: guild_ids.into_iter().filter_map(server).collect(),
+            }),
+        })
+        .collect()
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChannelRow {
+    pub id: String,
+    pub name: String,
+    /// `text`, `announcement`, `thread`, `voice`, `stage` or `forum`.
+    pub kind: &'static str,
+    /// Whether the phone can open it: it shows text channels so far.
+    pub opens: bool,
+    pub unread: bool,
+    pub mentions: u32,
+    pub muted: bool,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Section {
+    pub id: Option<String>,
+    pub name: Option<String>,
+    pub channels: Vec<ChannelRow>,
+}
+
+fn kind_name(kind: ChannelType) -> &'static str {
+    match kind {
+        ChannelType::GuildAnnouncement => "announcement",
+        ChannelType::GuildVoice => "voice",
+        ChannelType::GuildStageVoice => "stage",
+        ChannelType::GuildForum | ChannelType::GuildMedia => "forum",
+        kind if kind.is_thread() => "thread",
+        _ => "text",
+    }
+}
+
+/// Whether the phone can show a channel: text channels, threads and DMs.
+pub fn opens(kind: ChannelType) -> bool {
+    matches!(
+        kind,
+        ChannelType::GuildText | ChannelType::GuildAnnouncement | ChannelType::Dm | ChannelType::GroupDm
+    ) || kind.is_thread()
+}
+
+pub fn channels(state: &State, guild: Snowflake) -> Vec<Section> {
+    state
+        .channel_tree(guild)
+        .into_iter()
+        .map(|section| Section {
+            id: section.category.as_ref().map(|category| category.id.to_string()),
+            name: section.category.and_then(|category| category.name),
+            channels: section
+                .channels
+                .iter()
+                .map(|channel| ChannelRow {
+                    id: channel.id.to_string(),
+                    name: state.channel_title(channel),
+                    kind: kind_name(channel.kind),
+                    opens: opens(channel.kind),
+                    unread: state.unread(channel.id),
+                    mentions: state.mention_count(channel.id),
+                    muted: state.is_muted(channel.id),
+                })
+                .collect(),
+        })
+        .collect()
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DmRow {
+    pub id: String,
+    pub name: String,
+    pub avatar: Option<String>,
+    /// The other person's status (`online-mobile`: on a phone only); none
+    /// for a group.
+    pub status: Option<String>,
+    /// A group's size, everyone in it counted.
+    pub people: Option<usize>,
+    pub unread: bool,
+    pub mentions: u32,
+}
+
+pub fn dms(state: &State) -> Vec<DmRow> {
+    state
+        .dm_channels()
+        .into_iter()
+        .map(|channel| {
+            let person = channel.dm_recipient();
+            DmRow {
+                id: channel.id.to_string(),
+                name: state.channel_title(channel),
+                avatar: match person {
+                    Some(user) => Some(cdn::user_avatar(user.id, user.avatar.as_deref(), ICON)),
+                    None => channel.icon.as_deref().map(|hash| cdn::channel_icon(channel.id, hash, ICON)),
+                },
+                status: person.map(|user| state.dot_status(user.id)),
+                people: person
+                    .is_none()
+                    .then(|| channel.recipients.as_ref().map_or(0, Vec::len) + 1),
+                unread: state.unread(channel.id),
+                mentions: state.mention_count(channel.id),
+            }
+        })
+        .collect()
+}
+
+/// A run of text in one style, a custom emoji or a moment in time.
+#[derive(Debug, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Span {
+    pub text: String,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub style: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub link: Option<String>,
+    /// A mention, in this colour (0: the usual one).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mention: Option<u32>,
+    /// A custom emoji's picture; `text` is its `:name:`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub emoji: Option<String>,
+    /// Seconds since 1970, to show in the phone's own format (`format` is
+    /// Discord's letter for it).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub time: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub format: Option<char>,
+}
+
+fn is_zero(value: &u32) -> bool {
+    *value == 0
+}
+
+/// The bits of [`Span::style`]; Kotlin's `SpanStyleBits` are the same.
+pub mod style {
+    pub const BOLD: u32 = 1;
+    pub const ITALIC: u32 = 1 << 1;
+    pub const UNDERLINE: u32 = 1 << 2;
+    pub const STRIKE: u32 = 1 << 3;
+    pub const CODE: u32 = 1 << 4;
+    pub const CODE_BLOCK: u32 = 1 << 5;
+    pub const SPOILER: u32 = 1 << 6;
+    pub const QUOTE: u32 = 1 << 7;
+    pub const SUBTEXT: u32 = 1 << 8;
+    /// Two bits: 1 to 3 for `#` to `###`.
+    pub const HEADING_SHIFT: u32 = 9;
+}
+
+fn style_bits(from: &rich::Style) -> u32 {
+    let bit = |on: bool, bit: u32| if on { bit } else { 0 };
+    bit(from.bold, style::BOLD)
+        | bit(from.italic, style::ITALIC)
+        | bit(from.underline, style::UNDERLINE)
+        | bit(from.strike, style::STRIKE)
+        | bit(from.code, style::CODE)
+        | bit(from.code_block, style::CODE_BLOCK)
+        | bit(from.spoiler, style::SPOILER)
+        | bit(from.quote, style::QUOTE)
+        | bit(from.subtext, style::SUBTEXT)
+        | (u32::from(from.heading.min(3)) << style::HEADING_SHIFT)
+}
+
+/// Names for the ids in a message, as seen in `guild` (or a DM).
+struct Names<'a> {
+    state: &'a State,
+    guild: Option<Snowflake>,
+    /// People the message mentions, who may not be in the store.
+    mentions: &'a [kc_state::User],
+}
+
+impl rich::Resolver for Names<'_> {
+    fn user(&self, id: Snowflake) -> Option<String> {
+        self.state
+            .users
+            .get(&id)
+            .or_else(|| self.mentions.iter().find(|user| user.id == id))
+            .map(|user| self.state.display_name(self.guild, user))
+    }
+
+    fn role(&self, id: Snowflake) -> Option<(String, u32)> {
+        let role = self.state.role(self.guild?, id)?;
+        Some((role.name.clone(), role.color))
+    }
+
+    fn channel(&self, id: Snowflake) -> Option<String> {
+        self.state.channels.get(&id).map(|channel| self.state.channel_title(channel))
+    }
+
+    /// Only in previews, where the exact time matters little.
+    fn timestamp(&self, _unix: i64, _format: char) -> String {
+        "a date".to_owned()
+    }
+}
+
+fn spans(pieces: &[Piece], names: &Names) -> Vec<Span> {
+    use rich::Resolver;
+    pieces
+        .iter()
+        .map(|piece| match piece {
+            Piece::Text { text, style } => Span {
+                text: text.clone(),
+                style: style_bits(style),
+                link: style.link.clone(),
+                ..Span::default()
+            },
+            Piece::Mention { mention, style } => Span {
+                text: rich::mention_label(mention, names),
+                style: style_bits(style),
+                mention: Some(match mention {
+                    Mention::Role(id) => names.role(*id).map_or(0, |(_, color)| color),
+                    _ => 0,
+                }),
+                ..Span::default()
+            },
+            Piece::Emoji { id, name, animated } => Span {
+                text: format!(":{name}:"),
+                emoji: Some(cdn::emoji(*id, *animated, 96)),
+                ..Span::default()
+            },
+            Piece::Timestamp { unix, format, style } => Span {
+                style: style_bits(style),
+                time: Some(*unix),
+                format: Some(*format),
+                ..Span::default()
+            },
+        })
+        .collect()
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Picture {
+    pub x: i32,
+    pub y: i32,
+    pub width: i32,
+    pub height: i32,
+    /// The picture at the tile's size.
+    pub url: String,
+    /// The whole picture (or video), to open.
+    pub full: String,
+    pub video: bool,
+    pub spoiler: bool,
+    pub alt: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct File {
+    pub name: String,
+    pub size: u64,
+    pub url: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Field {
+    pub name: String,
+    pub text: Vec<Span>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Card {
+    pub color: Option<u32>,
+    pub site: Option<String>,
+    pub author: Option<String>,
+    pub title: Option<String>,
+    pub url: Option<String>,
+    pub text: Vec<Span>,
+    pub fields: Vec<Field>,
+    pub picture: Option<Picture>,
+    pub footer: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Sticker {
+    pub name: String,
+    /// None for the animated kind that is not a picture.
+    pub url: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReactionChip {
+    pub text: String,
+    pub emoji: Option<String>,
+    pub count: u32,
+    pub mine: bool,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Reply {
+    pub name: String,
+    pub text: String,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MessageRow {
+    pub id: String,
+    /// The same before and after Discord confirms a sent message, so its row
+    /// stays one row.
+    pub key: String,
+    pub name: String,
+    pub color: Option<u32>,
+    pub avatar: String,
+    pub bot: bool,
+    pub millis: u64,
+    /// Follows the message above it without a header of its own.
+    pub continued: bool,
+    /// A line Discord wrote (someone joined, a call, ...).
+    pub system: Option<String>,
+    pub reply: Option<Reply>,
+    pub text: Vec<Span>,
+    /// Nothing but emoji: drawn large.
+    pub jumbo: bool,
+    pub edited: bool,
+    pub pictures: Vec<Picture>,
+    pub pictures_height: i32,
+    pub files: Vec<File>,
+    pub cards: Vec<Card>,
+    pub stickers: Vec<Sticker>,
+    /// It holds only something the phone has no drawing for yet (a poll, a
+    /// bot's buttons).
+    pub unsupported: bool,
+    pub reactions: Vec<ReactionChip>,
+    /// `sent`, `sending` or `failed`.
+    pub sent: &'static str,
+    pub nonce: Option<String>,
+    pub mentions_me: bool,
+    pub mine: bool,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Chat {
+    pub id: String,
+    pub title: String,
+    pub private: bool,
+    pub topic: Option<String>,
+    pub can_send: bool,
+    pub loading: bool,
+    pub reached_top: bool,
+    /// Whether anything was loaded yet: an empty channel differs from one
+    /// whose messages are on their way.
+    pub loaded: bool,
+    pub messages: Vec<MessageRow>,
+}
+
+/// The open channel, for a message column `width` dp wide on a screen of
+/// `scale` pixels per dp.
+pub fn chat(session: &Session, channel: &Channel, width: i32, scale: f32) -> Chat {
+    let history = session.history.get(&channel.id).copied().unwrap_or_default();
+    session.store.read(|state| {
+        let messages = state.messages.get(&channel.id).map(|buffer| buffer.messages());
+        let screen = Screen { width: width.max(120), scale: scale.clamp(1.0, 4.0) };
+        let list = messages.unwrap_or_default();
+        Chat {
+            id: channel.id.to_string(),
+            title: state.channel_title(channel),
+            private: channel.is_private(),
+            topic: channel.topic.clone().filter(|topic| !topic.trim().is_empty()),
+            can_send: channel.is_private() || state.can_send(channel.id),
+            loading: history.loading,
+            reached_top: history.reached_top,
+            loaded: messages.is_some() && !history.loading || !list.is_empty(),
+            messages: list
+                .iter()
+                .enumerate()
+                .map(|(index, message)| {
+                    let above = index.checked_sub(1).map(|index| &list[index]);
+                    row(state, channel.guild_id, message, above, screen)
+                })
+                .collect(),
+        }
+    })
+}
+
+#[derive(Clone, Copy)]
+struct Screen {
+    width: i32,
+    scale: f32,
+}
+
+impl Screen {
+    fn pixels(self, dp: i32) -> u32 {
+        (dp.max(1) as f32 * self.scale).round() as u32
+    }
+}
+
+fn continues(above: &Message, message: &Message) -> bool {
+    above.author.id == message.author.id
+        && above.webhook_id == message.webhook_id
+        && !above.is_system()
+        && !message.is_system()
+        && message.kind == Message::DEFAULT
+        && message.message_reference.is_none()
+        && message.id.timestamp().saturating_sub(above.id.timestamp()) < GROUP_WINDOW_MS
+}
+
+fn row(state: &State, guild: Option<Snowflake>, message: &Message, above: Option<&Message>, screen: Screen) -> MessageRow {
+    let names = Names { state, guild, mentions: &message.mentions };
+    // A forwarded message's content is in its snapshot.
+    let forwarded = message.message_snapshots.first().map(|snapshot| &snapshot.message);
+    let content = match forwarded {
+        Some(snapshot) if message.content.is_empty() => snapshot.content.as_str(),
+        _ => message.content.as_str(),
+    };
+    let attachments: Vec<&kc_state::Attachment> = message
+        .attachments
+        .iter()
+        .chain(forwarded.into_iter().flat_map(|snapshot| &snapshot.attachments))
+        .collect();
+    let pieces = rich::parse(content);
+    let shown = |file: &&&kc_state::Attachment| {
+        (file.is_image() || file.is_video()) && file.width.is_some() && file.height.is_some()
+    };
+    let (pictures, pictures_height) = mosaic(&attachments.iter().filter(shown).copied().collect::<Vec<_>>(), screen);
+    let me = state.my_id();
+    let nonce = message.nonce.as_ref().and_then(|nonce| nonce.as_str()).map(str::to_owned);
+    let name = state.display_name(guild, &message.author);
+    MessageRow {
+        id: message.id.to_string(),
+        key: nonce.clone().filter(|_| me == Some(message.author.id)).unwrap_or_else(|| message.id.to_string()),
+        color: guild.and_then(|guild| state.member_color(guild, message.author.id)),
+        avatar: cdn::user_avatar(message.author.id, message.author.avatar.as_deref(), ICON),
+        bot: message.author.bot == Some(true),
+        millis: kc_state::time::iso_to_unix_millis(&message.timestamp).unwrap_or(0),
+        continued: above.is_some_and(|above| continues(above, message)),
+        system: (message.is_system()).then(|| system_text(message, &name)),
+        reply: message.is_reply().then(|| match &message.referenced_message {
+            Some(to) => Reply {
+                name: state.display_name(guild, &to.author),
+                text: preview(to, &Names { state, guild, mentions: &to.mentions }),
+            },
+            None => Reply { name: String::new(), text: "The original message was deleted".to_owned() },
+        }),
+        text: spans(&pieces, &names),
+        jumbo: rich::is_emoji_only(&pieces),
+        edited: message.edited_timestamp.is_some(),
+        pictures,
+        pictures_height,
+        files: attachments
+            .iter()
+            .filter(|file| !shown(file))
+            .map(|file| File { name: file.filename.clone(), size: file.size, url: file.url.clone() })
+            .collect(),
+        cards: if message.flags & Message::FLAG_SUPPRESS_EMBEDS != 0 {
+            Vec::new()
+        } else {
+            message.embeds.iter().filter_map(|embed| card(embed, &names, screen)).collect()
+        },
+        stickers: message
+            .sticker_items
+            .iter()
+            .map(|sticker| Sticker {
+                name: sticker.name.clone(),
+                url: cdn::sticker(sticker.id, sticker.format_type),
+            })
+            .collect(),
+        unsupported: !message.is_system()
+            && content.trim().is_empty()
+            && attachments.is_empty()
+            && message.embeds.is_empty()
+            && message.sticker_items.is_empty(),
+        reactions: message
+            .reactions
+            .iter()
+            .filter(|reaction| reaction.count > 0)
+            .map(|reaction| ReactionChip {
+                text: reaction.emoji.name.clone().unwrap_or_default(),
+                emoji: reaction.emoji.id.map(|id| cdn::emoji(id, reaction.emoji.animated, 48)),
+                count: reaction.count,
+                mine: reaction.me,
+            })
+            .collect(),
+        sent: match message.send_state {
+            SendState::Sent => "sent",
+            SendState::Sending => "sending",
+            SendState::Failed => "failed",
+        },
+        nonce,
+        mentions_me: me != Some(message.author.id)
+            && (message.mention_everyone || message.mentions.iter().any(|user| Some(user.id) == me)),
+        mine: me == Some(message.author.id),
+        name,
+    }
+}
+
+/// One line of a message, for the reply above another.
+fn preview(message: &Message, names: &Names) -> String {
+    let text = rich::to_plain(&rich::parse(&message.content), names, false);
+    let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    match line.as_str() {
+        "" if !message.attachments.is_empty() => "Attachment".to_owned(),
+        "" => "Message".to_owned(),
+        line => line.chars().take(120).collect(),
+    }
+}
+
+/// The pictures of one message, laid out as on the desktop, and the height
+/// of the whole.
+fn mosaic(files: &[&kc_state::Attachment], screen: Screen) -> (Vec<Picture>, i32) {
+    let sizes: Vec<(u32, u32)> =
+        files.iter().map(|file| (file.width.unwrap_or(1), file.height.unwrap_or(1))).collect();
+    let (tiles, height) = match sizes.as_slice() {
+        [size] => {
+            let (width, height) = fit(*size, screen);
+            (vec![kc_state::mosaic::Tile { x: 0, y: 0, width, height }], height)
+        }
+        sizes => kc_state::mosaic::arrange(sizes, screen.width),
+    };
+    let pictures = files
+        .iter()
+        .zip(tiles)
+        .map(|(file, tile)| {
+            let source = if file.proxy_url.is_empty() { &file.url } else { &file.proxy_url };
+            let (width, height) = cover((file.width.unwrap_or(1), file.height.unwrap_or(1)), tile, screen);
+            let video = file.is_video();
+            Picture {
+                x: tile.x,
+                y: tile.y,
+                width: tile.width,
+                height: tile.height,
+                url: if video {
+                    cdn::video_poster(source, width, height)
+                } else {
+                    cdn::resized(source, width, height)
+                },
+                full: file.url.clone(),
+                video,
+                spoiler: file.is_spoiler(),
+                alt: file.description.clone(),
+            }
+        })
+        .collect();
+    (pictures, height)
+}
+
+/// The size a lone picture is shown at: its own, shrunk to fit.
+fn fit((width, height): (u32, u32), screen: Screen) -> (i32, i32) {
+    let (width, height) = (f64::from(width.max(1)), f64::from(height.max(1)));
+    let scale = (f64::from(screen.width) / width).min(TALLEST / height).min(1.0);
+    (((width * scale).round() as i32).max(48), ((height * scale).round() as i32).max(48))
+}
+
+/// The pixels to ask for so a picture covers its tile, in its own shape and
+/// never larger than it is.
+fn cover((width, height): (u32, u32), tile: kc_state::mosaic::Tile, screen: Screen) -> (u32, u32) {
+    let (width, height) = (f64::from(width.max(1)), f64::from(height.max(1)));
+    let scale = (f64::from(screen.pixels(tile.width)) / width)
+        .max(f64::from(screen.pixels(tile.height)) / height)
+        .min(1.0);
+    (((width * scale).round() as u32).max(1), ((height * scale).round() as u32).max(1))
+}
+
+fn card(embed: &kc_state::Embed, names: &Names, screen: Screen) -> Option<Card> {
+    let inner = Screen { width: screen.width - 28, ..screen };
+    let media = embed.image.as_ref().or(embed.thumbnail.as_ref());
+    let picture = media.and_then(|media| {
+        let size = (media.width?, media.height?);
+        let source = media.proxy_url.as_ref().or(media.url.as_ref())?;
+        let (width, height) = fit(size, inner);
+        let tile = kc_state::mosaic::Tile { x: 0, y: 0, width, height };
+        let (across, down) = cover(size, tile, inner);
+        Some(Picture {
+            x: 0,
+            y: 0,
+            width,
+            height,
+            url: cdn::resized(source, across, down),
+            full: embed.url.clone().or_else(|| media.url.clone())?,
+            video: embed.video.is_some(),
+            spoiler: false,
+            alt: None,
+        })
+    });
+    // A link straight to a picture or GIF is only the picture.
+    let bare = matches!(embed.kind.as_deref(), Some("image" | "gifv"));
+    let formatted = |text: &str| spans(&rich::parse(text), names);
+    let card = Card {
+        color: embed.color,
+        site: embed.provider.as_ref().and_then(|provider| provider.name.clone()).filter(|_| !bare),
+        author: embed.author.as_ref().map(|author| author.name.clone()),
+        title: embed.title.clone().filter(|_| !bare),
+        url: embed.url.clone(),
+        text: embed.description.as_deref().filter(|_| !bare).map(formatted).unwrap_or_default(),
+        fields: embed.fields.iter().map(|field| Field { name: field.name.clone(), text: formatted(&field.value) }).collect(),
+        picture,
+        footer: embed.footer.as_ref().map(|footer| footer.text.clone()),
+    };
+    let empty = card.picture.is_none() && card.title.is_none() && card.text.is_empty()
+        && card.fields.is_empty() && card.author.is_none();
+    (!empty).then_some(card)
+}
+
+/// The lines Discord writes itself, worded as on the desktop.
+fn system_text(message: &Message, name: &str) -> String {
+    let target = message.mentions.first().map(|user| user.display_name());
+    match message.kind {
+        1 => match target {
+            Some(target) => format!("{name} added {target} to the group."),
+            None => format!("{name} added someone to the group."),
+        },
+        2 => match target.filter(|_| message.mentions[0].id != message.author.id) {
+            Some(target) => format!("{name} removed {target} from the group."),
+            None => format!("{name} left the group."),
+        },
+        3 => format!("{name} started a call."),
+        4 => format!("{name} changed the channel name: {}", message.content),
+        5 => format!("{name} changed the channel icon."),
+        6 => format!("{name} pinned a message to this channel."),
+        7 => format!("{name} joined the server."),
+        8..=11 => format!("{name} boosted the server!"),
+        12 => format!("{name} added {} to this channel.", message.content),
+        18 => format!("{name} started a thread: {}", message.content),
+        46 => "A poll has ended.".to_owned(),
+        _ if message.content.is_empty() => format!("{name} did something this app cannot show yet."),
+        _ => message.content.clone(),
+    }
+}
+
+/// "A is typing…", "A and B are typing…".
+pub fn typing_text(names: &[String]) -> String {
+    match names.split_last() {
+        None => String::new(),
+        Some((last, [])) => format!("{last} is typing…"),
+        Some((last, rest)) => format!("{} and {last} are typing…", rest.join(", ")),
+    }
+}

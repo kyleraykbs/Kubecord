@@ -8,6 +8,21 @@ members = [
   "crates/kc-voice",
   "crates/kc-media",
   "crates/kc-app",
+  "crates/kc-android",
+  "crates/kc-ui",
+  "crates/kc-probe",
+  "crates/kubecord",
+]
+# What a plain `cargo build` (and so the package) builds: all but the Android
+# app's library, which `android/` builds for the phone.
+default-members = [
+  "crates/kc-core",
+  "crates/kc-state",
+  "crates/kc-http",
+  "crates/kc-gateway",
+  "crates/kc-voice",
+  "crates/kc-media",
+  "crates/kc-app",
   "crates/kc-ui",
   "crates/kc-probe",
   "crates/kubecord",

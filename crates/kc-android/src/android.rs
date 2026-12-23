@@ -1,0 +1,119 @@
+//! The JNI entry points of `io.github.kyleraykbs.kubecord.Core`.
+
+use std::io::Write;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::OnceLock;
+
+use jni::objects::{JClass, JObject, JString, JValue};
+use jni::sys::{jbyteArray, jstring};
+use jni::{JNIEnv, JavaVM};
+
+use crate::app::App;
+
+static APP: OnceLock<App> = OnceLock::new();
+
+/// Starts the core: `config` is `{"files", "cache", "timezone"}`, `listener`
+/// has `onEvent(String)`, called from any thread. Later calls do nothing.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_github_kyleraykbs_kubecord_Core_start(
+    mut env: JNIEnv,
+    _: JClass,
+    config: JString,
+    listener: JObject,
+) {
+    if APP.get().is_some() {
+        return;
+    }
+    let started = (|| -> jni::errors::Result<()> {
+        let config: String = env.get_string(&config)?.into();
+        let vm = env.get_java_vm()?;
+        let listener = env.new_global_ref(listener)?;
+        log_to_logcat();
+        let app = App::start(&config, move |event| {
+            if tell(&vm, listener.as_obj(), event).is_err() {
+                tracing::warn!("an event did not reach the interface");
+            }
+        });
+        let _ = APP.set(app);
+        Ok(())
+    })();
+    if let Err(error) = started {
+        let _ = env.throw_new("java/lang/IllegalStateException", error.to_string());
+    }
+}
+
+fn tell(vm: &JavaVM, listener: &JObject, event: &str) -> jni::errors::Result<()> {
+    let mut env = vm.attach_current_thread()?;
+    let text = env.new_string(event)?;
+    let result = env.call_method(listener, "onEvent", "(Ljava/lang/String;)V", &[JValue::Object(&text)]);
+    if env.exception_check()? {
+        env.exception_clear()?;
+    }
+    result.map(|_| ())
+}
+
+/// One request, answered at once ([`App::call`]). `null` on a failure.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_github_kyleraykbs_kubecord_Core_call(
+    mut env: JNIEnv,
+    _: JObject,
+    request: JString,
+) -> jstring {
+    let answer = (|| {
+        let request: String = env.get_string(&request).ok()?.into();
+        let app = APP.get()?;
+        let answer = catch_unwind(AssertUnwindSafe(|| app.call(&request))).ok()?;
+        env.new_string(answer).ok()
+    })();
+    answer.map_or(std::ptr::null_mut(), |text| text.into_raw())
+}
+
+/// A picture's bytes, downloaded as the desktop downloads them. Blocks: call
+/// it off the main thread. `null` on a failure.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_github_kyleraykbs_kubecord_Core_media(
+    mut env: JNIEnv,
+    _: JClass,
+    url: JString,
+) -> jbyteArray {
+    let bytes = (|| {
+        let url: String = env.get_string(&url).ok()?.into();
+        let app = APP.get()?;
+        let bytes = catch_unwind(AssertUnwindSafe(|| app.media(&url))).ok()??;
+        env.byte_array_from_slice(&bytes).ok()
+    })();
+    bytes.map_or(std::ptr::null_mut(), |array| array.into_raw())
+}
+
+/// Warnings go to logcat under the tag `kubecord`.
+fn log_to_logcat() {
+    let _ = tracing_subscriber::fmt()
+        .with_env_filter(tracing_subscriber::EnvFilter::new("warn"))
+        .with_ansi(false)
+        .without_time()
+        .with_writer(|| Logcat)
+        .try_init();
+}
+
+struct Logcat;
+
+#[link(name = "log")]
+unsafe extern "C" {
+    fn __android_log_write(priority: i32, tag: *const std::ffi::c_char, text: *const std::ffi::c_char) -> i32;
+}
+
+impl Write for Logcat {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        let line = String::from_utf8_lossy(bytes).trim_end().replace('\0', "");
+        if let Ok(line) = std::ffi::CString::new(line) {
+            const WARN: i32 = 5;
+            // SAFETY: both strings are NUL-terminated and outlive the call.
+            unsafe { __android_log_write(WARN, c"kubecord".as_ptr(), line.as_ptr()) };
+        }
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}

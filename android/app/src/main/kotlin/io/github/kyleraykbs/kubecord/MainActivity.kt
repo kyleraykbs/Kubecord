@@ -1,0 +1,73 @@
+package io.github.kyleraykbs.kubecord
+
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalConfiguration
+
+class MainActivity : ComponentActivity() {
+    private val model get() = (application as KubecordApp).model
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        enableEdgeToEdge()
+        super.onCreate(savedInstanceState)
+        setContent { KubecordTheme { Root(model) } }
+    }
+
+    // In front means the user is at the app, which Discord is told.
+    override fun onStart() {
+        super.onStart()
+        model.setFocused(true)
+    }
+
+    override fun onStop() {
+        super.onStop()
+        if (!isChangingConfigurations) model.setFocused(false)
+    }
+}
+
+@Composable
+private fun Root(model: AppModel) {
+    val height = LocalConfiguration.current.screenHeightDp
+    LaunchedEffect(height) { model.setWindowHeight(height) }
+    val notices = remember { SnackbarHostState() }
+    LaunchedEffect(Unit) { model.notices.collect { notices.showSnackbar(it) } }
+
+    Surface(Modifier.fillMaxSize()) {
+        Box(Modifier.fillMaxSize()) {
+            if (model.started) {
+                val signedIn = model.session.signedIn && !model.session.signedOut
+                AnimatedContent(
+                    signedIn,
+                    transitionSpec = {
+                        (fadeIn() + scaleIn(Motion.quick(), initialScale = 0.94f)) togetherWith fadeOut()
+                    },
+                    label = "signed in",
+                ) { if (it) HomeScreen(model) else LoginScreen(model) }
+            }
+            SnackbarHost(
+                notices,
+                Modifier.align(Alignment.BottomCenter).navigationBarsPadding().imePadding(),
+            )
+            model.captcha?.let { CaptchaView(it, model::captchaAnswered) }
+        }
+    }
+}

@@ -1,0 +1,197 @@
+package io.github.kyleraykbs.kubecord
+
+import androidx.compose.runtime.Immutable
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+
+/** What the Rust side answers: `crates/kc-android/src/view.rs`, field for field. */
+val json = Json {
+    ignoreUnknownKeys = true
+    coerceInputValues = true
+}
+
+@Immutable @Serializable
+data class SessionState(
+    val signedIn: Boolean = false,
+    val ready: Boolean = false,
+    val signedOut: Boolean = false,
+    val connection: String = "",
+    val name: String? = null,
+    val avatar: String? = null,
+)
+
+@Immutable @Serializable
+data class LoginState(
+    val code: Boolean = false,
+    val prompt: String? = null,
+    val canText: Boolean = false,
+    val busy: Boolean = false,
+    val loginError: String? = null,
+    val passwordError: String? = null,
+    val codeError: String? = null,
+    val error: String? = null,
+)
+
+@Immutable @Serializable
+data class Server(
+    val id: String,
+    val name: String,
+    val icon: String? = null,
+    val unread: Boolean = false,
+    val mentions: Int = 0,
+)
+
+@Immutable @Serializable
+data class RailItem(
+    val folder: String? = null,
+    val name: String? = null,
+    val color: Int? = null,
+    val servers: List<Server> = emptyList(),
+)
+
+@Immutable @Serializable
+data class ChannelRow(
+    val id: String,
+    val name: String,
+    val kind: String,
+    val opens: Boolean,
+    val unread: Boolean = false,
+    val mentions: Int = 0,
+    val muted: Boolean = false,
+)
+
+@Immutable @Serializable
+data class Section(val id: String? = null, val name: String? = null, val channels: List<ChannelRow> = emptyList())
+
+@Immutable @Serializable
+data class DmRow(
+    val id: String,
+    val name: String,
+    val avatar: String? = null,
+    val status: String? = null,
+    val people: Int? = null,
+    val unread: Boolean = false,
+    val mentions: Int = 0,
+)
+
+@Immutable @Serializable
+data class Span(
+    val text: String = "",
+    val style: Int = 0,
+    val link: String? = null,
+    val mention: Int? = null,
+    val emoji: String? = null,
+    val time: Long? = null,
+    val format: String? = null,
+) {
+    fun has(bit: Int) = style and bit != 0
+    val heading get() = (style shr 9) and 3
+
+    companion object {
+        const val BOLD = 1
+        const val ITALIC = 1 shl 1
+        const val UNDERLINE = 1 shl 2
+        const val STRIKE = 1 shl 3
+        const val CODE = 1 shl 4
+        const val CODE_BLOCK = 1 shl 5
+        const val SPOILER = 1 shl 6
+        const val QUOTE = 1 shl 7
+        const val SUBTEXT = 1 shl 8
+    }
+}
+
+@Immutable @Serializable
+data class Picture(
+    val x: Int,
+    val y: Int,
+    val width: Int,
+    val height: Int,
+    val url: String,
+    val full: String,
+    val video: Boolean = false,
+    val spoiler: Boolean = false,
+    val alt: String? = null,
+)
+
+@Immutable @Serializable
+data class FileRow(val name: String, val size: Long = 0, val url: String)
+
+@Immutable @Serializable
+data class Field(val name: String, val text: List<Span> = emptyList())
+
+@Immutable @Serializable
+data class Card(
+    val color: Int? = null,
+    val site: String? = null,
+    val author: String? = null,
+    val title: String? = null,
+    val url: String? = null,
+    val text: List<Span> = emptyList(),
+    val fields: List<Field> = emptyList(),
+    val picture: Picture? = null,
+    val footer: String? = null,
+)
+
+@Immutable @Serializable
+data class Sticker(val name: String, val url: String? = null)
+
+@Immutable @Serializable
+data class ReactionChip(val text: String, val emoji: String? = null, val count: Int, val mine: Boolean = false)
+
+@Immutable @Serializable
+data class Reply(val name: String, val text: String)
+
+@Immutable @Serializable
+data class MessageRow(
+    val id: String,
+    val key: String,
+    val name: String,
+    val color: Int? = null,
+    val avatar: String,
+    val bot: Boolean = false,
+    val millis: Long = 0,
+    val continued: Boolean = false,
+    val system: String? = null,
+    val reply: Reply? = null,
+    val text: List<Span> = emptyList(),
+    val jumbo: Boolean = false,
+    val edited: Boolean = false,
+    val pictures: List<Picture> = emptyList(),
+    val picturesHeight: Int = 0,
+    val files: List<FileRow> = emptyList(),
+    val cards: List<Card> = emptyList(),
+    val stickers: List<Sticker> = emptyList(),
+    val unsupported: Boolean = false,
+    val reactions: List<ReactionChip> = emptyList(),
+    val sent: String = "sent",
+    val nonce: String? = null,
+    val mentionsMe: Boolean = false,
+    val mine: Boolean = false,
+)
+
+@Immutable @Serializable
+data class Chat(
+    val id: String,
+    val title: String,
+    val private: Boolean = false,
+    val topic: String? = null,
+    val canSend: Boolean = false,
+    val loading: Boolean = false,
+    val reachedTop: Boolean = false,
+    val loaded: Boolean = false,
+    val messages: List<MessageRow> = emptyList(),
+)
+
+@Serializable
+data class Event(
+    val type: String,
+    val what: List<String> = emptyList(),
+    val text: String = "",
+    val page: String = "",
+    val userAgent: String = "",
+    val token: String = "",
+    val name: String = "",
+) {
+    // Holds the token once: never let it be printed.
+    override fun toString() = "Event($type)"
+}

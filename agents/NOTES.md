@@ -1609,6 +1609,56 @@ Demos: `KUBECORD_DEMO=places-…` (list at the top of `demo.rs`).
   `/data/local/tmp` and run with `LD_LIBRARY_PATH=.`; the app has to bundle
   that library too.
 
+## The Android app: kc-app, kc-android and android/ (2026-12-22)
+
+- **kc-app** is what every platform shares: the accounts' sessions
+  (`session.rs`, moved from kc-ui), the message log, volumes, sign-in steps,
+  the captcha page, page sizes and the message text parser (`rich.rs`). No GTK
+  in it, ever. kc-ui re-exports the old paths (`crate::session`,
+  `crate::rich`, ...), so desktop code reads as before.
+  - Media is behind `kc_app::media`: with the `gstreamer` feature (kc-ui turns
+    it on) that is kc-media itself; without, `media/none.rs`, where nothing can
+    be opened and a call connects silently. A new platform adds its own module
+    there; whatever `session.rs` newly uses of kc-media needs a stand-in in
+    `none.rs`, or only the Android build breaks.
+  - Test it with `cargo test -p kc-app --features kc-app/gstreamer`: one test
+    needs a real `is_keyframe`.
+  - Interface work from a task is `UiEvent::Run`, a closure over `&dyn Any`;
+    in kc-ui make one with `session::ui_task`.
+- **kc-android** is the bridge: JSON requests in, JSON and "changed" events
+  out. `app.rs` is the phone's `AppState` and copies the desktop's order of
+  requests (`open_channel`, `dispatch_send`, acks, typing); when that changes
+  in kc-ui for wire fidelity, change it here too. `view.rs` is what screens
+  draw, `Data.kt` mirrors it field for field. Its tests run on the PC. It is
+  not in the workspace's `default-members`, so the desktop package does not
+  build it.
+- **android/** is the Compose app. Build:
+  `cd android && CARGO_TARGET_DIR=$PWD/../target-agents/android nix develop
+  ..#android -c gradle --no-daemon :app:assembleDebug` (runs cargo itself;
+  APK in `app/build/outputs/apk/debug`). `:app:compileDebugKotlin -x buildRust`
+  checks only the Kotlin; `:app:testDebugUnitTest -x buildRust` runs the
+  screens on the PC from made-up answers and leaves pictures of them in
+  `app/build/screens` (Compose's own `captureToImage` hangs there).
+- Library versions are held back by the shell: Gradle 8.14 takes Android's
+  plugin 8.13 at most, and SDK 36 rules out newer androidx releases.
+- The token is in SharedPreferences, sealed with an Android Keystore key
+  (`TokenStore.kt`), never in kc-core's `accounts.json`. It crosses the bridge
+  only in `resume`, `loginToken` and the `signedIn` event: log none of them.
+- Pictures go through Rust (`Core.media`), not a Kotlin HTTP library, whose
+  connections would not look like Chrome's.
+- One account at a time, and no message log yet (`keep_nothing`). Nothing
+  keeps the connection up in the background: that is the notification
+  service's job, and Kyle wants every device notified always.
+- **Voice, later.** Kyle wants the microphone and the sound output chosen
+  separately. The bridge should list inputs and outputs, "Default" first, and
+  take one of each. On Android: `AudioManager.getDevices`,
+  `setPreferredDevice` on the recorder and the player, and
+  `setCommunicationDevice` only when a Bluetooth headset's own microphone is
+  chosen, so the phone's microphone with Bluetooth sound never forces the
+  headset into call mode. The reverse (headset microphone, phone speaker) is
+  up to the phone: Android may send the sound to the headset anyway. No
+  Voice settings until they do something.
+
 ## Opening a DM without a hitch, one spinner, the rail's bar (2026-12-22)
 
 - A click on a DM held the window 90-160 ms (dev build, 200 DMs, 60 loaded
