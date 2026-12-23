@@ -2124,7 +2124,8 @@ mod tests {
         }
         let running = source.quiet_for().expect("frames by now");
         assert!(running < Duration::from_millis(300), "{running:?}");
-        std::thread::sleep(Duration::from_millis(2000));
+        // The thirty frames take a second.
+        std::thread::sleep(Duration::from_millis(2600));
         let stopped = source.quiet_for().expect("frames by now");
         assert!(stopped > Duration::from_millis(1200), "{stopped:?}");
     }
