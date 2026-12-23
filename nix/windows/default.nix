@@ -200,6 +200,8 @@ let
       ./gtk/font-rendering.patch
       ./gtk/fractional-scale.patch
       ./gtk/glass-to-the-edge.patch
+      ./gtk/draw-on-the-card.patch
+      ./gtk/room-between-frames.patch
     ];
     nativeBuildInputs = [
       pkgs.meson
