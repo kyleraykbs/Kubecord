@@ -1405,24 +1405,28 @@ impl AppState {
         }
         DEMO_FOLDER.with_borrow_mut(|slot| *slot = folder.clone());
         if folder.is_some() {
-            let options = ExportOptions {
-                picture: true,
-                times: true,
-                leave_out_redacted: false,
-                markdown: false,
-                high_resolution: true,
-            };
-            self.export_share(options, Target::File);
-            self.export_share(ExportOptions { picture: false, ..options }, Target::File);
-            self.export_share(
-                ExportOptions {
-                    picture: false,
-                    markdown: true,
-                    leave_out_redacted: true,
-                    ..options
-                },
-                Target::File,
-            );
+            // Once the range reaches the answer to the redacted message.
+            let app = self.clone();
+            glib::timeout_add_local_once(Duration::from_millis(1200), move || {
+                let options = ExportOptions {
+                    picture: true,
+                    times: true,
+                    leave_out_redacted: false,
+                    markdown: false,
+                    high_resolution: true,
+                };
+                app.export_share(options, Target::File);
+                app.export_share(ExportOptions { picture: false, ..options }, Target::File);
+                app.export_share(
+                    ExportOptions {
+                        picture: false,
+                        markdown: true,
+                        leave_out_redacted: true,
+                        ..options
+                    },
+                    Target::File,
+                );
+            });
         }
     }
 }

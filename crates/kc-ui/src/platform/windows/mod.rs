@@ -21,7 +21,7 @@ use libadwaita as adw;
 use crate::shell::AppState;
 
 pub(crate) use captcha::show_captcha;
-pub(crate) use drawing::choose as choose_renderer;
+pub(crate) use drawing::{choose as choose_renderer, forget as try_card_again};
 pub(crate) use files::copy_file;
 pub(crate) use instance::another_is_running;
 pub(crate) use toasts::{Notification, notify, withdraw};

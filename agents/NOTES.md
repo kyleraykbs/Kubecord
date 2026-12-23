@@ -607,7 +607,7 @@ dispatch; contains account data).
 ## Settings pages, voice processing, notifications, sounds (2026-11-19)
 
 - Settings tabs (`settings_panel.rs` `PAGES`): My Account | Voice, Video, Notifications, Sounds, Chat | Advanced (captchas + log). `KUBECORD_SETTINGS=<page>` opens one; old names (`features`, `compat`, `debug`) map through `page_alias`. `KUBECORD_DEMO_LEVEL=<dB>` puts a made-up level on the sensitivity meter.
-- Microphone (`kc_media::processing`): process-global `VoiceProcessing` like the devices. The mic `Capture` thread rebuilds its pipeline whenever `processing::generation()` changes (processing chain, input device, or the echo probe appearing/disappearing), so all of it applies live; a processed pipeline that fails to start or errors falls back to the plain one (`Capture::is_processed`). Chain: `webrtcdsp` (noise-suppression / echo-cancel / gain-control) and/or `audiornnoise` (F32, 48 kHz), both already in the flake's gst-plugins-bad / gst-plugins-rs. Echo cancellation needs a `webrtcechoprobe name=kcechoprobe` in a playback pipeline of the same process: call playback (`RemoteAudio`) carries it; webrtcdsp refuses to start without it, so echo-cancel is only put in the chain while a probe exists (`EchoProbeGuard` counts them). Not in the mic test's playback (it would cancel the mic itself). Properties of webrtcdsp are read at setup, hence rebuilds rather than live property changes. Test: `microphone_processing_passes_audio_and_follows_changes` (audiotestsrc through every variant, with a fakesink probe pipeline).
+- Microphone (`kc_media::processing`): process-global `VoiceProcessing` like the devices. The mic `Capture` thread rebuilds its pipeline whenever `processing::generation()` changes (processing chain, input device, or the echo probe appearing/disappearing), so all of it applies live; a processed pipeline that fails to start or errors falls back to the plain one (`Capture::is_processed`). Chain: `webrtcdsp` (noise-suppression / echo-cancel / gain-control) from gst-plugins-bad, or WebRTC's library called directly (`apm`, feature `webrtc-apm`); then `denoise` for Strong (see "Strong noise suppression fades"). Echo cancellation needs a `webrtcechoprobe name=kcechoprobe` in a playback pipeline of the same process: call playback (`RemoteAudio`) carries it; webrtcdsp refuses to start without it, so echo-cancel is only put in the chain while a probe exists (`EchoProbeGuard` counts them). Not in the mic test's playback (it would cancel the mic itself). Properties of webrtcdsp are read at setup, hence rebuilds rather than live property changes. Test: `microphone_processing_passes_audio_and_follows_changes` (audiotestsrc through every variant, with a fakesink probe pipeline).
 - The microphone is now gated (`VoiceGate`): automatic (noise floor = quickest-falling minimum, rising 1.5 dB/s; speech = 12 dB above it and at least -60 dBFS) or a manual threshold; opens on the first loud frame, holds 400 ms. Closing sends `VoiceHandle::end_talk_burst` (five unencrypted `F8 FF FE` frames, then speaking 0); held-back frames call `skip_audio` so the RTP timestamp keeps time. The gate starts open, so a silent start still ends with silence frames. The local ring follows the gate (the old -38 dB detector is gone). The mic test plays back what would be sent (gated, processed). Not yet heard by another person in a real call.
 - Notifications: `kc_state::notify::decide(MessageFacts, NotifyPrefs)` is the whole rule set (own/blocked/@silent/call-start message/viewing/DND → none; DMs unless the DM is muted; level NO_MESSAGES → none; mentions (you, reply pings via `mentions`, your roles unless `suppress_roles`, everyone/here unless `suppress_everyone`) even in muted places; otherwise only ALL_MESSAGES and not muted). `State::notification_level` walks channel override → parent (category; thread → channel → category) → guild setting → `default_message_notifications`; 3 is inherit at every level. `GuildSettings.channel_overrides` values are now `ChannelOverride { mute, message_notifications }`.
 - `notifications.rs`: `gio::Notification` through the application, id per channel (`message-<account>-<channel>`, so a burst replaces itself), icon = cached avatar file, click → `app.open-message` with `account:channel:message` (switches account, opens the channel, `jump_or_fetch`). Opening a channel withdraws its notification. Calls: `call-<channel>`, only while the window is not active. GTK 4 has no urgency hint, so "(N) title" in the window title stands in (`set_window_title` keeps the count in front of whatever members.rs sets). Demo runs (`KUBECORD_DEMO`, or `KUBECORD_NOTIFY_DRY`) print `demo: notification …` instead of sending. `KUBECORD_DEMO=notify` walks the cases and clicks one through the real action.
@@ -1836,3 +1836,28 @@ Demos: `KUBECORD_DEMO=places-…` (list at the top of `demo.rs`).
 - `KUBECORD_DEMO=long-message` with `KUBECORD_LONG_SEND=ask|file|messages`.
 - The phone app does not ask yet.
 - Shared pictures no longer quote a redacted message above the answers to it (`without_redacted_reply`).
+
+## Strong noise suppression fades (2026-12-22)
+
+- GStreamer's `audiornnoise` mutes every 10 ms frame it is not sure is
+  speech: chopped word ends and pops. `kc_media::denoise` replaces it:
+  RNNoise in Rust (`nnnoiseless`), run in the capture after WebRTC's
+  suppression at "high", then a gate of our own. It opens after 3 sure
+  frames (a click has fewer), 40 ms ahead of the word because the sound is
+  held back that long, stays open 120 ms after the last possible speech and
+  fades over 200 ms. Bursts of 20 ms or less with quiet on both sides are
+  turned down to their surroundings (clicks while the gate is open).
+- Measured with four made-up voices (espeak) and made-up clicks: quiet parts
+  of words lost 48-68 % before, 3-28 % now; clicks on their own silent but
+  for 3 of 104, those at -40 dB or less. Clicks just after a word are still
+  heard at times, about as often as before.
+
+## Older messages that stopped loading (2026-12-22)
+
+- `History::top` goes with `reached_top`: the window of 2000 messages drops
+  its oldest when newer ones load, and "the top was reached" was then wrong
+  for good.
+- `kc_http` reads a page message by message (`parse_page`): one it cannot
+  read keeps its place with text and author, instead of failing the page.
+- `queue_load_older` runs at `HIGH_IDLE`, above painting: on Windows an
+  ordinary idle can wait for as long as anything animates.
