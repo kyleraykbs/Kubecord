@@ -1814,3 +1814,10 @@ Demos: `KUBECORD_DEMO=places-…` (list at the top of `demo.rs`).
 - From a real log: gateway close 4000, then within 60 ms the voice server closes the call, the watched stream and our Go Live with 4014; the resume is refused, READY comes 5 s later. The call came back, both streams did not.
 - A Go Live closed with "await the server" keeps its capture for `RELOCATE_WAIT` (`VoiceControl::StreamLost`); `rejoin_after_new_session` carries it. A watched stream is remembered (`dropped_watch`) and asked for again after the call is ready (`rewatch`). A `STREAM_DELETE` for it cancels that.
 - Tested with made-up events only, not with a real dying session.
+
+## A message too long for one asks how to go (2026-12-22)
+
+- `send_current` asks (`ask_how_to_send`) before splitting: several messages, or `message.txt` holding the text as typed (names, not mention codes; so mentions in it ping nobody). Slowmode rules out splitting, missing Attach Files or ten files rule out the file. Cancel is the default, so a held Enter sends nothing.
+- `KUBECORD_DEMO=long-message` with `KUBECORD_LONG_SEND=ask|file|messages`.
+- The phone app does not ask yet.
+- Shared pictures no longer quote a redacted message above the answers to it (`without_redacted_reply`).
