@@ -1918,6 +1918,33 @@ not yet in a real one.
 - **Compressing** (`Compress.kt`) is a port of kc-ui's `upload_compress.rs`,
   with the phone's own JPEG encoder: change the numbers in both.
 
+### Share Messages
+
+- **Rules in kc-app's `share.rs`**, for both: the choice (`Selection`), the
+  export's items and text, and `fetch` (100 pages of 100 at most, only when
+  the messages are not all loaded). Phone: `app/share.rs`, `view/share.rs`,
+  `Sharing.kt` (choosing), `SharePicture.kt` (drawing).
+- The gathered messages stay in Rust (`talk.gathered`); Kotlin takes ten at a
+  time. Of a redacted one it gets only the bars' lengths. Replies to it say
+  "Redacted" (nothing if left out) and link cards to it are dropped. **The
+  desktop does not do this: a reply still quotes the redacted message in its
+  picture.**
+- Times in text are `\0n\0` marks that Kotlin replaces, as only it knows the
+  phone's formats.
+- **The picture** is laid out in a clipped 1 dp box, recorded in a
+  `GraphicsLayer`, and drawn in strips of 2048 px. It must be the graphics
+  chip that draws: pictures are hardware bitmaps. `Png` writes row by row and
+  fills in the height at the end. Over 30,000 px at 2x it starts again at 1x,
+  then cuts into parts between messages.
+- `LocalExport` tells what is inside a message that it is being drawn for
+  that: nothing moves, times have their day, cards show only what was looked
+  up before. Anything new that loads by itself needs `Awaited(here)`, or the
+  picture will not wait for it (5 s at most).
+- Robolectric never draws its window: `ShareTest.until` does, or the picture
+  would never be finished.
+- The handles are only drawn; the list's own box takes the finger (a line
+  that scrolls away would lose it). The list is upside down: see `span`.
+
 ## Android: people, servers, the inbox and several accounts (2026-12-22)
 
 - Rust: `app/people.rs`, `app/servers.rs`, `app/accounts.rs` answer the
