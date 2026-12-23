@@ -129,6 +129,7 @@ pub fn run() -> glib::ExitCode {
         // Before the first window.
         crate::platform::set_font();
         crate::interface_size::install();
+        crate::text_edges::install();
         // Before any button picks its icon.
         crate::widgets::keep_icons_drawable();
         crate::widgets::install_own_icons();

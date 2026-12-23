@@ -114,6 +114,7 @@ mod sounds;
 mod spelling;
 mod stalls;
 mod style;
+mod text_edges;
 mod theme;
 mod tile_grid;
 mod video_info;
