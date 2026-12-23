@@ -1371,7 +1371,9 @@ impl AppState {
 
         if fetch {
             self.with_session_mut(|session| {
-                session.history.entry(channel.id).or_default().loading = true;
+                let history = session.history.entry(channel.id).or_default();
+                history.loading = true;
+                history.failed = false;
             });
             let _ = self.cmd_tx.try_send(Command::FetchHistory {
                 account: active,

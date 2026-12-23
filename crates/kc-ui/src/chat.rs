@@ -75,6 +75,8 @@ pub(crate) struct ChatView {
     older_queued: bool,
     /// Rows of older messages are being built, a few each frame.
     building_older: bool,
+    /// The view was scrolled up near the top while they were built.
+    older_wanted: bool,
     /// Messages of the open channel are on their way (the spinner).
     history_loading: bool,
     /// Bumped whenever the list is rebuilt: a build of older rows under
@@ -452,8 +454,21 @@ impl AppState {
         let wheel = gtk::EventControllerScroll::new(gtk::EventControllerScrollFlags::BOTH_AXES);
         wheel.set_propagation_phase(gtk::PropagationPhase::Capture);
         let let_go = release.clone();
-        wheel.connect_scroll(move |_, _, _| {
+        let app = Rc::downgrade(self);
+        wheel.connect_scroll(move |_, _, down| {
             let_go();
+            // At the very top a scroll up moves nothing, so nothing else
+            // would ask again after a page that did not come.
+            if down < 0.0
+                && let Some(app) = app.upgrade()
+            {
+                let adjustment = app.messages_scroll.vadjustment();
+                if adjustment.value() < prefetch_distance(adjustment.page_size()) {
+                    let building = app.chat.borrow().building_older;
+                    app.chat.borrow_mut().older_wanted = building;
+                    app.queue_load_older();
+                }
+            }
             glib::Propagation::Proceed
         });
         self.messages_scroll.add_controller(wheel);
@@ -664,6 +679,7 @@ impl AppState {
             chat.channel = Some(channel_id);
             chat.rows.clear();
             chat.building_older = false;
+            chat.older_wanted = false;
             chat.list_epoch += 1;
             chat.keeper.borrow_mut().clear();
             chat.at_bottom = true;
@@ -671,14 +687,14 @@ impl AppState {
         let Some((_, _, store)) = self.active() else {
             return;
         };
-        let loading = self
+        let (loading, failed) = self
             .with_session(|session| {
                 session
                     .history
                     .get(&channel_id)
-                    .is_some_and(|history| history.loading)
+                    .map_or((false, false), |history| (history.loading, history.failed))
             })
-            .unwrap_or(false);
+            .unwrap_or_default();
 
         // What fills the window now; the rest a few each frame after it.
         let first = first_rows(self.window.height());
@@ -704,7 +720,9 @@ impl AppState {
             entries
         });
 
-        if entries.is_empty() && !loading {
+        if entries.is_empty() && failed {
+            self.show_history_failed(channel_id);
+        } else if entries.is_empty() && !loading {
             self.show_placeholder(
                 crate::widgets::first_icon(&["chat-bubbles-empty-symbolic", "user-available-symbolic"]),
                 "No Messages Yet",
@@ -1079,10 +1097,56 @@ impl AppState {
             .ensure(chat.rows.len(), &|index| chat.rows[index].row.clone(), &self.messages_scroll);
     }
 
+    /// The first messages of `channel_id` could not be fetched, after
+    /// several tries. It counts as not opened yet, so opening it again asks
+    /// again; if it is open, it says so and offers to.
+    pub(crate) fn history_failed(self: &Rc<Self>, account: crate::session::AccountId, channel_id: Snowflake) {
+        self.with_account_session_mut(account, |session| {
+            session.fetched.remove(&channel_id);
+            let history = session.history.entry(channel_id).or_default();
+            history.loading = false;
+            history.failed = true;
+        });
+        let open = self.active().is_some_and(|(active, ..)| active == account)
+            && self.chat.borrow().channel == Some(channel_id);
+        if !open {
+            return;
+        }
+        self.set_history_loading(false);
+        if self.chat.borrow().rows.is_empty() {
+            self.show_history_failed(channel_id);
+        }
+    }
+
+    fn show_history_failed(self: &Rc<Self>, channel_id: Snowflake) {
+        self.show_placeholder(
+            crate::widgets::first_icon(&["network-error-symbolic", "dialog-warning-symbolic"]),
+            "Messages Did Not Load",
+            "Discord did not answer.",
+        );
+        let again = gtk::Button::with_label("Try Again");
+        again.add_css_class("pill");
+        again.set_halign(gtk::Align::Center);
+        let app = Rc::downgrade(self);
+        again.connect_clicked(move |_| {
+            let Some(app) = app.upgrade() else { return };
+            let channel = app
+                .with_session(|session| session.store.read(|state| state.channels.get(&channel_id).cloned()))
+                .flatten();
+            if let Some(channel) = channel {
+                app.chat.borrow_mut().channel = None;
+                app.open_channel(channel);
+            }
+        });
+        self.chat_placeholder.append(&again);
+    }
+
     /// History for the open channel arrived: build what is not shown yet.
     pub(crate) fn history_loaded(self: &Rc<Self>, channel_id: Snowflake) {
         self.with_session_mut(|session| {
-            session.history.entry(channel_id).or_default().loading = false;
+            let history = session.history.entry(channel_id).or_default();
+            history.loading = false;
+            history.failed = false;
         });
         if self.chat.borrow().channel != Some(channel_id) {
             return;
@@ -1145,7 +1209,8 @@ impl AppState {
             // else would ask (only when rows did go in: an empty page asks
             // for nothing more).
             let adjustment = app.messages_scroll.vadjustment();
-            if go_on && built > 0 && adjustment.value() < prefetch_distance(adjustment.page_size()) {
+            let wanted = std::mem::take(&mut app.chat.borrow_mut().older_wanted);
+            if (wanted || (go_on && built > 0)) && adjustment.value() < prefetch_distance(adjustment.page_size()) {
                 app.queue_load_older();
             }
             glib::ControlFlow::Break
@@ -1349,7 +1414,7 @@ impl AppState {
             return;
         }
         self.spawn(
-            async move { http.messages(channel_id, page, Some(oldest_shown)).await },
+            async move { kc_app::pages::messages(&http, channel_id, page, Some(oldest_shown)).await },
             move |app, result| match result {
                 Ok(messages) => {
                     let reached_top = messages.len() < page as usize;

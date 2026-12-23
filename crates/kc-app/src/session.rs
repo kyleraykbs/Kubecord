@@ -158,6 +158,8 @@ pub struct History {
     pub loading: bool,
     /// The first message of the channel has been loaded.
     pub reached_top: bool,
+    /// The first page could not be fetched.
+    pub failed: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -526,6 +528,11 @@ pub enum UiEvent {
     LoginFailed {
         message: String,
     },
+    /// A channel's first messages could not be fetched.
+    HistoryFailed {
+        account: AccountId,
+        channel: Snowflake,
+    },
     Connected {
         account: AccountId,
     },
@@ -724,7 +731,7 @@ async fn run_command(command: Command, ui: async_channel::Sender<UiEvent>) {
             store,
             channel,
             limit,
-        } => match http.messages(channel, limit, None).await {
+        } => match crate::pages::messages(&http, channel, limit, None).await {
             Ok(messages) => {
                 let unknown = unknown_authors(account, &store, channel, &messages);
                 store.load_history(channel, messages);
@@ -738,7 +745,10 @@ async fn run_command(command: Command, ui: async_channel::Sender<UiEvent>) {
                     }
                 }
             }
-            Err(error) => send_http_error(&ui, Some(account), &error).await,
+            Err(error) => {
+                let _ = ui.send(UiEvent::HistoryFailed { account, channel }).await;
+                send_http_error(&ui, Some(account), &error).await;
+            }
         },
         Command::SendTyping {
             account,
