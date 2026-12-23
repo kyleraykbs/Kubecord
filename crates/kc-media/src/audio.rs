@@ -55,6 +55,13 @@ fn microphone_line(processed: bool) -> String {
     } else {
         String::new()
     };
+    // Which suppression really runs: what is installed decides too.
+    tracing::info!(
+        source = source.split_whitespace().next().unwrap_or_default(),
+        chosen = ?crate::processing::current().noise_suppression,
+        runs = ?["webrtcdsp", "audiornnoise"].iter().filter(|name| chain.contains(**name)).collect::<Vec<_>>(),
+        "microphone"
+    );
     format!(
         "{source} ! audioconvert ! audioresample ! {CAPTURE_CAPS}{chain} \
          ! appsink name=sink sync=false max-buffers=8 drop=true"
