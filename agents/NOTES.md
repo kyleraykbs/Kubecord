@@ -1776,11 +1776,20 @@ Demos: `KUBECORD_DEMO=places-…` (list at the top of `demo.rs`).
 ## Building for Windows (2026-12-22)
 
 - Route: cross-built from Linux. `nix/windows` is a sysroot of MSYS2 CLANG64 packages pinned by hash (`packages.json`, made by `lock.py`), Clang/LLD and Rust from Nix, target `x86_64-pc-windows-gnullvm`. nixpkgs' own mingw cross has no libadwaita. rlottie is built from source; webrtc-audio-processing is missing, so `webrtc-apm` is off and `webrtcdsp` cleans the microphone.
-- Always `--no-default-features`: WebKitGTK does not exist there. Captchas use WebView2 (`kc-ui/src/platform/windows/captcha.rs`); activities are unavailable.
+- Always `--no-default-features`: WebKitGTK does not exist there. Captchas and Activities use WebView2 (`kc-ui/src/platform/windows/webview.rs`, `activity_webview2.rs`).
 - After changing the compiler wrappers in `nix/windows`, delete `target/x86_64-pc-windows-gnullvm/*/build/btls-sys-*`: its CMake cache is stale and falls back to the host's gcc.
 - Platform code: `kc-ui/src/platform/{linux,windows}`, `kc-media/src/windows`, `kc-media/src/elements.rs`, `kc-core/src/{secret,paths}.rs`. `kc-ui/src/windows.rs` is about GTK windows, not the system.
 - What is sent to Discord is the same: Kubecord says it is Chrome on Windows on every system.
 - The token is encrypted with DPAPI (`dpapi:` in the accounts file).
 - `packaging/windows/loaders.cache` lists the picture loaders (GIFs need it). Made with `gdk-pixbuf-query-loaders.exe` under Wine, run from the package's `bin`; paths must stay relative.
 - Wine for a look: run it inside `scripts/headless`, unset `GDK_BACKEND`, set the registry's `Software\\Wine\\Drivers` `Graphics` to `wayland`, and give it a real font: Wine's own Tahoma loses letters with straight strokes. Wine says little about toasts, WASAPI, capture, cameras or WebView2.
+- Media starts in `kc-media/src/windows/startup.rs`: a helper process (`kubecord.exe --media-helper`) reads the plugins and tries the card's encoders and decoder, each with a limit. Never call `gst::init` on Windows, always `kc_media::init()`: it fails at once on the main thread while media is pending. Interface code that plays something goes through `platform::when_media_ready`.
+- The log file is filtered on Windows (`logging::cleaned`), since testers send it. `docs/windows-checklist.md` is for a tester who is no developer.
 - Do not run `cargo fmt --all` here: the tree is not formatted that way and 169 files change.
+
+## A call taken over by another device (2026-12-22)
+
+- Discord allows one call per account. When another device of ours joined one, `handle_voice_state` took that device's voice session for our own and tried to keep the connection. Now each own voice state is compared with this connection's gateway session (`VoiceRuntime::gateway_session`, from READY):
+  - theirs with a channel while we are in a call → `taken_over`: the call, stream and watching end here and nothing is sent (a leave or stream delete could end what the other device just started), and the status line says why;
+  - theirs with no channel (it left), or while we join or rejoin → ignored.
+- Covered by the `another_device…` tests. Not seen against Discord yet.

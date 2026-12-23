@@ -607,10 +607,19 @@ pub fn run() -> glib::ExitCode {
                 .and_then(|secs| secs.parse::<u64>().ok())
                 .unwrap_or(7);
             glib::timeout_add_local_once(Duration::from_secs(delay), move || {
-                if let Err(error) = save_window_png(&window, std::path::Path::new(&path)) {
-                    eprintln!("could not save screenshot: {error}");
-                }
-                app.quit();
+                // A window that is just being laid out has nothing to show
+                // for a moment.
+                let mut tries = 0;
+                glib::timeout_add_local(Duration::from_millis(150), move || {
+                    tries += 1;
+                    match save_window_png(&window, std::path::Path::new(&path)) {
+                        Err(_) if tries < 10 => return glib::ControlFlow::Continue,
+                        Err(error) => eprintln!("could not save screenshot: {error}"),
+                        Ok(()) => {}
+                    }
+                    app.quit();
+                    glib::ControlFlow::Break
+                });
             });
         }
 

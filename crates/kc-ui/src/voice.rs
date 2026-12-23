@@ -797,12 +797,9 @@ impl AppState {
         let content: gtk::Widget = match &face {
             Face::Video(paintable) => {
                 let picture = gtk::Picture::for_paintable(paintable);
-                // A camera fills its tile; a screen is shown whole.
-                picture.set_content_fit(if is_stream || stage {
-                    gtk::ContentFit::Contain
-                } else {
-                    gtk::ContentFit::Cover
-                });
+                // Always whole: filling the tile would cut the top and
+                // bottom off a phone held upright.
+                picture.set_content_fit(gtk::ContentFit::Contain);
                 picture.upcast()
             }
             Face::Avatar => {
@@ -862,7 +859,7 @@ impl AppState {
         let content = match (&face, call.place) {
             (Face::NotWatching, Some((guild, channel))) => {
                 let still = gtk::Picture::new();
-                still.set_content_fit(gtk::ContentFit::Cover);
+                still.set_content_fit(gtk::ContentFit::Contain);
                 still.set_can_shrink(true);
                 still.add_css_class("kc-stream-still");
                 let key = crate::session::stream_key(guild, channel, user_id);
@@ -1394,6 +1391,27 @@ impl AppState {
                     .insert((account, Snowflake::new(id), stream), video);
             }
             feeds.push(feed);
+        }
+        // The last camera is a phone held upright, with a red top and a blue
+        // bottom that every tile has to show.
+        if let Some(video) = self.videos.borrow_mut().get_mut(&(account, Snowflake::new(3), false)) {
+            let (width, height) = (90, 160);
+            let pixels: Vec<u8> = (0..height)
+                .flat_map(|row| match row {
+                    0..12 => [220, 40, 40],
+                    148.. => [40, 80, 220],
+                    _ => [150, 150, 150],
+                }
+                .repeat(width))
+                .collect();
+            video.paintable = gtk::gdk::MemoryTexture::new(
+                width as i32,
+                height,
+                gtk::gdk::MemoryFormat::R8g8b8,
+                &gtk::glib::Bytes::from_owned(pixels),
+                width * 3,
+            )
+            .upcast();
         }
         std::thread::spawn(move || {
             let Ok(frames) = kc_media::decode::test_pattern(90, 30) else {

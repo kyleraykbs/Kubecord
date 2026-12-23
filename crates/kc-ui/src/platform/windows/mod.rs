@@ -59,11 +59,15 @@ pub(crate) fn install(app: &Rc<AppState>) {
     picker::install(app);
     instance::present_when_asked(app);
     toasts::register();
-    app.window.connect_map(|_| {
+    // When its first frame is drawn, not only asked for.
+    app.window.connect_map(|window| {
         static ONCE: std::sync::Once = std::sync::Once::new();
-        ONCE.call_once(|| {
-            let after_ms = kc_media::startup::running_for().as_millis() as u64;
-            tracing::info!(after_ms, media_pending = kc_media::startup::pending(), "the window is up");
+        let Some(clock) = window.frame_clock() else { return };
+        clock.connect_after_paint(|_| {
+            ONCE.call_once(|| {
+                let after_ms = kc_media::startup::running_for().as_millis() as u64;
+                tracing::info!(after_ms, media_pending = kc_media::startup::pending(), "the window is up");
+            });
         });
     });
     kc_media::diagnose::log_computer();
