@@ -45,7 +45,8 @@ impl Grab {
         )
     }
 
-    fn description(&self, settings: &VideoSettings, encoder: &str) -> String {
+    /// Up to a picture an encoder takes.
+    fn converted(&self, settings: &VideoSettings) -> String {
         let size = format!("format=NV12,width={},height={}", settings.width, settings.height);
         let convert = if self.on_card {
             format!(
@@ -55,18 +56,25 @@ impl Grab {
             format!("videoconvert ! videoscale add-borders=true ! capsfilter name=size caps=\"video/x-raw,{size}\"")
         };
         format!(
-            "{paced} ! queue max-size-buffers=4{leaky} ! {convert} ! {encoder} {PARSED} \
-             ! appsink name=sink sync=false max-buffers=8 drop=true",
+            "{paced} ! queue max-size-buffers=4{leaky} ! {convert}",
             paced = self.paced(settings),
             leaky = queue_properties(settings),
         )
     }
 
-    /// Whether a picture comes out, and if not, why.
+    fn description(&self, settings: &VideoSettings, encoder: &str) -> String {
+        format!(
+            "{} ! {encoder} {PARSED} ! appsink name=sink sync=false max-buffers=8 drop=true",
+            self.converted(settings)
+        )
+    }
+
+    /// Whether a converted picture comes out, and if not, why. A card may
+    /// grab the screen and still not convert it.
     fn probe(&self, settings: &VideoSettings) -> std::result::Result<Duration, String> {
         let pipeline = gst::parse::launch(&format!(
             "{} ! appsink name=sink sync=false max-buffers=1 drop=true",
-            self.paced(settings)
+            self.converted(settings)
         ))
         .map_err(|error| error.to_string())?
         .downcast::<gst::Pipeline>()
@@ -251,7 +259,8 @@ impl VideoSource {
                 let element = element_of(encoder);
                 let format = if element == encoder_element() { "I420" } else { "NV12" };
                 let line = format!(
-                    "mfvideosrc name=src do-timestamp=true{device} ! {input} ! {}",
+                    "mfvideosrc name=src do-timestamp=true{device} ! {input}{} ! {}",
+                    through_rgb(&settings),
                     pipeline_downstream_with(&settings, format, encoder)
                 );
                 let on_frame = on_frame.clone();
@@ -306,26 +315,29 @@ mod tests {
         assert!(encoder_choices(&settings).last().unwrap().starts_with("x264enc"));
     }
 
-    /// The whole line for a screen, with a moving picture made on the card
-    /// in place of the screen, at more frames than are sent.
+    /// The whole line for a screen, with a moving test picture in place of
+    /// the screen. The card's half needs Direct3D shaders, which Wine lacks:
+    /// there it must be turned down, so that the processor's half is used.
     #[test]
-    fn a_picture_on_the_card_is_scaled_encoded_and_changed_while_running() {
+    fn a_picture_is_scaled_encoded_and_changed_while_running() {
         gst::init().unwrap();
-        for on_card in [true, false] {
+        let test = "videotestsrc is-live=true pattern=ball ! video/x-raw,format=BGRA";
+        let settings = VideoSettings {
+            width: 640,
+            height: 360,
+            adaptive_bitrate: false,
+            ..VideoSettings::default()
+        };
+        let ways = [(true, format!("{test} ! d3d11upload")), (false, test.to_owned())];
+        for (on_card, source) in ways {
             let grab = Grab {
                 name: "test",
-                source: "d3d11testsrc is-live=true".to_owned(),
+                source,
                 on_card,
             };
-            let settings = VideoSettings {
-                width: 640,
-                height: 360,
-                adaptive_bitrate: false,
-                ..VideoSettings::default()
-            };
             if let Err(reason) = grab.probe(&settings) {
-                // No Direct3D here (Wine without a graphics driver).
-                eprintln!("skipped, on_card {on_card}: {reason}");
+                assert!(on_card, "the processor cannot convert: {reason}");
+                eprintln!("the card does not convert here: {reason}");
                 continue;
             }
             let frames = Arc::new(Mutex::new(Vec::new()));
@@ -341,7 +353,7 @@ mod tests {
                 width: 1280,
                 height: 720,
                 fps: 15,
-                ..settings
+                ..settings.clone()
             });
             let before = frames.lock().unwrap().len();
             std::thread::sleep(Duration::from_secs(2));

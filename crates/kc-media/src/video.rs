@@ -1555,7 +1555,6 @@ impl Drop for VideoDecoder {
 mod tests {
     use super::*;
 
-    #[cfg(not(windows))]
     #[test]
     fn full_range_video_is_converted_to_limited_range() {
         // Full range (what MJPEG decodes to) has black at 0 and white at
@@ -1607,46 +1606,6 @@ mod tests {
                 assert!((sent - limited).abs() <= 2, "{height} {pattern}: {sent}");
             }
         }
-    }
-
-    /// With true black: GStreamer 1.28.8 on Linux leaves it at 0, which the
-    /// test above cannot see, as its source draws black as 16.
-    #[cfg(windows)]
-    #[test]
-    fn true_black_is_converted_to_limited_range() {
-        // Black is 0 in full range (what MJPEG decodes to) and 16 in the
-        // limited range decoders expect.
-        gst::init().unwrap();
-        let pipeline = gst::parse::launch(&format!(
-            "appsrc name=src format=time \
-             caps=video/x-raw,format=I420,width=64,height=48,framerate=30/1,colorimetry=1:4:0:0 \
-             ! videoconvert ! video/x-raw,format=I420,colorimetry={} \
-             ! appsink name=sink sync=false",
-            limited_range(48)
-        ))
-        .unwrap()
-        .downcast::<gst::Pipeline>()
-        .unwrap();
-        let sink = pipeline
-            .by_name("sink")
-            .unwrap()
-            .downcast::<gstreamer_app::AppSink>()
-            .unwrap();
-        let source = pipeline
-            .by_name("src")
-            .unwrap()
-            .downcast::<gstreamer_app::AppSrc>()
-            .unwrap();
-        pipeline.set_state(gst::State::Playing).unwrap();
-        // The bytes themselves: what a test source draws as black differs
-        // between versions.
-        let mut picture = vec![0u8; 64 * 48];
-        picture.resize(64 * 48 * 3 / 2, 128);
-        source.push_buffer(gst::Buffer::from_slice(picture)).unwrap();
-        let sample = sink.pull_sample().unwrap();
-        let luma = sample.buffer().unwrap().map_readable().unwrap().as_slice()[0];
-        pipeline.set_state(gst::State::Null).unwrap();
-        assert_eq!(luma, 16);
     }
 
     /// The screen pipeline with a test picture in place of the screen
