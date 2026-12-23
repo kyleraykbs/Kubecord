@@ -24,8 +24,10 @@ use gtk::glib;
 use kc_app::sound_packs::{self, MonthDay, SoundPack};
 use kc_core::Snowflake;
 use kc_media::sound::Sound;
+use kc_state::{ChannelType, State};
 use serde::{Deserialize, Serialize};
 
+use crate::session::AccountId;
 use crate::shell::AppState;
 
 /// Every sound kubecord plays.
@@ -525,10 +527,10 @@ pub(crate) struct Sounds {
     ring_serial: [Cell<u64>; 2],
     /// When our outgoing ring started.
     calling_since: Cell<Option<std::time::Instant>>,
-    /// The call you are in and the others in it.
-    peers: RefCell<Option<(Snowflake, HashSet<Snowflake>)>>,
+    /// The call each account is in and the others in it.
+    calls: RefCell<HashMap<AccountId, CallPeople>>,
     /// Who watches each of your streams.
-    viewers: RefCell<HashMap<String, HashSet<Snowflake>>>,
+    viewers: RefCell<HashMap<(AccountId, String), Watched>>,
 }
 
 /// The first wait before trying a failed download again; it doubles up to
@@ -841,37 +843,109 @@ pub(crate) fn arrivals(before: &HashSet<Snowflake>, after: &HashSet<Snowflake>) 
     )
 }
 
-impl AppState {
-    /// The people (other than you) in the call you are in, from the store.
-    fn call_peers(&self, channel_id: Snowflake) -> HashSet<Snowflake> {
-        self.with_session(|session| {
-            let me = session.user.as_ref().map(|user| user.id);
-            session.store.read(|state| {
-                state
-                    .voice_states
-                    .values()
-                    .filter(|voice| voice.channel_id == Some(channel_id))
-                    .map(|voice| voice.user_id)
-                    .filter(|user| Some(*user) != me)
-                    .collect()
-            })
-        })
-        .unwrap_or_default()
+/// In a bigger crowd than this, people coming and going make no sound (as
+/// on Discord).
+const CROWD: usize = 25;
+
+/// Whether somebody came (`true`) or went (`false`) audibly.
+fn came_or_went(before: &HashSet<Snowflake>, after: &HashSet<Snowflake>) -> Option<bool> {
+    let (joined, left) = arrivals(before, after);
+    (before.len() <= CROWD && joined + left > 0).then_some(joined > 0)
+}
+
+/// The people (other than you) in a call, and which of Discord's tellings
+/// of it they are from.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct CallPeople {
+    guild_id: Option<Snowflake>,
+    channel_id: Snowflake,
+    snapshot: (u64, u64),
+    people: HashSet<Snowflake>,
+}
+
+impl CallPeople {
+    fn look(state: &State, guild_id: Option<Snowflake>, channel_id: Snowflake) -> Self {
+        let me = state.my_id();
+        Self {
+            guild_id,
+            channel_id,
+            snapshot: state.voice_snapshot(guild_id, channel_id),
+            people: state
+                .voice_states
+                .values()
+                .filter(|voice| voice.channel_id == Some(channel_id))
+                .map(|voice| voice.user_id)
+                .filter(|user| Some(*user) != me)
+                .collect(),
+        }
     }
 
+    /// Looks again: the sound for who came or went since. None when Discord
+    /// told the whole list anew (a new gateway session, a server back from
+    /// an outage): who is missing then left some time ago, or not at all.
+    fn update(&mut self, state: &State) -> Option<SoundEvent> {
+        let now = Self::look(state, self.guild_id, self.channel_id);
+        let before = std::mem::replace(self, now);
+        let stage = state.channels.get(&self.channel_id).is_some_and(|channel| channel.kind == ChannelType::GuildStageVoice);
+        if before.snapshot != self.snapshot || stage {
+            return None;
+        }
+        came_or_went(&before.people, &self.people)
+            .map(|came| if came { SoundEvent::UserJoin } else { SoundEvent::UserLeave })
+    }
+}
+
+/// Who watches one of your streams.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Watched {
+    /// Which stream of this key: one made again starts with nobody.
+    opened: u64,
+    viewers: HashSet<Snowflake>,
+}
+
+/// The sound for a change of who watches a stream of yours.
+fn watching_changed(before: Option<&Watched>, now: &Watched) -> Option<SoundEvent> {
+    let before = before.filter(|before| before.opened == now.opened)?;
+    came_or_went(&before.viewers, &now.viewers)
+        .map(|came| if came { SoundEvent::ViewerJoin } else { SoundEvent::ViewerLeave })
+}
+
+/// The account's stream `key` as it is now, if it is its own and goes on.
+fn own_stream(state: &State, key: &str) -> Option<Watched> {
+    let me = state.my_id()?;
+    let stream = state.streams.get(key).filter(|_| key.rsplit(':').next() == Some(me.to_string().as_str()))?;
+    Some(Watched {
+        opened: stream.opened,
+        viewers: stream.viewer_ids.iter().copied().filter(|user| *user != me).collect(),
+    })
+}
+
+impl AppState {
     /// You joined `channel_id` (or were moved there): its people are
     /// known from now on, without a sound each.
-    pub(crate) fn sounds_call_joined(self: &Rc<Self>, channel_id: Snowflake, fresh: bool) {
+    pub(crate) fn sounds_call_joined(
+        self: &Rc<Self>,
+        account: AccountId,
+        guild_id: Option<Snowflake>,
+        channel_id: Snowflake,
+        fresh: bool,
+    ) {
         if fresh {
             self.play_sound(SoundEvent::VoiceJoin);
         }
-        let peers = self.call_peers(channel_id);
-        *self.sounds.peers.borrow_mut() = Some((channel_id, peers));
+        if let Some(store) = self.store_of(account) {
+            let call = store.read(|state| CallPeople::look(state, guild_id, channel_id));
+            self.sounds.calls.borrow_mut().insert(account, call);
+        }
     }
 
-    pub(crate) fn sounds_call_left(self: &Rc<Self>, lost: bool) {
-        self.sounds.peers.borrow_mut().take();
-        self.stop_ring(true);
+    pub(crate) fn sounds_call_left(self: &Rc<Self>, account: AccountId, lost: bool) {
+        let call = self.sounds.calls.borrow_mut().remove(&account);
+        // Another account's call may be the one that rings.
+        let ringing = self.calling_channel();
+        if call.is_none_or(|call| ringing == Some(call.channel_id)) {
+            self.stop_ring(true);
+        }
         self.play_sound(if lost {
             SoundEvent::Disconnected
         } else {
@@ -880,77 +954,47 @@ impl AppState {
     }
 
     /// Voice states changed: someone may have joined or left your call.
-    pub(crate) fn sounds_voice_changed(self: &Rc<Self>) {
-        let Some(channel_id) = self
-            .sounds
-            .peers
-            .borrow()
-            .as_ref()
-            .map(|(channel, _)| *channel)
-        else {
+    pub(crate) fn sounds_voice_changed(self: &Rc<Self>, account: AccountId) {
+        let Some(store) = self.store_of(account) else {
             return;
         };
-        let now = self.call_peers(channel_id);
-        let (joined, left) = {
-            let mut peers = self.sounds.peers.borrow_mut();
-            let Some((_, before)) = peers.as_mut() else {
+        let (sound, answered) = {
+            let mut calls = self.sounds.calls.borrow_mut();
+            let Some(call) = calls.get_mut(&account) else {
                 return;
             };
-            let change = arrivals(before, &now);
-            *before = now.clone();
-            change
+            let sound = store.read(|state| call.update(state));
+            (sound, (!call.people.is_empty()).then_some(call.channel_id))
         };
-        if joined > 0 {
-            // Someone answered: stop ringing them.
-            if self.calling_channel() == Some(channel_id) {
-                self.stop_ring(true);
-            }
-            self.play_sound(SoundEvent::UserJoin);
-        } else if left > 0 {
-            self.play_sound(SoundEvent::UserLeave);
+        // Someone answered: stop ringing them.
+        if answered.is_some() && self.calling_channel() == answered {
+            self.stop_ring(true);
+        }
+        if let Some(sound) = sound {
+            self.play_sound(sound);
         }
     }
 
     /// A stream's state changed: for your own, someone may have started or
     /// stopped watching.
-    pub(crate) fn sounds_stream_changed(self: &Rc<Self>, key: &str) {
-        let me = self
-            .with_session(|session| session.user.as_ref().map(|user| user.id))
-            .flatten();
-        let Some(me) = me else {
+    pub(crate) fn sounds_stream_changed(self: &Rc<Self>, account: AccountId, key: &str) {
+        let Some(store) = self.store_of(account) else {
             return;
         };
-        if key.rsplit(':').next() != Some(me.to_string().as_str()) {
-            return;
-        }
-        let viewers: Option<HashSet<Snowflake>> = self
-            .with_session(|session| {
-                session.store.read(|state| {
-                    state
-                        .streams
-                        .get(key)
-                        .map(|stream| stream.viewer_ids.iter().copied().collect())
-                })
+        let now = store.read(|state| own_stream(state, key));
+        let slot = (account, key.to_owned());
+        let sound = {
+            let mut viewers = self.sounds.viewers.borrow_mut();
+            let before = viewers.remove(&slot);
+            // None: not yours, or it ended.
+            now.and_then(|now| {
+                let sound = watching_changed(before.as_ref(), &now);
+                viewers.insert(slot, now);
+                sound
             })
-            .flatten();
-        let Some(viewers) = viewers else {
-            // The stream ended.
-            self.sounds.viewers.borrow_mut().remove(key);
-            return;
         };
-        let before = self
-            .sounds
-            .viewers
-            .borrow_mut()
-            .insert(key.to_owned(), viewers.clone());
-        let Some(before) = before else {
-            return;
-        };
-        let (joined, left) = arrivals(&before, &viewers);
-        if joined > 0 {
-            self.play_sound(SoundEvent::ViewerJoin);
-        } else if left > 0 {
-            self.play_sound(SoundEvent::ViewerLeave);
+        if let Some(sound) = sound {
+            self.play_sound(sound);
         }
     }
 
@@ -968,6 +1012,7 @@ impl AppState {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::{Value, json};
 
     /// Against the real discord.com (public files, no account): run with
     /// `cargo test -p kc-ui discord_sounds -- --ignored`.
@@ -1008,6 +1053,140 @@ mod tests {
         let again = runtime.block_on(ensure(dir.clone(), all, false)).unwrap();
         assert_eq!(again.0.files, manifest.files);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    fn voice(user: u64, channel: Option<u64>) -> Value {
+        json!({
+            "guild_id": "5", "user_id": user.to_string(), "session_id": format!("s{user}"),
+            "channel_id": channel.map(|id| id.to_string()),
+        })
+    }
+
+    /// READY and its supplement, with these people (1 is us) in channel 10.
+    fn new_session(state: &mut State, people: &[u64]) {
+        state.apply(
+            "READY",
+            &json!({
+                "user": {"id": "1", "username": "me"}, "session_id": "x",
+                "guilds": [{"id": "5", "name": "g", "channels": [
+                    {"id": "10", "type": 2, "name": "v"}, {"id": "11", "type": 2, "name": "w"}
+                ]}],
+            }),
+        );
+        let states: Vec<Value> = people.iter().map(|user| voice(*user, Some(10))).collect();
+        state.apply("READY_SUPPLEMENTAL", &json!({"guilds": [{"id": "5", "voice_states": states}]}));
+    }
+
+    fn in_a_call(people: &[u64]) -> (State, CallPeople) {
+        let mut state = State::default();
+        new_session(&mut state, people);
+        let call = CallPeople::look(&state, Some(Snowflake(5)), Snowflake(10));
+        (state, call)
+    }
+
+    #[test]
+    fn only_people_of_this_call_coming_and_going_are_heard() {
+        let (mut state, mut call) = in_a_call(&[1, 2]);
+        let mut hear = |state: &mut State, name: &str, data: Value| {
+            state.apply(name, &data);
+            call.update(state)
+        };
+        assert_eq!(hear(&mut state, "VOICE_STATE_UPDATE", voice(3, Some(10))), Some(SoundEvent::UserJoin));
+        // Muting, or the same state told again.
+        assert_eq!(hear(&mut state, "VOICE_STATE_UPDATE", voice(3, Some(10))), None);
+        // Someone in another channel comes and goes.
+        assert_eq!(hear(&mut state, "VOICE_STATE_UPDATE", voice(4, Some(11))), None);
+        assert_eq!(hear(&mut state, "VOICE_STATE_UPDATE", voice(4, None)), None);
+        // Our own state goes with the old session.
+        assert_eq!(hear(&mut state, "VOICE_STATE_UPDATE", voice(1, None)), None);
+        assert_eq!(hear(&mut state, "VOICE_STATE_UPDATE", voice(1, Some(10))), None);
+        assert_eq!(hear(&mut state, "VOICE_STATE_UPDATE", voice(3, None)), Some(SoundEvent::UserLeave));
+        assert_eq!(hear(&mut state, "VOICE_STATE_UPDATE", voice(3, None)), None);
+        assert_eq!(hear(&mut state, "VOICE_STATE_UPDATE", voice(2, Some(11))), Some(SoundEvent::UserLeave));
+    }
+
+    #[test]
+    fn a_new_gateway_session_is_nobody_leaving_then_or_later() {
+        let (mut state, mut call) = in_a_call(&[1, 2, 3]);
+        // 3 left while the connection was away; so did our own state.
+        new_session(&mut state, &[2]);
+        assert_eq!(call.update(&state), None);
+        assert_eq!(call.people, HashSet::from([Snowflake(2)]));
+        state.apply("VOICE_STATE_UPDATE", &voice(1, Some(10)));
+        assert_eq!(call.update(&state), None);
+        // 3 goes on to join another channel: gone from this one long ago.
+        state.apply("VOICE_STATE_UPDATE", &voice(3, Some(11)));
+        assert_eq!(call.update(&state), None);
+        // From here on, who really leaves is heard again.
+        state.apply("VOICE_STATE_UPDATE", &voice(2, None));
+        assert_eq!(call.update(&state), Some(SoundEvent::UserLeave));
+    }
+
+    #[test]
+    fn a_server_going_away_or_told_again_is_nobody_leaving() {
+        let (mut state, mut call) = in_a_call(&[1, 2, 3]);
+        state.apply("GUILD_DELETE", &json!({"id": "5", "unavailable": true}));
+        assert_eq!(call.update(&state), None);
+        assert!(call.people.is_empty());
+        state.apply("GUILD_CREATE", &json!({"id": "5", "name": "g", "voice_states": [voice(2, Some(10))]}));
+        assert_eq!(call.update(&state), None);
+        assert_eq!(call.people, HashSet::from([Snowflake(2)]));
+    }
+
+    #[test]
+    fn a_dm_call_told_again_is_silent_and_its_end_is_heard() {
+        let (mut state, _) = in_a_call(&[]);
+        let in_dm = |user: u64| json!({"user_id": user.to_string(), "channel_id": "20"});
+        let listing = |people: &[u64]| {
+            json!({"channel_id": "20", "voice_states": people.iter().map(|user| in_dm(*user)).collect::<Vec<_>>()})
+        };
+        state.apply("CALL_CREATE", &listing(&[1, 2, 3]));
+        let mut call = CallPeople::look(&state, None, Snowflake(20));
+        state.apply("CALL_CREATE", &listing(&[1, 2]));
+        assert_eq!(call.update(&state), None);
+        assert_eq!(call.people, HashSet::from([Snowflake(2)]));
+        state.apply("CALL_DELETE", &json!({"channel_id": "20", "unavailable": true}));
+        assert_eq!(call.update(&state), None);
+        state.apply("CALL_CREATE", &listing(&[1, 2]));
+        assert_eq!(call.update(&state), None);
+        state.apply("CALL_DELETE", &json!({"channel_id": "20"}));
+        assert_eq!(call.update(&state), Some(SoundEvent::UserLeave));
+    }
+
+    #[test]
+    fn a_crowd_is_not_heard() {
+        let crowd: HashSet<Snowflake> = (0..26).map(Snowflake).collect();
+        let fewer: HashSet<Snowflake> = (0..25).map(Snowflake).collect();
+        assert_eq!(came_or_went(&crowd, &fewer), None);
+        assert_eq!(came_or_went(&fewer, &crowd), Some(true));
+    }
+
+    #[test]
+    fn a_stream_paused_moved_or_made_again_loses_no_viewers_aloud() {
+        let (mut state, _) = in_a_call(&[1, 2]);
+        let key = "guild:5:10:1";
+        let mut last: Option<Watched> = None;
+        let mut hear = |state: &mut State, name: &str, mut data: Value| {
+            data["stream_key"] = json!(key);
+            state.apply(name, &data);
+            let now = own_stream(state, key)?;
+            let sound = watching_changed(last.as_ref(), &now);
+            last = Some(now);
+            sound
+        };
+        assert_eq!(hear(&mut state, "STREAM_CREATE", json!({"viewer_ids": [], "rtc_server_id": "9"})), None);
+        // We count as a viewer of our own to Discord.
+        assert_eq!(hear(&mut state, "STREAM_UPDATE", json!({"viewer_ids": ["1"]})), None);
+        assert_eq!(hear(&mut state, "STREAM_UPDATE", json!({"viewer_ids": ["1", "2"]})), Some(SoundEvent::ViewerJoin));
+        assert_eq!(hear(&mut state, "STREAM_UPDATE", json!({"paused": true})), None);
+        assert_eq!(hear(&mut state, "STREAM_UPDATE", json!({"region": "x"})), None);
+        // Lost with the gateway session and made again.
+        assert_eq!(hear(&mut state, "STREAM_CREATE", json!({"viewer_ids": []})), None);
+        assert_eq!(hear(&mut state, "STREAM_UPDATE", json!({"viewer_ids": ["2"]})), Some(SoundEvent::ViewerJoin));
+        assert_eq!(hear(&mut state, "STREAM_UPDATE", json!({"viewer_ids": []})), Some(SoundEvent::ViewerLeave));
+        // Someone else's stream is not ours to hear.
+        state.apply("STREAM_CREATE", &json!({"stream_key": "guild:5:10:2", "viewer_ids": ["1"]}));
+        assert_eq!(own_stream(&state, "guild:5:10:2"), None);
     }
 
     #[test]

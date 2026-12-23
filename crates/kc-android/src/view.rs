@@ -115,7 +115,7 @@ pub fn opens(kind: ChannelType) -> bool {
 
 pub fn channels(state: &State, guild: Snowflake) -> Vec<Section> {
     state
-        .channel_tree(guild)
+        .channel_list(guild, &[])
         .into_iter()
         .map(|section| Section {
             id: section.category.as_ref().map(|category| category.id.to_string()),

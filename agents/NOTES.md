@@ -1924,3 +1924,21 @@ Demos: `KUBECORD_DEMO=places-…` (list at the top of `demo.rs`).
 - Windows (`web_video_webview2.rs`): a window. WebView2 is a window over what GTK draws: in the chat it would trail behind scrolling and cover dialogs. **Playing there has not been seen**: it compiles, and under Wine without WebView2 the browser fallback shows. To check on a PC: it starts by itself with sound, full screen and back, Open in Browser, links in the player.
 - `KUBECORD_DEMO=web-video` with `KUBECORD_WEB_VIDEOS` and `KUBECORD_WEB_STEPS` (see demo.rs). Give it its own `XDG_RUNTIME_DIR`: a private session bus starts portals that would mount in the real one. Give it a stub browser in `mimeapps.list` too.
 - Vimeo 76979871 stayed black in WebKitGTK, 1084537 played; not looked into.
+
+## Leave sounds, text heights, what is listed (2026-12-23)
+
+- `State::voice_snapshot` changes whenever Discord tells anew who is in a
+  voice channel (READY_SUPPLEMENTAL, GUILD_CREATE, GUILD_DELETE, CALL_CREATE):
+  the sounds take a difference across it as nobody coming or going. Voice
+  states are replaced there, never added to.
+- STREAM_UPDATE is partial (merged into the stream kept); `Stream::opened`
+  tells a stream made again from the one before with the same key.
+- `GtkTextView` measures as the height last worked out, whatever the width
+  asked about, and a resize it queues inside its own allocation is lost.
+  `rich_text::RichText` works the whole text out when allocated and asks for
+  another layout in the same frame. `KUBECORD_DEMO=row-heights` checks every
+  part of every kind of message for blank space.
+- Channel type 20 (a server's "space") is not a channel in Discord's list; it
+  and unknown types are left out (`ChannelType::is_listed`). The sidebar uses
+  `State::channel_list` (Browse Channels picks, the server guide's pages,
+  hidden muted ones); `channel_tree` has everything viewable, for `#` and `in:`.

@@ -2059,17 +2059,16 @@ impl AppState {
                         });
                     }
                 }
+                let guild_id = self.model.borrow().sessions.get(&account).and_then(|session| session.voice.as_ref()?.guild_id);
+                self.sounds_call_joined(account, guild_id, channel_id, fresh);
                 if self.model.borrow().active == Some(account) {
-                    self.sounds_call_joined(channel_id, fresh);
                     self.render_voice_panel();
                     self.queue_sidebar();
                     self.refresh_voice_view();
                 }
             }
             UiEvent::VoiceLeft { account, lost } => {
-                if self.model.borrow().active == Some(account) {
-                    self.sounds_call_left(lost);
-                }
+                self.sounds_call_left(account, lost);
                 {
                     let mut model = self.model.borrow_mut();
                     if let Some(session) = model.sessions.get_mut(&account) {
@@ -2307,7 +2306,7 @@ impl AppState {
                     self.render_voice_panel();
                 }
             }
-            UiEvent::HistoryFailed { account, channel } => self.history_failed(account, channel),
+            UiEvent::HistoryFailed { account, channel, refused } => self.history_failed(account, channel, refused),
             UiEvent::Error { account, message } => {
                 let active = self.model.borrow().active;
                 if account.is_none() || account == active {
@@ -2357,6 +2356,12 @@ impl AppState {
         // Every account's command lists, so switching to one is not stale.
         if let StoreEvent::CommandsChanged(guild) = &event {
             self.forget_commands(account, *guild);
+        }
+        // A call goes on, and is heard, while another account shows.
+        match &event {
+            StoreEvent::VoiceStateUpdated { .. } | StoreEvent::VoiceStatesReplaced => self.sounds_voice_changed(account),
+            StoreEvent::StreamUpdated(key) => self.sounds_stream_changed(account, key),
+            _ => {}
         }
         if self.model.borrow().active != Some(account) {
             return;
@@ -2490,9 +2495,8 @@ impl AppState {
             StoreEvent::SoundboardPlayed { channel_id, user_id, sound_id, volume, emoji } => {
                 self.soundboard_played(channel_id, user_id, sound_id, volume, emoji);
             }
-            StoreEvent::VoiceStateUpdated { .. } => {
+            StoreEvent::VoiceStateUpdated { .. } | StoreEvent::VoiceStatesReplaced => {
                 self.sync_stage_suppression();
-                self.sounds_voice_changed();
                 self.queue_sidebar();
                 self.render_voice_panel();
                 self.refresh_voice_view();
@@ -2504,7 +2508,6 @@ impl AppState {
                 self.render_user_bar();
             }
             StoreEvent::StreamUpdated(key) => {
-                self.sounds_stream_changed(&key);
                 self.stream_viewers_changed(&key);
             }
             StoreEvent::VoiceServerUpdated { .. }
@@ -2581,7 +2584,7 @@ fn store_event_label(event: &StoreEvent) -> &'static str {
         StoreEvent::Typing { .. } => "store:typing",
         StoreEvent::PresenceUpdated { .. } => "store:presence",
         StoreEvent::SoundboardPlayed { .. } => "store:soundboard",
-        StoreEvent::VoiceStateUpdated { .. } => "store:voice-state",
+        StoreEvent::VoiceStateUpdated { .. } | StoreEvent::VoiceStatesReplaced => "store:voice-state",
         StoreEvent::VoiceServerUpdated { .. } => "store:voice-server",
         StoreEvent::StreamUpdated(_) => "store:stream",
         StoreEvent::RelationshipsUpdated => "store:relationships",

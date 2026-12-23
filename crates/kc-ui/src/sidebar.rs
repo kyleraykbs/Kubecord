@@ -634,14 +634,21 @@ impl AppState {
         let Some((name, sections, collapsed)) = self.with_session(|session| {
             let me = session.user.as_ref().map(|user| user.id);
             let own_flags = session.voice.as_ref();
+            let open: Vec<Snowflake> = selected.into_iter().chain(own_flags.map(|voice| voice.channel_id)).collect();
             session.store.read(|state| {
                 let name = state
                     .guilds
                     .get(&guild_id)
                     .map(|guild| guild.name.clone())
                     .unwrap_or_default();
-                let sections: Vec<(Option<Channel>, Vec<ChannelRow>)> = state
-                    .channel_tree_with_hidden(guild_id, show_hidden)
+                // With Show Hidden Channels, those the account left out of its
+                // list (Browse Channels) too.
+                let sections = if show_hidden {
+                    state.channel_tree_with_hidden(guild_id, true)
+                } else {
+                    state.channel_list(guild_id, &open)
+                };
+                let sections: Vec<(Option<Channel>, Vec<ChannelRow>)> = sections
                     .into_iter()
                     .map(|section| {
                         let rows = section
@@ -1283,10 +1290,11 @@ impl AppState {
             session.store.read(|state| {
                 remembered
                     .and_then(|id| state.channels.get(&id).cloned())
+                    .filter(|channel| channel.kind.is_listed())
                     .or_else(|| {
                         // Otherwise the first text channel the account can read.
                         state
-                            .channel_tree(guild_id)
+                            .channel_list(guild_id, &[])
                             .into_iter()
                             .flat_map(|section| section.channels)
                             .find(|channel| {
@@ -1338,6 +1346,7 @@ impl AppState {
         // call.
         let is_voice_only =
             channel.kind.is_voice() && !channel.kind.is_text() && !self.side_chat.get();
+        let no_messages = is_voice_only || !channel.kind.holds_messages();
         let (fetch, subscribe_guild, subscribe_members) = self
             .with_session_mut(|session| {
                 let already_selected = session.selected_channel == Some(channel.id);
@@ -1357,7 +1366,7 @@ impl AppState {
                         session.last_channel.insert(guild_id, channel.id);
                     }
                 }
-                let fetch = !is_voice_only && session.fetched.insert(channel.id);
+                let fetch = !no_messages && session.fetched.insert(channel.id);
                 // A server's typing, activities and threads once per session,
                 // not again for each of its channels; a member list only
                 // while it shows.
@@ -1398,7 +1407,7 @@ impl AppState {
             }
         }
         self.render_all();
-        if !is_voice_only {
+        if !no_messages {
             self.ack_channel(channel.id);
             self.composer.grab_focus();
         }
@@ -1565,12 +1574,18 @@ impl AppState {
 
     /// Ids of the channels currently listed in the sidebar, in order.
     pub(crate) fn visible_channel_ids(&self) -> Vec<Snowflake> {
+        let show_hidden = self.show_hidden_channels();
         self.with_session(|session| {
             session.store.read(|state| match session.selected_guild {
                 Some(guild_id) if !session.dm_mode => {
                     let collapsed: &HashSet<Snowflake> = &session.collapsed;
-                    state
-                        .channel_tree(guild_id)
+                    let open: Vec<Snowflake> = session.selected_channel.into_iter().collect();
+                    let sections = if show_hidden {
+                        state.channel_tree(guild_id)
+                    } else {
+                        state.channel_list(guild_id, &open)
+                    };
+                    sections
                         .into_iter()
                         .filter(|section| {
                             section

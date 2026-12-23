@@ -1240,7 +1240,7 @@ impl Shared {
         let last = session.last_channel.get(&server).copied();
         session.store.read(|state| {
             let channels: Vec<Channel> = state
-                .channel_tree(server)
+                .channel_list(server, &[])
                 .into_iter()
                 .flat_map(|section| section.channels)
                 .collect();

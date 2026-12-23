@@ -61,6 +61,12 @@ fn passing(error: &Error) -> bool {
     }
 }
 
+/// Whether Discord answered that the account may not have the messages (or
+/// that there is no such channel), rather than failing to answer.
+pub fn refused(error: &Error) -> bool {
+    matches!(error, Error::Api { status, .. } if matches!(status.as_u16(), 400 | 403 | 404))
+}
+
 /// How many messages the web client fetches when a channel opens: enough to
 /// fill its window, by its own formula (the window less 145 px, at least
 /// 400, over a 91 px message, plus 5%), between 10 and 30. Fetching a fixed
@@ -116,5 +122,6 @@ mod tests {
         assert_eq!(tries.replace(0), 4);
         assert!(persist(SOON, &[SOON; 3], || count(refused)).await.is_err());
         assert_eq!(tries.get(), 1);
+        assert!(super::refused(&refused()) && !super::refused(&Error::Other(String::new())));
     }
 }

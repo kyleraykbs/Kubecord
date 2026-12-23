@@ -279,6 +279,158 @@ fn cold_samples(pictures: &[(String, u32, u32)]) -> Vec<(&'static str, Value)> {
     samples
 }
 
+/// The rows of `widget` and below that are higher than what is in them
+/// needs: `(what, px too high)`. Blank space under a part of a message.
+fn too_high(widget: &gtk::Widget, found: &mut Vec<(String, i32)>) {
+    if !widget.is_visible() || !widget.is_child_visible() || widget.height() <= 0 {
+        return;
+    }
+    let stacked = widget
+        .parent()
+        .and_then(|parent| parent.dynamic_cast::<gtk::Orientable>().ok())
+        .is_some_and(|parent| parent.orientation() == gtk::Orientation::Vertical);
+    if (stacked || widget.is::<gtk::ListBoxRow>()) && !widget.vexpands() {
+        // With what the style puts around it, as it is measured.
+        #[allow(deprecated)]
+        let (width, height) = (widget.allocated_width(), widget.allocated_height());
+        let around = (widget.margin_start() + widget.margin_end(), widget.margin_top() + widget.margin_bottom());
+        let (needed, ..) = widget.measure(gtk::Orientation::Vertical, width + around.0);
+        let spare = height + around.1 - needed;
+        if spare.abs() > 2 {
+            found.push((format!("{} {:?}", widget.type_().name(), widget.css_classes()), spare));
+        }
+    }
+    // A text view answers with the height it has worked out so far: its
+    // last line says how high the text really is.
+    if let Some(view) = widget.downcast_ref::<gtk::TextView>() {
+        let end = view.iter_location(&view.buffer().end_iter());
+        let spare = view.height() - (end.y() + end.height() + view.top_margin() + view.bottom_margin());
+        if spare.abs() > 6 {
+            found.push(("the text".to_owned(), spare));
+        }
+        return;
+    }
+    let mut next = widget.first_child();
+    while let Some(child) = next {
+        too_high(&child, found);
+        next = child.next_sibling();
+    }
+}
+
+impl AppState {
+    /// `KUBECORD_DEMO=row-heights`: messages of every kind with reactions
+    /// arrive, change, get previews and reactions and lose them, while
+    /// pictures come late and the window changes width. After each of these
+    /// has had a moment, no part of a message may be higher than what is in
+    /// it. With `KUBECORD_AUDIT_BUSY` every frame takes that many ms.
+    pub(crate) fn row_heights(self: &Rc<Self>, store: &kc_state::Store) {
+        PROFILE.store(2, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("kubecord-audit-{}", std::process::id()));
+        let pictures = make_pictures(&dir, 12);
+        crate::images::set_delivery_delay(Some(image_delay));
+        store.apply(
+            "CHANNEL_CREATE",
+            &json!({"id": CHANNEL.to_string(), "type": 1, "recipients": [{"id": "2", "username": "ada"}]}),
+        );
+        self.with_session_mut(|session| session.fetched.insert(Snowflake::new(CHANNEL)));
+        let now = ((std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |elapsed| elapsed.as_millis() as u64))
+            - 1_420_070_400_000)
+            << 22;
+        let id_of = |index: u64| now - (index + 1) * (60_000u64 << 22);
+        const BLOB: &str = "<:blob:123456789012345678>";
+        let make = |n: u64, id: u64| {
+            let mut value = varied(n, id, &pictures, None);
+            let words = "some words that go on for a while and wrap over several lines ";
+            match n % 7 {
+                0 => value["content"] = json!(format!("{} {BLOB} {}", words.repeat(3), words.repeat(4))),
+                1 => value["content"] = json!(format!("{BLOB} {}\nand a line\nand 🎉 another {}", words, words.repeat(3))),
+                2 => value["content"] = json!(format!("{BLOB}{BLOB}")),
+                3 => announcement(&mut value, 0, id, &pictures),
+                _ => {}
+            }
+            value["reactions"] = json!([{"emoji": {"name": "✨"}, "count": 2, "me": false}, {"emoji": {"name": "👍"}, "count": 5, "me": true}]);
+            value
+        };
+        let first: Vec<kc_state::Message> = (0..24).rev().filter_map(|n| parse(&make(n, id_of(n)))).collect();
+        store.load_history(Snowflake::new(CHANNEL), first);
+        if let Some(channel) = store.read(|state| state.channels.get(&Snowflake::new(CHANNEL)).cloned()) {
+            self.open_channel(channel);
+        }
+        if let Some(busy) = std::env::var("KUBECORD_AUDIT_BUSY").ok().and_then(|ms| ms.parse().ok()) {
+            self.window.add_tick_callback(move |window, _| {
+                window.queue_draw();
+                std::thread::sleep(Duration::from_millis(busy));
+                glib::ControlFlow::Continue
+            });
+        }
+        // KUBECORD_AUDIT_STARVED: nothing that waits for a free moment gets
+        // one, as where frames follow each other without a pause.
+        if std::env::var_os("KUBECORD_AUDIT_STARVED").is_some_and(|on| !on.is_empty()) {
+            glib::idle_add_local_full(glib::Priority::from(gtk::gdk::PRIORITY_REDRAW as i32 + 1), || {
+                std::thread::sleep(Duration::from_millis(1));
+                glib::ControlFlow::Continue
+            });
+        }
+        let live: Vec<(u64, Value)> = (30..37).map(|n| (n, make(n, now + ((n - 29) << 22)))).collect();
+        let (app, store) = (self.clone(), store.clone());
+        glib::spawn_future_local(async move {
+            let faults = Cell::new(0);
+            let settle = |what: String| {
+                let (app, faults) = (app.clone(), &faults);
+                async move {
+                    glib::timeout_future(Duration::from_millis(900)).await;
+                    let rows: Vec<(Snowflake, gtk::ListBoxRow)> = app.chat.borrow().rows.iter().map(|entry| (entry.id, entry.row.clone())).collect();
+                    for (id, row) in rows {
+                        let mut found = Vec::new();
+                        too_high(row.upcast_ref(), &mut found);
+                        for (part, spare) in found {
+                            faults.set(faults.get() + 1);
+                            eprintln!("row-heights: FAULT {what}: message {id}, {part}: {spare} px too high");
+                        }
+                    }
+                }
+            };
+            settle("opened".to_owned()).await;
+            for (n, value) in &live {
+                let id = value["id"].clone();
+                let channel = CHANNEL.to_string();
+                let react = |name: &str, user: &str| json!({"channel_id": channel, "message_id": id, "user_id": user, "emoji": {"name": name}});
+                let mut bare = value.clone();
+                bare["embeds"] = json!([]);
+                bare["reactions"] = json!([]);
+                store.apply("MESSAGE_CREATE", &bare);
+                store.apply("MESSAGE_REACTION_ADD", &react("🎉", "2"));
+                settle(format!("{n} arrived, reacted to")).await;
+                store.apply("MESSAGE_UPDATE", &json!({"id": id, "channel_id": channel, "embeds": value["embeds"]}));
+                glib::timeout_future(Duration::from_millis(60)).await;
+                store.apply("MESSAGE_REACTION_ADD", &react("👍", "3"));
+                settle(format!("{n} got its previews")).await;
+                store.apply("MESSAGE_UPDATE", &json!({"id": id, "channel_id": channel, "embeds": []}));
+                store.apply("MESSAGE_REACTION_REMOVE", &react("🎉", "2"));
+                settle(format!("{n} lost its previews and a reaction")).await;
+            }
+            for width in [700, 1100, 820, 1300] {
+                app.window.set_default_size(width, 800);
+                settle(format!("{width} px wide")).await;
+            }
+            // The chat alone changes width: another panel opens and closes, or
+            // the window is maximized (its own size then stays as it was).
+            for less in [420, 0, 250, 500, 0] {
+                app.messages_scroll.set_margin_end(less);
+                settle(format!("{less} px taken from the chat")).await;
+            }
+            for wide in [true, false] {
+                if wide { app.window.maximize() } else { app.window.unmaximize() };
+                settle(format!("maximized {wide}")).await;
+            }
+            eprintln!("row-heights: {}", if faults.get() == 0 { "PASS" } else { "FAIL" });
+            std::process::exit(i32::from(faults.get() != 0));
+        });
+    }
+}
+
 impl AppState {
     /// Times building a row of each kind of message, cold then warm, and
     /// prints them (`KUBECORD_AUDIT_COLD`): what a first one of a kind

@@ -164,6 +164,8 @@ pub struct History {
     pub top: Option<Snowflake>,
     /// The first page could not be fetched.
     pub failed: bool,
+    /// ...because the account may not read them.
+    pub refused: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -539,6 +541,8 @@ pub enum UiEvent {
     HistoryFailed {
         account: AccountId,
         channel: Snowflake,
+        /// Discord said the account may not read them.
+        refused: bool,
     },
     Connected {
         account: AccountId,
@@ -753,7 +757,7 @@ async fn run_command(command: Command, ui: async_channel::Sender<UiEvent>) {
                 }
             }
             Err(error) => {
-                let _ = ui.send(UiEvent::HistoryFailed { account, channel }).await;
+                let _ = ui.send(UiEvent::HistoryFailed { account, channel, refused: crate::pages::refused(&error) }).await;
                 send_http_error(&ui, Some(account), &error).await;
             }
         },
@@ -3311,6 +3315,10 @@ async fn rejoin_after_new_session(
         }
     }
     announce_voice_state(voice);
+    // Who is in a DM's call comes only when asked for, unlike a server's.
+    if voice.connection.as_ref().is_some_and(|connection| connection.guild_id.is_none()) {
+        voice.handle.call_connect(channel_id);
+    }
     // Said already when the voice server closed the call first.
     let told = voice.relocating;
     await_relocation(voice, control_tx);

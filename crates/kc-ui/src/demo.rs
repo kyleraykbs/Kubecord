@@ -1255,7 +1255,17 @@ impl AppState {
                     _ => {}
                 });
             }
-            "history-failed" => {
+            // A server's space is not a channel: not listed; opened by a
+            // link to it, it says so and offers nothing to write in.
+            "server-space" => {
+                let space = Snowflake::new(77_600);
+                store.apply("CHANNEL_CREATE", &json!({"id": space.to_string(), "type": 20, "name": "space",
+                    "guild_id": general.guild_id, "position": -1}));
+                if let Some(channel) = store.read(|state| state.channels.get(&space).cloned()) {
+                    self.open_channel(channel);
+                }
+            }
+            "history-failed" | "history-refused" => {
                 // A DM whose messages did not come.
                 self.open_channel(general.clone());
                 let (app, channel) = (self.clone(), Snowflake::new(77_500));
@@ -1266,7 +1276,7 @@ impl AppState {
                     self.open_channel(dm);
                 }
                 if let Some((account, ..)) = app.active() {
-                    app.history_failed(account, channel);
+                    app.history_failed(account, channel, mode == "history-refused");
                     // Redrawn later, it still says so.
                     glib::timeout_add_local_once(std::time::Duration::from_millis(500), move || app.redraw_times());
                 }
@@ -2574,6 +2584,8 @@ impl AppState {
             }
             // `scroll-audit`: see `scroll_audit`.
             "scroll-audit" => self.scroll_audit(&store),
+            // `row-heights`: no blank space left in messages (see there too).
+            "row-heights" => self.row_heights(&store),
             // `memory`: see `memory`.
             "memory" => self.demo_memory(&store),
             // `person-settings`: Ada's settings dialog (from the cog on her

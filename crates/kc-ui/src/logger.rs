@@ -64,7 +64,7 @@ impl crate::shell::AppState {
         }
     }
 
-    fn store_of(&self, account: AccountId) -> Option<kc_state::Store> {
+    pub(crate) fn store_of(&self, account: AccountId) -> Option<kc_state::Store> {
         self.model.borrow().sessions.get(&account).map(|session| session.store.clone())
     }
 
