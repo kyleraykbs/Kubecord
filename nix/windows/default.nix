@@ -203,6 +203,7 @@ let
       ./gtk/draw-on-the-card.patch
       ./gtk/room-between-frames.patch
       ./gtk/native-frame.patch
+      ./gtk/time-the-swap.patch
     ];
     nativeBuildInputs = [
       pkgs.meson

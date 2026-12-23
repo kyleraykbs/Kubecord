@@ -1547,12 +1547,13 @@ Demos: `KUBECORD_DEMO=places-…` (list at the top of `demo.rs`).
   rows; a channel opening still merges before building.
 - `KUBECORD_DEMO=scroll-audit KUBECORD_AUDIT_LOGGER=1` with XDG_DATA_HOME
   on a copy of a real log times the log's queries and the clean-up.
-- `stalls.rs`: while a smooth scroll glides, a gap of 3+ frames (and 25+
-  ms) between frames is written to `~/.cache/kubecord/stalls.log` with
-  the marks of what came just before (store events over 1 ms, older-row
-  slices, images shown, log merges, update/layout and paint over 8 ms).
-  Read it after a hitch instead of guessing. `KC_AUDIT_STALL=1` holds the
-  audit once on purpose, to see a record.
+- `stalls.rs` times every turn of the main loop (it wraps GLib's poll
+  function): one over 50 ms goes to the log as `the window was held ms=… by=…`
+  with what ran in it, at most 12 a minute, then a line that counts them. A
+  thread reports a turn over 250 ms while it still lasts (`the window hangs`,
+  `late_ms` says whether the whole computer was busy). Put suspicious work in
+  `stalls::step("name", || …)`; never contents or names. `something unnamed`
+  means a step is missing. There is no `stalls.log` any more.
 - In headless Weston a first paint of ~150 ms appears with cold shader
   caches (llvmpipe compiling pipelines); with the caches kept between runs
   (as a real machine keeps them) it is gone. Don't chase it: point
@@ -1785,6 +1786,10 @@ Demos: `KUBECORD_DEMO=places-…` (list at the top of `demo.rs`).
 - Wine for a look: run it inside `scripts/headless`, unset `GDK_BACKEND`, set the registry's `Software\\Wine\\Drivers` `Graphics` to `wayland`, and give it a real font: Wine's own Tahoma loses letters with straight strokes. Wine says little about toasts, WASAPI, capture, cameras or WebView2.
 - GTK is our own build of the sysroot's version, for `nix/windows/gtk/fractional-scale.patch` (GDK rounds the scale down to a whole number otherwise); `bundle.py` puts its DLL in. When `packages.json` moves to another GTK, move `gtk` in `nix/windows/default.nix` with it. Wine takes the scale from `HKCU\\Control Panel\\Desktop` `LogPixels`; its Wayland driver shows the window shrunk by it again, so look on a Weston with `--scale=2`.
 - `room-between-frames.patch`: GTK's frame clock never stops on Windows, and its source comes before idle work. When a frame takes longer than the refresh interval while anything moves, `glib::idle_add` never ran: channels did not open, older messages did not load. `KUBECORD_DEMO=gif KUBECORD_AUDIT_BUSY=45` shows it.
+- What holds the window: `KUBECORD_DEMO=heavy KUBECORD_VIDEO_DEMO=popout` (big account, a call with a popped-out stream, channels of embeds, DMs, scrolling, a member list that changes) prints the long turns of each part; `KUBECORD_AUDIT_BUSY=25` makes each frame slow. `KUBECORD_DEMO=windows KUBECORD_VIDEO_DEMO=grid` opens and closes the popout 20 times, resizes, maximizes and quits. Look at real pictures of the hidden display as well: a run can print fine numbers with black windows.
+- `SwapBuffers` runs on the main thread with swap interval 0; `time-the-swap.patch` logs what it takes (`handing frames of all windows to the screen`), `KUBECORD_SWAP_MS=17` makes it slow. A thread with a second, sharing context left every window black under Wine with Mesa. Don't try that again without real pictures from each make of card.
+- Opening a channel (`render_opened`) draws the channel first, the server bar and members after that frame. Rows are built within a budget, since laying them out takes about four times as long again. Old rows are let go of a few a frame (`widgets::drop_later`). The member list keeps the rows that did not change.
+- Video decoders start and stop on threads of their own (`live.rs`). The sink's pad is linked without asking what it takes: right after getting ready it may answer "nothing", which once left a stream to the processor.
 - `draw-on-the-card.patch`: GTK 4.24 draws with OpenGL on Windows only through Direct Composition, which it has switched off, so everything was drawn by the processor. Ours draws into the window. `platform/windows/drawing.rs` goes back to the processor after two early ends or a wrong test picture (`drawing.txt` in the cache folder), or by the switch in Settings > Advanced. GTK's reasons are in the log as `GTK from="Gsk"`.
 - Under Wine a tooltip can stay empty with OpenGL: its Wayland driver, not GTK (its X11 driver on Xvfb shows them all).
 - Under Wine copy only `DejaVuSans.ttf` and `DejaVuSans-Bold.ttf` into the prefix, then `wineserver -k`: fonts added while it runs are not seen. With all of the family the letters break; Wine's DirectWrite draws smoothed letters wrongly without GTK too.

@@ -22,7 +22,8 @@ const GROUP_WINDOW_MS: u64 = 7 * 60 * 1000;
 const INITIAL_ROWS: usize = 60;
 /// How long a channel being opened may build rows before it is shown: with
 /// large embeds, enough rows to fill the window took a fifth of a second.
-const OPEN_BUDGET: std::time::Duration = std::time::Duration::from_millis(12);
+/// Laying them out takes about four times as long again.
+const OPEN_BUDGET: std::time::Duration = std::time::Duration::from_millis(8);
 /// Rows built at a time from messages already loaded; also the page for a
 /// jump to a message (the messages around it).
 const PAGE: u8 = 50;
@@ -112,6 +113,12 @@ pub(crate) struct ChatView {
 fn slice_budget(interval_us: i64) -> std::time::Duration {
     let interval = if interval_us > 0 { interval_us } else { 16_667 };
     std::time::Duration::from_micros((interval / 5).clamp(1_000, 4_000) as u64)
+}
+
+/// Whether a row more, after `count` that took `took`, would go over
+/// `budget`: one with embeds takes longer than all a frame has.
+fn another_is_too_much(took: std::time::Duration, count: usize, budget: std::time::Duration) -> bool {
+    took + took / count.max(1) as u32 > budget
 }
 
 /// A list for message rows: the chat's own, and each page of older ones.
@@ -359,13 +366,17 @@ impl AppState {
                 // How long a frame's update and layout (styling, text, the
                 // tick callbacks) and its paint take, for the hitch record
                 // when one is long.
-                const NOTED: std::time::Duration = std::time::Duration::from_millis(8);
+                const NOTED: std::time::Duration = std::time::Duration::from_millis(4);
                 let phase = Rc::new(std::cell::Cell::new(None::<std::time::Instant>));
                 let started = phase.clone();
-                clock.connect_before_paint(move |_| started.set(Some(std::time::Instant::now())));
+                clock.connect_before_paint(move |_| {
+                    crate::stalls::phase(Some("update, style and layout"));
+                    started.set(Some(std::time::Instant::now()));
+                });
                 let take_anchor = take_anchor.clone();
                 let painted = phase.clone();
                 clock.connect_after_paint(move |_| {
+                    crate::stalls::phase(None);
                     if let Some(since) = painted.take()
                         && since.elapsed() >= NOTED
                     {
@@ -383,6 +394,7 @@ impl AppState {
                     }
                     laid_out.set(Some(std::time::Instant::now()));
                     settle();
+                    crate::stalls::phase(Some("paint"));
                 });
             }
         };
@@ -698,12 +710,18 @@ impl AppState {
             self.merge_logged_later(account, channel_id);
         }
         self.hide_toolbar();
-        clear_list(&self.messages_list);
-        self.messages_history.clear();
+        crate::stalls::step("old rows", || {
+            // A page of older rows leaves whole; its rows are let go of one
+            // by one, and it after them.
+            let pages = self.messages_history.clear();
+            let rows = std::mem::take(&mut self.chat.borrow_mut().rows);
+            clear_list(&self.messages_list);
+            let rows = rows.into_iter().map(|entry| entry.row.upcast());
+            crate::widgets::drop_later(pages.into_iter().chain(rows).collect());
+        });
         {
             let mut chat = self.chat.borrow_mut();
             chat.channel = Some(channel_id);
-            chat.rows.clear();
             chat.building_older = false;
             chat.older_wanted = false;
             chat.list_epoch += 1;
@@ -737,10 +755,11 @@ impl AppState {
             for index in (messages.len().saturating_sub(first)..messages.len()).rev() {
                 let previous = (index > 0).then(|| &messages[index - 1]);
                 entries.push(self.build_entry(&messages[index], previous, state));
-                if started.elapsed() >= OPEN_BUDGET {
+                if another_is_too_much(started.elapsed(), entries.len(), OPEN_BUDGET) {
                     break;
                 }
             }
+            crate::stalls::mark(format!("{} rows", entries.len()), Some(started.elapsed()));
             unbuilt = entries.len() < messages.len();
             entries.reverse();
             entries
@@ -1229,10 +1248,15 @@ impl AppState {
         // as a page is smaller than `most`.
         let any = std::cell::Cell::new(false);
         let app = Rc::downgrade(self);
+        // The frame that shows a channel just opened has enough to lay out.
+        let opening = std::cell::Cell::new(!go_on);
         self.messages_scroll.add_tick_callback(move |_, clock| {
             let Some(app) = app.upgrade() else {
                 return glib::ControlFlow::Break;
             };
+            if opening.replace(false) {
+                return glib::ControlFlow::Continue;
+            }
             // Another list is shown now (it cleared the flag itself).
             if app.chat.borrow().list_epoch != epoch {
                 return glib::ControlFlow::Break;
@@ -1240,7 +1264,7 @@ impl AppState {
             let budget = slice_budget(clock.refresh_info(clock.frame_time()).0);
             let timing = std::time::Instant::now();
             let built = app.build_older_slice(channel_id, left.get(), budget, first.replace(false));
-            crate::stalls::mark(format!("built {built} older rows"), Some(timing.elapsed()));
+            crate::stalls::mark(format!("{built} older rows"), Some(timing.elapsed()));
             if std::env::var_os("KC_TIMING").is_some() {
                 eprintln!("timing: slice of {built} rows {:.1} ms", timing.elapsed().as_secs_f64() * 1000.0);
             }
@@ -1291,7 +1315,7 @@ impl AppState {
             for index in (end.saturating_sub(most)..end).rev() {
                 let previous = (index > 0).then(|| &messages[index - 1]);
                 built.push(self.build_entry(&messages[index], previous, state));
-                if started.elapsed() >= budget {
+                if another_is_too_much(started.elapsed(), built.len(), budget) {
                     break;
                 }
             }

@@ -65,28 +65,7 @@ pub fn run() -> glib::ExitCode {
     }
     #[cfg(target_os = "linux")]
     kc_media::decoders::try_later();
-    // A watchdog on a plain OS thread, to compare against the main-loop one.
-    // If both stall together the whole process was starved of CPU (heavy
-    // encode/decode); if only the main-loop watchdog stalls, the main thread
-    // itself was busy (rendering) or blocked (a lock), not the machine.
-    std::thread::Builder::new()
-        .name("kc-watchdog".to_owned())
-        .spawn(|| {
-            let mut last = std::time::Instant::now();
-            loop {
-                std::thread::sleep(Duration::from_millis(100));
-                let now = std::time::Instant::now();
-                let gap = now.duration_since(last);
-                last = now;
-                if gap >= Duration::from_millis(250) && crate::logging::diagnostics() {
-                    tracing::warn!(
-                        millis = gap.as_millis() as u64,
-                        "off-thread watchdog stalled"
-                    );
-                }
-            }
-        })
-        .expect("watchdog thread");
+    crate::stalls::watch();
     let app = build_app();
 
     let runtime = std::sync::Arc::new(
@@ -171,6 +150,7 @@ pub fn run() -> glib::ExitCode {
             runtime_for_ui.clone(),
             ui_tx_for_ui.clone(),
         );
+        crate::stalls::watch_windows(&state.window);
         state.connect_signals();
         state.install_server_sort();
         // GTK is up now: the Animations setting can take effect.
@@ -188,41 +168,25 @@ pub fn run() -> glib::ExitCode {
             .expect("activation happens once");
         let ui_state = state.clone();
         glib::MainContext::default().spawn_local(async move {
-            while let Ok(event) = receiver.recv().await {
-                // Time each event's handling: anything that blocks the main
-                // thread this long freezes the whole UI (and a screencast's
-                // preview) and shows up as a hitch. The label is the event
-                // kind only, never its contents.
+            // Many come at once at the start, or with a busy server: after a
+            // few milliseconds of them a frame gets its turn.
+            const AT_ONCE: Duration = Duration::from_millis(8);
+            let mut began = std::time::Instant::now();
+            loop {
+                let event = if let Ok(event) = receiver.try_recv() {
+                    if began.elapsed() >= AT_ONCE {
+                        crate::stalls::after_a_frame().await;
+                        began = std::time::Instant::now();
+                    }
+                    event
+                } else {
+                    let Ok(event) = receiver.recv().await else { break };
+                    began = std::time::Instant::now();
+                    event
+                };
                 let label = event_label(&event);
-                let started = std::time::Instant::now();
-                ui_state.handle_event(event);
-                let elapsed = started.elapsed();
-                // Anything over a millisecond, for the hitch record.
-                if elapsed >= Duration::from_millis(1) {
-                    crate::stalls::mark(label, Some(elapsed));
-                }
-                if elapsed >= Duration::from_millis(16) && crate::logging::diagnostics() {
-                    tracing::warn!(
-                        event = label,
-                        millis = elapsed.as_millis() as u64,
-                        "a UI event blocked the main thread"
-                    );
-                }
+                crate::stalls::step(label, || ui_state.handle_event(event));
             }
-        });
-        // A watchdog: if the main loop cannot service a 50 ms tick on time,
-        // something blocked it. Reports the stall length, so a hitch with no
-        // single slow event (many piling up) is still visible, and so is a
-        // click that builds too much at once (a 120 ms gap: a ~70 ms stall).
-        let mut last_tick = std::time::Instant::now();
-        glib::timeout_add_local(Duration::from_millis(50), move || {
-            let now = std::time::Instant::now();
-            let gap = now.duration_since(last_tick);
-            last_tick = now;
-            if gap >= Duration::from_millis(120) && crate::logging::diagnostics() {
-                tracing::warn!(millis = gap.as_millis() as u64, "main thread stalled");
-            }
-            glib::ControlFlow::Continue
         });
 
         // An offline demo (`KUBECORD_DEMO`/`KUBECORD_VIDEO_DEMO`) brings its
@@ -310,7 +274,7 @@ pub fn run() -> glib::ExitCode {
         if let Ok(mode) = std::env::var("KUBECORD_VIDEO_DEMO") {
             let app_state = state.clone();
             glib::timeout_add_local_once(Duration::from_millis(4000), move || {
-                app_state.show_video_demo(&mode);
+                crate::stalls::step("the video demo", || app_state.show_video_demo(&mode));
             });
         }
         if let Ok(mode) = std::env::var("KUBECORD_DEMO") {
@@ -1625,22 +1589,37 @@ impl AppState {
         });
     }
 
+    /// Renders what opening a channel changes: what was clicked for at once,
+    /// the rest after the frame that shows it.
+    pub(crate) fn render_opened(self: &Rc<Self>) {
+        let step = |name: &'static str, part: &dyn Fn()| crate::stalls::step(name, part);
+        step("channels", &|| self.render_channels());
+        step("channel-header", &|| self.render_channel_header());
+        step("messages", &|| self.render_messages());
+        step("composer", &|| self.render_composer());
+        step("typing", &|| self.render_typing());
+        if self.render_rest_queued.replace(true) {
+            return;
+        }
+        let app = Rc::downgrade(self);
+        glib::spawn_future_local(async move {
+            crate::stalls::after_a_frame().await;
+            let Some(app) = app.upgrade() else { return };
+            app.render_rest_queued.set(false);
+            step("account-controls", &|| app.render_account_controls());
+            step("user-bar", &|| app.render_user_bar());
+            step("guilds", &|| app.render_guilds());
+            step("members", &|| app.render_members());
+            step("voice-panel", &|| app.render_voice_panel());
+            step("connection", &|| app.update_connection());
+            app.review_call_question();
+        });
+    }
+
     pub(crate) fn render_all(self: &Rc<Self>) {
         // A redraw now makes a queued one needless.
         self.render_all_queued.set(false);
-        // With the diagnostics on, each part's time goes to the log.
-        let step = |name: &str, part: &dyn Fn()| {
-            if crate::logging::diagnostics() {
-                let started = std::time::Instant::now();
-                part();
-                let millis = started.elapsed().as_millis() as u64;
-                if millis >= 5 {
-                    tracing::warn!(part = name, millis, "render_all step");
-                }
-            } else {
-                part();
-            }
-        };
+        let step = |name: &'static str, part: &dyn Fn()| crate::stalls::step(name, part);
         step("account-controls", &|| self.render_account_controls());
         step("user-bar", &|| self.render_user_bar());
         step("guilds", &|| self.render_guilds());
@@ -2478,7 +2457,7 @@ impl AppState {
             StoreEvent::GuildMembersUpdated(_) => {}
             StoreEvent::MemberListUpdated(guild) => {
                 if selected_guild == Some(guild) {
-                    self.render_members();
+                    self.queue_members();
                 }
             }
             StoreEvent::Typing {

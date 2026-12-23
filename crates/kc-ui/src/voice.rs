@@ -84,7 +84,7 @@ pub(crate) struct DemoCall {
 
 /// A video shown in a window of its own.
 pub(crate) struct Popout {
-    window: gtk::Window,
+    pub(crate) window: gtk::Window,
     picture: gtk::Picture,
     /// For a stream: its key, and the corner that shows who is watching.
     viewers: Option<(String, gtk::Box)>,
@@ -247,6 +247,10 @@ impl AppState {
     /// Redraws the call for the open channel, or takes it away when no one
     /// is in one any more.
     pub(crate) fn refresh_voice_view(self: &Rc<Self>) {
+        crate::stalls::step("call view", || self.refresh_voice_view_now());
+    }
+
+    fn refresh_voice_view_now(self: &Rc<Self>) {
         let demo = self
             .voice_demo
             .borrow()
@@ -513,6 +517,10 @@ impl AppState {
 
     /// Shows the call in a channel: a tile for each person and each stream.
     pub(crate) fn render_voice_view(self: &Rc<Self>, channel_id: Snowflake) {
+        crate::stalls::step("call view", || self.render_voice_view_now(channel_id));
+    }
+
+    fn render_voice_view_now(self: &Rc<Self>, channel_id: Snowflake) {
         let layout = match self.call_layout(channel_id) {
             CallLayout::Only => CallLayout::Only,
             CallLayout::Beside => CallLayout::Beside,
@@ -1279,6 +1287,10 @@ impl AppState {
     /// Moves a camera or stream into a window of its own. Closing that
     /// window puts it back in the call.
     pub(crate) fn pop_out_video(self: &Rc<Self>, key: VideoKey, title: &str) {
+        crate::stalls::step("video popout", || self.pop_out_video_now(key, title));
+    }
+
+    fn pop_out_video_now(self: &Rc<Self>, key: VideoKey, title: &str) {
         if let Some(popout) = self.popouts.borrow().get(&key) {
             popout.window.present();
             return;

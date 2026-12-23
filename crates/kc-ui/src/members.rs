@@ -18,6 +18,7 @@ use crate::widgets::{avatar_with_status, clear_box, hex_color, label, status_dot
 /// Rows drawn before the list is cut off; the server sends 200 at a time.
 const MAX_MEMBER_ROWS: usize = 400;
 
+#[derive(Clone, PartialEq)]
 enum MemberRow {
     Header(String),
     Member {
@@ -29,6 +30,47 @@ enum MemberRow {
         summary: Option<kc_state::StatusLine>,
         bot: bool,
     },
+}
+
+/// Rows made at once: about what the window shows.
+const FIRST_ROWS: usize = 30;
+/// How long making more of them may hold up a frame.
+const ROWS_BUDGET: std::time::Duration = std::time::Duration::from_millis(5);
+
+/// The rows the member panel shows, and those still to be made.
+#[derive(Default)]
+pub(crate) struct MembersShown {
+    rows: Vec<(MemberRow, gtk::Widget)>,
+    /// The last still to come first.
+    waiting: Vec<MemberRow>,
+    /// Counts up with each new list, so that an older one stops.
+    list: u64,
+    queued: bool,
+}
+
+impl MembersShown {
+    /// Takes the rows shown apart for `rows`: for each of these the widget
+    /// it has already, and the widgets nothing uses now.
+    fn keep(&mut self, rows: &[MemberRow]) -> (Vec<Option<gtk::Widget>>, Vec<gtk::Widget>) {
+        let mut old: Vec<Option<(MemberRow, gtk::Widget)>> = std::mem::take(&mut self.rows).into_iter().map(Some).collect();
+        let mut by_id: std::collections::HashMap<Snowflake, usize> = std::collections::HashMap::new();
+        for (index, row) in old.iter().enumerate() {
+            if let Some((MemberRow::Member { id, .. }, _)) = row {
+                by_id.insert(*id, index);
+            }
+        }
+        let kept = rows
+            .iter()
+            .map(|row| {
+                let index = match row {
+                    MemberRow::Member { id, .. } => *by_id.get(id)?,
+                    MemberRow::Header(_) => old.iter().position(|old| old.as_ref().is_some_and(|(old, _)| old == row))?,
+                };
+                old[index].take_if(|(old, _)| old == row).map(|(_, widget)| widget)
+            })
+            .collect();
+        (kept, old.into_iter().flatten().map(|(_, widget)| widget).collect())
+    }
 }
 
 impl AppState {
@@ -303,20 +345,39 @@ impl AppState {
     /// Renders the member panel for the selected guild channel, or the
     /// recipients of a group DM.
     pub(crate) fn render_members(self: &Rc<Self>) {
-        let started = std::time::Instant::now();
-        self.render_members_inner();
-        let elapsed = started.elapsed();
-        if elapsed >= std::time::Duration::from_millis(16) && crate::logging::diagnostics() {
-            tracing::warn!(
-                millis = elapsed.as_millis() as u64,
-                "rebuilding the member list blocked the main thread"
-            );
+        crate::stalls::step("member list", || self.render_members_inner());
+    }
+
+    /// Renders the member panel a moment later, once for the many updates a
+    /// busy server sends.
+    pub(crate) fn queue_members(self: &Rc<Self>) {
+        if std::mem::replace(&mut self.members_shown.borrow_mut().queued, true) {
+            return;
         }
+        let app = Rc::downgrade(self);
+        glib::timeout_add_local_once(std::time::Duration::from_millis(150), move || {
+            if let Some(app) = app.upgrade() {
+                app.members_shown.borrow_mut().queued = false;
+                app.render_members();
+            }
+        });
+    }
+
+    /// Makes every row anew (they look different now).
+    pub(crate) fn remake_members(self: &Rc<Self>) {
+        self.clear_members();
+        self.render_members();
+    }
+
+    fn clear_members(&self) {
+        clear_box(&self.members_box);
+        let mut shown = self.members_shown.borrow_mut();
+        shown.rows.clear();
+        shown.waiting.clear();
+        shown.list += 1;
     }
 
     fn render_members_inner(self: &Rc<Self>) {
-        clear_box(&self.members_box);
-
         let data = self.with_session(|session| {
             let channel_id = session.selected_channel?;
             session.store.read(|state| {
@@ -387,6 +448,7 @@ impl AppState {
         });
 
         let Some((rows, counts)) = data.flatten() else {
+            self.clear_members();
             self.members_toggle.set_visible(false);
             self.show_member_side(false);
             return;
@@ -397,6 +459,7 @@ impl AppState {
         self.members_guard.set(false);
         self.show_member_side(self.show_members.get());
         if !self.show_members.get() {
+            self.clear_members();
             return;
         }
 
@@ -421,6 +484,11 @@ impl AppState {
                 })
             })
             .flatten();
+        let had_add = self.members_box.first_child().is_some_and(|first| first.has_css_class("pill"));
+        if group.is_some() || had_add {
+            // Belongs to one group; the list is short.
+            self.clear_members();
+        }
         if let Some(group) = group {
             let add = gtk::Button::with_label("Add Friends to Group");
             add.add_css_class("pill");
@@ -432,68 +500,141 @@ impl AppState {
             self.members_box.append(&add);
         }
 
-        for row in rows {
-            match row {
-                MemberRow::Header(text) => {
-                    let heading = label(&text, &["kc-category"]);
-                    heading.set_margin_top(12);
-                    heading.set_margin_start(6);
-                    heading.set_margin_bottom(2);
-                    self.members_box.append(&heading);
+        // What stays as it is keeps its row, in its place where it can.
+        let (mut kept, gone) = self.members_shown.borrow_mut().keep(&rows);
+        for widget in gone {
+            self.members_box.remove(&widget);
+        }
+        // Those from the first that has to wait on wait too.
+        let make = kept
+            .iter()
+            .enumerate()
+            .filter(|(_, kept)| kept.is_none())
+            .nth(FIRST_ROWS)
+            .map_or(rows.len(), |(index, _)| index);
+        let mut shown = Vec::with_capacity(rows.len());
+        let mut rows = rows.into_iter();
+        let mut before: Option<gtk::Widget> = None;
+        for (row, kept) in rows.by_ref().take(make).zip(&mut kept) {
+            let widget = kept.take().unwrap_or_else(|| self.member_row(&row));
+            let first = self.members_box.first_child().filter(|_| group.is_none());
+            let next = before.as_ref().map_or(first, |before: &gtk::Widget| before.next_sibling());
+            if next.as_ref() != Some(&widget) {
+                if widget.parent().is_some() {
+                    self.members_box.reorder_child_after(&widget, before.as_ref());
+                } else if group.is_some() {
+                    self.members_box.append(&widget);
+                } else {
+                    self.members_box.insert_child_after(&widget, before.as_ref());
                 }
-                MemberRow::Member {
-                    id,
-                    name,
-                    avatar,
-                    color,
-                    status,
-                    summary,
-                    bot,
-                } => {
-                    let button = gtk::Button::new();
-                    button.add_css_class("flat");
-                    button.add_css_class("kc-channel");
-                    if status == "offline" {
-                        button.add_css_class("kc-muted");
-                    }
-                    let content = gtk::Box::new(gtk::Orientation::Horizontal, 10);
-                    let picture = self.images.avatar(32, &name, Some(&avatar));
-                    content.append(&avatar_with_status(&picture, &status));
-                    let text = gtk::Box::new(gtk::Orientation::Vertical, 0);
-                    text.set_valign(gtk::Align::Center);
-                    text.set_hexpand(true);
-                    let name_label = gtk::Label::new(None);
-                    name_label.set_xalign(0.0);
-                    name_label.set_ellipsize(gtk::pango::EllipsizeMode::End);
-                    let escaped = glib::markup_escape_text(&name);
-                    match color {
-                        Some(color) => name_label.set_markup(&format!(
-                            "<span foreground=\"{}\">{escaped}</span>",
-                            hex_color(color)
-                        )),
-                        None => name_label.set_markup(&escaped),
-                    }
-                    text.append(&name_label);
-                    if let Some(summary) = summary {
-                        text.append(&crate::widgets::status_line_widget(
-                            &self.images,
-                            &summary,
-                            &["caption", "dim-label"],
-                        ));
-                    }
-                    content.append(&text);
-                    if bot {
-                        let tag = gtk::Label::new(Some("APP"));
-                        tag.add_css_class("kc-tag");
-                        tag.set_valign(gtk::Align::Center);
-                        content.append(&tag);
-                    }
-                    button.set_child(Some(&content));
-                    let app = self.clone();
-                    button.connect_clicked(move |button| app.show_profile(id, button.upcast_ref()));
-                    self.attach_user_menu(&button, id);
-                    self.members_box.append(&button);
+            }
+            before = Some(widget.clone());
+            shown.push((row, widget));
+        }
+        // Those behind them come again, after the ones that wait.
+        for widget in kept.into_iter().flatten() {
+            self.members_box.remove(&widget);
+        }
+        let list = {
+            let mut own = self.members_shown.borrow_mut();
+            own.rows = shown;
+            own.waiting = rows.rev().collect();
+            own.list += 1;
+            own.list
+        };
+        self.make_waiting_members(list);
+    }
+
+    /// Makes the rows still missing, a few after each frame.
+    fn make_waiting_members(self: &Rc<Self>, list: u64) {
+        if self.members_shown.borrow().waiting.is_empty() {
+            return;
+        }
+        let app = Rc::downgrade(self);
+        glib::spawn_future_local(async move {
+            loop {
+                crate::stalls::after_a_frame().await;
+                let Some(app) = app.upgrade() else { return };
+                let began = std::time::Instant::now();
+                while began.elapsed() < ROWS_BUDGET {
+                    let row = {
+                        let mut own = app.members_shown.borrow_mut();
+                        if own.list != list {
+                            return;
+                        }
+                        own.waiting.pop()
+                    };
+                    let Some(row) = row else { return };
+                    let widget = app.member_row(&row);
+                    app.members_box.append(&widget);
+                    app.members_shown.borrow_mut().rows.push((row, widget));
                 }
+            }
+        });
+    }
+
+    fn member_row(self: &Rc<Self>, row: &MemberRow) -> gtk::Widget {
+        match row {
+            MemberRow::Header(text) => {
+                let heading = label(&text, &["kc-category"]);
+                heading.set_margin_top(12);
+                heading.set_margin_start(6);
+                heading.set_margin_bottom(2);
+                heading.upcast()
+            }
+            MemberRow::Member {
+                id,
+                name,
+                avatar,
+                color,
+                status,
+                summary,
+                bot,
+            } => {
+                let (id, bot) = (*id, *bot);
+                let button = gtk::Button::new();
+                button.add_css_class("flat");
+                button.add_css_class("kc-channel");
+                if status == "offline" {
+                    button.add_css_class("kc-muted");
+                }
+                let content = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+                let picture = self.images.avatar(32, &name, Some(&avatar));
+                content.append(&avatar_with_status(&picture, &status));
+                let text = gtk::Box::new(gtk::Orientation::Vertical, 0);
+                text.set_valign(gtk::Align::Center);
+                text.set_hexpand(true);
+                let name_label = gtk::Label::new(None);
+                name_label.set_xalign(0.0);
+                name_label.set_ellipsize(gtk::pango::EllipsizeMode::End);
+                let escaped = glib::markup_escape_text(&name);
+                match color {
+                    Some(color) => name_label.set_markup(&format!(
+                        "<span foreground=\"{}\">{escaped}</span>",
+                        hex_color(*color)
+                    )),
+                    None => name_label.set_markup(&escaped),
+                }
+                text.append(&name_label);
+                if let Some(summary) = summary {
+                    text.append(&crate::widgets::status_line_widget(
+                        &self.images,
+                        &summary,
+                        &["caption", "dim-label"],
+                    ));
+                }
+                content.append(&text);
+                if bot {
+                    let tag = gtk::Label::new(Some("APP"));
+                    tag.add_css_class("kc-tag");
+                    tag.set_valign(gtk::Align::Center);
+                    content.append(&tag);
+                }
+                button.set_child(Some(&content));
+                let app = self.clone();
+                button.connect_clicked(move |button| app.show_profile(id, button.upcast_ref()));
+                self.attach_user_menu(&button, id);
+                button.upcast()
             }
         }
     }

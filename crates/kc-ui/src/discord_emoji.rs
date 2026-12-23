@@ -410,7 +410,7 @@ impl AppState {
     fn redraw_for_emoji(self: &Rc<Self>) {
         GENERATION.set(GENERATION.get().wrapping_add(1));
         self.redraw_times();
-        self.render_members();
+        self.remake_members();
         self.render_user_bar();
         self.queue_composer_emoji();
     }

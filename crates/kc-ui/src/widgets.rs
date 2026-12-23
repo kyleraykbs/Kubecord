@@ -263,6 +263,42 @@ pub fn clear_box(container: &gtk::Box) {
     }
 }
 
+/// Lets go of `widgets`, taken out of the window already, a few after each
+/// frame: taking rows of a chat apart costs as much as building them.
+pub(crate) fn drop_later(widgets: Vec<gtk::Widget>) {
+    const BUDGET: std::time::Duration = std::time::Duration::from_millis(3);
+    thread_local! {
+        static GONE: std::cell::RefCell<Vec<gtk::Widget>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+    if widgets.is_empty() {
+        return;
+    }
+    let under_way = GONE.with_borrow_mut(|gone| {
+        let under_way = !gone.is_empty();
+        gone.extend(widgets);
+        under_way
+    });
+    if under_way {
+        return;
+    }
+    glib::spawn_future_local(async {
+        loop {
+            crate::stalls::after_a_frame().await;
+            let began = std::time::Instant::now();
+            crate::stalls::step("rows let go", || {
+                while began.elapsed() < BUDGET {
+                    // Not dropped inside: that runs handlers.
+                    let Some(widget) = GONE.with_borrow_mut(Vec::pop) else { break };
+                    drop(widget);
+                }
+            });
+            if GONE.with_borrow(Vec::is_empty) {
+                return;
+            }
+        }
+    });
+}
+
 pub fn clear_list(list: &gtk::ListBox) {
     while let Some(child) = list.first_child() {
         list.remove(&child);

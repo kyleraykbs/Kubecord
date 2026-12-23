@@ -659,7 +659,7 @@ impl AppState {
             label: Some("Demo".to_owned()),
         });
         // `logging-in`: connected, but Discord has not sent the account yet.
-        session.connection = if matches!(mode, "logging-in" | "big-login") {
+        session.connection = if matches!(mode, "logging-in" | "big-login" | "heavy") {
             ConnState::Connected
         } else {
             ConnState::Ready
@@ -2584,6 +2584,9 @@ impl AppState {
             }
             // `scroll-audit`: see `scroll_audit`.
             "scroll-audit" => self.scroll_audit(&store),
+            // `windows`, `heavy`: see `heavy`.
+            "windows" => self.demo_windows(),
+            "heavy" => self.demo_heavy(account, &store),
             // `row-heights`: no blank space left in messages (see there too).
             "row-heights" => self.row_heights(&store),
             // `memory`: see `memory`.
@@ -4408,7 +4411,7 @@ impl AppState {
     /// `big-login`: a busy account's READY a second after the window shows,
     /// applied on another thread as the gateway task does, then the Ready
     /// the session sends the interface.
-    fn demo_big_login(self: &Rc<Self>, account: session::AccountId, store: kc_state::Store) {
+    pub(crate) fn demo_big_login(self: &Rc<Self>, account: session::AccountId, store: kc_state::Store) {
         crate::logging::set_diagnostics(true);
         let scale = std::env::var("KUBECORD_DEMO_SCALE")
             .ok()

@@ -1406,7 +1406,7 @@ impl AppState {
                 gateway.subscribe_member_list(guild_id, channel.id);
             }
         }
-        self.render_all();
+        self.render_opened();
         if !no_messages {
             self.ack_channel(channel.id);
             self.composer.grab_focus();

@@ -202,6 +202,7 @@ pub(crate) struct AppState {
     // Friends page and member list.
     pub friends_box: gtk::Box,
     pub members_box: gtk::Box,
+    pub members_shown: RefCell<crate::members::MembersShown>,
     pub members_count_label: gtk::Label,
 
     pub model: RefCell<Model>,
@@ -225,6 +226,8 @@ pub(crate) struct AppState {
     pub sidebar_redraw_queued: Cell<bool>,
     /// A full redraw is waiting for the main loop (see `queue_render_all`).
     pub render_all_queued: Cell<bool>,
+    /// The part of an opened channel that waits for its first frame.
+    pub render_rest_queued: Cell<bool>,
     /// A Friends page redraw is waiting (see `queue_friends`).
     pub friends_redraw_queued: Cell<bool>,
     /// Which list the channel sidebar last showed: `(dm_mode, guild)`.
@@ -1099,6 +1102,7 @@ impl AppState {
             completion_list,
             friends_box,
             members_box,
+            members_shown: RefCell::default(),
             members_count_label,
             model: RefCell::new(Model {
                 accounts,
@@ -1120,6 +1124,7 @@ impl AppState {
             voice_rows: RefCell::new(HashMap::new()),
             sidebar_redraw_queued: Cell::new(false),
             render_all_queued: Cell::new(false),
+            render_rest_queued: Cell::new(false),
             friends_redraw_queued: Cell::new(false),
             sidebar_shown: Cell::new(None),
             rail_fingerprint: Cell::new(None),
@@ -1220,9 +1225,11 @@ impl AppState {
         done: impl FnOnce(&Rc<AppState>, T) + Send + 'static,
     ) {
         let ui = self.ui_tx.clone();
+        let what = std::any::type_name_of_val(&done);
         self.runtime.spawn(async move {
             let result = future.await;
-            let _ = ui.send(crate::session::ui_task(move |app| done(app, result))).await;
+            let done = move |app: &Rc<AppState>| crate::stalls::step(what, || done(app, result));
+            let _ = ui.send(crate::session::ui_task(done)).await;
         });
     }
 

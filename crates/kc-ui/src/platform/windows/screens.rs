@@ -78,10 +78,34 @@ fn time_paints(clock: &gdk::FrameClock) {
         took.sort_unstable();
         let at = |percent: usize| took[(took.len() - 1) * percent / 100].as_secs_f32() * 1000.0;
         tracing::info!(frames = took.len(), median_ms = at(50), slowest_twentieth_ms = at(95), worst_ms = at(100), "painting");
+        if let Some([frames, swapping, worst]) = take_swaps() {
+            tracing::info!(
+                frames,
+                mean_ms = swapping as f32 / frames as f32 / 1000.0,
+                worst_ms = worst as f32 / 1000.0,
+                "handing frames of all windows to the screen"
+            );
+        }
         took.clear();
         since.set(Instant::now());
         every.set(Duration::from_secs(60));
     });
+}
+
+/// What our GTK counted since the last call (`time-the-swap.patch`):
+/// frames, and in microseconds all swaps together and the longest.
+fn take_swaps() -> Option<[u64; 3]> {
+    use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
+    use windows::core::{s, w};
+    let mut counted = [0; 3];
+    // SAFETY: the function is ours and fills three numbers.
+    unsafe {
+        let gtk = GetModuleHandleW(w!("libgtk-4-1.dll")).ok()?;
+        let take = GetProcAddress(gtk, s!("kubecord_take_swaps"))?;
+        let take: unsafe extern "C" fn(*mut u64) = std::mem::transmute(take);
+        take(counted.as_mut_ptr());
+    }
+    (counted[0] > 0).then_some(counted)
 }
 
 /// The card and version OpenGL works with, if GTK can use it.

@@ -1,0 +1,61 @@
+Time SwapBuffers() apart from the drawing, for the log: with some drivers it
+waits for the screen whatever the swap interval says. KUBECORD_SWAP_MS=17 makes
+each take longer, for measuring.
+
+Tried and left out: swapping on a thread of its own, with a second context that
+shares with the drawing one. The main loop was free, but under Wine with Mesa
+every window stayed black: the second context's swap did not show what the
+first had drawn.
+
+--- a/gdk/win32/gdkglcontext-win32-wgl.c
++++ b/gdk/win32/gdkglcontext-win32-wgl.c
+@@ -64,6 +64,40 @@
+ 
+ G_DEFINE_TYPE (GdkWin32GLContextWGL, gdk_win32_gl_context_wgl, GDK_TYPE_WIN32_GL_CONTEXT)
+ 
++/* What swapping took since the last call: frames of all windows, and in
++ * microseconds all swaps together and the longest.
++ */
++__declspec(dllexport) void kubecord_take_swaps (guint64 out[3]);
++
++static guint64 swaps[3];
++
++void
++kubecord_take_swaps (guint64 out[3])
++{
++  memcpy (out, swaps, sizeof (swaps));
++  memset (swaps, 0, sizeof (swaps));
++}
++
++static void
++swap_buffers (HDC hdc)
++{
++  static int extra_ms = -1;
++  gint64 began = g_get_monotonic_time ();
++  guint64 took;
++
++  if (extra_ms < 0)
++    extra_ms = g_getenv ("KUBECORD_SWAP_MS") ? atoi (g_getenv ("KUBECORD_SWAP_MS")) : 0;
++  if (extra_ms > 0)
++    g_usleep (extra_ms * 1000);
++
++  SwapBuffers (hdc);
++
++  took = g_get_monotonic_time () - began;
++  swaps[0]++;
++  swaps[1] += took;
++  swaps[2] = MAX (swaps[2], took);
++}
++
+ static HDC
+ gdk_wgl_get_default_hdc (GdkWin32Display *display_win32)
+ {
+@@ -148,7 +182,7 @@
+         }
+     }
+ 
+-  SwapBuffers (GetDC (GDK_WIN32_GL_CONTEXT (context)->handle));
++  swap_buffers (GetDC (GDK_WIN32_GL_CONTEXT (context)->handle));
+ 
+   if (draws_whole_frames (context_wgl))
+     {

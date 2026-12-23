@@ -74,6 +74,7 @@ mod media_overlay;
 mod media_proxy;
 mod media_stream;
 mod members;
+mod heavy;
 mod memory;
 mod permissions_view;
 mod rich_text;

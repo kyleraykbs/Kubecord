@@ -239,9 +239,17 @@ impl VideoDecoder {
         pipeline.add_many([shown.upcast_ref(), sink]).map_err(|error| failed(&error))?;
         let decoded = Arc::new(AtomicU64::new(0));
         let decoder = crate::decoders::chain(&choice.element);
-        let started = shown
-            .link(sink)
-            .map_err(|error| failed(&error))
+        // What the sink takes is not asked again: `shown` has no format yet,
+        // and a sink getting ready may answer "nothing" for a moment, which
+        // once left a stream to the processor.
+        let pads = shown.static_pad("src").zip(sink.static_pad("sink"));
+        let started = pads
+            .ok_or_else(|| Error::Message("video decoder: no pads".into()))
+            .and_then(|(from, to)| {
+                from.link_full(&to, gst::PadLinkCheck::HIERARCHY)
+                    .map(|_| ())
+                    .map_err(|error| Error::Message(format!("video decoder: {error:?} (linked: {}, state {:?})", to.is_linked(), sink.current_state())))
+            })
             .and_then(|()| pipeline.set_state(gst::State::Playing).map_err(|error| failed(&error)))
             .and_then(|_| {
                 crate::decoders::Front::start(feed.clone(), &decoder, &choice.output, shown.clone(), &pipeline, decoded.clone())
@@ -303,7 +311,9 @@ impl Drop for VideoDecoder {
 
 /// What `sink` takes, once it knows what it draws with.
 fn taken_by(sink: &gst::Element) -> gst::Caps {
-    let _ = sink.set_state(gst::State::Ready);
+    if sink.set_state(gst::State::Ready).is_err() {
+        tracing::warn!("what shows video did not get ready");
+    }
     sink.static_pad("sink").map_or_else(gst::Caps::new_empty, |pad| pad.query_caps(None))
 }
 

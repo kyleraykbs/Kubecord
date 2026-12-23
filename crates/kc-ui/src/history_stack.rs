@@ -119,11 +119,14 @@ impl HistoryStack {
         child.insert_before(self, gtk::Widget::NONE);
     }
 
-    /// Removes every child.
-    pub(crate) fn clear(&self) {
+    /// Removes every child and returns them.
+    pub(crate) fn clear(&self) -> Vec<gtk::Widget> {
+        let mut children = Vec::new();
         while let Some(child) = self.first_child() {
             child.unparent();
+            children.push(child);
         }
+        children
     }
 }
 

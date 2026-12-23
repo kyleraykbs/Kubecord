@@ -1,6 +1,6 @@
 //! Live video from a call: a decoder drawing into something GTK can show.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use gstreamer as gst;
 use gstreamer_video as gst_video;
@@ -112,13 +112,27 @@ fn shown_through(picture: &gst::Element) -> Option<gst::Element> {
 pub(crate) struct LiveVideo {
     pub feed: Arc<VideoFeed>,
     pub paintable: gdk::Paintable,
-    decoder: VideoDecoder,
+    decoder: Arc<Mutex<Decoder>>,
+}
+
+/// Decoders start and stop on threads of their own: setting up the graphics
+/// card or waiting for a driver would hold the window.
+enum Decoder {
+    Starting,
+    Running(VideoDecoder),
+    Failed,
+    /// Not wanted any more.
+    Over,
 }
 
 impl LiveVideo {
     /// Starts decoding `feed`. Must run on the GTK thread: the picture the
     /// decoder draws into belongs to it.
     pub(crate) fn start(feed: Arc<VideoFeed>) -> Option<Self> {
+        crate::stalls::step("a video starts", || Self::start_now(feed))
+    }
+
+    fn start_now(feed: Arc<VideoFeed>) -> Option<Self> {
         if let Err(error) = kc_media::init() {
             tracing::warn!(%error, "gstreamer unavailable for live video");
             return None;
@@ -130,33 +144,61 @@ impl LiveVideo {
             .ok()?;
         let paintable = picture.property::<gdk::Paintable>("paintable");
         let sink = shown_through(&picture)?;
-        match VideoDecoder::start(feed.clone(), &sink) {
-            Ok(decoder) => Some(Self {
-                feed,
-                paintable,
-                decoder,
-            }),
-            Err(error) => {
-                tracing::warn!(%error, "could not start live video decoder");
-                None
-            }
+        let decoder = Arc::new(Mutex::new(Decoder::Starting));
+        let (slot, into) = (decoder.clone(), feed.clone());
+        let start = move || {
+            let started = match VideoDecoder::start(into, &sink) {
+                Ok(started) => Decoder::Running(started),
+                Err(error) => {
+                    tracing::warn!(%error, "could not start live video decoder");
+                    Decoder::Failed
+                }
+            };
+            let mut slot = slot.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            // Closed meanwhile: it stops here.
+            let unwanted = if matches!(*slot, Decoder::Over) { Some(started) } else { *slot = started; None };
+            drop(slot);
+            drop(unwanted);
+        };
+        std::thread::Builder::new().name("kc-video-start".to_owned()).spawn(start).ok()?;
+        Some(Self { feed, paintable, decoder })
+    }
+
+    fn with_decoder<T>(&self, read: impl FnOnce(&VideoDecoder) -> T) -> Option<T> {
+        match &*self.decoder.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) {
+            Decoder::Running(decoder) => Some(read(decoder)),
+            _ => None,
         }
+    }
+
+    fn decoded(&self) -> u64 {
+        self.with_decoder(VideoDecoder::decoded).unwrap_or(0)
     }
 
     /// What has arrived for this video, and how many frames were shown.
     pub(crate) fn stats(&self) -> (kc_media::decode::FeedStats, u64) {
-        (self.feed.stats(), self.decoder.decoded())
+        (self.feed.stats(), self.decoded())
     }
 
     /// Whether the graphics card decodes it.
     #[cfg(test)]
     fn on_card(&self) -> bool {
-        self.decoder.on_card()
+        self.with_decoder(VideoDecoder::on_card).unwrap_or(false)
     }
 
     /// Frames received and frames decoded so far.
     pub(crate) fn progress(&self) -> (u64, u64) {
-        (self.feed.pushed(), self.decoder.decoded())
+        (self.feed.pushed(), self.decoded())
+    }
+}
+
+impl Drop for LiveVideo {
+    fn drop(&mut self) {
+        let mut slot = self.decoder.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Decoder::Running(decoder) = std::mem::replace(&mut *slot, Decoder::Over) {
+            let stop = move || drop(decoder);
+            let _ = std::thread::Builder::new().name("kc-video-stop".to_owned()).spawn(stop);
+        }
     }
 }
 
@@ -391,7 +433,12 @@ mod tests {
         let pushed: Arc<Mutex<Vec<Instant>>> = Arc::default();
         let delays: Rc<RefCell<Vec<f32>>> = Rc::default();
         let (last, into) = (pushed.clone(), delays.clone());
-        let decoded = video.decoder.counter();
+        let decoded = loop {
+            if let Some(counter) = video.with_decoder(VideoDecoder::counter) {
+                break counter;
+            }
+            turn(5);
+        };
         video.paintable.connect_invalidate_contents(move |_| {
             let made = decoded.load(std::sync::atomic::Ordering::Relaxed) as usize;
             if let Some(at) = made.checked_sub(1).and_then(|last_made| last.lock().unwrap().get(last_made).copied()) {
