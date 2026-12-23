@@ -2542,6 +2542,61 @@ impl AppState {
                     }
                 });
             }
+            // `smears`: a long DM, scrolled up and down again to its end by
+            // wheel; "demo: rest" once still, then the window fades and
+            // comes back, which draws every pixel anew ("demo: redrawn"). A
+            // picture of the screen taken at each must be the same: a
+            // difference is what the scroll left behind.
+            "smears" => {
+                for index in 0..600u64 {
+                    let id = id_at(36_000_000 - index * 60_000, index);
+                    let mut value = message(id, 1 + index % 2, "there's more food but alot of it i can't eat");
+                    value["channel_id"] = json!(DM.to_string());
+                    value.as_object_mut().map(|object| object.remove("guild_id"));
+                    store.apply("MESSAGE_CREATE", &value);
+                }
+                if let Some(dm) = channel(DM) {
+                    self.open_channel(dm);
+                }
+                for (at, steps) in [(2500, -2.0), (3200, -2.0), (3900, 2.0), (4600, 3.0)] {
+                    let app = self.clone();
+                    glib::timeout_add_local_once(Duration::from_millis(at), move || {
+                        crate::smooth_scroll::glide_by(&app.messages_scroll, steps);
+                    });
+                }
+                // Then slowly, a pixel at a time, with something else moving:
+                // the end of a glide on a fast monitor.
+                let app = self.clone();
+                glib::timeout_add_local_once(Duration::from_millis(5300), move || {
+                    let spinner = gtk::Spinner::builder().spinning(true).halign(gtk::Align::End).valign(gtk::Align::Start).build();
+                    if let Some(over) = app.messages_scroll.ancestor(gtk::Overlay::static_type()).and_downcast::<gtk::Overlay>() {
+                        over.add_overlay(&spinner);
+                    }
+                    let adjustment = app.messages_scroll.vadjustment();
+                    adjustment.set_value(adjustment.value() - 8.0);
+                    let left = std::cell::Cell::new(8);
+                    glib::timeout_add_local(Duration::from_millis(100), move || {
+                        adjustment.set_value(adjustment.value() + 1.0);
+                        left.set(left.get() - 1);
+                        if left.get() > 0 {
+                            return glib::ControlFlow::Continue;
+                        }
+                        spinner.set_visible(false);
+                        glib::ControlFlow::Break
+                    });
+                });
+                let app = self.clone();
+                glib::timeout_add_local_once(Duration::from_millis(6500), move || {
+                    eprintln!("demo: rest");
+                    glib::timeout_add_local_once(Duration::from_millis(2500), move || {
+                        app.window.set_opacity(0.5);
+                        glib::timeout_add_local_once(Duration::from_millis(500), move || {
+                            app.window.set_opacity(1.0);
+                            glib::timeout_add_local_once(Duration::from_millis(1000), || eprintln!("demo: redrawn"));
+                        });
+                    });
+                });
+            }
             "font-toggle" => {
                 // Theming's "Use Discord's Font" switched on and off by its
                 // own switch, as a click does.

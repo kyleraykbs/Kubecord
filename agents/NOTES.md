@@ -1913,3 +1913,10 @@ Demos: `KUBECORD_DEMO=places-…` (list at the top of `demo.rs`).
 - Interface Size (`interface_size.rs`) replaces `measure` and `size_allocate` in GtkWindow's class and `show` in GtkPopover's. `window.width()` and `default_size()` stay in the system's pixels: use `inner_size` for something inside the window, `picture_scale` for the pixels to fetch.
 - `KUBECORD_DEMO=picture-sizes` prints text and picture sizes. `KC_SCALE=2 scripts/headless` for a dense screen. The desktop's own font comes through the portal even with `GSETTINGS_BACKEND=memory`; `GDK_DEBUG=no-portals` stops that.
 - Wine draws letters with parts missing, in other fonts than Tahoma too, and did before this: look at sizes there, not at letter shapes. Its message font is 11 px unless `WindowMetrics\\MessageFont` is set.
+
+## Dots left under text by a scroll (2026-12-23)
+
+- GTK (4.24, Vulkan and OpenGL; not cairo) takes a text's part of the window to be its unhinted outline, then draws it at the nearest whole pixel: up to half a pixel lower, so the faint row under round letters can be outside and is never drawn over. Which font sizes do it is chance (baseline 21.76 for JetBrains Mono 16 pt: yes; 12 pt: no). A list's part ends with its lowest text, so it showed under the last message. `GSK_DEBUG=full-redraw` hides it. The scroll position is not the cause: the viewport places its content on whole pixels.
+- `text_edges.rs` replaces `snapshot` in GtkLabel's class and adds a clear strip above and below the letters. They must not overlap the letters (an opacity over overlapping nodes costs an offscreen).
+- To see it, the text has to rest a few frames between one-pixel steps while something else is drawn (a glide's end on a fast monitor); otherwise the buffers' older damage covers it. `KUBECORD_DEMO=smears` does that: `weston --debug --renderer=gl` and `weston-screenshooter` at "demo: rest" and "demo: redrawn", in JetBrains Mono 16, must give the same picture.
+- `dbus-run-session` starts portals and the keyring helper on its bus, on the desktop's display. A `--config-file` without service folders does not.
