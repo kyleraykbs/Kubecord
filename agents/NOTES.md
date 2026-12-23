@@ -1836,3 +1836,12 @@ Demos: `KUBECORD_DEMO=places-…` (list at the top of `demo.rs`).
 - `KUBECORD_DEMO=long-message` with `KUBECORD_LONG_SEND=ask|file|messages`.
 - The phone app does not ask yet.
 - Shared pictures no longer quote a redacted message above the answers to it (`without_redacted_reply`).
+
+## Text size on Windows, picture sizes, Interface Size (2026-12-22)
+
+- GTK on Windows takes the message box font, Segoe UI 9 pt (12 px); everything else here is laid out around 15-16 px. `platform/windows/font.rs` makes it a third larger (16 px), from `SystemParametersInfoForDpi` at 96 DPI, so no monitor's scale gets in. Windows' own Text Size should come with it (not tried).
+- `GtkPicture` wishes for as many pixels as its image has; `set_size_request` is only the least. Put pictures of a known size in `fitted::Fitted`. Its height at width -1 is the least at any width: `GtkBox` never goes below that, so the full height there leaves a gap under a shrunk picture.
+- A tester's screenshot had one picture about 900 px wide. Not reproduced; no code path for it was found, only that `Fitted` now rules it out for attachments, embeds, links and stickers.
+- Interface Size (`interface_size.rs`) replaces `measure` and `size_allocate` in GtkWindow's class and `show` in GtkPopover's. `window.width()` and `default_size()` stay in the system's pixels: use `inner_size` for something inside the window, `picture_scale` for the pixels to fetch.
+- `KUBECORD_DEMO=picture-sizes` prints text and picture sizes. `KC_SCALE=2 scripts/headless` for a dense screen. The desktop's own font comes through the portal even with `GSETTINGS_BACKEND=memory`; `GDK_DEBUG=no-portals` stops that.
+- Wine draws letters with parts missing, in other fonts than Tahoma too, and did before this: look at sizes there, not at letter shapes. Its message font is 11 px unless `WindowMetrics\\MessageFont` is set.

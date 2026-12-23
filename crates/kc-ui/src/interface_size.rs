@@ -86,10 +86,11 @@ fn outer(size: i32, scale: f64) -> i32 {
     (f64::from(size) * scale - 1e-6).ceil() as i32
 }
 
-/// The smallest window, in the interface's pixels. Its contents need more
-/// where the system's text is large.
+/// The room everything needs at once (servers, channels, a chat and its
+/// members), in the interface's pixels: more where the system's text is
+/// large.
 fn smallest(text: f64) -> (i32, i32) {
-    let (width, height) = crate::window_size::SMALLEST;
+    let (width, height) = (860, 440);
     let larger = (text / 16.0).max(1.0);
     ((f64::from(width) * larger) as i32, (f64::from(height) * larger) as i32)
 }
@@ -391,7 +392,7 @@ mod tests {
         assert_eq!(fitting(2.0, Some((2560, 1440)), small), 2.0);
         assert_eq!(fitting(1.5, None, small), 1.5);
         let held = fitting(2.0, Some((1280, 720)), small);
-        assert!(held > 1.5 && held < 1.7, "{held}");
+        assert!(held > 1.4 && held < 1.55, "{held}");
         // Large text needs a larger window.
         assert!(fitting(2.0, Some((1280, 720)), smallest(21.0)) < held);
         // Never less than the system's size, nor more than asked for.
@@ -450,9 +451,9 @@ mod tests {
         // The same popover again, at another size.
         popover.popdown();
         assert!(wait(|| !inside.is_mapped()));
-        apply(200);
+        apply(125);
         popover.popup();
-        assert!(wait(|| inside.is_mapped() && bounds(&inside) == (160.0, 40.0)), "{:?}", bounds(&inside));
+        assert!(wait(|| inside.is_mapped() && bounds(&inside) == (100.0, 25.0)), "{:?}", bounds(&inside));
         popover.popdown();
         popover.unparent();
 

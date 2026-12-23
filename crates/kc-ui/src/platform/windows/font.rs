@@ -19,6 +19,10 @@ pub(crate) fn set_font() {
         return;
     };
     let mut font = pango::FontDescription::from_string(&settings.gtk_font_name().unwrap_or_default());
+    // GTK writes the name of a font Pango cannot find as "(NULL)".
+    if font.family().is_none_or(|family| family.is_empty() || family.contains("NULL")) {
+        font.set_family("Segoe UI");
+    }
     // In points, which are 1/72 inch at 96 DPI: the scale comes on top.
     let points = pixels * LARGER * 72.0 / 96.0;
     font.set_size((points * f64::from(pango::SCALE)).round() as i32);
