@@ -1,0 +1,68 @@
+On Windows nothing makes GTK wait between frames. When they take longer than
+the screen's refresh interval, each is due as soon as the last one ends, and
+as they have a higher priority than idle callbacks those never run while
+anything moves. This leaves some time after each frame.
+
+--- a/gdk/gdkframeclockidle.c
++++ b/gdk/gdkframeclockidle.c
+@@ -58,8 +58,19 @@
+   GSource *source;
+ 
+   guint paint_is_thaw : 1;
++  guint made_room : 1;
+ };
+ 
++/* Where the windowing system does not throttle us, a frame that takes longer
++ * than the refresh interval is followed by the next one at once, and
++ * everything with a lower priority, such as idle callbacks, never runs. So
++ * after every frame there is some time without any, in all windows.
++ */
++#define ROOM_MIN (2 * G_NSEC_PER_SEC / 1000)
++#define ROOM_MAX (8 * G_NSEC_PER_SEC / 1000)
++
++static uint64_t room_until;
++
+ G_DEFINE_TYPE_WITH_PRIVATE (GdkFrameClockIdle, gdk_frame_clock_idle, GDK_TYPE_FRAME_CLOCK)
+ 
+ static void
+@@ -356,11 +367,31 @@
+   GdkFrameClockIdlePrivate *priv = gdk_frame_clock_idle_get_instance_private (self);
+   GdkFrameClock *clock = GDK_FRAME_CLOCK (self);
+ 
++  uint64_t began, ended, room;
++
+   priv->source = NULL;
++
++  /* Another window's frame just ended. Only wait once, so that windows
++   * take turns.
++   */
++  began = g_get_monotonic_time_ns ();
++  if (began < room_until && !priv->made_room)
++    {
++      priv->made_room = TRUE;
++      priv->min_next_frame_time = MAX (priv->min_next_frame_time, room_until);
++      maybe_start_idle (self, priv->paint_is_thaw);
++      return G_SOURCE_REMOVE;
++    }
++
++  priv->made_room = FALSE;
+   priv->min_next_frame_time = 0;
+ 
+   gdk_frame_clock_frame (GDK_FRAME_CLOCK (self));
+ 
++  ended = g_get_monotonic_time_ns ();
++  room = CLAMP ((ended - began) / 4, ROOM_MIN, ROOM_MAX);
++  room_until = ended + room;
++
+   /* If there is throttling in the backend layer, then we'll do another
+    * update as soon as the backend unthrottles (if there is work to do),
+    * otherwise we need to figure when the next frame should be.
+@@ -378,7 +409,7 @@
+        * receiving "frame drawn" events shortly after losing them, then we should still be in sync.
+        */
+       uint64_t smooth_cycle_start = priv->smoothed_frame_time_base - priv->smoothed_frame_time_phase;
+-      priv->min_next_frame_time = smooth_cycle_start + priv->smoothed_frame_time_period;
++      priv->min_next_frame_time = MAX (smooth_cycle_start + priv->smoothed_frame_time_period, room_until);
+ 
+       maybe_start_idle (self, FALSE);
+     }

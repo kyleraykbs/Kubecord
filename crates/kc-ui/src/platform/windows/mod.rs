@@ -3,6 +3,8 @@
 
 mod captcha;
 mod files;
+#[cfg(test)]
+mod frames;
 mod instance;
 mod picker;
 mod screens;
