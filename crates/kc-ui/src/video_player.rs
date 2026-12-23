@@ -137,6 +137,7 @@ impl AppState {
         if frame.has_css_class("kc-inline-playing") {
             return;
         }
+        crate::web_video::stop();
         frame.add_css_class("kc-inline-playing");
         for widget in &cover {
             widget.set_visible(false);
@@ -167,6 +168,7 @@ impl AppState {
             let cover = cover.clone();
             let restore = restore.clone();
             let link = link.clone();
+            let page = matches!(source, InlineSource::Page(_));
             let start = move |uris: Vec<String>| {
                 let Some(frame) = frame.upgrade() else {
                     return;
@@ -179,7 +181,7 @@ impl AppState {
                     app.tell("This video cannot be played here.", 5);
                     return;
                 };
-                app.show_inline_stream(&frame, cover.clone(), stream, link.clone());
+                app.show_inline_stream(&frame, cover.clone(), stream, link.clone(), page);
             };
             move |uris: Vec<String>| crate::platform::when_media_ready(move || start(uris))
         };
@@ -215,6 +217,9 @@ impl AppState {
                         Err(error) => {
                             (restore.get_ref())();
                             let message = match error {
+                                ResolveError::Missing if crate::web_video::WebVideo::of(&key, None, "").is_some() => {
+                                    "This video only plays on its own site: opening it in your browser".to_owned()
+                                }
                                 ResolveError::Missing => {
                                     "Videos from websites play here with yt-dlp installed: opening it in your browser".to_owned()
                                 }
@@ -230,13 +235,15 @@ impl AppState {
     }
 
     /// Puts a playing stream over `frame`'s poster, with a pop-out button
-    /// revealed on hover.
+    /// revealed on hover. `page`: `link` is a website's page, which opens in
+    /// the browser if the video does not even start.
     fn show_inline_stream(
         self: &Rc<Self>,
         frame: &gtk::Overlay,
         cover: Vec<gtk::Widget>,
         stream: crate::media_stream::UriStream,
         link: String,
+        page: bool,
     ) {
         let video = crate::video_controls::Player::new();
         video.set_halign(gtk::Align::Fill);
@@ -305,6 +312,7 @@ impl AppState {
         let app = self.clone();
         let closer = close.clone();
         let moving = video.clone();
+        let target = link.clone();
         pop.connect_clicked(move |_| {
             // The same widget moves, controls and all: a new one would set
             // its seek bar up afresh and seek the stream while doing it.
@@ -317,6 +325,10 @@ impl AppState {
         stream.connect_error_notify(move |stream| {
             if let Some(error) = stream.error() {
                 closer(false);
+                if page && stream.timestamp() == 0 {
+                    app.tell(&format!("Could not play this here ({}): opening it in your browser", error.message()), 6);
+                    return open_uri(Some(app.window.upcast_ref()), &target);
+                }
                 app.tell(&format!("Could not play the video: {}", error.message()), 6);
             }
         });

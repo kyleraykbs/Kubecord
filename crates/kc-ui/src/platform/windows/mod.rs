@@ -30,7 +30,7 @@ pub(crate) use font::set_font;
 pub(crate) use glass::{set_glass, watch};
 pub(crate) use instance::another_is_running;
 pub(crate) use toasts::{Notification, notify, withdraw};
-pub(crate) use webview::{Events, Setup, WebWindow, missing as web_view_missing};
+pub(crate) use webview::{Events, Setup, WebWindow, installed as web_view_installed, missing as web_view_missing};
 
 /// The window as Windows knows it, once it is up.
 fn handle_of(window: &impl IsA<gtk::Window>) -> Option<::windows::Win32::Foundation::HWND> {

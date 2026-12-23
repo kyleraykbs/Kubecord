@@ -360,9 +360,11 @@ The smaller differences are listed in
   sent as several messages automatically.
 - **Media**: images, videos and GIFs with a zooming viewer; right-click any of
   them to copy the link, open it in a browser or save it. Videos play right in
-  the chat, with a pop-out button for a window of their own; YouTube and other
-  website videos play there too when [yt-dlp](https://github.com/yt-dlp/yt-dlp)
-  is installed (the Nix package brings it).
+  the chat, with a pop-out button for a window of their own. YouTube, Vimeo and
+  Twitch links play in the site's own player: in the chat on Linux, in a
+  window on Windows. Other websites' videos play in the chat when
+  [yt-dlp](https://github.com/yt-dlp/yt-dlp) is installed (the Nix package
+  brings it).
 - **Attachments**: embeds and files (with download), and previews of files
   before you send them. Drop or paste files to upload them; a picture that's
   too large can be compressed to fit. Remove the link previews from your own

@@ -7,15 +7,17 @@ use std::rc::Rc;
 use webview2_com::Microsoft::Web::WebView2::Win32::{
     COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL, CreateCoreWebView2EnvironmentWithOptions,
     GetAvailableCoreWebView2BrowserVersionString, ICoreWebView2,
-    ICoreWebView2Controller, ICoreWebView2Environment, ICoreWebView2Environment10, ICoreWebView2Settings2,
+    ICoreWebView2Controller, ICoreWebView2Environment, ICoreWebView2EnvironmentOptions, ICoreWebView2Environment10, ICoreWebView2Settings2,
 };
 use webview2_com::{
     AddScriptToExecuteOnDocumentCreatedCompletedHandler, CoTaskMemPWSTR,
+    ContainsFullScreenElementChangedEventHandler, CoreWebView2EnvironmentOptions,
     CreateCoreWebView2ControllerCompletedHandler, CreateCoreWebView2EnvironmentCompletedHandler,
     ExecuteScriptCompletedHandler, NewWindowRequestedEventHandler, WebMessageReceivedEventHandler,
     WebResourceRequestedEventHandler,
 };
 use windows::Win32::Foundation::{E_FAIL, HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::GetActiveWindow;
 use windows::Win32::UI::Shell::SHCreateMemStream;
@@ -23,7 +25,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CW_USEDEFAULT, CreateMenu, CreateWindowExW, DefWindowProcW, DestroyWindow, GWLP_USERDATA,
     GetClassNameW, GetClientRect, GetWindowLongPtrW, IDC_ARROW, LoadCursorW, MF_STRING, PostMessageW, RegisterClassW, SW_RESTORE,
     SW_SHOW, SetForegroundWindow, SetMenu, SetWindowLongPtrW, ShowWindow, WINDOW_EX_STYLE, WM_CLOSE, WM_COMMAND,
-    WM_NCDESTROY, WM_SIZE, WNDCLASSW, WS_OVERLAPPEDWINDOW,
+    WM_NCDESTROY, WM_SIZE, WNDCLASSW, WS_OVERLAPPEDWINDOW, GWL_STYLE, GetMenu, GetWindowPlacement, HMENU, HWND_TOP,
+    SWP_FRAMECHANGED, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SetWindowPlacement, SetWindowPos, SetWindowTextW,
+    WINDOWPLACEMENT,
 };
 use windows::core::{HSTRING, Interface, PCWSTR, PWSTR, Result, w};
 
@@ -42,6 +46,8 @@ pub(crate) struct Setup {
     pub inspector: bool,
     /// Stays in front of Kubecord's own window.
     pub on_top_of_app: bool,
+    /// Sound and video start without a click in the page.
+    pub autoplay: bool,
     /// Entries for its menu bar; none: no bar.
     pub menu: &'static [&'static str],
 }
@@ -53,6 +59,11 @@ pub(crate) struct Events {
     pub menu: Box<dyn Fn(usize)>,
     /// The window is gone. Called exactly once.
     pub closed: Box<dyn Fn()>,
+    /// The page wants to open an address in another window; without this
+    /// nothing happens then.
+    pub link: Option<Box<dyn Fn(&str)>>,
+    /// The web view could not start; `closed` follows.
+    pub failed: Option<Box<dyn Fn()>>,
 }
 
 /// What an open window has.
@@ -67,6 +78,15 @@ struct Open {
     scripts: RefCell<Vec<String>>,
     /// The view's names for them, to take them out again.
     added: RefCell<Vec<String>>,
+    /// How the window was before it filled the screen.
+    before: Cell<Option<Before>>,
+}
+
+#[derive(Clone, Copy)]
+struct Before {
+    style: isize,
+    place: WINDOWPLACEMENT,
+    menu: HMENU,
 }
 
 /// A web window, for as long as it is open; after that nothing it is told
@@ -123,6 +143,12 @@ impl WebWindow {
         let folder = kc_core::paths::cache_dir()
             .map(|dir| dir.join(setup.folder).to_string_lossy().into_owned())
             .unwrap_or_default();
+        let options = setup.autoplay.then(|| {
+            let options = CoreWebView2EnvironmentOptions::default();
+            // SAFETY: nothing else has the options yet.
+            unsafe { options.set_additional_browser_arguments("--autoplay-policy=no-user-gesture-required".to_owned()) };
+            ICoreWebView2EnvironmentOptions::from(options)
+        });
         let open = Box::new(Open {
             setup,
             events,
@@ -131,6 +157,7 @@ impl WebWindow {
             waiting: Cell::new(false),
             scripts: RefCell::new(vec![BRIDGE.to_owned()]),
             added: RefCell::new(Vec::new()),
+            before: Cell::new(None),
         });
         // SAFETY: as above.
         unsafe {
@@ -143,7 +170,7 @@ impl WebWindow {
         }));
         // SAFETY: the handler keeps itself alive until it has run.
         or_close(window, unsafe {
-            CreateCoreWebView2EnvironmentWithOptions(PCWSTR::null(), &HSTRING::from(folder), None, &made)
+            CreateCoreWebView2EnvironmentWithOptions(PCWSTR::null(), &HSTRING::from(folder), options.as_ref(), &made)
         });
         Ok(Self(window))
     }
@@ -184,6 +211,13 @@ impl WebWindow {
         }
     }
 
+    pub(crate) fn set_title(&self, title: &str) {
+        if self.state().is_some() {
+            // SAFETY: a window of ours.
+            let _ = unsafe { SetWindowTextW(self.0, &HSTRING::from(title)) };
+        }
+    }
+
     pub(crate) fn inspect(&self) {
         if let Some(view) = self.state().and_then(Open::view) {
             // SAFETY: COM on the thread the view belongs to.
@@ -210,17 +244,22 @@ impl WebWindow {
 /// Where Microsoft gives WebView2 away; most PCs have it already.
 const DOWNLOAD: &str = "https://go.microsoft.com/fwlink/p/?LinkId=2124703";
 
-/// Whether this PC lacks WebView2; if so, says where to get it. `what`
-/// needs it.
-pub(crate) fn missing(app: &Rc<crate::shell::AppState>, what: &str) -> bool {
-    use libadwaita as adw;
-    use libadwaita::prelude::*;
+/// Whether this PC has WebView2.
+pub(crate) fn installed() -> bool {
     let mut version = PWSTR::null();
     // SAFETY: `version` is written to; what it points to then is ours, and
     // freed by CoTaskMemPWSTR.
     let found = unsafe { GetAvailableCoreWebView2BrowserVersionString(PCWSTR::null(), &mut version) };
     let version = CoTaskMemPWSTR::from(version).to_string();
-    if found.is_ok() && !version.is_empty() {
+    found.is_ok() && !version.is_empty()
+}
+
+/// Whether this PC lacks WebView2; if so, says where to get it. `what`
+/// needs it.
+pub(crate) fn missing(app: &Rc<crate::shell::AppState>, what: &str) -> bool {
+    use libadwaita as adw;
+    use libadwaita::prelude::*;
+    if installed() {
         return false;
     }
     tracing::warn!(what, "WebView2 is not on this computer");
@@ -250,6 +289,9 @@ fn failed() -> windows::core::Error {
 fn or_close(window: HWND, result: Result<()>) {
     if let Err(error) = result {
         tracing::warn!(%error, "the web view could not start; is WebView2 installed?");
+        if let Some(failed) = open_of(window).and_then(|open| open.events.failed.as_ref()) {
+            failed();
+        }
         close(window);
     }
 }
@@ -353,8 +395,26 @@ fn ready(window: HWND, environment: &ICoreWebView2Environment, controller: ICore
         )?;
         // No windows of the page's own, as in the Linux version.
         view.add_NewWindowRequested(
-            &NewWindowRequestedEventHandler::create(Box::new(|_, request| {
-                request.map_or(Ok(()), |request| request.SetHandled(true))
+            &NewWindowRequestedEventHandler::create(Box::new(move |_, request| {
+                let Some(request) = request else { return Ok(()) };
+                request.SetHandled(true)?;
+                if let Some(link) = open_of(window).and_then(|open| open.events.link.as_ref()) {
+                    let mut address = PWSTR::null();
+                    request.Uri(&mut address)?;
+                    link(&CoTaskMemPWSTR::from(address).to_string());
+                }
+                Ok(())
+            })),
+            &mut token,
+        )?;
+        view.add_ContainsFullScreenElementChanged(
+            &ContainsFullScreenElementChangedEventHandler::create(Box::new(move |view, _| {
+                let mut full = Default::default();
+                if let (Some(view), Some(open)) = (view, open_of(window)) {
+                    view.ContainsFullScreenElement(&mut full)?;
+                    open.fill_screen(window, full.as_bool());
+                }
+                Ok(())
             })),
             &mut token,
         )?;
@@ -377,6 +437,39 @@ impl Open {
         // SAFETY: as above.
         if let Err(error) = unsafe { view.Navigate(&HSTRING::from(self.setup.address)) } {
             tracing::warn!(%error, "the web view could not show its page");
+        }
+    }
+
+    /// The window without its frame over the whole screen it is on, or as it
+    /// was before.
+    fn fill_screen(&self, window: HWND, full: bool) {
+        // SAFETY: this window's own frame, on its own thread; what is
+        // written to lives through each call.
+        unsafe {
+            if let Some(before) = self.before.take() {
+                if full {
+                    self.before.set(Some(before));
+                    return;
+                }
+                SetWindowLongPtrW(window, GWL_STYLE, before.style);
+                let _ = SetMenu(window, Some(before.menu));
+                let _ = SetWindowPlacement(window, &before.place);
+                let _ = SetWindowPos(window, None, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED);
+            } else if full {
+                let mut place = WINDOWPLACEMENT { length: size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() };
+                let mut screen = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+                let monitor = MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST);
+                if GetWindowPlacement(window, &mut place).is_err() || !GetMonitorInfoW(monitor, &mut screen).as_bool() {
+                    return;
+                }
+                let style = GetWindowLongPtrW(window, GWL_STYLE);
+                self.before.set(Some(Before { style, place, menu: GetMenu(window) }));
+                let _ = SetMenu(window, None);
+                SetWindowLongPtrW(window, GWL_STYLE, style & !(WS_OVERLAPPEDWINDOW.0 as isize));
+                let area = screen.rcMonitor;
+                let (width, height) = (area.right - area.left, area.bottom - area.top);
+                let _ = SetWindowPos(window, Some(HWND_TOP), area.left, area.top, width, height, SWP_FRAMECHANGED);
+            }
         }
     }
 

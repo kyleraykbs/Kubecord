@@ -1915,3 +1915,12 @@ Demos: `KUBECORD_DEMO=places-…` (list at the top of `demo.rs`).
 - Interface Size (`interface_size.rs`) replaces `measure` and `size_allocate` in GtkWindow's class and `show` in GtkPopover's. `window.width()` and `default_size()` stay in the system's pixels: use `inner_size` for something inside the window, `picture_scale` for the pixels to fetch.
 - `KUBECORD_DEMO=picture-sizes` prints text and picture sizes. `KC_SCALE=2 scripts/headless` for a dense screen. The desktop's own font comes through the portal even with `GSETTINGS_BACKEND=memory`; `GDK_DEBUG=no-portals` stops that.
 - Wine draws letters with parts missing, in other fonts than Tahoma too, and did before this: look at sizes there, not at letter shapes. Its message font is 11 px unless `WindowMetrics\\MessageFont` is set.
+
+## YouTube, Vimeo and Twitch in the site's own player (2026-12-23)
+
+- Without yt-dlp (every Windows PC) a click on a YouTube preview only opened the browser. Now `web_video.rs` shows the site's embedded player in a page of ours, after the click; yt-dlp and then the browser come after it, when there is no web view or the site refuses (YouTube's errors 101, 150, 153). Only known players are loaded: `video.url` comes from whatever page was linked.
+- The page says it is `https://discord.com/`, as Discord's own is; the site gets that as the referrer. The session is in memory only and shared with nothing.
+- Linux (`web_video_webkit.rs`): in the thumbnail's place. A row drawn anew (a reaction) hands the video on (`leave`/`enter` in `rebuild_row`). It stops when its row leaves the window's tree: another channel, or trimmed. WebKit starts nothing with sound unless the view's `WebsitePolicies` say `Allow`; the setting about gestures is not enough. For full screen WebKit fills the screen with whatever window the view is in, so it moves to one of its own first, and back.
+- Windows (`web_video_webview2.rs`): a window. WebView2 is a window over what GTK draws: in the chat it would trail behind scrolling and cover dialogs. **Playing there has not been seen**: it compiles, and under Wine without WebView2 the browser fallback shows. To check on a PC: it starts by itself with sound, full screen and back, Open in Browser, links in the player.
+- `KUBECORD_DEMO=web-video` with `KUBECORD_WEB_VIDEOS` and `KUBECORD_WEB_STEPS` (see demo.rs). Give it its own `XDG_RUNTIME_DIR`: a private session bus starts portals that would mount in the real one. Give it a stub browser in `mimeapps.list` too.
+- Vimeo 76979871 stayed black in WebKitGTK, 1084537 played; not looked into.

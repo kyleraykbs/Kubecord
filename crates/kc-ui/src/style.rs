@@ -723,6 +723,19 @@ popover.kc-autoscroll.background > contents {
     border-radius: 8px;
 }
 
+.kc-video-frame .kc-web-video {
+    border-radius: 8px;
+}
+
+.kc-web-video-buttons > button {
+    background-color: alpha(black, 0.6);
+    color: white;
+}
+
+.kc-web-video-buttons > button:hover {
+    background-color: alpha(black, 0.8);
+}
+
 .kc-media-tag {
     padding: 1px 5px;
     border-radius: 4px;

@@ -29,6 +29,7 @@ pub(crate) fn show_captcha(prompt: &str, page: String, finish: impl Fn(Option<St
         private: true,
         inspector: false,
         on_top_of_app: true,
+        autoplay: false,
         menu: &[],
     };
     let (answer, shown) = (solved.clone(), window.clone());
@@ -46,6 +47,8 @@ pub(crate) fn show_captcha(prompt: &str, page: String, finish: impl Fn(Option<St
         }),
         menu: Box::new(|_| {}),
         closed: Box::new(move || closed(solved.take())),
+        link: None,
+        failed: None,
     };
     match WebWindow::open(setup, events) {
         Ok(opened) => {
