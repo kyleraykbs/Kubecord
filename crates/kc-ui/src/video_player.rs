@@ -97,7 +97,12 @@ impl AppState {
                         if let Err(error) = kc_media::init() {
                             return app.tell(&format!("Could not play that video: {error}"), 5);
                         }
-                        let media = gtk::MediaFile::for_filename(&path);
+                        let stream = glib::filename_to_uri(&path, None)
+                            .ok()
+                            .and_then(|uri| crate::media_stream::UriStream::new(&[uri.into()]));
+                        let Some(media) = stream else {
+                            return app.tell("This video cannot be played here.", 5);
+                        };
                         video.set_media_stream(Some(&media));
                         media.play();
                         stack.set_visible_child_name("video");

@@ -34,7 +34,8 @@ impl UriStream {
     /// lacks the elements it needs.
     pub fn new(uris: &[String]) -> Option<Self> {
         let stream: Self = glib::Object::new();
-        stream.imp().build(&stream, uris)?;
+        *stream.imp().uris.borrow_mut() = uris.to_vec();
+        stream.imp().build(&stream)?;
         Some(stream)
     }
 }
@@ -54,6 +55,11 @@ mod imp {
         pub audio: Arc<Mutex<(bool, f64)>>,
         pub has_audio: Arc<Mutex<bool>>,
         pub has_video: Arc<Mutex<bool>>,
+        pub uris: RefCell<Vec<String>>,
+        /// The graphics card's decoder failed: the processor decodes.
+        pub on_processor: Cell<bool>,
+        /// Where to go on, once the processor has taken over.
+        pub go_on_at: Cell<Option<gst::ClockTime>>,
     }
 
     #[glib::object_subclass]
@@ -149,7 +155,7 @@ mod imp {
     }
 
     impl UriStream {
-        pub fn build(&self, obj: &super::UriStream, uris: &[String]) -> Option<()> {
+        pub fn build(&self, obj: &super::UriStream) -> Option<()> {
             kc_media::init().ok()?;
             let pipeline = gst::Pipeline::new();
             let sink = gst::ElementFactory::make("gtk4paintablesink").build().ok()?;
@@ -169,13 +175,14 @@ mod imp {
             });
             *self.paintable.borrow_mut() = Some(paintable);
 
-            for uri in uris.iter().take(2) {
+            for uri in self.uris.borrow().iter().take(2) {
                 // `download`: an HTTP stream is buffered into a file the
                 // demuxer can read anywhere in, so YouTube's fragmented MP4
                 // can be seeked (fed as a plain stream, it cannot).
                 let decode = gst::ElementFactory::make("uridecodebin")
                     .property("uri", uri)
                     .property("download", uri.starts_with("http"))
+                    .property("force-sw-decoders", self.on_processor.get())
                     // Only a window of it is kept (not the whole video).
                     .property("ring-buffer-max-size", 64u64 * 1024 * 1024)
                     .build()
@@ -268,6 +275,17 @@ mod imp {
         fn message(&self, obj: &super::UriStream, message: &gst::Message) {
             match message.view() {
                 gst::MessageView::AsyncDone(_) => {
+                    if let Some(position) = self.go_on_at.take()
+                        && let Some(pipeline) = self.pipeline.borrow().as_ref()
+                    {
+                        let _ = pipeline.seek_simple(gst::SeekFlags::FLUSH | gst::SeekFlags::KEY_UNIT, position);
+                        if obj.is_playing() {
+                            let _ = pipeline.set_state(gst::State::Playing);
+                        }
+                        if self.prepared.get() {
+                            return;
+                        }
+                    }
                     let duration = self
                         .pipeline
                         .borrow()
@@ -289,6 +307,9 @@ mod imp {
                     }
                 }
                 gst::MessageView::Eos(_) => obj.stream_ended(),
+                gst::MessageView::Error(error) if self.try_processor(obj) => {
+                    tracing::warn!(error = %error.error(), debug = ?error.debug(), "the graphics card's decoder failed; playing on the processor");
+                }
                 gst::MessageView::Error(error) => {
                     tracing::warn!(error = %error.error(), debug = ?error.debug(), "video playback failed");
                     if let Some(pipeline) = self.pipeline.borrow().as_ref() {
@@ -299,6 +320,44 @@ mod imp {
                 _ => {}
             }
         }
+    }
+
+    impl UriStream {
+        /// Starts over with the processor's decoders from where the video is,
+        /// if the graphics card's were in use.
+        fn try_processor(&self, obj: &super::UriStream) -> bool {
+            let Some(old) = self.pipeline.borrow().clone() else {
+                return false;
+            };
+            if self.on_processor.get() || !decodes_on_card(&old) {
+                return false;
+            }
+            self.on_processor.set(true);
+            let position = if self.prepared.get() { gst::ClockTime::from_useconds(obj.timestamp().max(0) as u64) } else { gst::ClockTime::ZERO };
+            self.go_on_at.set(Some(position));
+            if let Some(ticker) = self.ticker.take() {
+                ticker.remove();
+            }
+            // This runs from the old watch, which must outlive the call.
+            let watch = self.watch.take();
+            glib::idle_add_local_once(move || drop(watch));
+            // Not on this thread: a driver in trouble may hang.
+            std::thread::spawn(move || {
+                let _ = old.set_state(gst::State::Null);
+            });
+            *self.has_audio.lock().unwrap() = false;
+            *self.has_video.lock().unwrap() = false;
+            self.build(obj).is_some()
+        }
+    }
+
+    fn decodes_on_card(pipeline: &gst::Pipeline) -> bool {
+        pipeline.iterate_recurse().into_iter().flatten().any(|element| {
+            element.factory().is_some_and(|factory| {
+                let class = factory.metadata("klass").unwrap_or_default();
+                class.contains("Decoder") && class.contains("Hardware")
+            })
+        })
     }
 
     fn make(name: &str) -> Option<gst::Element> {
@@ -428,6 +487,53 @@ fn streams_of(info: &serde_json::Value) -> Vec<SiteStream> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A video whose decoder on the graphics card fails goes on from where
+    /// it was. Needs a card with one (VA-API).
+    #[cfg(target_os = "linux")]
+    #[gtk::test]
+    #[ignore = "needs a graphics card"]
+    fn a_video_goes_on_when_the_card_fails() {
+        kc_media::init().unwrap();
+        let file = std::env::temp_dir().join(format!("kc-card-fails-{}.mp4", std::process::id()));
+        let made = gst::parse::launch(&format!(
+            "videotestsrc num-buffers=300 ! video/x-raw,format=I420,width=640,height=360,framerate=30/1 ! x264enc key-int-max=15 \
+             ! h264parse ! mp4mux ! filesink location={}",
+            file.display()
+        ))
+        .unwrap();
+        made.set_state(gst::State::Playing).unwrap();
+        made.bus().unwrap().timed_pop_filtered(gst::ClockTime::from_seconds(60), &[gst::MessageType::Eos]).unwrap();
+        made.set_state(gst::State::Null).unwrap();
+
+        let turn = |what: &str, until: &dyn Fn() -> bool| {
+            let began = Instant::now();
+            while !until() {
+                assert!(began.elapsed() < Duration::from_secs(10), "{what}: it stopped");
+                glib::MainContext::default().iteration(false);
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        };
+        let stream = UriStream::new(&[glib::filename_to_uri(&file, None).unwrap().into()]).unwrap();
+        stream.play();
+        turn("before", &|| stream.timestamp() > 2_000_000);
+        let pipeline = stream.imp().pipeline.borrow().clone().unwrap();
+        let names: Vec<_> = pipeline.iterate_recurse().into_iter().flatten().map(|element| element.name()).collect();
+        assert!(names.iter().any(|name| name.starts_with("va")), "not on the card: {names:?}");
+        pipeline
+            .post_message(gst::message::Error::builder(gst::CoreError::Failed, "the card was lost").src(&pipeline).build())
+            .unwrap();
+        let before = stream.timestamp();
+        turn("taking over", &|| stream.imp().on_processor.get());
+        assert_ne!(stream.imp().pipeline.borrow().as_ref(), Some(&pipeline));
+        turn("going on", &|| stream.timestamp() > before + 1_500_000);
+        assert!(stream.error().is_none() && stream.is_playing() && stream.intrinsic_width() == 640);
+        // Near where it was, not from the start.
+        let position = stream.imp().pipeline.borrow().as_ref().unwrap().query_position::<gst::ClockTime>().unwrap();
+        assert!(position.useconds() as i64 > before + 1_000_000, "{position}");
+        turn("ending", &|| stream.is_ended());
+        let _ = std::fs::remove_file(file);
+    }
 
     #[test]
     fn picked_formats_come_with_their_headers() {
