@@ -87,6 +87,7 @@ def main():
             else:
                 system.add(key)
 
+    put(ROOT / "packaging/windows/loaders.cache", "lib/gdk-pixbuf-2.0/2.10.0/loaders.cache")
     for data in DATA:
         put_all(SYSROOT / data, data)
     put_all(ROOT / "data/icons/hicolor", "share/icons/hicolor")
