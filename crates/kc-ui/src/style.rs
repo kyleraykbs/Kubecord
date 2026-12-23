@@ -126,8 +126,15 @@ toolbarview.kc-pane-chat > .top-bar .collapse-spacing {
     padding-top: 0;
     padding-bottom: 0;
 }
-toolbarview.kc-pane-chat > .top-bar .collapse-spacing headerbar.kc-chat-header {
+toolbarview.kc-pane-chat > .top-bar .collapse-spacing headerbar.kc-chat-header,
+.kc-pane-sidebar .top-bar headerbar {
     min-height: 46px;
+}
+/* The same height as the chat's header, or the line breaks where the two
+   meet: the server button's own padding made this one taller. */
+.kc-pane-sidebar .top-bar headerbar > windowhandle > box {
+    padding-top: 0;
+    padding-bottom: 0;
 }
 .kc-rail {
     background-color: @headerbar_shade_color;
@@ -1277,7 +1284,18 @@ image.kc-server-muted {
 }
 
 .kc-guild-menu {
-    padding: 2px 8px;
+    padding: 0 8px;
+}
+.kc-guild-menu > button {
+    padding-top: 2px;
+    padding-bottom: 2px;
+}
+
+/* In DMs it is a title without a menu, which GTK disables: not greyed. */
+.kc-guild-menu > button:disabled {
+    filter: none;
+    opacity: 1;
+    color: inherit;
 }
 
 .kc-guild-menu image {
