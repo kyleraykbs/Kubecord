@@ -1821,3 +1821,20 @@ Demos: `KUBECORD_DEMO=places-…` (list at the top of `demo.rs`).
 - `KUBECORD_DEMO=long-message` with `KUBECORD_LONG_SEND=ask|file|messages`.
 - The phone app does not ask yet.
 - Shared pictures no longer quote a redacted message above the answers to it (`without_redacted_reply`).
+
+## Middle-click scrolling, Paste in the menu, closing a profile (2026-12-22)
+
+- `autoscroll.rs`: attached by `smooth_scroll::attach`, so a new long list
+  needs only that. It listens on the window only while scrolling. Its
+  controllers are removed on the next idle: removing another controller
+  from inside one's handler crashes GTK (it keeps the next in its list).
+- The mark is a popover. A popover is at least twice its border radius
+  wide, so `border-radius: 9999px` makes one that covers the screen.
+- `Label::current_uri` is the link clicked or focused, not the hovered one;
+  the "pointer" cursor tells the latter.
+- `KUBECORD_AUDIT_MIDDLE=1` runs the scroll audit by middle click.
+- GTK turns `clipboard.paste` off as it opens a text view's menu without
+  text on the clipboard; the composer turns it back on once the menu maps.
+- Real clicks without the desktop: Xvfb, openbox, xcompmgr and xdotool from
+  nixpkgs with `GDK_BACKEND=x11`. xclip cannot stand in for a file manager:
+  it answers every format asked for with the same bytes.
