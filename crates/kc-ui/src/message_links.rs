@@ -26,6 +26,7 @@ use kc_http::cdn;
 use kc_state::{Message, State, permissions};
 
 use crate::content::format_time;
+use crate::fitted::Fitted;
 use crate::session::AccountId;
 use crate::shell::AppState;
 use crate::widgets::{hex_color, label, max_width};
@@ -309,15 +310,14 @@ impl AppState {
             let picture = gtk::Picture::new();
             picture.set_can_shrink(true);
             picture.set_content_fit(gtk::ContentFit::Cover);
-            picture.set_size_request(
-                ((f64::from(width) * scale) as i32).max(24),
-                ((f64::from(height) * scale) as i32).max(24),
+            let place = Fitted::new(
+                &picture,
+                (((f64::from(width) * scale) as i32).max(24), ((f64::from(height) * scale) as i32).max(24)),
             );
-            picture.set_halign(gtk::Align::Start);
             picture.add_css_class("kc-media");
             picture.set_overflow(gtk::Overflow::Hidden);
             self.images.set_picture(&picture, &cdn::resized(&url, 320, 240));
-            frame.append(&picture);
+            frame.append(&place);
         }
 
         // Where it is.

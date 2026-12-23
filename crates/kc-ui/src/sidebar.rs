@@ -1266,6 +1266,7 @@ impl AppState {
     }
 
     pub(crate) fn select_guild(self: &Rc<Self>, guild_id: Snowflake) {
+        crate::autoscroll::stop();
         self.note_server_opened(guild_id);
         // The web client asks for the server's voice channel statuses as it
         // opens one.
@@ -1316,6 +1317,8 @@ impl AppState {
         let Some((active, http, store)) = self.active() else {
             return;
         };
+        let filled = crate::paint_watch::channel_opens(&self.window);
+        crate::autoscroll::stop();
         self.withdraw_channel_notification(active, channel.id);
         kc_core::page::show_channel(channel.guild_id, channel.id);
         // Opening a DM, the web client asks whether a call is going on in it.
@@ -1399,6 +1402,7 @@ impl AppState {
             self.ack_channel(channel.id);
             self.composer.grab_focus();
         }
+        filled();
     }
 
     /// Subscribes to the open server channel's member list, once the list

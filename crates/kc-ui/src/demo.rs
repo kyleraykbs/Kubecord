@@ -1864,6 +1864,54 @@ impl AppState {
                 }
                 self.open_channel(general);
             }
+            "picture-sizes" => {
+                // One picture, GIF or video a message, from
+                // KUBECORD_DEMO_MEDIA: square.png 1024x1024, big.gif
+                // 900x900, short.mp4 640x360, small.png 60x40, and the
+                // square one again with its size left out or wrong.
+                let dir = std::env::var("KUBECORD_DEMO_MEDIA").unwrap_or_else(|_| "/tmp".to_owned());
+                let sizes = [
+                    ("square.png", "image/png", json!(1024), json!(1024)),
+                    ("big.gif", "image/gif", json!(900), json!(900)),
+                    ("short.mp4", "video/mp4", json!(640), json!(360)),
+                    ("small.png", "image/png", json!(60), json!(40)),
+                    ("square.png", "image/png", json!(null), json!(null)),
+                    ("square.png", "image/png", json!(400), json!(40)),
+                ];
+                let only = std::env::var("KUBECORD_PICTURE").ok().and_then(|at| at.parse::<usize>().ok());
+                for (at, (name, kind, width, height)) in sizes.into_iter().enumerate() {
+                    if only.is_some_and(|only| only != at) {
+                        continue;
+                    }
+                    let mut posted = message(id_at(60_000 - 5000 * at as u64, 30 + at as u64), if at % 2 == 0 { ADA } else { GRACE }, "general");
+                    posted["attachments"] = json!([{
+                        "id": (930 + at).to_string(), "filename": name, "size": 100000,
+                        "url": format!("file://{dir}/{name}"), "proxy_url": "",
+                        "content_type": kind, "width": width, "height": height,
+                    }]);
+                    store.apply("MESSAGE_CREATE", &posted);
+                }
+                self.open_channel(general);
+                let app = self.clone();
+                glib::timeout_add_local_once(Duration::from_millis(2500), move || {
+                    let mut told = std::collections::BTreeSet::new();
+                    for text in descendants::<gtk::Label>(&app.window.clone().upcast()) {
+                        let font = text.pango_context().font_description().unwrap_or_default();
+                        let points = f64::from(font.size()) / f64::from(gtk::pango::SCALE);
+                        let pixels = if font.is_size_absolute() { points } else { points * 96.0 / 72.0 };
+                        let words = text.text();
+                        if ["general", "grace", "ada", "Kubecord", "MEMBERS"].contains(&words.as_str()) && told.insert(format!("{words}{pixels}")) {
+                            let family = font.family().unwrap_or_default();
+                            eprintln!("demo: size {words:?} {family} {pixels:.2} px");
+                        }
+                    }
+                    for picture in descendants::<gtk::Picture>(&app.window.clone().upcast()) {
+                        if let Some(bounds) = picture.compute_bounds(&app.window).filter(|bounds| bounds.width() > 50.0) {
+                            eprintln!("demo: picture {}x{} drawn {:.0}x{:.0}", picture.width(), picture.height(), bounds.width(), bounds.height());
+                        }
+                    }
+                });
+            }
             "media" | "media-reveal" | "media-viewer" => {
                 // Local media from KUBECORD_DEMO_MEDIA (a folder holding
                 // wide.png 1600x900, tall.png 600x900, spoiler.png 800x400
@@ -2399,6 +2447,8 @@ impl AppState {
             }
             // `scroll-audit`: see `scroll_audit`.
             "scroll-audit" => self.scroll_audit(&store),
+            // `memory`: see `memory`.
+            "memory" => self.demo_memory(&store),
             // `person-settings`: Ada's settings dialog (from the cog on her
             // profile), with her messages kept forever.
             "person-settings" => {

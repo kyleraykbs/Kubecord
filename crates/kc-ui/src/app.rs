@@ -54,7 +54,10 @@ pub fn run() -> glib::ExitCode {
         return glib::ExitCode::SUCCESS;
     }
     #[cfg(windows)]
-    kc_media::startup::start();
+    {
+        crate::platform::choose_renderer();
+        kc_media::startup::start();
+    }
     #[cfg(not(windows))]
     match kc_media::video::preload_pipewire() {
         Ok(()) => tracing::info!("gstreamer screen capture plugin preloaded"),
@@ -123,6 +126,9 @@ pub fn run() -> glib::ExitCode {
         std::thread::spawn(crate::spelling::warm);
         // And the code block languages, ahead of the first code block.
         std::thread::spawn(crate::code::warm);
+        // Before the first window.
+        crate::platform::set_font();
+        crate::interface_size::install();
         // Before any button picks its icon.
         crate::widgets::keep_icons_drawable();
         crate::widgets::install_own_icons();
@@ -168,9 +174,12 @@ pub fn run() -> glib::ExitCode {
         state.install_server_sort();
         // GTK is up now: the Animations setting can take effect.
         crate::motion::apply(&state.capture.borrow());
+        crate::interface_size::apply(state.capture.borrow().interface_size);
         crate::smooth_scroll::set(state.capture.borrow().smooth_scrolling);
         state.install_notification_actions(app);
         crate::platform::install(&state);
+        state.watch_memory();
+        crate::dialog_drag::install();
 
         let receiver = ui_rx_slot
             .borrow_mut()
@@ -630,6 +639,11 @@ pub fn run() -> glib::ExitCode {
         *state_slot.borrow_mut() = Some(state);
     });
 
+    // Windows adds an argument when it starts Kubecord for a click on an old
+    // notification; GTK would stop at it.
+    #[cfg(windows)]
+    let code = app.run_with_args::<&str>(&[]);
+    #[cfg(not(windows))]
     let code = app.run();
     if let Ok(runtime) = std::sync::Arc::try_unwrap(runtime) {
         runtime.shutdown_timeout(Duration::from_millis(250));

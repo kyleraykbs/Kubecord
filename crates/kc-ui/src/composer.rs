@@ -362,6 +362,8 @@ impl AppState {
             }
         });
 
+        paste_what_is_not_text(&self.composer);
+
         // Pasting files copied in a file manager attaches them (rather
         // than their paths), and pasting an image attaches it.
         let app = self.clone();
@@ -2293,6 +2295,7 @@ impl AppState {
 
         let flow = GifGrid::new();
         let scroll = gtk::ScrolledWindow::new();
+        crate::smooth_scroll::attach(&scroll);
         scroll.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
         scroll.set_min_content_height(360);
         scroll.set_min_content_width(380);
@@ -3396,6 +3399,7 @@ impl AppState {
 /// The scrolled area under a picker's search entry.
 fn picker_scroll(child: &gtk::Box) -> gtk::ScrolledWindow {
     let scroll = gtk::ScrolledWindow::new();
+    crate::smooth_scroll::attach(&scroll);
     scroll.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
     scroll.set_min_content_height(280);
     scroll.set_min_content_width(336);
@@ -3588,6 +3592,47 @@ pub(crate) fn is_picture(name: &str, bytes: &[u8]) -> bool {
 
 /// Pastes the clipboard's text into `view` at the cursor, over any
 /// selection, as GTK's own paste would.
+/// Whether the clipboard holds something the message box attaches.
+fn pastes_as_upload(formats: &gtk::gdk::ContentFormats) -> bool {
+    formats.contains_type(gtk::gdk::FileList::static_type()) || formats.contains_type(gtk::gdk::Texture::static_type())
+}
+
+/// Makes Paste in `view`'s right-click menu work for pictures and files.
+/// GTK turns the action off whenever it opens the menu (by mouse or
+/// keyboard) with no text on the clipboard; Ctrl+V does not go by it. The
+/// menu is made the first time it opens and shown after that check, so
+/// once it shows is when to turn it back on.
+fn paste_what_is_not_text(view: &gtk::TextView) {
+    let children = view.observe_children();
+    let weak = view.downgrade();
+    let known: RefCell<Vec<glib::WeakRef<gtk::PopoverMenu>>> = RefCell::default();
+    let watch = move |children: &gtk::gio::ListModel| {
+        let mut known = known.borrow_mut();
+        known.retain(|menu| menu.upgrade().is_some());
+        for menu in children.iter::<glib::Object>().flatten().filter_map(|child| child.downcast::<gtk::PopoverMenu>().ok()) {
+            if known.iter().any(|one| one.upgrade().as_ref() == Some(&menu)) {
+                continue;
+            }
+            known.push(menu.downgrade());
+            let weak = weak.clone();
+            menu.connect_map(move |_| {
+                if let Some(view) = weak.upgrade()
+                    && view.is_editable()
+                    && pastes_as_upload(&view.clipboard().formats())
+                {
+                    view.action_set_enabled("clipboard.paste", true);
+                }
+            });
+        }
+    };
+    children.connect_items_changed(move |children, _, _, _| watch(children));
+    // The list of children only tells while someone holds it.
+    let children = RefCell::new(Some(children));
+    view.connect_destroy(move |_| {
+        children.take();
+    });
+}
+
 fn paste_text(view: &gtk::TextView) {
     let view = view.clone();
     view.clipboard().read_text_async(gtk::gio::Cancellable::NONE, move |result| {
@@ -4006,5 +4051,75 @@ mod member_search_tests {
         assert!(member_search_due(&mut searches, guild, "joh", start));
         assert!(member_search_due(&mut searches, Snowflake(2), "jo", start));
         assert!(member_search_due(&mut searches, guild, "jo", start + MEMBER_SEARCH_REMEMBER));
+    }
+
+    /// The message box's own menu, opened as the keyboard does, with only a
+    /// picture on the clipboard: Paste can be clicked, and pastes.
+    #[gtk::test]
+    fn the_menu_pastes_a_picture() {
+        if !gtk::is_initialized() {
+            return;
+        }
+        fn paste_item(widget: &gtk::Widget) -> Option<gtk::Widget> {
+            if widget.type_().name() == "GtkModelButton" && widget.property::<Option<String>>("text").is_some_and(|text| text.contains("Paste")) {
+                return Some(widget.clone());
+            }
+            let mut child = widget.first_child();
+            while let Some(one) = child {
+                if let Some(found) = paste_item(&one) {
+                    return Some(found);
+                }
+                child = one.next_sibling();
+            }
+            None
+        }
+        let run = || {
+            let until = std::time::Instant::now() + std::time::Duration::from_millis(250);
+            while std::time::Instant::now() < until {
+                while glib::MainContext::default().iteration(false) {}
+                std::thread::sleep(std::time::Duration::from_millis(4));
+            }
+        };
+        let view = gtk::TextView::new();
+        paste_what_is_not_text(&view);
+        let pasted = Rc::new(std::cell::Cell::new(0));
+        let count = pasted.clone();
+        view.connect_paste_clipboard(move |view| {
+            view.stop_signal_emission_by_name("paste-clipboard");
+            count.set(count.get() + 1);
+        });
+        let window = gtk::Window::new();
+        window.set_default_size(300, 300);
+        window.set_child(Some(&view));
+        window.present();
+        run();
+        let bytes = glib::Bytes::from_static(&[200; 4 * 4 * 4]);
+        let picture = gtk::gdk::MemoryTexture::new(4, 4, gtk::gdk::MemoryFormat::R8g8b8a8, &bytes, 16);
+        view.clipboard().set_texture(&picture);
+        // Twice: the menu is made once and kept.
+        for time in 1..=2 {
+            view.activate_action("menu.popup", None).expect("the text view has a menu");
+            run();
+            let item = paste_item(view.upcast_ref()).expect("a Paste item");
+            assert!(item.is_sensitive(), "Paste is greyed out");
+            item.emit_by_name::<()>("clicked", &[]);
+            run();
+            assert_eq!(pasted.get(), time);
+        }
+        // A file copied in a file manager, likewise.
+        view.clipboard().set(&gtk::gdk::FileList::from_array(&[gtk::gio::File::for_path("/tmp/a-file")]));
+        view.activate_action("menu.popup", None).expect("the text view has a menu");
+        run();
+        let item = paste_item(view.upcast_ref()).expect("a Paste item");
+        assert!(item.is_sensitive(), "Paste is greyed out for a file");
+        item.emit_by_name::<()>("clicked", &[]);
+        run();
+        assert_eq!(pasted.get(), 3);
+        // Nothing to paste: greyed out, as GTK has it.
+        view.clipboard().set_content(None::<&gtk::gdk::ContentProvider>).expect("cleared");
+        view.activate_action("menu.popup", None).expect("the text view has a menu");
+        run();
+        assert!(!paste_item(view.upcast_ref()).expect("a Paste item").is_sensitive());
+        window.close();
     }
 }

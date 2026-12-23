@@ -607,7 +607,7 @@ dispatch; contains account data).
 ## Settings pages, voice processing, notifications, sounds (2026-11-19)
 
 - Settings tabs (`settings_panel.rs` `PAGES`): My Account | Voice, Video, Notifications, Sounds, Chat | Advanced (captchas + log). `KUBECORD_SETTINGS=<page>` opens one; old names (`features`, `compat`, `debug`) map through `page_alias`. `KUBECORD_DEMO_LEVEL=<dB>` puts a made-up level on the sensitivity meter.
-- Microphone (`kc_media::processing`): process-global `VoiceProcessing` like the devices. The mic `Capture` thread rebuilds its pipeline whenever `processing::generation()` changes (processing chain, input device, or the echo probe appearing/disappearing), so all of it applies live; a processed pipeline that fails to start or errors falls back to the plain one (`Capture::is_processed`). Chain: `webrtcdsp` (noise-suppression / echo-cancel / gain-control) and/or `audiornnoise` (F32, 48 kHz), both already in the flake's gst-plugins-bad / gst-plugins-rs. Echo cancellation needs a `webrtcechoprobe name=kcechoprobe` in a playback pipeline of the same process: call playback (`RemoteAudio`) carries it; webrtcdsp refuses to start without it, so echo-cancel is only put in the chain while a probe exists (`EchoProbeGuard` counts them). Not in the mic test's playback (it would cancel the mic itself). Properties of webrtcdsp are read at setup, hence rebuilds rather than live property changes. Test: `microphone_processing_passes_audio_and_follows_changes` (audiotestsrc through every variant, with a fakesink probe pipeline).
+- Microphone (`kc_media::processing`): process-global `VoiceProcessing` like the devices. The mic `Capture` thread rebuilds its pipeline whenever `processing::generation()` changes (processing chain, input device, or the echo probe appearing/disappearing), so all of it applies live; a processed pipeline that fails to start or errors falls back to the plain one (`Capture::is_processed`). Chain: `webrtcdsp` (noise-suppression / echo-cancel / gain-control) from gst-plugins-bad, or WebRTC's library called directly (`apm`, feature `webrtc-apm`); then `denoise` for Strong (see "Strong noise suppression fades"). Echo cancellation needs a `webrtcechoprobe name=kcechoprobe` in a playback pipeline of the same process: call playback (`RemoteAudio`) carries it; webrtcdsp refuses to start without it, so echo-cancel is only put in the chain while a probe exists (`EchoProbeGuard` counts them). Not in the mic test's playback (it would cancel the mic itself). Properties of webrtcdsp are read at setup, hence rebuilds rather than live property changes. Test: `microphone_processing_passes_audio_and_follows_changes` (audiotestsrc through every variant, with a fakesink probe pipeline).
 - The microphone is now gated (`VoiceGate`): automatic (noise floor = quickest-falling minimum, rising 1.5 dB/s; speech = 12 dB above it and at least -60 dBFS) or a manual threshold; opens on the first loud frame, holds 400 ms. Closing sends `VoiceHandle::end_talk_burst` (five unencrypted `F8 FF FE` frames, then speaking 0); held-back frames call `skip_audio` so the RTP timestamp keeps time. The gate starts open, so a silent start still ends with silence frames. The local ring follows the gate (the old -38 dB detector is gone). The mic test plays back what would be sent (gated, processed). Not yet heard by another person in a real call.
 - Notifications: `kc_state::notify::decide(MessageFacts, NotifyPrefs)` is the whole rule set (own/blocked/@silent/call-start message/viewing/DND → none; DMs unless the DM is muted; level NO_MESSAGES → none; mentions (you, reply pings via `mentions`, your roles unless `suppress_roles`, everyone/here unless `suppress_everyone`) even in muted places; otherwise only ALL_MESSAGES and not muted). `State::notification_level` walks channel override → parent (category; thread → channel → category) → guild setting → `default_message_notifications`; 3 is inherit at every level. `GuildSettings.channel_overrides` values are now `ChannelOverride { mute, message_notifications }`.
 - `notifications.rs`: `gio::Notification` through the application, id per channel (`message-<account>-<channel>`, so a burst replaces itself), icon = cached avatar file, click → `app.open-message` with `account:channel:message` (switches account, opens the channel, `jump_or_fetch`). Opening a channel withdraws its notification. Calls: `call-<channel>`, only while the window is not active. GTK 4 has no urgency hint, so "(N) title" in the window title stands in (`set_window_title` keeps the count in front of whatever members.rs sets). Demo runs (`KUBECORD_DEMO`, or `KUBECORD_NOTIFY_DRY`) print `demo: notification …` instead of sending. `KUBECORD_DEMO=notify` walks the cases and clicks one through the real action.
@@ -1783,9 +1783,10 @@ Demos: `KUBECORD_DEMO=places-…` (list at the top of `demo.rs`).
 - The token is encrypted with DPAPI (`dpapi:` in the accounts file).
 - `packaging/windows/loaders.cache` lists the picture loaders (GIFs need it). Made with `gdk-pixbuf-query-loaders.exe` under Wine, run from the package's `bin`; paths must stay relative.
 - Wine for a look: run it inside `scripts/headless`, unset `GDK_BACKEND`, set the registry's `Software\\Wine\\Drivers` `Graphics` to `wayland`, and give it a real font: Wine's own Tahoma loses letters with straight strokes. Wine says little about toasts, WASAPI, capture, cameras or WebView2.
-- GTK is our own build of the sysroot's version, for `nix/windows/gtk/fractional-scale.patch` (GDK rounds the scale down to a whole number otherwise); `bundle.py` puts its DLL in. When `packages.json` moves to another GTK, move `gtk` in `nix/windows/default.nix` with it. Wine takes the scale from `HKCU\\Control Panel\\Desktop` `LogPixels`; its Wayland driver shows the window shrunk by it again, so look on a Weston with `--scale=2`. Restoring from maximized does not work under Wine, with the original GTK either.
+- GTK is our own build of the sysroot's version, for `nix/windows/gtk/fractional-scale.patch` (GDK rounds the scale down to a whole number otherwise); `bundle.py` puts its DLL in. When `packages.json` moves to another GTK, move `gtk` in `nix/windows/default.nix` with it. Wine takes the scale from `HKCU\\Control Panel\\Desktop` `LogPixels`; its Wayland driver shows the window shrunk by it again, so look on a Weston with `--scale=2`.
 - Media starts in `kc-media/src/windows/startup.rs`: a helper process (`kubecord.exe --media-helper`) reads the plugins and tries the card's encoders and decoder, each with a limit. Never call `gst::init` on Windows, always `kc_media::init()`: it fails at once on the main thread while media is pending. Interface code that plays something goes through `platform::when_media_ready`.
 - The log file is filtered on Windows (`logging::cleaned`), since testers send it. `docs/windows-checklist.md` is for a tester who is no developer.
+- Frosted glass (`platform/windows/glass.rs`) goes with the transparency setting: Windows 11 22H2 and later has a system backdrop (acrylic), Windows 10 only the undocumented blur; which one is in the log (`window glass on`). The backdrop fills the whole client area, so with it the window has the class `kc-glass`, for which our GTK leaves no margin for a shadow (`nix/windows/gtk/glass-to-the-edge.patch`). `WM_NCACTIVATE` is answered as if the window were active: acrylic turns into a plain colour otherwise. Wine draws none of this. GTK reads the shadow's width before a new style applies, so don't change `box-shadow` together with the size.
 - Do not run `cargo fmt --all` here: the tree is not formatted that way and 169 files change.
 
 ## A call taken over by another device (2026-12-22)
@@ -1837,6 +1838,58 @@ Demos: `KUBECORD_DEMO=places-…` (list at the top of `demo.rs`).
 - The phone app does not ask yet.
 - Shared pictures no longer quote a redacted message above the answers to it (`without_redacted_reply`).
 
+## Strong noise suppression fades (2026-12-22)
+
+- GStreamer's `audiornnoise` mutes every 10 ms frame it is not sure is
+  speech: chopped word ends and pops. `kc_media::denoise` replaces it:
+  RNNoise in Rust (`nnnoiseless`), run in the capture after WebRTC's
+  suppression at "high", then a gate of our own. It opens after 3 sure
+  frames (a click has fewer), 40 ms ahead of the word because the sound is
+  held back that long, stays open 120 ms after the last possible speech and
+  fades over 200 ms. Bursts of 20 ms or less with quiet on both sides are
+  turned down to their surroundings (clicks while the gate is open).
+- Measured with four made-up voices (espeak) and made-up clicks: quiet parts
+  of words lost 48-68 % before, 3-28 % now; clicks on their own silent but
+  for 3 of 104, those at -40 dB or less. Clicks just after a word are still
+  heard at times, about as often as before.
+
+## Older messages that stopped loading (2026-12-22)
+
+- `History::top` goes with `reached_top`: the window of 2000 messages drops
+  its oldest when newer ones load, and "the top was reached" was then wrong
+  for good.
+- `kc_http` reads a page message by message (`parse_page`): one it cannot
+  read keeps its place with text and author, instead of failing the page.
+- `queue_load_older` runs at `HIGH_IDLE`, above painting: on Windows an
+  ordinary idle can wait for as long as anything animates.
+
+## Windows moves and snaps the window itself (2026-12-22)
+
+- GTK's windows had no frame styles on Windows and GDK moved them by hand, so nothing snapped, the size before maximizing was lost and a drag waited for every frame. `nix/windows/gtk/native-frame.patch` gives them an ordinary window's styles with a client area as large as the window (`WM_NCCALCSIZE`), and hands moving and sizing to Windows (`gdk_win32_surface_begin_native_drag`: a posted `WM_NCLBUTTONDOWN`). Pen and touch still use GDK's own way.
+- While Windows moves a window it reads the messages; GDK must not (`windows_reads_messages`), or movements and the release get lost. GTK's main loop runs in between, paced by `run_during_move`.
+- A snapped window is "tiled" to GTK (`IsWindowArranged`): no shadow, no round corners. Its size is never set by us then: that would undo the snap or become the size to restore.
+- The maximize button answers `HTMAXBUTTON` for Windows 11's layouts; its mouse messages are turned back into ordinary ones.
+- `nix/windows/gtk/native-frame-test.sh` checks this under Wine, without a display driver: under the Wayland driver the compositor sizes windows too, and maximizing comes out wrong there. Wine never snaps; the test replaces `IsWindowArranged`.
+- A toast's click goes through a COM activator (`platform/windows/activation.rs`), as Windows gives that call the right to come to the front. `gdk_toplevel_focus` now calls `SetForegroundWindow`; before, `present()` never came in front of another program. A click after Kubecord was closed starts it, but does not open the message.
+- libadwaita makes dialogs' header bars, alerts and the dimmed area window handles, one inside another. `dialog_drag.rs` silences them below the window's own title bar, on every system.
+
+## Middle-click scrolling, Paste in the menu, closing a profile (2026-12-22)
+
+- `autoscroll.rs`: attached by `smooth_scroll::attach`, so a new long list
+  needs only that. It listens on the window only while scrolling. Its
+  controllers are removed on the next idle: removing another controller
+  from inside one's handler crashes GTK (it keeps the next in its list).
+- The mark is a popover. A popover is at least twice its border radius
+  wide, so `border-radius: 9999px` makes one that covers the screen.
+- `Label::current_uri` is the link clicked or focused, not the hovered one;
+  the "pointer" cursor tells the latter.
+- `KUBECORD_AUDIT_MIDDLE=1` runs the scroll audit by middle click.
+- GTK turns `clipboard.paste` off as it opens a text view's menu without
+  text on the clipboard; the composer turns it back on once the menu maps.
+- Real clicks without the desktop: Xvfb, openbox, xcompmgr and xdotool from
+  nixpkgs with `GDK_BACKEND=x11`. xclip cannot stand in for a file manager:
+  it answers every format asked for with the same bytes.
+
 ## Video on the graphics card (2026-12-22)
 
 - `kc_media::decoders` decodes what others share on the card: `d3d11h264dec` on Windows, VA-API on Linux. `Front` has a pipeline of its own; an error, a second without a picture, or a display that refuses the pictures brings the processor's decoder, from the latest keyframe on. Three failures in a run and the card is left alone.
@@ -1845,4 +1898,13 @@ Demos: `KUBECORD_DEMO=places-…` (list at the top of `demo.rs`).
 - GStreamer's card decoders (all of them, `gsth264decoder.c`) hold each picture back until the next frame when the reference frames fill the DPB, which is what a stream made for WebRTC promises. `h264::with_room` declares one more on arrival. Trials fail a decoder that holds anything back.
 - `KC_RENDERER=gl scripts/headless` draws with a card; `DRI_PRIME=pci-0000_03_00_0` picks which. `KC_RENDERER=gl KC_DECODERS=vah264dec cargo test -p kc-ui live:: -- --ignored --test-threads=1` compares pictures; `KC_BENCH=file.h264` measures.
 - Videos in the chat (`UriStream`) use whatever decoder ranks first and start again on the processor where they were if the card's fails. GIF videos always decode on the processor. Direct3D 12's decoders are ranked out on Windows: they lost the card on a real PC (`0x887a0005`).
-- After a video ends nothing of the card's path stays (40 videos: files and threads level, `an_ended_video_leaves_nothing`). Known leak: decoded on the processor and drawn by GTK's Vulkan renderer, each ended video leaves a DMABuf and a fence, not freed 40 s later; with `GSK_RENDERER=ngl` it does not. Cause not found.
+
+
+## Text size on Windows, picture sizes, Interface Size (2026-12-22)
+
+- GTK on Windows takes the message box font, Segoe UI 9 pt (12 px); everything else here is laid out around 15-16 px. `platform/windows/font.rs` makes it a third larger (16 px), from `SystemParametersInfoForDpi` at 96 DPI, so no monitor's scale gets in. Windows' own Text Size should come with it (not tried).
+- `GtkPicture` wishes for as many pixels as its image has; `set_size_request` is only the least. Put pictures of a known size in `fitted::Fitted`. Its height at width -1 is the least at any width: `GtkBox` never goes below that, so the full height there leaves a gap under a shrunk picture.
+- A tester's screenshot had one picture about 900 px wide. Not reproduced; no code path for it was found, only that `Fitted` now rules it out for attachments, embeds, links and stickers.
+- Interface Size (`interface_size.rs`) replaces `measure` and `size_allocate` in GtkWindow's class and `show` in GtkPopover's. `window.width()` and `default_size()` stay in the system's pixels: use `inner_size` for something inside the window, `picture_scale` for the pixels to fetch.
+- `KUBECORD_DEMO=picture-sizes` prints text and picture sizes. `KC_SCALE=2 scripts/headless` for a dense screen. The desktop's own font comes through the portal even with `GSETTINGS_BACKEND=memory`; `GDK_DEBUG=no-portals` stops that.
+- Wine draws letters with parts missing, in other fonts than Tahoma too, and did before this: look at sizes there, not at letter shapes. Its message font is 11 px unless `WindowMetrics\\MessageFont` is set.

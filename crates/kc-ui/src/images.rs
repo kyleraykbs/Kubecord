@@ -169,6 +169,12 @@ impl ImageCache {
         Self { inner }
     }
 
+    /// How many pictures are kept for showing again, and their bytes.
+    pub(crate) fn kept(&self) -> (usize, usize) {
+        let memory = self.inner.memory.borrow();
+        (memory.entries.len(), memory.size)
+    }
+
     /// Calls `callback` with the image at `url`, immediately when cached.
     /// A URL that failed is retried only after [`RETRY_AFTER`].
     pub fn load(&self, url: &str, callback: impl FnOnce(&gdk::Texture) + 'static) {

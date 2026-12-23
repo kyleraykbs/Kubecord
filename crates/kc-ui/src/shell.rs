@@ -627,6 +627,7 @@ impl AppState {
         let chat_placeholder = gtk::Box::new(gtk::Orientation::Vertical, 0);
         chat_placeholder.set_vexpand(true);
         let placeholder_scroll = gtk::ScrolledWindow::new();
+        crate::smooth_scroll::attach(&placeholder_scroll);
         placeholder_scroll.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
         placeholder_scroll.set_child(Some(&chat_placeholder));
 
@@ -987,7 +988,7 @@ impl AppState {
         page.add_overlay(&notices);
         window.set_content(Some(&page));
         window.add_css_class("kc-main-window");
-        window.set_size_request(720, 420);
+        crate::interface_size::watch(&window);
 
         let images = ImageCache::new(runtime.clone());
         let saved_volumes = crate::volumes::Volumes::load();

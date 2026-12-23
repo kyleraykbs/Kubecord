@@ -14,6 +14,9 @@ gstreamer-app.workspace = true
 gstreamer-video.workspace = true
 kc-core.workspace = true
 kc-voice.workspace = true
+# RNNoise in Rust, for Strong noise suppression (without its command line
+# tool).
+nnnoiseless = { version = "0.5.2", default-features = false }
 opus2.workspace = true
 parking_lot.workspace = true
 serde_json.workspace = true

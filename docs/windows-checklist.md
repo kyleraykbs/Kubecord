@@ -37,6 +37,12 @@ screens with different scales, drag Kubecord from one to the other.
 
 If you had Kubecord before, close it, then run the new file. You stay logged in.
 
+**The window should behave like any other:** drag it by its title bar to the left
+edge, to a corner and to the top. It should fill that part of the screen, with no gap
+and no strange border, and get its old size back when you drag it away. Try
+**Windows key + arrows**, and rest the mouse on the maximize button: Windows 11 should
+offer its layouts. In Settings, dragging an empty spot should not move the window.
+
 ## 2. Log in
 
 1. Log in with your email and password, or the way it offers.
@@ -76,10 +82,16 @@ own voice coming back. Their screen should look sharp and smooth to you.
 - Send a picture: from a file, by pasting a screenshot, and by dragging it in.
 - Look at a GIF and play a video.
 - Put another window in front and have your friend write to you. A notification
-  should pop up, and clicking it should open that chat.
+  should pop up, and clicking it should bring Kubecord to the front and open that
+  chat. Try it once more with Kubecord minimized.
+- Watch a stream in its own window and drag that window around. The stream should
+  keep playing and the window should follow the mouse.
 - Click a link. It should open in your browser.
 - Start an Activity (a game) in the voice channel.
 - Play a soundboard sound.
+- In Settings, under **Theming**, turn **Transparent Background** on. What is behind
+  the window should show through blurred, also while you drag the window, make it
+  bigger, maximize it, or click another window. Then turn it off again.
 
 ## When something goes wrong
 
@@ -116,6 +128,7 @@ Your friend can skip this part.
 | Line | Meaning |
 | --- | --- |
 | `the window is up after_ms=` | how long the window took |
+| `window glass on behind=` | `Backdrop`: Windows 11's frosted glass; `Blur`: Windows 10's; `Clear`: neither. `alpha_bits` must not be 0 |
 | `the media plugins are read took_ms=` | first start and after updates only |
 | `a media plugin hung and was stopped` | a driver or plugin hung; it gets one more try |
 | `a media plugin is left out` | it hung or crashed; tried again after a week or an update |

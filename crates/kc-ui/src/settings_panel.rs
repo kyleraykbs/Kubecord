@@ -134,11 +134,11 @@ impl AppState {
         // is resized while Settings is open.
         let fit = |window: &adw::ApplicationWindow, dialog: &adw::Dialog| {
             let (width, height) = (window.width(), window.height());
-            let (width, height) = if width > 0 && height > 0 {
+            let (width, height) = crate::interface_size::inner_size(if width > 0 && height > 0 {
                 (width, height)
             } else {
                 window.default_size()
-            };
+            });
             dialog.set_content_width(((f64::from(width) * 0.9) as i32).clamp(360, 1600));
             dialog.set_content_height(((f64::from(height) * 0.9) as i32).clamp(400, 1200));
         };
@@ -1707,13 +1707,13 @@ impl AppState {
         let see_through = adw::SwitchRow::new();
         see_through.set_title("Transparent Background");
         mark_declared(&see_through, "transparent_background");
-        see_through.set_subtitle("Let the desktop behind the window show through its background.");
+        see_through.set_subtitle(crate::platform::TRANSPARENCY_TEXT);
         see_through.set_subtitle_lines(0);
         see_through.set_active(self.capture.borrow().transparent_background);
         let opacity = adw::SpinRow::with_range(1.0, 100.0, 1.0);
         opacity.set_title("Background Opacity");
         mark_declared(&opacity, "background_opacity");
-        opacity.set_subtitle("Percent: 100 is solid, lower lets more of the desktop through.");
+        opacity.set_subtitle("Percent: 100 is solid, lower lets more of what is behind through.");
         opacity.set_subtitle_lines(0);
         opacity.set_digits(0);
         opacity.set_value(f64::from(self.capture.borrow().background_opacity.clamp(1, 100)));
@@ -1753,7 +1753,16 @@ impl AppState {
         page.append(&window);
 
         let text = adw::PreferencesGroup::new();
-        text.set_title("Text");
+        text.set_title("Text and Size");
+        let size = self.pref_choice(
+            "Interface Size",
+            "Text, icons and pictures alike. Automatic is the size your system asks for.",
+            &crate::interface_size::CHOICES,
+            |prefs| prefs.interface_size,
+            |prefs, size| prefs.interface_size = size,
+            "interface_size",
+        );
+        text.add(&size);
         let font = adw::SwitchRow::new();
         font.set_title("Use Discord's Font");
         mark_declared(&font, "discord_font");
@@ -1918,6 +1927,27 @@ impl AppState {
         test_row.add_suffix(&test);
         group.add(&test_row);
         page.append(&group);
+
+        #[cfg(windows)]
+        {
+            let group = adw::PreferencesGroup::new();
+            group.set_title("Drawing");
+            let on_card = adw::SwitchRow::new();
+            on_card.set_title("Draw on the Graphics Card");
+            mark_declared(&on_card, "draw_on_card");
+            on_card.set_subtitle(
+                "Faster. Turn it off if the window has black edges or looks wrong. Changes when Kubecord next starts.",
+            );
+            on_card.set_active(self.capture.borrow().draw_on_card);
+            let app = self.clone();
+            on_card.connect_active_notify(move |row| {
+                let active = row.is_active();
+                app.update_prefs(|prefs| prefs.draw_on_card = active);
+                crate::platform::try_card_again();
+            });
+            group.add(&on_card);
+            page.append(&group);
+        }
 
         // Debug: the log helps work out what went wrong in a call. It stays
         // on this computer.

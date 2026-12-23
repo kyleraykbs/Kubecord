@@ -59,7 +59,7 @@ fn microphone_line(processed: bool) -> String {
     tracing::info!(
         source = source.split_whitespace().next().unwrap_or_default(),
         chosen = ?crate::processing::current().noise_suppression,
-        runs = ?["webrtcdsp", "audiornnoise"].iter().filter(|name| chain.contains(**name)).collect::<Vec<_>>(),
+        webrtcdsp = chain.contains("webrtcdsp"),
         "microphone"
     );
     format!(
@@ -73,10 +73,13 @@ impl Capture {
     /// chosen device while it runs, rebuilding its pipeline when they
     /// change.
     pub fn start(mut on_frame: impl FnMut(Vec<i16>) + Send + 'static) -> Result<Self> {
+        let mut denoise = crate::denoise::Denoise::default();
         Self::start_rebuilding(Box::new(microphone_line), move |mut frame: Vec<i16>| {
             // Echo, noise and gain, when Kubecord does them itself.
             #[cfg(feature = "webrtc-apm")]
             crate::apm::capture(&mut frame);
+            // What Strong adds, after the echo is gone.
+            denoise.capture(&mut frame);
             on_frame(frame)
         })
     }
@@ -843,7 +846,7 @@ mod tests {
     fn microphone_processing_passes_audio_and_follows_changes() {
         use crate::processing::{NoiseSuppression, VoiceProcessing};
         gst::init().unwrap();
-        for element in ["webrtcdsp", "webrtcechoprobe", "audiornnoise"] {
+        for element in ["webrtcdsp", "webrtcechoprobe"] {
             assert!(
                 crate::processing::element_available(element),
                 "{element} is missing from the GStreamer plugin path"

@@ -15,10 +15,19 @@ pub(crate) const HAS_KDE_WORKAROUND: bool = true;
 
 pub(crate) use decorations::{set_server_side, watch};
 
+/// What the settings say about the see-through background.
+pub(crate) const TRANSPARENCY_TEXT: &str = "Let the desktop behind the window show through its background.";
+
+/// Blurring what is behind a window is the compositor's own choice here.
+pub(crate) fn set_glass(_: bool) {}
+
 /// How the portals are told which window a picker belongs to.
 pub(crate) async fn picker_parent(window: &adw::ApplicationWindow) -> Option<kc_media::portal::PickerParent> {
     ashpd::WindowIdentifier::from_native(window).await
 }
+
+/// The desktop's own font is right.
+pub(crate) fn set_font() {}
 
 /// GLib makes sure there is only one Kubecord.
 pub(crate) const UNIQUE: gio::ApplicationFlags = gio::ApplicationFlags::empty();

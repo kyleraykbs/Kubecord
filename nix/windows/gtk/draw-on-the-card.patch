@@ -1,0 +1,187 @@
+GTK 4.24 gives its OpenGL renderer a window of its own, which it shows with
+Direct Composition, but has that switched off: everything is drawn by the
+processor. This draws straight into the window where there is no Direct
+Composition, as GTK did before; the desktop still blends it by its alpha.
+
+- Every frame is drawn whole: which parts of the last one are left after a
+  swap depends on the driver.
+- Swapping does not wait for the screen. The desktop shows whole frames only,
+  the frame clock keeps the pace, and waiting would hold up everything else,
+  once for each window.
+
+- The first frames after a window is shown are drawn again: a swap from just
+  before it is on the screen can be lost, and a tooltip changes no more.
+
+It also says through GLib's log why a renderer is passed over: what GTK
+prints for GSK_DEBUG is lost in a program without a console.
+
+--- a/gdk/win32/gdkglcontext-win32.c
++++ b/gdk/win32/gdkglcontext-win32.c
+@@ -80,8 +80,9 @@
+ 
+   if (!gdk_win32_display_get_dcomp_device (display))
+     {
+-      g_set_error (error, GDK_GL_ERROR, GDK_GL_ERROR_NOT_AVAILABLE, "OpenGL requires Direct Composition");
+-      return FALSE;
++      /* Into the window itself */
++      self->handle = GDK_SURFACE_HWND (surface);
++      return TRUE;
+     }
+   gdk_draw_context_get_buffer_size (context, &width, &height);
+   
+@@ -121,7 +122,11 @@
+   GdkWin32GLContext *self = GDK_WIN32_GL_CONTEXT (context);
+   GdkSurface *surface = gdk_draw_context_get_surface (context);
+ 
+-  if (!GDK_SURFACE_DESTROYED (surface))
++  if (self->handle == GDK_SURFACE_HWND (surface))
++    {
++      self->handle = NULL;
++    }
++  else if (!GDK_SURFACE_DESTROYED (surface))
+     {
+       gdk_win32_surface_set_dcomp_content (GDK_WIN32_SURFACE (surface), NULL);
+ 
+@@ -137,7 +142,8 @@
+   GdkWin32GLContext *self = GDK_WIN32_GL_CONTEXT (draw_context);
+   guint width, height;
+ 
+-  if (self->handle)
++  if (self->handle &&
++      self->handle != GDK_SURFACE_HWND (gdk_draw_context_get_surface (draw_context)))
+     {
+       gdk_draw_context_get_buffer_size (draw_context, &width, &height);
+ 
+--- a/gdk/win32/gdkglcontext-win32-wgl.c
++++ b/gdk/win32/gdkglcontext-win32-wgl.c
+@@ -55,6 +55,7 @@
+     SWAP_METHOD_COPY,
+     SWAP_METHOD_EXCHANGE,
+   } swap_method;
++  gboolean swaps_at_once;
+ 
+   glAddSwapHintRectWIN_t ptr_glAddSwapHintRectWIN;
+ };
+@@ -87,6 +88,16 @@
+   G_OBJECT_CLASS (gdk_win32_gl_context_wgl_parent_class)->dispose (gobject);
+ }
+ 
++/* Without Direct Composition we swap the window's own buffers */
++static gboolean
++draws_whole_frames (GdkWin32GLContextWGL *self)
++{
++  GdkSurface *surface = gdk_draw_context_get_surface (GDK_DRAW_CONTEXT (self));
++
++  return surface != NULL &&
++         GDK_WIN32_GL_CONTEXT (self)->handle == GDK_SURFACE_HWND (surface);
++}
++
+ static void
+ gdk_win32_gl_context_wgl_end_frame (GdkDrawContext *draw_context,
+                                     gpointer        context_data,
+@@ -101,9 +112,17 @@
+ 
+   gdk_profiler_add_mark (GDK_PROFILER_CURRENT_TIME, 0, "win32", "swap buffers");
+ 
++  if (!context_wgl->swaps_at_once)
++    {
++      if (epoxy_has_wgl_extension (GetDC (GDK_WIN32_GL_CONTEXT (context)->handle), "WGL_EXT_swap_control"))
++        wglSwapIntervalEXT (0);
++      context_wgl->swaps_at_once = TRUE;
++    }
++
+   /* context->old_updated_area[0] contains this frame's updated region
+    * (what actually changed since the previous frame) */
+-  if (context_wgl->ptr_glAddSwapHintRectWIN &&
++  if (!draws_whole_frames (context_wgl) &&
++      context_wgl->ptr_glAddSwapHintRectWIN &&
+       GDK_GL_MAX_TRACKED_BUFFERS >= 1 &&
+       context->old_updated_area[0])
+     {
+@@ -130,6 +149,18 @@
+     }
+ 
+   SwapBuffers (GetDC (GDK_WIN32_GL_CONTEXT (context)->handle));
++
++  if (draws_whole_frames (context_wgl))
++    {
++      GdkSurface *surface = gdk_draw_context_get_surface (draw_context);
++      GdkWin32Surface *impl = GDK_WIN32_SURFACE (surface);
++
++      if (impl->frames_after_show > 0)
++        {
++          impl->frames_after_show--;
++          gdk_surface_invalidate_rect (surface, NULL);
++        }
++    }
+ }
+ 
+ static cairo_region_t *
+@@ -137,6 +168,14 @@
+ {
+   GdkWin32GLContextWGL *self = GDK_WIN32_GL_CONTEXT_WGL (gl_context);
+ 
++  if (draws_whole_frames (self))
++    {
++      guint width, height;
++
++      gdk_draw_context_get_buffer_size (GDK_DRAW_CONTEXT (gl_context), &width, &height);
++      return cairo_region_create_rectangle (&(cairo_rectangle_int_t) { 0, 0, width, height });
++    }
++
+   if (!self->double_buffered ||
+       self->swap_method == SWAP_METHOD_COPY)
+     {
+--- a/gdk/win32/gdksurface-win32.c
++++ b/gdk/win32/gdksurface-win32.c
+@@ -288,7 +288,8 @@
+   ATOM klass = 0;
+ 
+   wcl.cbSize = sizeof (WNDCLASSEXW);
+-  wcl.style = 0; /* DON'T set CS_<H,V>REDRAW. It causes total redraw
++  /* OpenGL draws into the window, which has to keep its device context */
++  wcl.style = CS_OWNDC; /* DON'T set CS_<H,V>REDRAW. It causes total redraw
+                   * on WM_SIZE and WM_MOVE. Flicker, Performance!
+                   */
+   wcl.lpfnWndProc = _gdk_win32_surface_procedure;
+@@ -620,6 +621,8 @@
+   if (surface->destroyed)
+     return;
+ 
++  GDK_WIN32_SURFACE (surface)->frames_after_show = 2;
++
+   GDK_NOTE (MISC, g_print ("show_surface_internal: %p: %s%s\n",
+ 			   GDK_SURFACE_HWND (surface),
+ 			   _gdk_win32_surface_state_to_string (surface->state),
+--- a/gdk/win32/gdksurface-win32.h
++++ b/gdk/win32/gdksurface-win32.h
+@@ -136,6 +136,9 @@
+   IDCompositionTarget *dcomp_target;
+   IDCompositionVisual *dcomp_visual;
+ 
++  /* Frames to draw again after showing, whether or not anything changes */
++  guint frames_after_show;
++
+   HICON   hicon_big;
+   HICON   hicon_small;
+ 
+--- a/gsk/gskrenderer.c
++++ b/gsk/gskrenderer.c
+@@ -583,6 +583,8 @@
+ 
+   if (!gdk_display_prepare_gl (display, &error))
+     {
++      if (!as_fallback)
++        g_message ("Not drawing with OpenGL: %s", error->message);
+       GSK_DEBUG (RENDERER, "Not using GL%s: %s",
+                  as_fallback ? " as fallback" : "",
+                  error->message);
+@@ -740,6 +742,8 @@
+           return renderer;
+         }
+ 
++      g_message ("Not drawing with %s: %s", G_OBJECT_TYPE_NAME (renderer), error->message);
++
+       if (renderer_possibilities[i].warn_if_fail)
+         {
+           g_warning ("Failed to realize renderer '%s' for surface '%s': %s",

@@ -455,11 +455,11 @@ impl AppState {
         wheel.set_propagation_phase(gtk::PropagationPhase::Capture);
         let let_go = release.clone();
         let app = Rc::downgrade(self);
-        wheel.connect_scroll(move |_, _, down| {
+        let scrolled = Rc::new(move |up: bool| {
             let_go();
             // At the very top a scroll up moves nothing, so nothing else
             // would ask again after a page that did not come.
-            if down < 0.0
+            if up
                 && let Some(app) = app.upgrade()
             {
                 let adjustment = app.messages_scroll.vadjustment();
@@ -469,6 +469,10 @@ impl AppState {
                     app.queue_load_older();
                 }
             }
+        });
+        crate::autoscroll::connect_scrolled(&self.messages_scroll, scrolled.clone());
+        wheel.connect_scroll(move |_, _, down| {
+            scrolled(down < 0.0);
             glib::Propagation::Proceed
         });
         self.messages_scroll.add_controller(wheel);
@@ -530,6 +534,7 @@ impl AppState {
     fn gliding_up(&self) -> bool {
         crate::smooth_scroll::glide_state(&self.messages_scroll)
             .is_some_and(|(target, _)| target < self.messages_scroll.vadjustment().value() - 1.0)
+            || crate::autoscroll::going_up(&self.messages_scroll)
     }
 
     /// Keeps what is on screen in place while the chat's width changes (a
@@ -665,6 +670,8 @@ impl AppState {
 
     fn rebuild_messages(self: &Rc<Self>, channel_id: Snowflake) {
         self.share_channel_changed(channel_id);
+        crate::autoscroll::stop();
+        crate::smooth_scroll::stop(&self.messages_scroll);
         if let Some((account, ..)) = self.active() {
             crate::logger::set_viewed(account, Some(channel_id));
             // Off the main thread: the log is big, and a click must not wait
@@ -1183,6 +1190,9 @@ impl AppState {
         };
         let left = std::cell::Cell::new(most);
         let first = std::cell::Cell::new(true);
+        // Whether any rows went in: the last slice is nearly always empty,
+        // as a page is smaller than `most`.
+        let any = std::cell::Cell::new(false);
         let app = Rc::downgrade(self);
         self.messages_scroll.add_tick_callback(move |_, clock| {
             let Some(app) = app.upgrade() else {
@@ -1200,6 +1210,7 @@ impl AppState {
                 eprintln!("timing: slice of {built} rows {:.1} ms", timing.elapsed().as_secs_f64() * 1000.0);
             }
             left.set(left.get().saturating_sub(built));
+            any.set(any.get() || built > 0);
             if built > 0 && left.get() > 0 {
                 return glib::ControlFlow::Continue;
             }
@@ -1210,7 +1221,7 @@ impl AppState {
             // for nothing more).
             let adjustment = app.messages_scroll.vadjustment();
             let wanted = std::mem::take(&mut app.chat.borrow_mut().older_wanted);
-            if (wanted || (go_on && built > 0)) && adjustment.value() < prefetch_distance(adjustment.page_size()) {
+            if (wanted || (go_on && any.get())) && adjustment.value() < prefetch_distance(adjustment.page_size()) {
                 app.queue_load_older();
             }
             glib::ControlFlow::Break
@@ -1387,7 +1398,8 @@ impl AppState {
         let start = self
             .with_session_mut(|session| {
                 let history = session.history.entry(channel_id).or_default();
-                if history.loading || history.reached_top {
+                let at_top = history.reached_top && history.top.is_none_or(|top| oldest_shown <= top);
+                if history.loading || at_top {
                     return false;
                 }
                 history.loading = true;
@@ -1406,8 +1418,11 @@ impl AppState {
             glib::timeout_add_local_once(std::time::Duration::from_millis(delay), move || {
                 let Some(app) = app.upgrade() else { return };
                 let reached_top = messages.len() < page as usize;
+                let top = messages.iter().map(|message| message.id).min().unwrap_or(oldest_shown);
                 app.with_session_mut(|session| {
-                    session.history.entry(channel_id).or_default().reached_top = reached_top;
+                    let history = session.history.entry(channel_id).or_default();
+                    history.reached_top = reached_top;
+                    history.top = Some(top);
                 });
                 store.load_history(channel_id, messages);
             });
@@ -1418,8 +1433,11 @@ impl AppState {
             move |app, result| match result {
                 Ok(messages) => {
                     let reached_top = messages.len() < page as usize;
+                    let top = messages.iter().map(|message| message.id).min().unwrap_or(oldest_shown);
                     app.with_session_mut(|session| {
-                        session.history.entry(channel_id).or_default().reached_top = reached_top;
+                        let history = session.history.entry(channel_id).or_default();
+                        history.reached_top = reached_top;
+                        history.top = Some(top);
                     });
                     // Emits HistoryLoaded, which prepends the rows.
                     store.load_history(channel_id, messages);
@@ -2884,11 +2902,14 @@ impl AppState {
             return;
         }
         let app = Rc::downgrade(self);
-        glib::idle_add_local_once(move || {
+        // Before the next frame: an ordinary idle may wait as long as
+        // frames keep the window busy (a stream, a GIF, the scroll itself).
+        glib::idle_add_local_full(glib::Priority::HIGH_IDLE, move || {
             if let Some(app) = app.upgrade() {
                 app.chat.borrow_mut().older_queued = false;
                 app.load_older();
             }
+            glib::ControlFlow::Break
         });
     }
 
@@ -3010,6 +3031,7 @@ impl AppState {
         }
 
         let scroll = gtk::ScrolledWindow::new();
+        crate::smooth_scroll::attach(&scroll);
         scroll.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
         scroll.set_child(Some(&list));
         let view = adw::ToolbarView::new();

@@ -265,6 +265,7 @@ impl AppState {
         let card_scroll = gtk::ScrolledWindow::new();
         card_scroll.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
         card_scroll.set_child(Some(&card));
+        crate::smooth_scroll::attach(&card_scroll);
         card_scroll.set_size_request(CARD_WIDTH, -1);
 
         // Activity and mutuals; your own profile has no mutuals.
@@ -339,6 +340,7 @@ impl AppState {
         overlay.set_child(Some(&body));
         overlay.add_overlay(&close);
         dialog.set_child(Some(&overlay));
+        close_on_blank(&overlay, &card, &dialog);
         dialog.set_content_width(if has_side { 1040 } else { CARD_WIDTH + 32 });
         dialog.set_content_height(640);
 
@@ -1728,6 +1730,77 @@ impl Profile {
 
 // -- pieces ------------------------------------------------------------------
 
+/// Closes `dialog` on a left click in the blank space of its `content`
+/// (clicks outside it close it in `app.rs`): pressed and let go of there,
+/// without moving, so not the end of a drag or of selecting text.
+fn close_on_blank(content: &gtk::Overlay, card: &gtk::Box, dialog: &adw::Dialog) {
+    let pressed = Rc::new(Cell::new(None::<(f64, f64)>));
+    let click = gtk::GestureClick::new();
+    click.set_button(gtk::gdk::BUTTON_PRIMARY);
+    let (down, inside) = (pressed.clone(), card.downgrade());
+    click.connect_pressed(move |click, _, x, y| {
+        let blank = click
+            .widget()
+            .zip(inside.upgrade())
+            .is_some_and(|(content, card)| blank_at(&content, card.upcast_ref(), x, y));
+        down.set(blank.then_some((x, y)));
+    });
+    let (inside, dialog) = (card.downgrade(), dialog.downgrade());
+    click.connect_released(move |click, _, x, y| {
+        let Some((from_x, from_y)) = pressed.take() else {
+            return;
+        };
+        let (Some(content), Some(card), Some(dialog)) = (click.widget(), inside.upgrade(), dialog.upgrade()) else {
+            return;
+        };
+        if !content.drag_check_threshold(from_x as i32, from_y as i32, x as i32, y as i32)
+            && blank_at(&content, card.upcast_ref(), x, y)
+        {
+            dialog.close();
+        }
+    });
+    content.add_controller(click);
+}
+
+/// Whether there is nothing but blank space at `x, y` of `content`: only
+/// what holds other widgets, or a label beside its text. Anything else
+/// (the profile's card, tabs, rows, buttons, scrollbars) is not blank.
+fn blank_at(content: &gtk::Widget, card: &gtk::Widget, x: f64, y: f64) -> bool {
+    let mut at = content.pick(x, y, gtk::PickFlags::DEFAULT);
+    while let Some(widget) = at {
+        if widget == *content {
+            return true;
+        }
+        let blank = if let Some(label) = widget.downcast_ref::<gtk::Label>() {
+            content
+                .compute_point(label, &gtk::graphene::Point::new(x as f32, y as f32))
+                .is_some_and(|point| !on_text(label, f64::from(point.x()), f64::from(point.y())))
+        } else {
+            widget != *card
+                && !widget.has_css_class("card")
+                && (widget.is::<gtk::Box>()
+                    || widget.is::<gtk::ScrolledWindow>()
+                    || widget.is::<gtk::Viewport>()
+                    || widget.is::<adw::ViewStack>())
+        };
+        if !blank {
+            return false;
+        }
+        at = widget.parent();
+    }
+    false
+}
+
+/// Whether `x, y` of `label` is on its text, a little around it included.
+fn on_text(label: &gtk::Label, x: f64, y: f64) -> bool {
+    const AROUND: f64 = 4.0;
+    let (left, top) = label.layout_offsets();
+    let (_, text) = label.layout().pixel_extents();
+    let (left, top) = (f64::from(left + text.x()), f64::from(top + text.y()));
+    (left - AROUND..=left + f64::from(text.width()) + AROUND).contains(&x)
+        && (top - AROUND..=top + f64::from(text.height()) + AROUND).contains(&y)
+}
+
 fn activity_list(activities: &[(String, String)]) -> gtk::Box {
     let list = list_box();
     for (title, details) in activities {
@@ -1759,6 +1832,7 @@ fn scrolled(child: &gtk::Box) -> gtk::ScrolledWindow {
     scroll.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
     scroll.set_vexpand(true);
     scroll.set_child(Some(child));
+    crate::smooth_scroll::attach(&scroll);
     scroll
 }
 
@@ -1846,5 +1920,61 @@ mod tests {
         assert_eq!(color_at(&data, "/guild_member_profile"), None);
         assert_eq!(number_at(&data, "/user/accent_color"), Some(0x112233));
         assert_eq!(rgb(0xff8000), (1.0, 128.0 / 255.0, 0.0));
+    }
+
+    /// Blank space in the window closes it; the card, tabs, rows, buttons
+    /// and text do not, though a label is as wide as its column.
+    #[gtk::test]
+    fn only_blank_space_counts_as_blank() {
+        if !gtk::is_initialized() {
+            return;
+        }
+        let card = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        card.set_size_request(200, 100);
+        card.set_valign(gtk::Align::Start);
+        let card_scroll = gtk::ScrolledWindow::new();
+        card_scroll.set_child(Some(&card));
+        card_scroll.set_size_request(200, -1);
+        let list = list_box();
+        let words = placeholder("No friends in common");
+        list.append(&words);
+        let row = gtk::Button::with_label("Ada");
+        list.append(&row);
+        let activity = activity_list(&[("Playing".to_owned(), "a game".to_owned())]);
+        list.append(&activity);
+        let side = scrolled(&list);
+        side.set_hexpand(true);
+        let body = gtk::Box::new(gtk::Orientation::Horizontal, 20);
+        body.append(&card_scroll);
+        body.append(&side);
+        let content = gtk::Overlay::new();
+        content.set_child(Some(&body));
+        let window = gtk::Window::new();
+        window.set_default_size(700, 500);
+        window.set_child(Some(&content));
+        window.present();
+        let until = std::time::Instant::now() + std::time::Duration::from_millis(300);
+        while std::time::Instant::now() < until {
+            while gtk::glib::MainContext::default().iteration(false) {}
+            std::thread::sleep(std::time::Duration::from_millis(4));
+        }
+        let content = content.upcast::<gtk::Widget>();
+        let blank = |x: f64, y: f64| blank_at(&content, card.upcast_ref(), x, y);
+        let middle = |widget: &gtk::Widget| {
+            let bounds = widget.compute_bounds(&content).expect("laid out");
+            (f64::from(bounds.x() + bounds.width() / 2.0), f64::from(bounds.y() + bounds.height() / 2.0))
+        };
+        assert!(!blank(50.0, 50.0), "the card");
+        assert!(blank(50.0, f64::from(content.height()) - 5.0), "below the card");
+        assert!(blank(210.0, 50.0), "between the card and the lists");
+        assert!(blank(450.0, f64::from(content.height()) - 5.0), "below the list");
+        let (x, y) = middle(words.upcast_ref());
+        assert!(!blank(x, y), "the text itself");
+        assert!(blank(240.0, y), "beside the text, in its label");
+        let (x, y) = middle(row.upcast_ref());
+        assert!(!blank(x, y), "a row");
+        let (_, y) = middle(activity.upcast_ref());
+        assert!(!blank(680.0, y), "an activity's card, beside its text");
+        window.close();
     }
 }

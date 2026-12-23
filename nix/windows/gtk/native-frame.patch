@@ -1,0 +1,1154 @@
+GTK's windows on Windows have no frame styles, and GDK moves and sizes them
+itself. So Windows neither snaps them nor knows how to restore them, and a
+drag stops whenever GTK draws. With this they are ordinary windows whose
+frame is all client area, still drawn by GTK:
+
+- Windows moves, sizes, snaps, maximizes and restores them. While it does, the
+  program goes on, but not at every step of the pointer;
+- a snapped window is "tiled" to GTK, without shadow and round corners;
+- Windows knows where the maximize button is, for Windows 11's layouts;
+- presenting a window brings it to the front of other programs' where
+  Windows allows it.
+
+native-frame-test.sh checks it under Wine.
+
+--- a/gdk/win32/gdkevents-win32.c	2026-12-22 22:37:22.640742168 -0800
++++ b/gdk/win32/gdkevents-win32.c	2026-12-22 22:37:22.743962079 -0800
+@@ -191,6 +191,53 @@
+   _gdk_win32_append_event (event);
+ }
+ 
++/* The maximize button is GTK's, but we tell Windows where it is, which then
++ * takes the pointer for being on a frame. GTK gets the events as usual.
++ */
++static gboolean
++translate_maximize_button (MSG *msg)
++{
++  GdkSurface *surface = gdk_win32_display_handle_table_lookup_ (gdk_display_get_default (), msg->hwnd);
++  POINT point = { GET_X_LPARAM (msg->lParam), GET_Y_LPARAM (msg->lParam) };
++
++  if (surface == NULL || !GDK_WIN32_SURFACE (surface)->native_frame)
++    return FALSE;
++
++  if (msg->message == WM_NCMOUSELEAVE)
++    {
++      msg->message = WM_MOUSELEAVE;
++      return TRUE;
++    }
++
++  if (msg->wParam != HTMAXBUTTON)
++    return FALSE;
++
++  switch (msg->message)
++    {
++    case WM_NCMOUSEMOVE:
++      track_mouse_event (TME_LEAVE | TME_NONCLIENT, msg->hwnd);
++      msg->message = WM_MOUSEMOVE;
++      msg->wParam = 0;
++      break;
++    case WM_NCLBUTTONDOWN:
++    case WM_NCLBUTTONDBLCLK:
++      msg->message = WM_LBUTTONDOWN;
++      msg->wParam = MK_LBUTTON;
++      break;
++    case WM_NCLBUTTONUP:
++      msg->message = WM_LBUTTONUP;
++      msg->wParam = 0;
++      break;
++    default:
++      return FALSE;
++    }
++
++  ScreenToClient (msg->hwnd, &point);
++  msg->lParam = MAKELPARAM (point.x, point.y);
++
++  return TRUE;
++}
++
+ static LRESULT
+ inner_hwnd_procedure (HWND   hwnd,
+ 			UINT   message,
+@@ -210,6 +257,15 @@
+   msg.pt.x = GET_X_LPARAM (pos);
+   msg.pt.y = GET_Y_LPARAM (pos);
+ 
++  if (message >= WM_NCMOUSEMOVE && message <= WM_NCMOUSELEAVE &&
++      translate_maximize_button (&msg))
++    {
++      gdk_event_translate (&msg, &ret_val);
++      /* Windows' own part: showing the layouts */
++      return message == WM_NCMOUSEMOVE || message == WM_NCMOUSELEAVE
++             ? DefWindowProcW (hwnd, message, wparam, lparam) : 0;
++    }
++
+   if (gdk_event_translate (&msg, &ret_val))
+     {
+       /* If gdk_event_translate() returns TRUE, we return ret_val from
+@@ -1200,16 +1256,44 @@
+   DeleteObject (hrgn);
+ }
+ 
++static gint64 modal_ran_at;
++static gint64 modal_ran_for;
++
+ static VOID CALLBACK
+ modal_timer_proc (HWND     hwnd,
+ 		  UINT     msg,
+ 		  UINT_PTR id,
+ 		  DWORD    time)
+ {
++  static gboolean running = FALSE;
+   int arbitrary_limit = 10;
++  gint64 began = g_get_monotonic_time ();
+ 
+-  while (g_main_context_pending (NULL) && arbitrary_limit--)
++  /* What runs here may move or size a window, which brings us here again */
++  if (running)
++    return;
++  running = TRUE;
++
++  while (g_main_context_pending (NULL) && arbitrary_limit-- &&
++         g_get_monotonic_time () - began < 8 * 1000)
+     g_main_context_iteration (NULL, FALSE);
++
++  running = FALSE;
++  modal_ran_at = g_get_monotonic_time ();
++  modal_ran_for = modal_ran_at - began;
++}
++
++/* The pointer moved a window. Windows does not move it further before we
++ * return, so the program only runs when it is due: the timer alone would not
++ * do, as it waits for a moment without pointer movement.
++ */
++static void
++run_during_move (void)
++{
++  gint64 pause = CLAMP (modal_ran_for, 6 * 1000, 25 * 1000);
++
++  if (g_get_monotonic_time () - modal_ran_at >= pause)
++    modal_timer_proc (NULL, 0, 0, 0);
+ }
+ 
+ static void
+@@ -1251,6 +1335,49 @@
+     }
+ }
+ 
++/* A snapped window has no shadow, where it is sized otherwise. So it is at
++ * its edges, but for those at the edge of the screen.
++ */
++static int
++get_snapped_edge (HWND        hwnd,
++                  GdkSurface *surface,
++                  const RECT *client,
++                  const POINT *point)
++{
++  static const int hits[3][3] = {
++    { HTTOPLEFT, HTTOP, HTTOPRIGHT },
++    { HTLEFT, HTNOWHERE, HTRIGHT },
++    { HTBOTTOMLEFT, HTBOTTOM, HTBOTTOMRIGHT },
++  };
++  GdkWin32Surface *impl = GDK_WIN32_SURFACE (surface);
++  int band = MAX (4 * impl->surface_scale, 1);
++  int row = 1, column = 1;
++  MONITORINFO info;
++  POINT origin = { 0, 0 };
++
++  if (point->x >= band && point->x < client->right - band &&
++      point->y >= band && point->y < client->bottom - band)
++    return HTNOWHERE;
++
++  info.cbSize = sizeof (info);
++  if (!(surface->state & GDK_TOPLEVEL_STATE_TILED) ||
++      !ClientToScreen (hwnd, &origin) ||
++      !GetMonitorInfo (MonitorFromWindow (hwnd, MONITOR_DEFAULTTONEAREST), &info))
++    return HTNOWHERE;
++
++  if (point->x < band && origin.x > info.rcWork.left)
++    column = 0;
++  else if (point->x >= client->right - band && origin.x + client->right < info.rcWork.right)
++    column = 2;
++
++  if (point->y < band && origin.y > info.rcWork.top)
++    row = 0;
++  else if (point->y >= client->bottom - band && origin.y + client->bottom < info.rcWork.bottom)
++    row = 2;
++
++  return hits[row][column];
++}
++
+ static gboolean
+ handle_nchittest (HWND hwnd,
+                   GdkSurface *surface,
+@@ -1265,9 +1392,11 @@
+   if (surface == NULL)
+     return FALSE;
+ 
++  impl = GDK_WIN32_SURFACE (surface);
++
+   /* If the surface has no particular input pass-through region,
+    * then we can simply let DefWindowProc() handle the message */
+-  if (surface->input_region == NULL)
++  if (surface->input_region == NULL && !impl->native_frame)
+     return FALSE;
+ 
+   if (!GetClientRect (hwnd, &client_rect))
+@@ -1282,7 +1411,30 @@
+   if (!PtInRect (&client_rect, client_pt))
+     return FALSE;
+ 
+-  impl = GDK_WIN32_SURFACE (surface);
++  if (impl->native_frame && !(surface->state & GDK_TOPLEVEL_STATE_FULLSCREEN))
++    {
++      int hit = get_snapped_edge (hwnd, surface, &client_rect, &client_pt);
++
++      if (hit == HTNOWHERE &&
++          impl->is_maximize_button &&
++          (GetWindowLong (hwnd, GWL_STYLE) & WS_MAXIMIZEBOX) &&
++          impl->is_maximize_button (surface,
++                                    client_pt.x / impl->surface_scale,
++                                    client_pt.y / impl->surface_scale))
++        hit = HTMAXBUTTON;
++
++      if (hit != HTNOWHERE)
++        {
++          *ret_valp = hit;
++          return TRUE;
++        }
++    }
++
++  if (surface->input_region == NULL)
++    {
++      *ret_valp = HTCLIENT;
++      return TRUE;
++    }
+ 
+   /* If the point lies inside the input region, return HTCLIENT,
+    * otherwise return HTTRANSPARENT. */
+@@ -1509,6 +1661,14 @@
+            * this behaviour hinges on just one particular window style.
+            * Finding exactly which style that could be is not very useful for GTK, however.
+            */
++          if (impl->native_frame)
++            {
++              /* As for any window, see gdk_win32_surface_calc_client_area () */
++              mmi->ptMaxTrackSize.x = MAX (mmi->ptMaxTrackSize.x, GetSystemMetrics (SM_CXVIRTUALSCREEN) + (impl->shadow.left + impl->shadow.right) * impl->surface_scale);
++              mmi->ptMaxTrackSize.y = MAX (mmi->ptMaxTrackSize.y, GetSystemMetrics (SM_CYVIRTUALSCREEN) + (impl->shadow.top + impl->shadow.bottom) * impl->surface_scale);
++              return TRUE;
++            }
++
+           mmi->ptMaxPosition.x = 0;
+           mmi->ptMaxPosition.y = 0;
+ 
+@@ -2217,7 +2377,9 @@
+                                     _gdk_win32_get_next_tick (msg->time),
+                                     FALSE);
+       g_set_object (&win32_display->event_record->mouse_surface, new_surface);
+-      win32_display->event_record->mouse_surface_ignored_leave = ignore_leave ? new_surface : NULL;
++      /* Also when it only went from the window to its maximize button */
++      win32_display->event_record->mouse_surface_ignored_leave =
++        ignore_leave || (new_surface != NULL && GDK_WIN32_SURFACE (new_surface)->native_frame) ? new_surface : NULL;
+ 
+ 
+       return_val = TRUE;
+@@ -2642,6 +2804,99 @@
+ 
+       break;
+ 
++    case WM_NCCALCSIZE:
++      if (!GDK_WIN32_SURFACE (surface)->native_frame)
++        break;
++
++      gdk_win32_surface_calc_client_area (surface,
++                                          msg->wParam ? &((NCCALCSIZE_PARAMS *) msg->lParam)->rgrc[0]
++                                                      : (RECT *) msg->lParam);
++      *ret_valp = 0;
++      return_val = TRUE;
++      break;
++
++    case WM_NCACTIVATE:
++      if (!GDK_WIN32_SURFACE (surface)->native_frame)
++        break;
++
++      /* -1: without drawing a title bar */
++      *ret_valp = DefWindowProcW (msg->hwnd, msg->message, msg->wParam, -1);
++      return_val = TRUE;
++      break;
++
++    case WM_NCPAINT:
++    case 0x00AE: /* WM_NCUAHDRAWCAPTION */
++    case 0x00AF: /* WM_NCUAHDRAWFRAME */
++      if (!GDK_WIN32_SURFACE (surface)->native_frame)
++        break;
++
++      *ret_valp = 0;
++      return_val = TRUE;
++      break;
++
++    case WM_NCLBUTTONDOWN:
++      impl = GDK_WIN32_SURFACE (surface);
++      if (impl->native_drag.hit == 0 || (int) msg->wParam != impl->native_drag.hit)
++        break;
++
++      /* Ours, see gdk_win32_surface_begin_native_drag (). This returns when
++       * the button is released.
++       */
++      impl->native_drag.hit = 0;
++      impl->native_drag.active = TRUE;
++      DefWindowProcW (msg->hwnd, msg->message, msg->wParam, msg->lParam);
++      impl->native_drag.active = FALSE;
++
++      if (!GDK_SURFACE_DESTROYED (surface))
++        {
++          /* Windows took the release; GTK still waits for it */
++          MSG release = *msg;
++          int ignored;
++
++          GetCursorPos (&release.pt);
++          point = release.pt;
++          ScreenToClient (msg->hwnd, &point);
++          release.message = WM_LBUTTONUP;
++          release.wParam = MK_LBUTTON;
++          release.lParam = MAKELPARAM (point.x, point.y);
++          release.time = _gdk_win32_get_next_tick (0);
++          gdk_event_translate (&release, &ignored);
++          gdk_surface_request_layout (surface);
++        }
++
++      *ret_valp = 0;
++      return_val = TRUE;
++      break;
++
++    case WM_MOVING:
++      impl = GDK_WIN32_SURFACE (surface);
++      if (impl->native_drag.active && impl->native_drag.restores)
++        {
++          RECT *moving = (RECT *) msg->lParam;
++          int width = moving->right - moving->left;
++          int height = moving->bottom - moving->top;
++
++          /* Restored by the drag. GTK's shadow is back, which Windows does
++           * not know of: keep the pointer on the same spot of the title bar.
++           */
++          if ((width != impl->native_drag.start_width || height != impl->native_drag.start_height) &&
++              GetCursorPos (&point))
++            {
++              double scale = impl->surface_scale;
++              double left = impl->normal_shadow.left * scale;
++              double right = impl->normal_shadow.right * scale;
++              double top = impl->normal_shadow.top * scale;
++
++              moving->left = point.x - left - impl->native_drag.x_fraction * (width - left - right);
++              moving->top = point.y - top - impl->native_drag.y * scale;
++              moving->right = moving->left + width;
++              moving->bottom = moving->top + height;
++              *ret_valp = TRUE;
++              return_val = TRUE;
++            }
++        }
++      break;
++
+     case WM_ENTERSIZEMOVE:
+       GDK_WIN32_DISPLAY (gdk_surface_get_display (surface))->display_surface_record->modal_move_resize_hwnd = msg->hwnd;
+       _gdk_win32_begin_modal_call (surface, GDK_WIN32_MODAL_OP_SIZEMOVE_MASK);
+@@ -2723,7 +2978,12 @@
+ 
+           impl = GDK_WIN32_SURFACE (surface);
+ 
+-          if (impl->maximizing)
++          if (impl->native_frame)
++            {
++              /* Left to Windows, see gdk_win32_surface_calc_client_area () */
++              impl->maximizing = FALSE;
++            }
++          else if (impl->maximizing)
+             {
+               MINMAXINFO our_mmi;
+ 
+@@ -2820,6 +3080,8 @@
+ 	    do_show_surface (surface, (new_state & GDK_TOPLEVEL_STATE_MINIMIZED));
+ 	}
+ 
++      gdk_win32_surface_update_snapped (surface);
++
+       /* Show, New size or position => configure event */
+       if (!(hwndpos->flags & SWP_NOCLIENTMOVE) ||
+           !(hwndpos->flags & SWP_NOCLIENTSIZE) ||
+@@ -2835,17 +3097,26 @@
+                   impl->inhibit_configure = TRUE;
+                 }
+ 
+-              gdk_surface_request_layout (surface);
++              if (impl->native_drag.active && (hwndpos->flags & SWP_NOCLIENTSIZE))
++                {
++                  /* Only moved: nothing to lay out until it stays */
++                  gdk_surface_get_geometry (surface, &surface->x, &surface->y, NULL, NULL);
++                }
++              else
++                gdk_surface_request_layout (surface);
+             }
+         }
+ 
+       /* Call modal timer immediate so that we repaint faster after a resize. */
+       if (GDK_WIN32_DISPLAY (gdk_surface_get_display (surface))->display_surface_record->modal_operation_in_progress & GDK_WIN32_MODAL_OP_SIZEMOVE_MASK)
+         {
+-          modal_timer_proc (msg->hwnd,
+-                            msg->message,
+-                            (UINT_PTR)surface,
+-                            msg->time);
++          if (hwndpos->flags & SWP_NOCLIENTSIZE)
++            run_during_move ();
++          else
++            modal_timer_proc (msg->hwnd,
++                              msg->message,
++                              (UINT_PTR)surface,
++                              msg->time);
+         }
+ 
+       /* Claim as handled, so that WM_SIZE and WM_MOVE are avoided */
+--- a/gdk/win32/gdksurface-win32.c	2026-12-22 22:37:22.642040181 -0800
++++ b/gdk/win32/gdksurface-win32.c	2026-12-22 22:37:22.740095206 -0800
+@@ -79,6 +79,7 @@
+   RECT  r;
+   guint hint_flags;
+   LONG  style;
++  WINDOWPLACEMENT placement;
+ };
+ 
+ G_DEFINE_TYPE (GdkWin32Surface, gdk_win32_surface, GDK_TYPE_SURFACE)
+@@ -212,6 +213,16 @@
+                                RECT       *rect)
+ {
+   LONG style, exstyle;
++  GdkWin32Surface *impl = GDK_WIN32_SURFACE (surface);
++
++  if (impl->native_frame)
++    {
++      rect->left -= impl->frame_insets.left;
++      rect->top -= impl->frame_insets.top;
++      rect->right += impl->frame_insets.right;
++      rect->bottom += impl->frame_insets.bottom;
++      return;
++    }
+ 
+   style = GetWindowLong (GDK_SURFACE_HWND (surface), GWL_STYLE);
+   exstyle = GetWindowLong (GDK_SURFACE_HWND (surface), GWL_EXSTYLE);
+@@ -223,6 +234,151 @@
+   API_CALL (AdjustWindowRectEx, (rect, style, FALSE, exstyle));
+ }
+ 
++/* Whether Windows has put the window into a part of the screen */
++gboolean
++gdk_win32_surface_is_snapped (GdkSurface *surface)
++{
++  static BOOL (WINAPI * is_window_arranged) (HWND);
++  static gsize looked_up;
++  GdkWin32Surface *impl = GDK_WIN32_SURFACE (surface);
++  HWND hwnd = GDK_SURFACE_HWND (surface);
++  RECT rect;
++
++  if (!impl->native_frame ||
++      (surface->state & GDK_TOPLEVEL_STATE_FULLSCREEN) ||
++      IsIconic (hwnd) || IsZoomed (hwnd))
++    return FALSE;
++
++  if (g_once_init_enter (&looked_up))
++    {
++      /* Since Windows 10 1903, and in no import library */
++      is_window_arranged = (gpointer) GetProcAddress (GetModuleHandleW (L"user32.dll"), "IsWindowArranged");
++      g_once_init_leave (&looked_up, 1);
++    }
++
++  if (is_window_arranged && is_window_arranged (hwnd))
++    return TRUE;
++
++  return !IsRectEmpty (&impl->kept_snap_rect) &&
++         GetWindowRect (hwnd, &rect) &&
++         EqualRect (&rect, &impl->kept_snap_rect);
++}
++
++/* WM_NCCALCSIZE: the client area is all of the window. An ordinary window
++ * that is maximized or snapped is made larger than its place by the width of
++ * its borders; that part of ours would be cut off, or lie over the
++ * neighbours, so there the client area is the smaller one.
++ */
++void
++gdk_win32_surface_calc_client_area (GdkSurface *surface,
++                                    RECT       *rect)
++{
++  GdkWin32Surface *impl = GDK_WIN32_SURFACE (surface);
++  HWND hwnd = GDK_SURFACE_HWND (surface);
++  MONITORINFO info;
++  RECT over;
++  int border;
++
++  if (IsIconic (hwnd))
++    return;
++
++  SetRectEmpty (&impl->frame_insets);
++
++  if (surface->state & GDK_TOPLEVEL_STATE_FULLSCREEN)
++    return;
++
++  info.cbSize = sizeof (info);
++  if (!GetMonitorInfo (MonitorFromRect (rect, MONITOR_DEFAULTTONEAREST), &info))
++    return;
++
++  over.left = MAX (info.rcWork.left - rect->left, 0);
++  over.top = MAX (info.rcWork.top - rect->top, 0);
++  over.right = MAX (rect->right - info.rcWork.right, 0);
++  over.bottom = MAX (rect->bottom - info.rcWork.bottom, 0);
++
++  if (IsZoomed (hwnd))
++    {
++      impl->frame_insets = over;
++    }
++  else if (gdk_win32_surface_is_snapped (surface))
++    {
++      /* Every place touches an edge of the screen. If the window reaches
++       * over it by no more than a border, it does so on every side but the
++       * top, whose border is in sight.
++       */
++      border = MAX (over.left, MAX (over.right, over.bottom));
++      if (border > 0 &&
++          border <= (GetSystemMetrics (SM_CXSIZEFRAME) + GetSystemMetrics (SM_CXPADDEDBORDER)) *
++                    MAX (impl->surface_scale, 1.0))
++        {
++          impl->frame_insets.left = border;
++          impl->frame_insets.right = border;
++          impl->frame_insets.bottom = border;
++        }
++    }
++
++  rect->left += impl->frame_insets.left;
++  rect->top += impl->frame_insets.top;
++  rect->right -= impl->frame_insets.right;
++  rect->bottom -= impl->frame_insets.bottom;
++}
++
++/* Tells GTK when the window was snapped or is no longer: it then has no
++ * shadow and no round corners.
++ */
++void
++gdk_win32_surface_update_snapped (GdkSurface *surface)
++{
++  const GdkToplevelState tiled = GDK_TOPLEVEL_STATE_TILED |
++                                 GDK_TOPLEVEL_STATE_TOP_TILED |
++                                 GDK_TOPLEVEL_STATE_RIGHT_TILED |
++                                 GDK_TOPLEVEL_STATE_BOTTOM_TILED |
++                                 GDK_TOPLEVEL_STATE_LEFT_TILED;
++  gboolean snapped;
++
++  if (!GDK_WIN32_SURFACE (surface)->native_frame ||
++      IsIconic (GDK_SURFACE_HWND (surface)))
++    return;
++
++  snapped = gdk_win32_surface_is_snapped (surface);
++  if (snapped == ((surface->state & GDK_TOPLEVEL_STATE_TILED) != 0))
++    return;
++
++  gdk_synthesize_surface_state (surface, snapped ? 0 : tiled, snapped ? tiled : 0);
++  gdk_surface_request_layout (surface);
++
++  /* The client area may have been worked out before Windows said so */
++  SetWindowPos (GDK_SURFACE_HWND (surface), NULL, 0, 0, 0, 0,
++                SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER |
++                SWP_NOOWNERZORDER | SWP_NOACTIVATE);
++}
++
++/* @func tells whether the maximize button is at a place in the surface.
++ * Windows 11 shows its layouts for the window there.
++ */
++void
++gdk_win32_surface_set_maximize_button_func (GdkSurface *surface,
++                                            gboolean (* func) (GdkSurface *surface,
++                                                               double      x,
++                                                               double      y))
++{
++  GDK_WIN32_SURFACE (surface)->is_maximize_button = func;
++}
++
++/* DWM would draw a border and round corners of its own around the window */
++static void
++gdk_win32_surface_hide_native_border (GdkSurface *surface)
++{
++  const DWORD corner_preference = 33 /* DWMWA_WINDOW_CORNER_PREFERENCE */;
++  const DWORD border_color = 34 /* DWMWA_BORDER_COLOR */;
++  int do_not_round = 1 /* DWMWCP_DONOTROUND */;
++  COLORREF none = 0xFFFFFFFE /* DWMWA_COLOR_NONE */;
++
++  /* Both fail before Windows 11, which has neither */
++  DwmSetWindowAttribute (GDK_SURFACE_HWND (surface), corner_preference, &do_not_round, sizeof (do_not_round));
++  DwmSetWindowAttribute (GDK_SURFACE_HWND (surface), border_color, &none, sizeof (none));
++}
++
+ void
+ gdk_win32_surface_enable_transparency (GdkSurface *surface)
+ {
+@@ -902,6 +1058,13 @@
+   if (surface->state & GDK_TOPLEVEL_STATE_FULLSCREEN)
+     return;
+ 
++  /* These sizes are Windows' business. Another one would also become the one
++   * to restore.
++   */
++  if (GDK_WIN32_SURFACE (surface)->native_frame &&
++      (IsZoomed (GDK_SURFACE_HWND (surface)) || gdk_win32_surface_is_snapped (surface)))
++    return;
++
+   get_outer_rect (surface, width, height, &outer_rect);
+ 
+   GDK_NOTE (MISC, g_print ("... SetWindowPos(%p,NULL,0,0,%ld,%ld,"
+@@ -1672,6 +1835,9 @@
+   gboolean will_be_layered;
+   HWND insert_after;
+   UINT flags;
++  GdkWin32Surface *impl = GDK_WIN32_SURFACE (surface);
++  gboolean was_native_frame = impl->native_frame;
++  gboolean native_frame = GDK_IS_TOPLEVEL (surface) && !impl->decorate_all;
+ 
+   if (surface->state & GDK_TOPLEVEL_STATE_FULLSCREEN)
+     return;
+@@ -1681,7 +1847,10 @@
+ 
+   GetClientRect (GDK_SURFACE_HWND (surface), &before);
+   after = before;
+-  AdjustWindowRectEx (&before, old_style, FALSE, old_exstyle);
++  if (was_native_frame)
++    _gdk_win32_adjust_client_rect (surface, &before);
++  else
++    AdjustWindowRectEx (&before, old_style, FALSE, old_exstyle);
+ 
+   was_topmost = (old_exstyle & WS_EX_TOPMOST) ? TRUE : FALSE;
+   was_layered = (old_exstyle & WS_EX_LAYERED) ? TRUE : FALSE;
+@@ -1722,7 +1891,21 @@
+       update_single_bit (&new_style, all, decorations & GDK_DECOR_MAXIMIZE, WS_MAXIMIZEBOX);
+     }
+ 
+-  if (old_style == new_style && old_exstyle == new_exstyle )
++  if (native_frame)
++    {
++      gboolean fixed_size = (impl->hint_flags & GDK_HINT_MIN_SIZE) &&
++                            (impl->hint_flags & GDK_HINT_MAX_SIZE) &&
++                            impl->hints.min_width == impl->hints.max_width &&
++                            impl->hints.min_height == impl->hints.max_height;
++
++      new_style |= WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
++      if (fixed_size)
++        new_style &= ~(WS_THICKFRAME | WS_MAXIMIZEBOX);
++      else
++        new_style |= WS_THICKFRAME | WS_MAXIMIZEBOX;
++    }
++
++  if (old_style == new_style && old_exstyle == new_exstyle && native_frame == was_native_frame)
+     {
+       GDK_NOTE (MISC, g_print ("_gdk_win32_surface_update_style_bits: %p: no change\n",
+ 			       GDK_SURFACE_HWND (surface)));
+@@ -1757,7 +1940,15 @@
+         }
+     }
+ 
+-  AdjustWindowRectEx (&after, new_style, FALSE, new_exstyle);
++  impl->native_frame = native_frame;
++  if (native_frame)
++    {
++      if (!was_native_frame)
++        gdk_win32_surface_hide_native_border (surface);
++      _gdk_win32_adjust_client_rect (surface, &after);
++    }
++  else
++    AdjustWindowRectEx (&after, new_style, FALSE, new_exstyle);
+ 
+   GetWindowRect (GDK_SURFACE_HWND (surface), &rect);
+   rect.left += after.left - before.left;
+@@ -2312,6 +2503,78 @@
+   gdk_surface_request_layout (surface);
+ }
+ 
++/* Lets Windows move or size the window with the pointer, as if @hit, a part
++ * of an ordinary window's frame, had been pressed. It then also snaps it.
++ * FALSE if that is not possible.
++ */
++static gboolean
++gdk_win32_surface_begin_native_drag (GdkSurface *surface,
++                                     int         hit)
++{
++  GdkWin32Surface *impl = GDK_WIN32_SURFACE (surface);
++  GdkWin32Display *display = GDK_WIN32_DISPLAY (gdk_surface_get_display (surface));
++  HWND hwnd = GDK_SURFACE_HWND (surface);
++  RECT window, client;
++  POINT cursor;
++
++  /* Windows follows the mouse only */
++  if (!impl->native_frame ||
++      (surface->state & GDK_TOPLEVEL_STATE_FULLSCREEN) ||
++      display->device_manager->pen_touch_input)
++    return FALSE;
++
++  /* Released in the meantime: nothing to drag */
++  if (!(GetAsyncKeyState (GetSystemMetrics (SM_SWAPBUTTON) ? VK_RBUTTON : VK_LBUTTON) & 0x8000))
++    return TRUE;
++
++  if (!GetCursorPos (&cursor) ||
++      !GetWindowRect (hwnd, &window) ||
++      !gdk_win32_get_surface_hwnd_rect (surface, &client))
++    return FALSE;
++
++  impl->native_drag.hit = hit;
++  impl->native_drag.active = FALSE;
++  impl->native_drag.restores = hit == HTCAPTION &&
++                               (IsZoomed (hwnd) || gdk_win32_surface_is_snapped (surface));
++  impl->native_drag.start_width = window.right - window.left;
++  impl->native_drag.start_height = window.bottom - window.top;
++  impl->native_drag.x_fraction = CLAMP ((cursor.x - client.left) / (double) MAX (client.right - client.left, 1), 0, 1);
++  impl->native_drag.y = MAX (cursor.y - client.top, 0) / impl->surface_scale;
++
++  /* Not sent: we are in the middle of handling an event, and Windows does
++   * not return before the button is released.
++   */
++  ReleaseCapture ();
++  API_CALL (PostMessageW, (hwnd, WM_NCLBUTTONDOWN, hit, MAKELPARAM (cursor.x, cursor.y)));
++
++  return TRUE;
++}
++
++static int
++get_hit_for_edge (GdkSurfaceEdge edge)
++{
++  switch (edge)
++    {
++    case GDK_SURFACE_EDGE_NORTH_WEST:
++      return HTTOPLEFT;
++    case GDK_SURFACE_EDGE_NORTH:
++      return HTTOP;
++    case GDK_SURFACE_EDGE_NORTH_EAST:
++      return HTTOPRIGHT;
++    case GDK_SURFACE_EDGE_WEST:
++      return HTLEFT;
++    case GDK_SURFACE_EDGE_EAST:
++      return HTRIGHT;
++    case GDK_SURFACE_EDGE_SOUTH_WEST:
++      return HTBOTTOMLEFT;
++    case GDK_SURFACE_EDGE_SOUTH:
++      return HTBOTTOM;
++    case GDK_SURFACE_EDGE_SOUTH_EAST:
++    default:
++      return HTBOTTOMRIGHT;
++    }
++}
++
+ static void
+ gdk_win32_toplevel_begin_resize (GdkToplevel    *toplevel,
+                                  GdkSurfaceEdge  edge,
+@@ -2343,6 +2606,9 @@
+   if (impl->drag_move_resize_context.op != GDK_WIN32_DRAGOP_NONE)
+     gdk_win32_surface_end_move_resize_drag (surface);
+ 
++  if (gdk_win32_surface_begin_native_drag (surface, get_hit_for_edge (edge)))
++    return;
++
+   setup_drag_move_resize_context (surface, &impl->drag_move_resize_context,
+                                   GDK_WIN32_DRAGOP_RESIZE, edge, device,
+                                   button, x, y, timestamp);
+@@ -2377,6 +2643,9 @@
+   if (impl->drag_move_resize_context.op != GDK_WIN32_DRAGOP_NONE)
+     gdk_win32_surface_end_move_resize_drag (surface);
+ 
++  if (gdk_win32_surface_begin_native_drag (surface, HTCAPTION))
++    return;
++
+   setup_drag_move_resize_context (surface, &impl->drag_move_resize_context,
+                                   GDK_WIN32_DRAGOP_MOVE, GDK_SURFACE_EDGE_NORTH_WEST,
+                                   device, button, x, y, timestamp);
+@@ -2430,11 +2699,17 @@
+ 			   _gdk_win32_surface_state_to_string (surface->state)));
+ 
+   impl = GDK_WIN32_SURFACE (surface);
+-  impl->inhibit_configure = TRUE;
+-  impl->force_recompute_size = FALSE;
++  if (!impl->native_frame)
++    {
++      impl->inhibit_configure = TRUE;
++      impl->force_recompute_size = FALSE;
++    }
+ 
+   if (GDK_SURFACE_IS_MAPPED (surface))
+-    GtkShowSurfaceHWND (surface, SW_MAXIMIZE);
++    {
++      if (!impl->native_frame || !IsZoomed (GDK_SURFACE_HWND (surface)))
++        GtkShowSurfaceHWND (surface, SW_MAXIMIZE);
++    }
+   else
+     gdk_synthesize_surface_state (surface,
+ 				 0,
+@@ -2455,16 +2730,20 @@
+ 			   GDK_SURFACE_HWND (surface),
+ 			   _gdk_win32_surface_state_to_string (surface->state)));
+ 
++  impl = GDK_WIN32_SURFACE (surface);
++
+   if (GDK_SURFACE_IS_MAPPED (surface))
+-    GtkShowSurfaceHWND (surface, SW_RESTORE);
++    {
++      /* SW_RESTORE would also undo snapping */
++      if (!impl->native_frame || IsZoomed (GDK_SURFACE_HWND (surface)))
++        GtkShowSurfaceHWND (surface, SW_RESTORE);
++    }
+   else
+     gdk_synthesize_surface_state (surface,
+ 				 GDK_TOPLEVEL_STATE_MAXIMIZED,
+ 				 0);
+ 
+-  impl = GDK_WIN32_SURFACE (surface);
+-
+-  if (impl->inhibit_configure)
++  if (!impl->native_frame && impl->inhibit_configure)
+     {
+       impl->inhibit_configure = FALSE;
+       impl->force_recompute_size = TRUE;
+@@ -2484,7 +2763,16 @@
+   g_return_if_fail (GDK_IS_SURFACE (surface));
+ 
+   surface_hwnd = GDK_SURFACE_HWND (surface);
++
++  /* Already: what to restore is known */
++  if (monitor == NULL && g_object_get_data (G_OBJECT (surface), "fullscreen-info"))
++    return;
++
+   fi = g_new (FullscreenInfo, 1);
++  fi->placement.length = sizeof (fi->placement);
++  GetWindowPlacement (surface_hwnd, &fi->placement);
++  if (gdk_win32_surface_is_snapped (surface))
++    GetWindowRect (surface_hwnd, &GDK_WIN32_SURFACE (surface)->kept_snap_rect);
+ 
+   if (!GetWindowRect (surface_hwnd, &(fi->r)))
+     g_free (fi);
+@@ -2526,7 +2814,7 @@
+       gdk_synthesize_surface_state (surface, 0, GDK_TOPLEVEL_STATE_FULLSCREEN);
+ 
+       SetWindowLong (surface_hwnd, GWL_STYLE,
+-                     (fi->style & ~WS_OVERLAPPEDWINDOW) | WS_POPUP);
++                     (fi->style & ~(WS_OVERLAPPEDWINDOW | (impl->native_frame ? WS_MAXIMIZE : 0))) | WS_POPUP);
+ 
+       API_CALL (SetWindowPos, (surface_hwnd, HWND_TOP,
+                 x, y, width, height,
+@@ -2549,6 +2837,19 @@
+       gdk_synthesize_surface_state (surface, GDK_TOPLEVEL_STATE_FULLSCREEN, 0);
+ 
+       impl->hint_flags = fi->hint_flags;
++      if (impl->native_frame && (fi->style & WS_MAXIMIZE))
++        {
++          /* Maximized again, with the size it had before that */
++          SetWindowLong (GDK_SURFACE_HWND (surface), GWL_STYLE, fi->style & ~WS_MAXIMIZE);
++          SetWindowPos (GDK_SURFACE_HWND (surface), HWND_NOTOPMOST, 0, 0, 0, 0,
++                        SWP_NOMOVE | SWP_NOSIZE | SWP_NOCOPYBITS | SWP_FRAMECHANGED);
++          fi->placement.showCmd = SW_SHOWMAXIMIZED;
++          API_CALL (SetWindowPlacement, (GDK_SURFACE_HWND (surface), &fi->placement));
++          g_object_set_data (G_OBJECT (surface), "fullscreen-info", NULL);
++          g_free (fi);
++          impl->inhibit_configure = FALSE;
++          return;
++        }
+       SetWindowLong (GDK_SURFACE_HWND (surface), GWL_STYLE, fi->style);
+       API_CALL (SetWindowPos, (GDK_SURFACE_HWND (surface), HWND_NOTOPMOST,
+ 			       fi->r.left, fi->r.top,
+@@ -2589,6 +2890,12 @@
+   else
+     GtkShowSurfaceHWND (surface, SW_SHOW);
+ 
++  /* SetFocus () only counts within the program in front. Windows decides
++   * whether we may come to the front, and flashes the taskbar button if not.
++   */
++  if (GetForegroundWindow () != GDK_SURFACE_HWND (surface))
++    SetForegroundWindow (GDK_SURFACE_HWND (surface));
++
+   SetFocus (GDK_SURFACE_HWND (surface));
+ }
+ 
+@@ -2702,6 +3009,12 @@
+   impl->shadow.right = right;
+   impl->shadow.top = top;
+   impl->shadow.bottom = bottom;
++
++  /* It may also be none, or change with the window's style */
++  if (!(surface->state & (GDK_TOPLEVEL_STATE_MAXIMIZED |
++                          GDK_TOPLEVEL_STATE_FULLSCREEN |
++                          GDK_TOPLEVEL_STATE_TILED)))
++    impl->normal_shadow = impl->shadow;
+ }
+ 
+ static void
+@@ -2868,7 +3181,8 @@
+     {
+       /* Placed again by whoever called this, or with the parent */
+     }
+-  else if (surface->state & (GDK_TOPLEVEL_STATE_MAXIMIZED | GDK_TOPLEVEL_STATE_FULLSCREEN))
++  else if ((surface->state & (GDK_TOPLEVEL_STATE_MAXIMIZED | GDK_TOPLEVEL_STATE_FULLSCREEN)) ||
++           gdk_win32_surface_is_snapped (surface))
+     {
+       API_CALL (SetWindowPos, (GDK_SURFACE_HWND (surface),
+                                SWP_NOZORDER_SPECIFIED,
+@@ -2994,9 +3308,19 @@
+       gboolean is_fullscreened;
+       GdkRectangle monitor_geometry;
+ 
+-      if (monitor &&
+-          gdk_toplevel_layout_get_maximized (layout, &is_maximized) &&
+-          is_maximized)
++      /* The layout only says what was asked for last: Windows may have
++       * maximized or restored the window since.
++       */
++      if (impl->native_frame)
++        is_maximized = (surface->state & GDK_TOPLEVEL_STATE_MAXIMIZED) != 0;
++      else if (!gdk_toplevel_layout_get_maximized (layout, &is_maximized))
++        is_maximized = FALSE;
++
++      if (impl->native_frame && (is_maximized || gdk_win32_surface_is_snapped (surface)))
++        {
++          return;
++        }
++      else if (monitor && is_maximized)
+         {
+           geometry.min_width = bounds_width;
+           geometry.min_height = bounds_height;
+@@ -3474,6 +3798,19 @@
+   int width, height;
+   bool size_changed, needs_resize;
+ 
++  if (impl->size_lacks_shadow &&
++      !(surface->state & (GDK_TOPLEVEL_STATE_MAXIMIZED |
++                          GDK_TOPLEVEL_STATE_FULLSCREEN |
++                          GDK_TOPLEVEL_STATE_TILED |
++                          GDK_TOPLEVEL_STATE_MINIMIZED)))
++    {
++      /* Restored for the first time: GTK's own idea of the size */
++      impl->size_lacks_shadow = FALSE;
++      impl->force_recompute_size = TRUE;
++      impl->next_layout.configured_width = 0;
++      impl->next_layout.configured_height = 0;
++    }
++
+   compute_toplevel_size (surface,
+                          TRUE,
+                          impl->next_layout.configured_width,
+@@ -3543,18 +3880,28 @@
+   g_clear_pointer (&impl->toplevel_layout, gdk_toplevel_layout_unref);
+   impl->toplevel_layout = gdk_toplevel_layout_copy (layout);
+   compute_toplevel_size (surface, FALSE, 0, 0, &width, &height);
+-  gdk_win32_surface_resize (surface, width, height);
++  /* The same size in application pixels may be another one in device pixels */
++  if (!impl->native_frame || !GDK_SURFACE_IS_MAPPED (surface) ||
++      width != surface->width || height != surface->height)
++    gdk_win32_surface_resize (surface, width, height);
+ 
+   if (gdk_toplevel_layout_get_maximized (layout, &maximize) && maximize)
+     {
++      if (impl->native_frame && !GDK_SURFACE_IS_MAPPED (surface) &&
++          !IsZoomed (GDK_SURFACE_HWND (surface)))
++        impl->size_lacks_shadow = TRUE;
+       gdk_win32_surface_maximize (surface);
+     }
+-  else
++  else if (!impl->native_frame || gdk_toplevel_layout_get_maximized (layout, &maximize))
+     {
+       gdk_win32_surface_unmaximize (surface);
+     }
+ 
+-  if (gdk_toplevel_layout_get_fullscreen (layout, &fullscreen) && fullscreen)
++  /* What a layout does not mention stays as it is */
++  if (impl->native_frame && !gdk_toplevel_layout_get_fullscreen (layout, &fullscreen))
++    {
++    }
++  else if (gdk_toplevel_layout_get_fullscreen (layout, &fullscreen) && fullscreen)
+     {
+       GdkMonitor *monitor;
+ 
+--- a/gdk/win32/gdksurface-win32.h	2026-12-22 22:37:22.643899411 -0800
++++ b/gdk/win32/gdksurface-win32.h	2026-12-22 22:37:22.737286097 -0800
+@@ -181,6 +181,43 @@
+   /* Enable all decorations? */
+   gboolean decorate_all;
+ 
++  /* The window has the styles of an ordinary one, so that Windows moves,
++   * sizes, snaps and maximizes it, but no frame of Windows': GTK draws the
++   * whole window. See gdk_win32_surface_calc_client_area ().
++   */
++  gboolean native_frame;
++
++  /* How far the HWND reaches out of the client area, in device pixels. Only
++   * when it is maximized or snapped, and that part is out of sight.
++   */
++  RECT frame_insets;
++
++  /* Where a snapped window was before it went fullscreen. Windows forgets
++   * that it was snapped, we don't.
++   */
++  RECT kept_snap_rect;
++
++  /* The first size was set while maximized, when GTK has no shadow */
++  gboolean size_lacks_shadow;
++
++  /* The shadow when neither maximized, snapped nor fullscreen */
++  RECT normal_shadow;
++
++  /* Windows moving or sizing the window with the pointer, for us */
++  struct {
++    int hit;             /* what we told Windows was pressed, or 0 */
++    gboolean active;
++    gboolean restores;   /* it began maximized or snapped */
++    int start_width;     /* the HWND's, in device pixels */
++    int start_height;
++    double x_fraction;   /* where the pointer holds it: of the width, */
++    double y;            /* and from the top in application pixels */
++  } native_drag;
++
++  gboolean (* is_maximize_button) (GdkSurface *surface,
++                                   double      x,
++                                   double      y);
++
+   /* Temporary styles that this HWND got for the purpose of
+    * handling WM_SYSMENU.
+    * They are removed at the first opportunity (usually WM_INITMENU).
+@@ -219,6 +256,15 @@
+ 
+ void  _gdk_win32_surface_update_style_bits   (GdkSurface *surface);
+ 
++gboolean gdk_win32_surface_is_snapped        (GdkSurface *surface);
++void     gdk_win32_surface_calc_client_area  (GdkSurface *surface,
++                                              RECT       *rect);
++void     gdk_win32_surface_update_snapped    (GdkSurface *surface);
++void     gdk_win32_surface_set_maximize_button_func (GdkSurface *surface,
++                                                     gboolean (* func) (GdkSurface *surface,
++                                                                        double      x,
++                                                                        double      y));
++
+ void gdk_win32_surface_move (GdkSurface *surface,
+                              int         x,
+                              int         y);
+--- a/gdk/win32/gdkwin32messagesource.c	2026-11-22 09:37:38.000000000 -0800
++++ b/gdk/win32/gdkwin32messagesource.c	2026-12-22 22:37:22.744206441 -0800
+@@ -6,6 +6,9 @@
+ 
+ #include <windows.h>
+ 
++#include "gdkprivate-win32.h"
++#include "gdkdisplay-win32.h"
++
+ typedef struct _GdkWin32MessageSource GdkWin32MessageSource;
+ 
+ struct _GdkWin32MessageSource
+@@ -15,13 +18,26 @@
+   GPollFD poll_fd;
+ } ;
+ 
++/* While Windows moves or sizes a window it reads the messages itself. If we
++ * did, pointer movements and the button's release would get lost to it.
++ */
++static gboolean
++windows_reads_messages (void)
++{
++  GdkDisplay *display = gdk_display_get_default ();
++
++  return display != NULL &&
++         (GDK_WIN32_DISPLAY (display)->display_surface_record->modal_operation_in_progress &
++          GDK_WIN32_MODAL_OP_SIZEMOVE_MASK) != 0;
++}
++
+ static gboolean
+ gdk_win32_message_source_prepare (GSource *source,
+ 		                          int     *timeout)
+ {
+   *timeout = -1;
+ 
+-  return GetQueueStatus (QS_ALLINPUT) != 0;
++  return !windows_reads_messages () && GetQueueStatus (QS_ALLINPUT) != 0;
+ }
+ 
+ static gboolean
+@@ -31,7 +47,7 @@
+ 
+   self->poll_fd.revents = 0;
+ 
+-  return GetQueueStatus (QS_ALLINPUT) != 0;
++  return !windows_reads_messages () && GetQueueStatus (QS_ALLINPUT) != 0;
+ }
+ 
+ static gboolean
+--- a/gtk/gtkwindow.c	2026-11-22 09:37:38.000000000 -0800
++++ b/gtk/gtkwindow.c	2026-12-22 22:37:22.747744160 -0800
+@@ -86,6 +86,11 @@
+ 
+ #ifdef GDK_WINDOWING_WIN32
+ #include "win32/gdkwin32.h"
++
++void gdk_win32_surface_set_maximize_button_func (GdkSurface *surface,
++                                                 gboolean (* func) (GdkSurface *surface,
++                                                                    double      x,
++                                                                    double      y));
+ #endif
+ 
+ #ifdef GDK_WINDOWING_WAYLAND
+@@ -4182,6 +4187,12 @@
+   if (!priv->decorated)
+     goto out;
+ 
++#ifdef GDK_WINDOWING_WIN32
++  /* Windows snapped it: like maximized, but on a part of the screen */
++  if (priv->tiled && GDK_IS_WIN32_SURFACE (priv->surface))
++    goto out;
++#endif
++
+   if (!priv->client_decorated ||
+       !priv->use_client_shadow)
+     goto out;
+@@ -4475,6 +4486,39 @@
+   gtk_widget_clear_resize_queued (widget);
+ }
+ 
++#ifdef GDK_WINDOWING_WIN32
++static gboolean
++is_maximize_button (GdkSurface *surface,
++                    double      x,
++                    double      y)
++{
++  GtkNative *native = gtk_native_get_for_surface (surface);
++  double native_x, native_y;
++  GtkWidget *widget;
++
++  if (native == NULL)
++    return FALSE;
++
++  gtk_native_get_surface_transform (native, &native_x, &native_y);
++  x -= native_x;
++  y -= native_y;
++
++  /* Asked at every movement of the pointer */
++  if (y < 0 || y > 64)
++    return FALSE;
++
++  for (widget = gtk_widget_pick (GTK_WIDGET (native), x, y, GTK_PICK_DEFAULT);
++       widget != NULL;
++       widget = gtk_widget_get_parent (widget))
++    {
++      if (GTK_IS_BUTTON (widget))
++        return gtk_widget_has_css_class (widget, "maximize") && gtk_widget_is_sensitive (widget);
++    }
++
++  return FALSE;
++}
++#endif
++
+ static void
+ gtk_window_realize (GtkWidget *widget)
+ {
+@@ -4517,6 +4561,10 @@
+   surface = gdk_surface_new_toplevel (gtk_widget_get_display (widget));
+   priv->surface = surface;
+   gdk_surface_set_widget (surface, widget);
++#ifdef GDK_WINDOWING_WIN32
++  if (GDK_IS_WIN32_SURFACE (surface))
++    gdk_win32_surface_set_maximize_button_func (surface, is_maximize_button);
++#endif
+ 
+   if (priv->renderer == NULL)
+     priv->renderer = gsk_renderer_new_for_surface_full (surface, TRUE);

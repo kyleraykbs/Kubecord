@@ -666,6 +666,18 @@ button.kc-link-button:hover {
     opacity: 0.55;
 }
 
+popover.kc-autoscroll.background > contents {
+    padding: 0;
+    min-width: 0;
+    min-height: 0;
+    border: 1px solid alpha(@popover_fg_color, 0.35);
+    /* Half its size, not "round": a popover is at least twice this wide. */
+    border-radius: 16px;
+    color: @popover_fg_color;
+    background-color: @popover_bg_color;
+    box-shadow: none;
+}
+
 .kc-toolbar {
     padding: 2px;
     border-radius: 8px;
@@ -1046,6 +1058,15 @@ textview.kc-note > text {
 textview.kc-note:focus-within {
     outline: 2px solid alpha(@accent_color, 0.5);
     outline-offset: -2px;
+}
+
+/* Windows' frosted glass fills the window to its edge, and Windows rounds
+   the corners (see platform/windows/glass.rs). The shadow stays in the style:
+   it falls outside the window, and GTK would work out the size with the old
+   one when the glass goes. */
+window.kc-glass.csd {
+    border-radius: 0;
+    outline: none;
 }
 
 /* Notices at the top of the window. */

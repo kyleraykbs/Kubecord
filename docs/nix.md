@@ -197,6 +197,7 @@ Kubecord uses when neither the app nor your configuration sets a value.
 | `media_in_window` | `true` | Features: open pictures, videos and GIFs over the window instead of in a window of their own. |
 | `animations` | `true` | Interface motion (menus, page changes, effects); the system's reduce-motion setting always wins. |
 | `motion_speed` | `"normal"` | How fast it is: `"fast"`, `"normal"` or `"relaxed"`. |
+| `interface_size` | `0` | The size of text, icons and pictures in percent of the system's, 75 to 200; `0` follows the system. |
 | `drag_wobble` | `"normal"` | How much what you drag swings from the pointer: `"off"`, `"gentle"`, `"normal"` or `"wild"`. |
 | `button_motion` | `true` | Buttons give when pressed and spring back. |
 | `arrival_motion` | `true` | People joining a voice channel, reactions and new messages move in. |
@@ -217,6 +218,7 @@ Kubecord uses when neither the app nor your configuration sets a value.
 | `kde_transparency_workaround` | `false` | Tell the compositor it decorates the window (KDE's decoration protocol), so niri draws no backdrop behind a transparent window. Leave off on KDE and sway. |
 | `default_account` | `null` | The user ID (as a string) of the account to open on; `null` opens on the first. |
 | `captcha_in_app` | `true` | Show Discord's captchas inside Kubecord instead of the browser. |
+| `draw_on_card` | `true` | Windows only: the graphics card draws the window. |
 | `safety_limits` | `true` | Ask before, then stop, actions Discord's spam filter watches when done quickly: new DMs, friend requests, new groups, server joins, and the same message in several channels. Turning it off risks a ban. |
 
 ### Notifications
