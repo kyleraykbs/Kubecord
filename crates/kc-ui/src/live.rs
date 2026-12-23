@@ -8,6 +8,59 @@ use gtk::gdk;
 
 use kc_media::decode::{VideoDecoder, VideoFeed};
 
+/// Has `sink` (a `gtk4paintablesink`) take pictures in plain memory. It
+/// offers decoders shared memory (udmabuf) that a card can read from, and
+/// GTK's Vulkan renderer never lets go of one such picture of each video.
+pub(crate) fn take_plain_memory(sink: &gst::Element) {
+    let Some(pad) = sink.static_pad("sink") else { return };
+    // Pull: after the sink has answered.
+    pad.add_probe(gst::PadProbeType::QUERY_DOWNSTREAM | gst::PadProbeType::PULL, |_, info| {
+        if let Some(query) = info.query_mut()
+            && let gst::QueryViewMut::Allocation(query) = query.view_mut()
+        {
+            while query.allocation_pools().next().is_some() {
+                query.remove_nth_allocation_pool(0);
+            }
+            while query.allocation_params().next().is_some() {
+                query.remove_nth_allocation_param(0);
+            }
+        }
+        gst::PadProbeReturn::Ok
+    });
+}
+
+/// `picture` with what it needs in front of it. On Linux GTK itself takes
+/// what decoders make, from the graphics card or memory, and converts it
+/// while drawing.
+#[cfg(target_os = "linux")]
+fn shown_through(picture: &gst::Element) -> Option<gst::Element> {
+    take_plain_memory(picture);
+    Some(picture.clone())
+}
+
+#[cfg(not(target_os = "linux"))]
+fn shown_through(picture: &gst::Element) -> Option<gst::Element> {
+    let paintable = picture.property::<gdk::Paintable>("paintable");
+    // With OpenGL the colour conversion runs on the GPU; without it, a
+    // software converter sits in front of the picture.
+    let has_gl = paintable.find_property("gl-context").is_some()
+        && paintable
+            .property::<Option<gdk::GLContext>>("gl-context")
+            .is_some();
+    tracing::debug!(has_gl, "starting live video");
+    if has_gl {
+        gst::ElementFactory::make("glsinkbin").property("sink", picture).build().ok()
+    } else {
+        let convert = gst::ElementFactory::make("videoconvert").build().ok()?;
+        let bin = gst::Bin::new();
+        bin.add_many([&convert, picture]).ok()?;
+        convert.link(picture).ok()?;
+        let pad = gst::GhostPad::with_target(&convert.static_pad("sink")?).ok()?;
+        bin.add_pad(&pad).ok()?;
+        Some(bin.upcast())
+    }
+}
+
 /// One person's camera or stream being decoded for display.
 pub(crate) struct LiveVideo {
     pub feed: Arc<VideoFeed>,
@@ -29,27 +82,7 @@ impl LiveVideo {
             .build()
             .ok()?;
         let paintable = picture.property::<gdk::Paintable>("paintable");
-        // With OpenGL the colour conversion runs on the GPU; without it, a
-        // software converter sits in front of the picture.
-        let has_gl = paintable.find_property("gl-context").is_some()
-            && paintable
-                .property::<Option<gdk::GLContext>>("gl-context")
-                .is_some();
-        tracing::debug!(has_gl, "starting live video");
-        let sink = if has_gl {
-            gst::ElementFactory::make("glsinkbin")
-                .property("sink", &picture)
-                .build()
-                .ok()?
-        } else {
-            let convert = gst::ElementFactory::make("videoconvert").build().ok()?;
-            let bin = gst::Bin::new();
-            bin.add_many([&convert, &picture]).ok()?;
-            convert.link(&picture).ok()?;
-            let pad = gst::GhostPad::with_target(&convert.static_pad("sink")?).ok()?;
-            bin.add_pad(&pad).ok()?;
-            bin.upcast()
-        };
+        let sink = shown_through(&picture)?;
         match VideoDecoder::start(feed.clone(), &sink) {
             Ok(decoder) => Some(Self {
                 feed,
@@ -191,13 +224,14 @@ mod tests {
             (pictures, video.on_card())
         };
         let (expected, _) = show(&[]);
-        // The processor's are the bars: red and blue at the right.
+        // The processor's are the bars, in their colours.
+        let colours = [[255, 255, 255], [255, 255, 0], [0, 255, 255], [0, 255, 0], [255, 0, 255], [255, 0, 0], [0, 0, 255]];
         for (width, height, pixels) in &expected {
-            let at = |bar: i32| {
-                let start = ((height / 4 * width + width * (2 * bar + 1) / 14) * 4) as usize;
-                [pixels[start], pixels[start + 1], pixels[start + 2]]
-            };
-            assert!(matches!(at(5), [(150..), 0..40, 0..40]) && matches!(at(6), [0..40, 0..40, (150..)]), "{:?} {:?}", at(5), at(6));
+            for (bar, colour) in colours.iter().enumerate() {
+                let start = ((height / 4 * width + width * (2 * bar as i32 + 1) / 14) * 4) as usize;
+                let seen = &pixels[start..start + 3];
+                assert!(seen.iter().zip(colour).all(|(seen, right): (&u8, &u8)| seen.abs_diff(*right) < 8), "{width}x{height} {bar}: {seen:?}");
+            }
         }
         for decoder in known_decoders() {
             let (got, on_card) = show(&[&decoder]);
@@ -223,7 +257,7 @@ mod tests {
 
     /// Nothing of a video stays when it ends: pipelines, decoders, pictures.
     #[gtk::test]
-    #[ignore = "a measurement; needs a graphics card for KC_DECODERS"]
+    #[ignore = "a measurement; KC_DECODERS needs a graphics card"]
     fn an_ended_video_leaves_nothing() {
         let picture = gtk::Picture::new();
         let _window = window(&picture, 640, 360);
@@ -252,11 +286,6 @@ mod tests {
                 seen.push(held());
                 println!("after {}: {:.0} MB, {} files, {} threads", round + 1, seen.last().unwrap().0, seen.last().unwrap().1, seen.last().unwrap().2);
             }
-        }
-        // Known: decoded on the processor and drawn with Vulkan, each video
-        // leaves a DMABuf and a fence behind (see agents/NOTES.md).
-        if decoders.is_empty() {
-            return;
         }
         let (early, late) = (seen[1], seen[3]);
         assert!(late.0 < early.0 + 40.0 && late.1 <= early.1 + 10 && late.2 <= early.2 + 4, "{seen:?}");
@@ -288,16 +317,7 @@ mod tests {
                 into.borrow_mut().push(at.elapsed().as_secs_f32() * 1000.0);
             }
         });
-        let used = || {
-            // SAFETY: an all-zero rusage is valid, and the call fills it.
-            let usage = unsafe {
-                let mut usage: libc::rusage = std::mem::zeroed();
-                libc::getrusage(libc::RUSAGE_SELF, &mut usage);
-                usage
-            };
-            let time = |time: libc::timeval| time.tv_sec as f64 + time.tv_usec as f64 / 1e6;
-            time(usage.ru_utime) + time(usage.ru_stime)
-        };
+        use crate::player::tests::used;
         let into = feed.clone();
         let pusher = std::thread::spawn(move || {
             let began = Instant::now();

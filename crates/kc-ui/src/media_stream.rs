@@ -159,6 +159,7 @@ mod imp {
             kc_media::init().ok()?;
             let pipeline = gst::Pipeline::new();
             let sink = gst::ElementFactory::make("gtk4paintablesink").build().ok()?;
+            crate::live::take_plain_memory(&sink);
             let paintable = sink.property::<gdk::Paintable>("paintable");
             // The picture and its size follow the sink's.
             let weak = obj.downgrade();
@@ -487,6 +488,59 @@ fn streams_of(info: &serde_json::Value) -> Vec<SiteStream> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Twenty videos in the chat, one after the other, leave nothing.
+    #[cfg(target_os = "linux")]
+    #[gtk::test]
+    #[ignore = "a measurement"]
+    fn ended_videos_leave_nothing() {
+        use crate::player::tests::held;
+        kc_media::init().unwrap();
+        let file = std::env::temp_dir().join(format!("kc-videos-{}.mp4", std::process::id()));
+        let made = gst::parse::launch(&format!(
+            "videotestsrc num-buffers=60 pattern=ball ! video/x-raw,format=I420,width=1280,height=720,framerate=30/1 ! x264enc \
+             ! h264parse ! mp4mux ! filesink location={}",
+            file.display()
+        ))
+        .unwrap();
+        made.set_state(gst::State::Playing).unwrap();
+        made.bus().unwrap().timed_pop_filtered(gst::ClockTime::from_seconds(60), &[gst::MessageType::Eos]).unwrap();
+        made.set_state(gst::State::Null).unwrap();
+        let picture = gtk::Picture::new();
+        let window = gtk::Window::builder().default_width(640).default_height(360).child(&picture).build();
+        window.present();
+        let turn = |for_ms: u64| {
+            let began = Instant::now();
+            while began.elapsed() < Duration::from_millis(for_ms) {
+                glib::MainContext::default().iteration(false);
+                std::thread::sleep(Duration::from_micros(500));
+            }
+        };
+        let mut seen = Vec::new();
+        for on_processor in [false, true] {
+            for round in 0..20 {
+                let stream: UriStream = glib::Object::new();
+                stream.imp().on_processor.set(on_processor);
+                *stream.imp().uris.borrow_mut() = vec![glib::filename_to_uri(&file, None).unwrap().into()];
+                stream.imp().build(&stream).unwrap();
+                picture.set_paintable(Some(&stream));
+                stream.play();
+                turn(500);
+                assert!(stream.intrinsic_width() == 1280 && stream.timestamp() > 0);
+                picture.set_paintable(None::<&gdk::Paintable>);
+                drop(stream);
+                turn(50);
+                if round == 4 || round == 19 {
+                    seen.push(held());
+                    println!("on the processor {on_processor}, after {}: {:?}", round + 1, held());
+                }
+            }
+        }
+        let _ = std::fs::remove_file(file);
+        for (early, late) in [(seen[0], seen[1]), (seen[2], seen[3])] {
+            assert!(late.0 < early.0 + 30.0 && late.1 <= early.1 + 3 && late.2 <= early.2 + 3, "{seen:?}");
+        }
+    }
 
     /// A video whose decoder on the graphics card fails goes on from where
     /// it was. Needs a card with one (VA-API).
