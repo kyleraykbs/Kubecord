@@ -135,6 +135,17 @@ class PeopleScreensTest {
     }
 
     @Test
+    fun addingABotsApp() {
+        val app = AddingApp("Beekeeper", "Add it to a server, or to your apps to use its commands anywhere.", listOf(Named("5", "Garden"), Named("6", "Pond")), 1, true)
+        sheet { AddAppView(model.people, app) }
+        picture("add-app")
+        compose.onNodeWithText("Add to Server").performClick()
+        assertEquals("6", wait("installApp").getString("server"))
+        compose.onNodeWithText("Add to My Apps").performClick()
+        compose.waitUntil { asked.last { it.getString("do") == "installApp" }.isNull("server") }
+    }
+
+    @Test
     fun membersOfAServer() {
         home()
         compose.runOnIdle { model.people.open(Page.MemberList("20")) }
@@ -235,9 +246,12 @@ class PeopleScreensTest {
         compose.onNodeWithContentDescription("Remove Mention").performClick()
         assertEquals("900", wait("removeMention").getString("message"))
         // Tapped, it opens at the message.
+        answers["chat"] = """{"id": "20", "title": "general"}"""
         compose.onNodeWithText("Sunday", substring = true).performClick()
+        compose.waitForIdle()
         assertEquals("20", wait("openChannel").getString("channel"))
-        compose.waitUntil { model.people.pages.isEmpty() && model.talk.jumpTo == "900" || asked.any { "900" in it.toString() && it.getString("do") != "removeMention" } }
+        assertEquals("900", wait("jump").getString("message"))
+        assertTrue(model.people.pages.isEmpty())
     }
 
     @Test

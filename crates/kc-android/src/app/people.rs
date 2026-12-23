@@ -66,6 +66,11 @@ pub(super) enum Request {
     Unfriend { user: Snowflake, place: Place },
     Block { user: Snowflake, place: Place },
 
+    /// The app of the bot whose profile is open: asks where it can go.
+    AddApp,
+    /// Adds it to a server, or to the account without one.
+    InstallApp { server: Option<Snowflake> },
+
     MessageRequests,
     AnswerRequest { channel: Snowflake, accept: bool },
 
@@ -136,6 +141,8 @@ pub(super) struct People {
     previews: Vec<(Snowflake, String)>,
     /// What the account has is due to be written down.
     snapshot_due: bool,
+    /// The app being added, and its name.
+    pub(super) adding: Option<(kc_app::add_app::Install, String)>,
 }
 
 /// The profile on screen.
@@ -155,6 +162,18 @@ enum Loading {
     /// The safety limits want a yes first.
     Ask { title: &'static str, text: String },
     Failed(String),
+}
+
+impl People {
+    /// The profile on screen, with what Discord has said of it.
+    pub(super) fn model(&self, state: &kc_state::State) -> Option<kc_app::profile::Model> {
+        let open = self.profile.as_ref()?;
+        let mut model = kc_app::profile::model(state, open.guild, open.user)?;
+        if let Some(answer) = &open.answer {
+            model.apply(answer);
+        }
+        Some(model)
+    }
 }
 
 impl Shared {
@@ -228,6 +247,9 @@ impl Shared {
             Request::Block { user, place } => {
                 self.act("Could not block", move |http| async move { http.block_user(user, place.name()).await });
             }
+
+            Request::AddApp => self.add_app(),
+            Request::InstallApp { server } => self.install_app(server),
 
             Request::MessageRequests => return self.message_requests(),
             Request::AnswerRequest { channel, accept } => {
@@ -536,10 +558,7 @@ impl Shared {
         let inner = self.lock();
         let (Some(session), Some(open)) = (&inner.session, &inner.people.profile) else { return Value::Null };
         session.store.read(|state| {
-            let Some(mut model) = kc_app::profile::model(state, open.guild, open.user) else { return Value::Null };
-            if let Some(answer) = &open.answer {
-                model.apply(answer);
-            }
+            let Some(model) = inner.people.model(state) else { return Value::Null };
             let mut drawn = to_json(people::profile(state, &model, open.note.as_deref(), open.answer.as_ref()));
             drawn["loading"] = Value::Bool(matches!(open.state, Loading::Asked));
             match &open.state {

@@ -235,3 +235,23 @@ fn the_kotlin_tests_draw_what_is_sent() {
     let kept: Value = serde_json::from_str(&std::fs::read_to_string(file).unwrap()).unwrap();
     assert!(kept == Value::Object(pages), "the pages changed: write them anew");
 }
+
+#[test]
+fn a_bots_app_is_added_where_the_account_may() {
+    let phone = Phone::new(1112, vec![
+        ("GET /users/9/profile", json!({"user": {"id": "9", "username": "zed", "bot": true}, "application": {"id": "90",
+            "integration_types_config": {"0": {"oauth2_install_params": {"scopes": ["bot"], "permissions": "8"}}}}})),
+        ("GET /oauth2/authorize", json!({"guilds": [{"id": "5", "name": "Garden", "permissions": "32"}, {"id": "6", "name": "Pond", "permissions": "0"}]})),
+        ("POST /oauth2/authorize", json!({"location": "https://discord.com/oauth2/authorized"})),
+    ]);
+    phone.store().write(|state| state.users.get_mut(&kc_core::Snowflake::new(9)).unwrap().bot = Some(true));
+    phone.ask(json!({"do": "openProfile", "user": "9", "server": null, "own": false}));
+    Phone::wait("the app", || phone.ask(json!({"do": "profile"}))["app"] == true);
+    phone.ask(json!({"do": "addApp"}));
+    assert_eq!(phone.told("addApp")["servers"], json!([{"id": "5", "name": "Garden"}]));
+    assert!(phone.asked("GET /oauth2/authorize").contains("client_id=90&scope=bot&integration_type=0"));
+    phone.ask(json!({"do": "installApp", "server": "5"}));
+    let sent = body(&phone.asked("POST /oauth2/authorize?client_id=90&scope=bot"));
+    assert_eq!((&sent["guild_id"], &sent["permissions"]), (&json!("5"), &json!("8")));
+    phone.asked("POST /applications/90/disclosures");
+}

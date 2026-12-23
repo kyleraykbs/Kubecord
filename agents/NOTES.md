@@ -1904,3 +1904,15 @@ not yet in a real one.
   settings of no server).
 - `people_tests.rs` runs requests against a pretend Discord on 127.0.0.1;
   `HttpClient::with_base` allows plain HTTP to that address only.
+- Administration: `crates/kc-android/src/admin.rs` says what is on each screen
+  (`Place` → `Page` of plain rows), `app/admin.rs` does what is done on it, and
+  `Admin.kt` draws them all. A new setting is a row there and its request; no
+  Kotlin. `Page.drawn` counts drawings, so a control Discord refused goes back.
+- `android/app/src/test/resources/admin.json` holds pages as Rust sends them,
+  for the Kotlin tests. Changed on purpose: `KUBECORD_WRITE_PAGES=1 cargo test
+  -p kc-android the_kotlin_tests`.
+- `Dragging.kt`: a list takes a held finger before its rows do (`Initial`
+  pass), so a row in it has no long press of its own. No opacity on the held
+  one: a software canvas cuts such a layer off at its old place.
+- Hidden channels: `Prefs.hiddenChannels`, told to Rust as `showHidden`. They
+  open a page of facts and are never fetched.

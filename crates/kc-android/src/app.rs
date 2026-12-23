@@ -31,6 +31,7 @@ use crate::view;
 
 mod calls;
 mod accounts;
+mod add_app;
 mod admin;
 mod chat;
 mod people;

@@ -663,7 +663,7 @@ impl Profile {
         }
 
         // A bot's app, to a server or to your apps.
-        if let Some(install) = model.application.as_ref().and_then(crate::add_app::Install::from_profile) {
+        if let Some(install) = model.application.as_ref().and_then(kc_app::add_app::Install::from_profile) {
             let add = gtk::Button::new();
             let content = adw::ButtonContent::new();
             content.set_icon_name("list-add-symbolic");

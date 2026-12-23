@@ -169,9 +169,27 @@ private fun Actions(model: AppModel, profile: Profile) {
             "blocked" -> FilledTonalButton({ people.unfriend(profile.id, "profile") }) { Text("Unblock") }
             else -> {}
         }
+        val browser = LocalUriHandler.current
+        if (profile.app) FilledTonalButton(people::addApp) { Text("Add App") }
+        else if (profile.appPage != null) FilledTonalButton({ browser.openUri(profile.appPage) }) { Text("Add App") }
         TextButton({ more = true }) { Icon(painterResource(R.drawable.more), "More") }
     }
     if (more) PersonMenu(model, profile) { more = false }
+}
+
+/** Where a bot's app goes: a server, or the account's own apps. */
+@Composable
+fun AddAppView(people: PeopleModel, app: AddingApp) {
+    var at by remember { mutableStateOf(app.at) }
+    Column(Modifier.padding(horizontal = 24.dp), Arrangement.spacedBy(12.dp)) {
+        Text("Add ${app.name}", style = MaterialTheme.typography.titleLarge)
+        Dim(app.text)
+        if (app.servers.isNotEmpty()) {
+            Choose("Server", app.servers.map { it.name }, at) { at = it }
+            Button({ people.installApp(app.servers[at].id) }, Modifier.fillMaxWidth()) { Text("Add to Server") }
+        }
+        if (app.toAccount) FilledTonalButton({ people.installApp(null) }, Modifier.fillMaxWidth()) { Text("Add to My Apps") }
+    }
 }
 
 /** What else there is to do with someone. */

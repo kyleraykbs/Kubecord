@@ -148,6 +148,9 @@ data class Profile(
     val friends: List<Common>? = null,
     val servers: List<Common>? = null,
     val groups: List<Common> = emptyList(),
+    /** A bot's app can be added, here or on [appPage]. */
+    val app: Boolean = false,
+    val appPage: String? = null,
     val loading: Boolean = false,
     val ask: Question? = null,
     val error: String? = null,
@@ -214,6 +217,16 @@ data class ChannelMenu(
 
 @Immutable @Serializable
 data class Named(val id: String, val name: String)
+
+/** Where a bot's app can be added. */
+@Immutable @Serializable
+data class AddingApp(
+    val name: String,
+    val text: String,
+    val servers: List<Named> = emptyList(),
+    val at: Int = 0,
+    val toAccount: Boolean = false,
+)
 
 @Immutable @Serializable
 data class InviteChoices(

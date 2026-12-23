@@ -326,6 +326,10 @@ pub struct Profile {
     pub friends: Option<Vec<Common>>,
     pub servers: Option<Vec<Common>>,
     pub groups: Vec<Common>,
+    /// A bot's app can be added.
+    pub app: bool,
+    /// Only from its own page.
+    pub app_page: Option<String>,
 }
 
 /// The same picture at another size.
@@ -364,6 +368,8 @@ pub fn profile(state: &State, model: &Model, note: Option<&str>, answer: Option<
         }
     };
     let in_server = model.has_server_profile();
+    let install = model.application.as_ref().and_then(kc_app::add_app::Install::from_profile);
+    let here = install.as_ref().is_some_and(|install| install.guild.is_some() || install.user.is_some());
     let (friends, servers) = match answer.filter(|_| !model.is_me) {
         Some(answer) => {
             let (friends, servers) = kc_app::profile::mutuals(state, answer);
@@ -410,6 +416,8 @@ pub fn profile(state: &State, model: &Model, note: Option<&str>, answer: Option<
         friends,
         servers,
         groups: if model.is_me { Vec::new() } else { common(kc_app::profile::mutual_groups(state, model.user_id)) },
+        app: here,
+        app_page: install.filter(|_| !here).and_then(|install| install.custom_url),
     }
 }
 

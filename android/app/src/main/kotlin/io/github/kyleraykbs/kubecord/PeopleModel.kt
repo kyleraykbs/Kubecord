@@ -40,6 +40,7 @@ sealed interface Sheet {
     data class OfDm(val dm: DmRow) : Sheet
     data class Invite(val server: String, val channel: String?) : Sheet
     data class Admin(val place: JsonObject) : Sheet
+    data class AddApp(val app: AddingApp) : Sheet
 }
 
 /** The safety limits asked: [again] does it anyway. */
@@ -206,6 +207,7 @@ class PeopleModel(
                 "adminGo" -> told.place?.let { open(Page.Admin(it)) }
                 "adminGone" -> told.place?.let(::adminGone)
                 "mfa" -> mfa = json.decodeFromString<MfaQuestion>(event)
+                "addApp" -> show(Sheet.AddApp(json.decodeFromString<AddingApp>(event)))
                 "invited" -> invited = json.decodeFromString<Invited>(event)
             }
         }
@@ -285,6 +287,14 @@ class PeopleModel(
     }
 
     // -- people
+
+    fun addApp() = tell("addApp")
+
+    /** To the account without a [server]. */
+    fun installApp(server: String?) {
+        closeSheet()
+        tell("installApp", "server" to server)
+    }
 
     fun loadProfile() = tell("loadProfile")
     fun setNote(user: String, text: String) = tell("setNote", "user" to user, "text" to text)
@@ -421,7 +431,7 @@ class PeopleModel(
     )
 
     private companion object {
-        val EVENTS = setOf("openChannel", "openServer", "myBio", "invite", "invited", "adminGo", "adminGone", "mfa")
+        val EVENTS = setOf("openChannel", "openServer", "myBio", "invite", "invited", "adminGo", "adminGone", "mfa", "addApp")
 
         val ADMIN = setOf("admin", "servers", "channels")
 

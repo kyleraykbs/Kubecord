@@ -3,6 +3,7 @@
 //! desktop's interface is kc-ui, the phone's is in `android/`.
 
 pub mod account_watch;
+pub mod add_app;
 pub mod captcha;
 pub mod channel_settings;
 pub mod components;

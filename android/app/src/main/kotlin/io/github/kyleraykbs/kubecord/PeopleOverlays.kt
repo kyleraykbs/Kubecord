@@ -33,6 +33,7 @@ fun PeopleOverlays(model: AppModel) {
                     is Sheet.OfChannel -> ChannelMenuView(model)
                     is Sheet.Invite -> InviteView(people, sheet)
                     is Sheet.Admin -> AdminSheet(model, sheet.place)
+                    is Sheet.AddApp -> AddAppView(people, sheet.app)
                     is Sheet.OfDm -> {}
                 }
             }
