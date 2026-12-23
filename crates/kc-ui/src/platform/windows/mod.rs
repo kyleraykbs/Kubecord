@@ -3,6 +3,7 @@
 
 mod captcha;
 mod files;
+mod glass;
 mod instance;
 mod picker;
 mod screens;
@@ -19,6 +20,7 @@ use crate::shell::AppState;
 
 pub(crate) use captcha::show_captcha;
 pub(crate) use files::copy_file;
+pub(crate) use glass::{set_glass, watch};
 pub(crate) use instance::another_is_running;
 pub(crate) use toasts::{Notification, notify, withdraw};
 pub(crate) use webview::{Events, Setup, WebWindow, missing as web_view_missing};
@@ -37,7 +39,8 @@ fn handle_of(window: &impl IsA<gtk::Window>) -> Option<::windows::Win32::Foundat
 /// Windows draws no second title bar, so there is nothing to work around.
 pub(crate) const HAS_KDE_WORKAROUND: bool = false;
 
-pub(crate) fn watch(_: &impl IsA<gtk::Window>) {}
+/// What the settings say about the see-through background.
+pub(crate) const TRANSPARENCY_TEXT: &str = "Let what is behind the window show through its background, blurred like frosted glass. Windows shows a plain color in its place while Transparency Effects are off in its own settings, or to save the battery.";
 
 pub(crate) fn set_server_side(_: &impl IsA<gtk::Window>, _: bool) {}
 

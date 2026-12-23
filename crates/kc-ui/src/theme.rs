@@ -65,6 +65,7 @@ pub(crate) fn apply_color_scheme(prefs: &CapturePreferences) {
         .transparent_background
         .then(|| transparency_css(prefs.background_opacity, theme));
     set_css(&TRANSPARENCY_CSS, see_through.as_deref(), 3);
+    crate::platform::set_glass(prefs.transparent_background);
 }
 
 /// The main window's surfaces at `opacity` percent (1-100), the desktop
