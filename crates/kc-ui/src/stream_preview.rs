@@ -198,7 +198,7 @@ impl AppState {
         frame.set_child(Some(&spinner));
 
         let picture = gtk::Picture::new();
-        picture.set_content_fit(gtk::ContentFit::Cover);
+        picture.set_content_fit(gtk::ContentFit::Contain);
         picture.set_can_shrink(true);
         frame.add_overlay(&picture);
         // The spinner gives way to the picture once it has something.
