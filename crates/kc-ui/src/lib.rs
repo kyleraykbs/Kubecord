@@ -122,6 +122,7 @@ mod video_setup;
 mod view_raw;
 mod voice;
 mod who_reacted;
+mod web_video;
 mod widgets;
 mod windows;
 

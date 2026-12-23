@@ -64,6 +64,8 @@
 //!   `gif-video` a bare Klipy MP4 link (a `video` embed with only the video).
 //! - `file`: a message with a non-image file attachment, so the file card
 //!   (left-aligned name and size, Download button on the right) can be seen.
+//! - `web-video`: videos of websites in the site's own player (needs the
+//!   network); see KUBECORD_WEB_VIDEOS and KUBECORD_WEB_STEPS there.
 //! - `wobble`: drag cards swinging back and forth over the window.
 //! - `mosaic`: messages of several pictures (`KUBECORD_MOSAIC`, e.g.
 //!   `ww,twv`: wide, tall, video, `s` spoiler; files as for `media`).
@@ -891,6 +893,131 @@ impl AppState {
                             });
                         });
                     }
+                }
+            }
+            "web-video" => {
+                // Links whose sites have a player of their own
+                // (KUBECORD_WEB_VIDEOS, `link|player` with spaces between).
+                // KUBECORD_WEB_STEPS says what happens when (`2:play:0`,
+                // seconds first): `play:<n>` clicks the n-th, `react:<n>`
+                // draws its message anew, `press:<tooltip>` clicks a button,
+                // `hover` shows the player's buttons, `run:<script>` runs in the
+                // player's page, `state` prints where
+                // it is, `channel` opens another, `shot:<file>` saves every
+                // window.
+                let links = std::env::var("KUBECORD_WEB_VIDEOS").unwrap_or_else(|_| {
+                    "https://www.youtube.com/watch?v=aqz-KE-bpKQ|https://www.youtube.com/embed/aqz-KE-bpKQ".to_owned()
+                });
+                let mut ids = Vec::new();
+                for (index, pair) in links.split_whitespace().enumerate() {
+                    let (link, player) = pair.split_once('|').unwrap_or((pair, ""));
+                    let mut linked = message(id_at(60_000 - 1000 * index as u64, 40 + index as u64), 2 + (index as u64 % 2), link);
+                    linked["embeds"] = json!([{
+                        "type": "video", "url": link, "title": "A video", "provider": {"name": "The site"},
+                        "thumbnail": {"url": "https://i.ytimg.com/vi/aqz-KE-bpKQ/maxresdefault.jpg", "width": 1280, "height": 720},
+                        "video": {"url": player, "width": 1280, "height": 720}
+                    }]);
+                    store.apply("MESSAGE_CREATE", &linked);
+                    ids.push(linked["id"].as_str().and_then(|id| id.parse::<Snowflake>().ok()));
+                }
+                self.open_channel(general.clone());
+                let steps = std::env::var("KUBECORD_WEB_STEPS").unwrap_or_else(|_| "2:play:0".to_owned());
+                for step in steps.split(',') {
+                    let Some((after, what)) = step.split_once(':') else { continue };
+                    let (Ok(after), what) = (after.trim().parse::<f64>(), what.to_owned()) else { continue };
+                    let (app, ids, store, general) = (self.clone(), ids.clone(), store.clone(), general.clone());
+                    glib::timeout_add_local_once(Duration::from_secs_f64(after), move || {
+                        eprintln!("demo: {after}s {what}");
+                        let (what, with) = what.split_once(':').unwrap_or((&what, ""));
+                        let number = with.parse::<usize>().unwrap_or(0);
+                        let window = app.window.clone().upcast::<gtk::Widget>();
+                        match what {
+                            "play" => {
+                                let frames: Vec<gtk::Overlay> = descendants::<gtk::Overlay>(&window)
+                                    .into_iter()
+                                    .filter(|frame| frame.has_css_class("kc-video-frame"))
+                                    .collect();
+                                let picture = frames.get(number).and_then(|frame| frame.child());
+                                let Some(picture) = picture else { return eprintln!("demo: no such video") };
+                                let controllers = picture.observe_controllers();
+                                for click in (0..controllers.n_items())
+                                    .filter_map(|index| controllers.item(index).and_downcast::<gtk::GestureClick>())
+                                    .filter(|click| click.button() == 1)
+                                {
+                                    click.emit_by_name::<()>("released", &[&1i32, &10.0f64, &10.0f64]);
+                                }
+                            }
+                            "react" => {
+                                let Some(message) = ids.get(number).copied().flatten() else { return };
+                                store.apply("MESSAGE_REACTION_ADD", &json!({
+                                    "channel_id": general.id, "message_id": message, "user_id": "3",
+                                    "emoji": {"id": null, "name": "\u{1f44d}"}
+                                }));
+                                app.message_updated(general.id, message);
+                            }
+                            "press" => {
+                                let button = gtk::Window::list_toplevels()
+                                    .iter()
+                                    .flat_map(descendants::<gtk::Button>)
+                                    .find(|button| button.tooltip_text().as_deref() == Some(with));
+                                match button {
+                                    Some(button) => button.emit_clicked(),
+                                    None => eprintln!("demo: no such button"),
+                                }
+                            }
+                            "hover" => {
+                                // As with the pointer over the video.
+                                let stop = descendants::<gtk::Button>(&window)
+                                    .into_iter()
+                                    .find(|button| button.tooltip_text().as_deref() == Some("Stop"));
+                                if let Some(buttons) = stop.and_then(|button| button.parent()) {
+                                    buttons.set_visible(true);
+                                }
+                            }
+                            #[cfg(any(windows, feature = "activities"))]
+                            "run" => crate::web_video::demo_run(with),
+                            "channel" => {
+                                let other = store.read(|state| {
+                                    state
+                                        .channels
+                                        .values()
+                                        .find(|channel| {
+                                            channel.guild_id == general.guild_id && channel.id != general.id && channel.kind == general.kind
+                                        })
+                                        .cloned()
+                                });
+                                match other {
+                                    Some(other) => app.open_channel(other),
+                                    None => eprintln!("demo: no other channel"),
+                                }
+                            }
+                            "state" => {
+                                let playing = descendants::<gtk::Overlay>(&window)
+                                    .iter()
+                                    .filter(|frame| frame.has_css_class("kc-inline-playing"))
+                                    .count();
+                                eprintln!(
+                                    "demo: playing in the chat: {playing}, windows: {}, web processes: {}",
+                                    gtk::Window::list_toplevels().len(),
+                                    web_processes()
+                                );
+                            }
+                            "shot" => {
+                                for (index, window) in gtk::Window::list_toplevels()
+                                    .into_iter()
+                                    .filter_map(|window| window.downcast::<gtk::Window>().ok())
+                                    .filter(|window| window.is_visible())
+                                    .enumerate()
+                                {
+                                    let path = format!("{with}-{index}.png");
+                                    if let Err(error) = crate::app::save_window_png(&window, std::path::Path::new(&path)) {
+                                        eprintln!("demo: {path}: {error}");
+                                    }
+                                }
+                            }
+                            _ => eprintln!("demo: no such step"),
+                        }
+                    });
                 }
             }
             "voice-messages" => {
@@ -4578,6 +4705,30 @@ impl AppState {
 }
 
 /// Every widget of type `T` under `root`, depth first.
+/// How many page processes of WebKit there are under this one (Linux).
+fn web_processes() -> usize {
+    let Ok(all) = std::fs::read_dir("/proc") else { return 0 };
+    let parents: std::collections::HashMap<u32, (u32, bool)> = all
+        .flatten()
+        .filter_map(|entry| std::fs::read_to_string(entry.path().join("stat")).ok())
+        .filter_map(|stat| {
+            let (id, rest) = stat.split_once(' ')?;
+            let parent = rest.rsplit(')').next()?.split_whitespace().nth(1)?;
+            Some((id.parse().ok()?, (parent.parse().ok()?, rest.starts_with("(WebKitWebProces"))))
+        })
+        .collect();
+    let mine = |mut id: u32| {
+        while let Some((parent, _)) = parents.get(&id) {
+            if *parent == std::process::id() {
+                return true;
+            }
+            id = *parent;
+        }
+        false
+    };
+    parents.iter().filter(|(id, (_, web))| *web && mine(**id)).count()
+}
+
 fn descendants<T: IsA<gtk::Widget>>(root: &gtk::Widget) -> Vec<T> {
     let mut found = Vec::new();
     let mut child = root.first_child();

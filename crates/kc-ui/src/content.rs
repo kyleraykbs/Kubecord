@@ -47,8 +47,12 @@ pub(crate) enum MediaKind {
     Image,
     /// A video with a poster frame. `file_url` is the directly-playable file
     /// (an uploaded attachment): clicking plays it in an in-app player. `None`
-    /// for a webpage-backed video embed (e.g. YouTube), which opens externally.
-    Video { file_url: Option<String> },
+    /// for a webpage-backed video embed, which plays in the site's own player
+    /// if `web` knows it, else by yt-dlp.
+    Video {
+        file_url: Option<String>,
+        web: Option<crate::web_video::WebVideo>,
+    },
     /// A GIF delivered as a short video (a `gifv` embed, Tenor/Giphy MP4),
     /// played inline, muted and looping, through GStreamer.
     Gif { video_url: String },
@@ -1021,6 +1025,7 @@ impl AppState {
                     };
                     MediaKind::Video {
                         file_url: Some(file_url),
+                        web: None,
                     }
                 } else if attachment.is_gif() {
                     MediaKind::AnimatedGif
@@ -1426,7 +1431,7 @@ impl AppState {
             (display_width as u32 * scale, display_height as u32 * scale);
         // A video file's poster is a still frame the media proxy renders on
         // request; a webpage video's is its thumbnail image.
-        let video_file = matches!(media.kind, MediaKind::Video { file_url: Some(_) });
+        let video_file = matches!(media.kind, MediaKind::Video { file_url: Some(_), .. });
         let url = if video_file {
             cdn::video_poster(media.still, pixel_width, pixel_height)
         } else {
@@ -1469,6 +1474,11 @@ impl AppState {
                 badge.append(&play);
                 overlay.add_overlay(&badge);
                 overlay.add_css_class("kc-video-frame");
+                if matches!(media.kind, MediaKind::Video { web: Some(_), .. }) {
+                    // How the video finds its place again when the message is
+                    // drawn anew.
+                    overlay.set_widget_name(media.target);
+                }
                 cover.push(badge.clone().upcast());
                 marks.push(badge.upcast());
             }
@@ -1600,8 +1610,7 @@ impl AppState {
         }
 
         // What a click does: open the in-app image viewer (images and real
-        // GIFs, which it animates), play an uploaded video in the in-app player,
-        // open a webpage-backed video embed externally, or -- for an inline
+        // GIFs, which it animates), play a video in place, or -- for an inline
         // `gifv`, an MP4 the viewer cannot animate -- nothing (it keeps playing
         // inline instead).
         enum OnClick {
@@ -1609,6 +1618,8 @@ impl AppState {
             Viewer(String),
             /// Play in place: a video file, or a page yt-dlp can read.
             Inline(crate::video_player::InlineSource),
+            /// Play in the site's own player.
+            Web(crate::web_video::WebVideo),
         }
         let action = match &media.kind {
             // A real GIF opens animated in the viewer, pointed at the original
@@ -1616,9 +1627,10 @@ impl AppState {
             MediaKind::AnimatedGif => OnClick::Viewer(animate_url.clone()),
             MediaKind::Image => OnClick::Viewer(media.target.to_owned()),
             MediaKind::Video {
-                file_url: Some(file),
+                file_url: Some(file), ..
             } => OnClick::Inline(crate::video_player::InlineSource::Direct(file.clone())),
-            MediaKind::Video { file_url: None } => {
+            MediaKind::Video { web: Some(web), .. } => OnClick::Web(web.clone()),
+            MediaKind::Video { file_url: None, web: None } => {
                 OnClick::Inline(crate::video_player::InlineSource::Page(media.target.to_owned()))
             }
             MediaKind::Gif { .. } => OnClick::Nothing,
@@ -1637,7 +1649,7 @@ impl AppState {
                     file: Some(animate_url.clone()),
                     kind: MediaType::Gif,
                 },
-                MediaKind::Video { file_url } => MediaLinks {
+                MediaKind::Video { file_url, .. } => MediaLinks {
                     link: media.target.to_owned(),
                     file: file_url.clone(),
                     kind: MediaType::Video,
@@ -1656,8 +1668,8 @@ impl AppState {
                 MediaKind::Image => Some((ItemKind::Image, media.target.to_owned())),
                 MediaKind::AnimatedGif => Some((ItemKind::AnimatedGif, animate_url.clone())),
                 MediaKind::Gif { video_url } => Some((ItemKind::GifVideo, video_url.clone())),
-                MediaKind::Video { file_url: Some(file) } => Some((ItemKind::Video, file.clone())),
-                MediaKind::Video { file_url: None } => None,
+                MediaKind::Video { file_url: Some(file), .. } => Some((ItemKind::Video, file.clone())),
+                MediaKind::Video { file_url: None, .. } => None,
             };
             if let Some((kind, target)) = item {
                 // A video's still is its poster only when the media proxy
@@ -1705,6 +1717,15 @@ impl AppState {
                             app.play_inline(&frame, cover.clone(), source.clone(), link.clone());
                         }
                     }
+                    OnClick::Web(video) => {
+                        if let Some(frame) = frame.upgrade() {
+                            let place = crate::web_video::Place {
+                                frame: frame.downgrade(),
+                                cover: cover.iter().map(|widget| widget.downgrade()).collect(),
+                            };
+                            app.play_web_video(place, video, link.clone());
+                        }
+                    }
                     OnClick::Nothing => {}
                 }
             });
@@ -1747,10 +1768,11 @@ impl AppState {
         });
     }
 
-    /// A link preview or rich embed.
+    /// A link preview or rich embed of a message with `text`.
     pub(crate) fn embed_widget(
         self: &Rc<Self>,
         embed: &Embed,
+        text: &str,
         guild: Option<Snowflake>,
         state: &State,
     ) -> Option<gtk::Widget> {
@@ -1852,6 +1874,7 @@ impl AppState {
                 } else {
                     MediaKind::Video {
                         file_url: Some(source.clone()),
+                        web: None,
                     }
                 },
                 spoiler: false,
@@ -1974,9 +1997,12 @@ impl AppState {
                 height,
                 in_card: true,
                 kind: if kind == "video" {
-                    // A webpage-backed video embed (its target is a page, not a
-                    // media file), so it opens externally.
-                    MediaKind::Video { file_url: None }
+                    // Its target is a page, not a media file.
+                    let player = embed.video.as_ref().and_then(|video| video.url.as_deref());
+                    MediaKind::Video {
+                        file_url: None,
+                        web: crate::web_video::WebVideo::of(&target, player, text),
+                    }
                 } else {
                     MediaKind::Image
                 },

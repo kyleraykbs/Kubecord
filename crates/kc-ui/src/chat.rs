@@ -1041,7 +1041,12 @@ impl AppState {
         // conversation held the window for as long as a page loading did.
         let content = entry.row.child();
         entry.row.set_child(gtk::Widget::NONE);
+        // A website's video playing in it carries on in the new content.
+        let video = crate::web_video::leave(row.upcast_ref());
         row.set_child(content.as_ref());
+        if let Some(video) = video {
+            crate::web_video::enter(video, row.upcast_ref());
+        }
         self.chat.borrow_mut().rows[position].body = entry.body;
     }
 
@@ -1974,7 +1979,7 @@ impl AppState {
                 forwarded.append(&widget);
             }
             for embed in &snapshot.message.embeds {
-                if let Some(widget) = self.embed_widget(embed, guild, state) {
+                if let Some(widget) = self.embed_widget(embed, &snapshot.message.content, guild, state) {
                     forwarded.append(&widget);
                 }
             }
@@ -1992,7 +1997,7 @@ impl AppState {
                 && (state.my_id() == Some(message.author.id)
                     || state.permissions_in(message.channel_id) & permissions::MANAGE_MESSAGES != 0);
             for embed in &message.embeds {
-                if let Some(widget) = self.embed_widget(embed, guild, state) {
+                if let Some(widget) = self.embed_widget(embed, &message.content, guild, state) {
                     widget.set_margin_top(2);
                     if removable {
                         column.append(&self.with_remove_embeds(&widget, message));

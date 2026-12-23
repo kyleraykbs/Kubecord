@@ -40,6 +40,7 @@ impl Shown {
             private: false,
             inspector,
             on_top_of_app: false,
+            autoplay: false,
             menu: if inspector { &MENU } else { &MENU[..1] },
         };
         let (heard, chosen, closed) = (frame.clone(), frame.clone(), frame);
@@ -64,6 +65,8 @@ impl Shown {
                     frame.closed();
                 }
             }),
+            link: None,
+            failed: None,
         };
         let shown = WebWindow::open(setup, events)
             .inspect_err(|error| tracing::warn!(%error, "could not open a window for the activity"))
