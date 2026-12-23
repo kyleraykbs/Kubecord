@@ -1750,6 +1750,12 @@ Demos: `KUBECORD_DEMO=places-…` (list at the top of `demo.rs`).
 - Kyle saw the window stop painting until resized. Cause unknown:
   `paint_watch.rs` logs "a click has not been painted" and whether the window
   was busy or the desktop gave no frame.
+- An incoming call is a popover that is not autohide, with buttons that take
+  no focus: as a dialog with Accept focused, a Space typed into a message
+  answered it. `KUBECORD_DEMO=call-typing` checks where the keyboard stays.
+- `.cargo` is left out of the package's source: `scripts/headless` cannot
+  start in the build sandbox (no `/usr/bin/env`). Run `nix build` before
+  deploying when the flake, the workspace or `.cargo` changed.
 
 ## Android: GIFs, videos, sending files, editing, reactions (2026-12-22)
 
@@ -1766,10 +1772,3 @@ Demos: `KUBECORD_DEMO=places-…` (list at the top of `demo.rs`).
 - In ScreensTest: sheets and dialogs are windows of their own, so `picture()`
   does not show them, and changes made off the main thread need a wait on
   something drawn, not on the model.
-
-- An incoming call is a popover that is not autohide, with buttons that take
-  no focus: as a dialog with Accept focused, a Space typed into a message
-  answered it. `KUBECORD_DEMO=call-typing` checks where the keyboard stays.
-- `.cargo` is left out of the package's source: `scripts/headless` cannot
-  start in the build sandbox (no `/usr/bin/env`). Run `nix build` before
-  deploying when the flake, the workspace or `.cargo` changed.
