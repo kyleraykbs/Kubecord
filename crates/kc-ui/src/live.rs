@@ -221,6 +221,47 @@ mod tests {
         kc_media::decoders::use_only(&[]);
     }
 
+    /// Nothing of a video stays when it ends: pipelines, decoders, pictures.
+    #[gtk::test]
+    #[ignore = "a measurement; needs a graphics card for KC_DECODERS"]
+    fn an_ended_video_leaves_nothing() {
+        let picture = gtk::Picture::new();
+        let _window = window(&picture, 640, 360);
+        let decoders = known_decoders();
+        kc_media::decoders::use_only(&decoders.iter().map(String::as_str).collect::<Vec<_>>());
+        let stream = bars(1920, 1080, 10);
+        let resident = || {
+            let pages = std::fs::read_to_string("/proc/self/statm").unwrap();
+            pages.split(' ').nth(1).unwrap().parse::<f64>().unwrap() * 4096.0 / 1048576.0
+        };
+        let held = || (resident(), std::fs::read_dir("/proc/self/fd").unwrap().count(), std::fs::read_dir("/proc/self/task").unwrap().count());
+        let mut seen = Vec::new();
+        for round in 0..40 {
+            let feed = Arc::new(VideoFeed::default());
+            let video = LiveVideo::start(feed.clone()).unwrap();
+            assert_eq!(video.on_card(), !decoders.is_empty());
+            picture.set_paintable(Some(&video.paintable));
+            for frame in &stream {
+                feed.push(frame.clone(), kc_media::video::is_keyframe(frame));
+                turn(10);
+            }
+            picture.set_paintable(None::<&gdk::Paintable>);
+            drop(video);
+            turn(100);
+            if round % 10 == 9 {
+                seen.push(held());
+                println!("after {}: {:.0} MB, {} files, {} threads", round + 1, seen.last().unwrap().0, seen.last().unwrap().1, seen.last().unwrap().2);
+            }
+        }
+        // Known: decoded on the processor and drawn with Vulkan, each video
+        // leaves a DMABuf and a fence behind (see agents/NOTES.md).
+        if decoders.is_empty() {
+            return;
+        }
+        let (early, late) = (seen[1], seen[3]);
+        assert!(late.0 < early.0 + 40.0 && late.1 <= early.1 + 10 && late.2 <= early.2 + 4, "{seen:?}");
+    }
+
     /// What showing KC_BENCH (an H.264 file, played at 60 a second) costs.
     #[gtk::test]
     #[ignore = "a measurement"]
