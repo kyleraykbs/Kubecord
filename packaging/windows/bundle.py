@@ -44,9 +44,29 @@ def imports(path):
     return [line.split(":", 1)[1].strip() for line in out.splitlines() if line.strip().startswith("DLL Name:")]
 
 
+def check_private(files, folder):
+    """Stops if a file names the folders of whoever builds this."""
+    homes = {pathlib.Path.home(), pathlib.Path.home().resolve(), ROOT}
+    names = {str(home) for home in homes if len(home.parts) > 1}
+    names |= {name.replace("/", "\\") for name in names}
+    needles = {name: (name.encode(), name.encode("utf-16-le")) for name in names}
+    found = []
+    for path in files:
+        data = path.read_bytes()
+        count = sum(data.count(needle) for forms in needles.values() for needle in forms)
+        if count:
+            found.append(f"  {path.relative_to(folder)}: {count} times")
+    if found:
+        sys.exit("Not packaged: these files contain the builder's own folder. Build in"
+                 " `nix develop .#windows`, which leaves it out.\n" + "\n".join(found))
+
+
 def main():
     program, out = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
     folder = out / "Kubecord"
+    # What an earlier run made must not pass for this one's.
+    for old in ("Kubecord-windows-x86_64.zip", "Kubecord-Setup.exe"):
+        (out / old).unlink(missing_ok=True)
     if folder.exists():
         shutil.rmtree(folder)
     (folder / "bin").mkdir(parents=True)
@@ -102,6 +122,7 @@ def main():
     print("from Windows itself:", " ".join(sorted(system)))
     files = [path for path in folder.rglob("*") if path.is_file()]
     print(f"{len(files)} files, {sum(path.stat().st_size for path in files) / 1e6:.0f} MB")
+    check_private(files, folder)
     if "--zip" in sys.argv:
         archive = out / "Kubecord-windows-x86_64.zip"
         with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as target:

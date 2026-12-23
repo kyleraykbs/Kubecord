@@ -199,5 +199,27 @@ in
     LIBCLANG_PATH = "${lib.getLib llvm.libclang}/lib";
     "BINDGEN_EXTRA_CLANG_ARGS_${target_}" = flags;
     WINDOWS_SYSROOT = "${sysroot}";
+
+    # The compilers write source paths into the program (panic messages,
+    # __FILE__). These would name whoever builds it, so they are shortened;
+    # bundle.py refuses a program that still has them. The home folder comes
+    # first, as the least exact: of several that fit, the last is taken.
+    # Cargo adds the target's own flags to others, unlike RUSTFLAGS.
+    shellHook = ''
+      hide() {
+        [ -n "$1" ] && [ "$1" != / ] || return 0
+        export CARGO_TARGET_${lib.toUpper target_}_RUSTFLAGS="''${CARGO_TARGET_${lib.toUpper target_}_RUSTFLAGS:-} --remap-path-prefix=$1=$2"
+        export CFLAGS_${target_}="''${CFLAGS_${target_}:-} -ffile-prefix-map=$1=$2"
+        export CXXFLAGS_${target_}="''${CXXFLAGS_${target_}:-} -ffile-prefix-map=$1=$2"
+      }
+      repository=$(git rev-parse --show-toplevel 2> /dev/null || pwd)
+      hide "$HOME" /home
+      hide "''${CARGO_TARGET_DIR:-}" /target
+      hide "''${CARGO_HOME:-$HOME/.cargo}" /cargo
+      hide "$(realpath "$repository")" /kubecord
+      hide "$repository" /kubecord
+      unset -f hide
+      unset repository
+    '';
   };
 }
