@@ -824,8 +824,12 @@ impl AppState {
         state: &State,
     ) -> RowEntry {
         let headed = !previous.is_some_and(|previous| continues(previous, message));
+        // A message still being sent has no time yet (day 0): it is today's,
+        // not the start of a nameless day.
         let day = day_key(&message.timestamp);
-        let divider = previous.is_some_and(|previous| day_key(&previous.timestamp) != day);
+        let divider = previous
+            .map(|previous| day_key(&previous.timestamp))
+            .is_some_and(|before| before != 0 && day != 0 && before != day);
         let (row, body) = self.message_row(message, headed, divider, state);
         self.mark_share_row(&body, message.id);
         // Rebuilt while highlighted after a jump: keep the highlight.
@@ -1918,6 +1922,7 @@ impl AppState {
             let footer = gtk::Box::new(gtk::Orientation::Horizontal, 6);
             let bin = gtk::Image::from_icon_name("user-trash-symbolic");
             bin.set_pixel_size(12);
+            bin.add_css_class("kc-deleted-note");
             footer.append(&bin);
             let note = gtk::Label::new(Some("Deleted"));
             note.add_css_class("caption");
@@ -1966,7 +1971,6 @@ impl AppState {
                 column.append(&footer);
             }
             SendState::Failed => {
-                body.add_css_class("kc-sending");
                 let nonce = message.nonce.as_ref().and_then(|value| value.as_str());
                 let footer = gtk::Box::new(gtk::Orientation::Horizontal, 8);
                 footer.append(&label("Couldn't send.", &["caption", "kc-send-failed"]));

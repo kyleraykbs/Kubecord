@@ -517,6 +517,10 @@ flowbox.kc-connections > flowboxchild {
     padding: 10px 2px;
 }
 
+list.kc-messages {
+    background: none;
+}
+
 .kc-messages row {
     padding: 0;
     background: none;
