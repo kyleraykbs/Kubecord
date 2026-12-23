@@ -141,6 +141,19 @@ Your friend can skip this part.
 To try hardware encoding, turn **Use Software Encoder (x264)** off in the stream
 settings and share again.
 
+## Drawing on the graphics card
+
+Wine cannot show how Windows blends the window. Look at the main window, a right-click
+menu and a tooltip:
+
+- The edge around the window is a soft shadow, not black. The same for menus.
+- Text is sharp, on each monitor.
+- Resizing, maximizing and moving to another monitor leave nothing behind.
+
+If something is wrong, turn off **Draw on the Graphics Card** in Settings > Advanced
+and start Kubecord again. The log says `drawing renderer="GskGLRenderer"` with the
+card, `GskCairoRenderer` without.
+
 ## Which browser WebView2 says it is
 
 Kubecord tells Discord it is Chrome on Windows. Captchas and Activities run in WebView2,

@@ -25,7 +25,7 @@ use crate::shell::AppState;
 
 pub(crate) use captcha::show_captcha;
 pub(crate) use drawing::{choose as choose_renderer, forget as try_card_again};
-pub(crate) use files::copy_file;
+pub(crate) use files::{copied_files, copy_file, has_copied_files};
 pub(crate) use font::set_font;
 pub(crate) use glass::{set_glass, watch};
 pub(crate) use instance::another_is_running;

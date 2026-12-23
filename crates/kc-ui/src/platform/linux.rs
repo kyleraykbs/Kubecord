@@ -42,6 +42,15 @@ pub(crate) fn when_media_ready(play: impl FnOnce() + 'static) {
     play();
 }
 
+/// GTK reads copied files here (as `GdkFileList`); on Windows it does not.
+pub(crate) fn has_copied_files() -> bool {
+    false
+}
+
+pub(crate) fn copied_files() -> Vec<std::path::PathBuf> {
+    Vec::new()
+}
+
 /// Puts the file itself on the clipboard.
 pub(crate) fn copy_file(window: &impl IsA<gtk::Widget>, path: &std::path::Path) -> std::io::Result<()> {
     let files = gtk::gdk::FileList::from_array(&[gio::File::for_path(path)]);

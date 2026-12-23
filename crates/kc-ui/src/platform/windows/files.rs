@@ -1,15 +1,18 @@
-//! Files on the clipboard. GDK offers them to its own programs only.
+//! Files on the clipboard. GDK neither offers them to other programs nor
+//! reads those that others offer.
 
-use std::os::windows::ffi::OsStrExt;
-use std::path::Path;
+use std::os::windows::ffi::{OsStrExt, OsStringExt};
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use gtk::prelude::*;
 use windows::Win32::Foundation::{HANDLE, HWND};
 use windows::Win32::System::DataExchange::{
-    CloseClipboard, EmptyClipboard, OpenClipboard, RegisterClipboardFormatW, SetClipboardData,
+    CloseClipboard, EmptyClipboard, GetClipboardData, IsClipboardFormatAvailable, OpenClipboard,
+    RegisterClipboardFormatW, SetClipboardData,
 };
 use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
+use windows::Win32::UI::Shell::{DragQueryFileW, HDROP};
 use windows::core::w;
 
 /// `CF_HDROP`: a list of files.
@@ -20,6 +23,56 @@ const COPY: u32 = 1;
 pub(crate) fn copy_file(window: &impl IsA<gtk::Window>, path: &Path) -> std::io::Result<()> {
     let window = super::handle_of(window).ok_or_else(|| std::io::Error::other("the window is not up"))?;
     put(window, path).map_err(std::io::Error::other)
+}
+
+/// Whether files were copied, here or in another program.
+pub(crate) fn has_copied_files() -> bool {
+    // SAFETY: only asks.
+    unsafe { IsClipboardFormatAvailable(FILES) }.is_ok()
+}
+
+/// The files that were copied, here or in another program.
+pub(crate) fn copied_files() -> Vec<PathBuf> {
+    if !has_copied_files() {
+        return Vec::new();
+    }
+    // SAFETY: the clipboard is open while its list is read, which stays its
+    // own, and closed after; each name gets as much room as Windows asks for.
+    unsafe {
+        if let Err(error) = open(None) {
+            tracing::warn!(%error, "could not read the copied files");
+            return Vec::new();
+        }
+        let files = GetClipboardData(FILES).map(|list| {
+            let list = HDROP(list.0);
+            (0..DragQueryFileW(list, u32::MAX, None))
+                .map(|file| {
+                    let mut name = vec![0; DragQueryFileW(list, file, None) as usize + 1];
+                    let length = DragQueryFileW(list, file, Some(&mut name)) as usize;
+                    PathBuf::from(std::ffi::OsString::from_wide(&name[..length]))
+                })
+                .collect()
+        });
+        let _ = CloseClipboard();
+        files.unwrap_or_default()
+    }
+}
+
+/// Opens the clipboard, which another program may be reading.
+///
+/// # Safety
+/// `CloseClipboard` has to follow.
+unsafe fn open(window: Option<HWND>) -> windows::core::Result<()> {
+    let mut tries = 0;
+    // SAFETY: the window is one of ours, or none.
+    while let Err(error) = unsafe { OpenClipboard(window) } {
+        tries += 1;
+        if tries == 10 {
+            return Err(error);
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    Ok(())
 }
 
 /// `DROPFILES`, which is 20 bytes, then the paths, then an empty one.
@@ -40,15 +93,7 @@ fn put(window: HWND, path: &Path) -> windows::core::Result<()> {
     // SAFETY: the clipboard is open between the calls and closed on every
     // way out; `set` hands over memory of the size it wrote.
     unsafe {
-        // Another program may be reading it.
-        let mut tries = 0;
-        while let Err(error) = OpenClipboard(Some(window)) {
-            tries += 1;
-            if tries == 10 {
-                return Err(error);
-            }
-            std::thread::sleep(Duration::from_millis(20));
-        }
+        open(Some(window))?;
         let result = EmptyClipboard().and_then(|()| set(FILES, &list_of(path)));
         if result.is_ok() {
             let _ = set(RegisterClipboardFormatW(w!("Preferred DropEffect")), &COPY.to_le_bytes());
@@ -92,6 +137,8 @@ mod tests {
         }
         .unwrap();
         put(window, &file).unwrap();
+        assert!(has_copied_files());
+        assert_eq!(copied_files(), [file.clone()]);
         let Ok(reader) = std::env::var("KUBECORD_CLIPBOARD_READER") else {
             return;
         };

@@ -18,32 +18,20 @@ use crate::tile_grid::{self, TileGrid};
 use crate::widgets::{clear_box, empty_state, label};
 
 const TILE_AVATAR: i32 = 80;
-/// Room the name takes along a tile's bottom (the pill and its margin).
-const NAME_ROOM: i32 = 34;
-/// Space kept between the avatar and the tile's top, and the name.
-const AVATAR_GAP: i32 = 6;
 /// The biggest a tile's avatar gets.
 const TILE_AVATAR_MOST: i32 = 160;
 
-/// How big a tile's avatar is in a `width` × `height` tile, and how far it
-/// is lifted from the tile's centre: about 60% of the height (it was a
-/// fixed 80, small in a big tile), never wider than 45% of the tile,
-/// 48..=160, and as big as fits above the name along the bottom. It stays
-/// centred unless that would put it over the name; then it moves up just
-/// enough (a short tile, as with the Join Call button below it).
-pub(crate) fn tile_avatar(width: i32, height: i32) -> (i32, i32) {
+/// How big a tile's avatar is in a `width` × `height` tile: two thirds of
+/// the height (it was a fixed 80, small in a big tile), never wider than
+/// 45% of the tile, 48..=160. It sits in the tile's middle; the name lies
+/// over it where they meet.
+pub(crate) fn tile_avatar(width: i32, height: i32) -> i32 {
     if width <= 0 || height <= 0 {
-        return (TILE_AVATAR, 0);
+        return TILE_AVATAR;
     }
-    let by_height = (f64::from(height) * 0.6) as i32;
-    let above_name = height - NAME_ROOM - 2 * AVATAR_GAP;
+    let by_height = (f64::from(height) * 0.66) as i32;
     let by_width = (f64::from(width) * 0.45) as i32;
-    let size = by_height.min(above_name).min(by_width).clamp(48, TILE_AVATAR_MOST);
-    // Centred, its bottom is at height/2 + size/2; it must end a gap above
-    // the name.
-    let bottom_most = height - NAME_ROOM - AVATAR_GAP;
-    let lift = (height / 2 + (size + 1) / 2 - bottom_most).max(0);
-    (size, lift)
+    by_height.min(by_width).clamp(48, TILE_AVATAR_MOST)
 }
 
 /// Keeps `avatar` sized to its tile as the tile is laid out. An overlay
@@ -59,18 +47,9 @@ fn grow_with_tile(tile: &gtk::Overlay, avatar: &libadwaita::Avatar) {
         if child == probe.upcast_ref::<gtk::Widget>()
             && let Some(avatar) = avatar.upgrade()
         {
-            let (wanted, lift) = tile_avatar(tile.width(), tile.height());
-            // Lifted by a bottom margin on its centred column (twice the
-            // lift: centring halves it).
-            let column = avatar.parent();
-            let margin = 2 * lift;
-            if avatar.size() != wanted || column.as_ref().is_some_and(|column| column.margin_bottom() != margin) {
-                glib::idle_add_local_once(move || {
-                    avatar.set_size(wanted);
-                    if let Some(column) = column {
-                        column.set_margin_bottom(margin);
-                    }
-                });
+            let wanted = tile_avatar(tile.width(), tile.height());
+            if avatar.size() != wanted {
+                glib::idle_add_local_once(move || avatar.set_size(wanted));
             }
         }
         None
@@ -1813,48 +1792,30 @@ fn take_down(card: &gtk::Popover) {
 mod tile_avatar_tests {
     use super::*;
 
-    /// Where the avatar's top and bottom are in a tile, lifted as said.
-    fn span(width: i32, height: i32) -> (i32, i32, i32) {
-        let (size, lift) = tile_avatar(width, height);
-        let top = (height - size) / 2 - lift;
-        (size, top, top + size)
-    }
-
     /// The tiles from the reports: big ones (fixed 80 before), and a short
     /// one above the Join Call button (about 48 before).
     #[test]
     fn avatars_fill_more_of_their_tile() {
-        assert!(tile_avatar(340, 190).0 >= 100, "{:?}", tile_avatar(340, 190));
-        assert!(tile_avatar(290, 160).0 >= 90, "{:?}", tile_avatar(290, 160));
-        assert!(tile_avatar(210, 115).0 >= 65, "{:?}", tile_avatar(210, 115));
+        assert!(tile_avatar(340, 190) >= 120, "{:?}", tile_avatar(340, 190));
+        assert!(tile_avatar(290, 160) >= 100, "{:?}", tile_avatar(290, 160));
+        assert!(tile_avatar(210, 115) >= 70, "{:?}", tile_avatar(210, 115));
     }
 
     #[test]
-    fn it_never_reaches_the_name_or_leaves_the_tile() {
+    fn it_stays_well_inside_the_tile() {
         for (width, height) in [(340, 190), (290, 160), (210, 115), (200, 140), (600, 340), (900, 500), (180, 300)] {
-            let (size, top, bottom) = span(width, height);
-            if size > 48 {
-                assert!(bottom <= height - NAME_ROOM - AVATAR_GAP, "{width}x{height}: over the name ({size}, {top}..{bottom})");
-                assert!(top >= AVATAR_GAP - 1, "{width}x{height}: off the top ({size}, {top}..{bottom})");
-                assert!(f64::from(size) <= f64::from(width) * 0.45, "{width}x{height}: {size}");
-            }
+            let size = tile_avatar(width, height);
+            assert!((height - size) / 2 >= 15, "{width}x{height}: {size}");
+            assert!(f64::from(size) <= f64::from(width) * 0.45, "{width}x{height}: {size}");
         }
     }
 
     #[test]
-    fn a_big_tile_keeps_its_avatar_centred() {
-        assert_eq!(tile_avatar(600, 340).1, 0);
-        assert_eq!(tile_avatar(900, 500).1, 0);
-        // A short one moves up, only as far as needed.
-        assert!(tile_avatar(210, 115).1 > 0);
-    }
-
-    #[test]
     fn it_grows_with_the_tile_and_has_bounds() {
-        let sizes: Vec<i32> = (100..=600).step_by(20).map(|height| tile_avatar(height * 16 / 9, height).0).collect();
+        let sizes: Vec<i32> = (100..=600).step_by(20).map(|height| tile_avatar(height * 16 / 9, height)).collect();
         assert!(sizes.windows(2).all(|pair| pair[1] >= pair[0]), "{sizes:?}");
-        assert_eq!(tile_avatar(2000, 1200).0, TILE_AVATAR_MOST);
-        assert_eq!(tile_avatar(60, 40).0, 48);
-        assert_eq!(tile_avatar(0, 0), (TILE_AVATAR, 0));
+        assert_eq!(tile_avatar(2000, 1200), TILE_AVATAR_MOST);
+        assert_eq!(tile_avatar(60, 40), 48);
+        assert_eq!(tile_avatar(0, 0), TILE_AVATAR);
     }
 }

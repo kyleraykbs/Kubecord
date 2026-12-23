@@ -12,8 +12,8 @@ frame is all client area, still drawn by GTK:
 
 native-frame-test.sh checks it under Wine.
 
---- a/gdk/win32/gdkevents-win32.c	2026-12-22 22:37:22.640742168 -0800
-+++ b/gdk/win32/gdkevents-win32.c	2026-12-22 22:37:22.743962079 -0800
+--- a/gdk/win32/gdkevents-win32.c
++++ b/gdk/win32/gdkevents-win32.c
 @@ -191,6 +191,53 @@
    _gdk_win32_append_event (event);
  }
@@ -406,8 +406,8 @@ native-frame-test.sh checks it under Wine.
          }
  
        /* Claim as handled, so that WM_SIZE and WM_MOVE are avoided */
---- a/gdk/win32/gdksurface-win32.c	2026-12-22 22:37:22.642040181 -0800
-+++ b/gdk/win32/gdksurface-win32.c	2026-12-22 22:37:22.740095206 -0800
+--- a/gdk/win32/gdksurface-win32.c
++++ b/gdk/win32/gdksurface-win32.c
 @@ -79,6 +79,7 @@
    RECT  r;
    guint hint_flags;
@@ -585,7 +585,7 @@ native-frame-test.sh checks it under Wine.
  void
  gdk_win32_surface_enable_transparency (GdkSurface *surface)
  {
-@@ -902,6 +1058,13 @@
+@@ -905,6 +1061,13 @@
    if (surface->state & GDK_TOPLEVEL_STATE_FULLSCREEN)
      return;
  
@@ -599,7 +599,7 @@ native-frame-test.sh checks it under Wine.
    get_outer_rect (surface, width, height, &outer_rect);
  
    GDK_NOTE (MISC, g_print ("... SetWindowPos(%p,NULL,0,0,%ld,%ld,"
-@@ -1672,6 +1835,9 @@
+@@ -1675,6 +1838,9 @@
    gboolean will_be_layered;
    HWND insert_after;
    UINT flags;
@@ -609,7 +609,7 @@ native-frame-test.sh checks it under Wine.
  
    if (surface->state & GDK_TOPLEVEL_STATE_FULLSCREEN)
      return;
-@@ -1681,7 +1847,10 @@
+@@ -1684,7 +1850,10 @@
  
    GetClientRect (GDK_SURFACE_HWND (surface), &before);
    after = before;
@@ -621,7 +621,7 @@ native-frame-test.sh checks it under Wine.
  
    was_topmost = (old_exstyle & WS_EX_TOPMOST) ? TRUE : FALSE;
    was_layered = (old_exstyle & WS_EX_LAYERED) ? TRUE : FALSE;
-@@ -1722,7 +1891,21 @@
+@@ -1725,7 +1894,21 @@
        update_single_bit (&new_style, all, decorations & GDK_DECOR_MAXIMIZE, WS_MAXIMIZEBOX);
      }
  
@@ -644,7 +644,7 @@ native-frame-test.sh checks it under Wine.
      {
        GDK_NOTE (MISC, g_print ("_gdk_win32_surface_update_style_bits: %p: no change\n",
  			       GDK_SURFACE_HWND (surface)));
-@@ -1757,7 +1940,15 @@
+@@ -1760,7 +1943,15 @@
          }
      }
  
@@ -661,7 +661,7 @@ native-frame-test.sh checks it under Wine.
  
    GetWindowRect (GDK_SURFACE_HWND (surface), &rect);
    rect.left += after.left - before.left;
-@@ -2312,6 +2503,78 @@
+@@ -2315,6 +2506,80 @@
    gdk_surface_request_layout (surface);
  }
  
@@ -690,9 +690,11 @@ native-frame-test.sh checks it under Wine.
 +    return TRUE;
 +
 +  if (!GetCursorPos (&cursor) ||
-+      !GetWindowRect (hwnd, &window) ||
-+      !gdk_win32_get_surface_hwnd_rect (surface, &client))
++      !GetWindowRect (hwnd, &window))
 +    return FALSE;
++
++  /* It only says whether to look at the size now; the place is right */
++  gdk_win32_get_surface_hwnd_rect (surface, &client);
 +
 +  impl->native_drag.hit = hit;
 +  impl->native_drag.active = FALSE;
@@ -740,7 +742,7 @@ native-frame-test.sh checks it under Wine.
  static void
  gdk_win32_toplevel_begin_resize (GdkToplevel    *toplevel,
                                   GdkSurfaceEdge  edge,
-@@ -2343,6 +2606,9 @@
+@@ -2346,6 +2611,9 @@
    if (impl->drag_move_resize_context.op != GDK_WIN32_DRAGOP_NONE)
      gdk_win32_surface_end_move_resize_drag (surface);
  
@@ -750,7 +752,7 @@ native-frame-test.sh checks it under Wine.
    setup_drag_move_resize_context (surface, &impl->drag_move_resize_context,
                                    GDK_WIN32_DRAGOP_RESIZE, edge, device,
                                    button, x, y, timestamp);
-@@ -2377,6 +2643,9 @@
+@@ -2380,6 +2648,9 @@
    if (impl->drag_move_resize_context.op != GDK_WIN32_DRAGOP_NONE)
      gdk_win32_surface_end_move_resize_drag (surface);
  
@@ -760,7 +762,7 @@ native-frame-test.sh checks it under Wine.
    setup_drag_move_resize_context (surface, &impl->drag_move_resize_context,
                                    GDK_WIN32_DRAGOP_MOVE, GDK_SURFACE_EDGE_NORTH_WEST,
                                    device, button, x, y, timestamp);
-@@ -2430,11 +2699,17 @@
+@@ -2433,11 +2704,17 @@
  			   _gdk_win32_surface_state_to_string (surface->state)));
  
    impl = GDK_WIN32_SURFACE (surface);
@@ -781,7 +783,7 @@ native-frame-test.sh checks it under Wine.
    else
      gdk_synthesize_surface_state (surface,
  				 0,
-@@ -2455,16 +2730,20 @@
+@@ -2458,16 +2735,20 @@
  			   GDK_SURFACE_HWND (surface),
  			   _gdk_win32_surface_state_to_string (surface->state)));
  
@@ -806,7 +808,7 @@ native-frame-test.sh checks it under Wine.
      {
        impl->inhibit_configure = FALSE;
        impl->force_recompute_size = TRUE;
-@@ -2484,7 +2763,16 @@
+@@ -2487,7 +2768,16 @@
    g_return_if_fail (GDK_IS_SURFACE (surface));
  
    surface_hwnd = GDK_SURFACE_HWND (surface);
@@ -823,7 +825,7 @@ native-frame-test.sh checks it under Wine.
  
    if (!GetWindowRect (surface_hwnd, &(fi->r)))
      g_free (fi);
-@@ -2526,7 +2814,7 @@
+@@ -2529,7 +2819,7 @@
        gdk_synthesize_surface_state (surface, 0, GDK_TOPLEVEL_STATE_FULLSCREEN);
  
        SetWindowLong (surface_hwnd, GWL_STYLE,
@@ -832,7 +834,7 @@ native-frame-test.sh checks it under Wine.
  
        API_CALL (SetWindowPos, (surface_hwnd, HWND_TOP,
                  x, y, width, height,
-@@ -2549,6 +2837,19 @@
+@@ -2552,6 +2842,19 @@
        gdk_synthesize_surface_state (surface, GDK_TOPLEVEL_STATE_FULLSCREEN, 0);
  
        impl->hint_flags = fi->hint_flags;
@@ -852,7 +854,7 @@ native-frame-test.sh checks it under Wine.
        SetWindowLong (GDK_SURFACE_HWND (surface), GWL_STYLE, fi->style);
        API_CALL (SetWindowPos, (GDK_SURFACE_HWND (surface), HWND_NOTOPMOST,
  			       fi->r.left, fi->r.top,
-@@ -2589,6 +2890,12 @@
+@@ -2592,6 +2895,12 @@
    else
      GtkShowSurfaceHWND (surface, SW_SHOW);
  
@@ -865,7 +867,7 @@ native-frame-test.sh checks it under Wine.
    SetFocus (GDK_SURFACE_HWND (surface));
  }
  
-@@ -2702,6 +3009,12 @@
+@@ -2705,6 +3014,12 @@
    impl->shadow.right = right;
    impl->shadow.top = top;
    impl->shadow.bottom = bottom;
@@ -878,7 +880,7 @@ native-frame-test.sh checks it under Wine.
  }
  
  static void
-@@ -2868,7 +3181,8 @@
+@@ -2871,7 +3186,8 @@
      {
        /* Placed again by whoever called this, or with the parent */
      }
@@ -888,7 +890,7 @@ native-frame-test.sh checks it under Wine.
      {
        API_CALL (SetWindowPos, (GDK_SURFACE_HWND (surface),
                                 SWP_NOZORDER_SPECIFIED,
-@@ -2994,9 +3308,19 @@
+@@ -2997,9 +3313,19 @@
        gboolean is_fullscreened;
        GdkRectangle monitor_geometry;
  
@@ -911,7 +913,7 @@ native-frame-test.sh checks it under Wine.
          {
            geometry.min_width = bounds_width;
            geometry.min_height = bounds_height;
-@@ -3474,6 +3798,19 @@
+@@ -3477,6 +3803,19 @@
    int width, height;
    bool size_changed, needs_resize;
  
@@ -931,7 +933,7 @@ native-frame-test.sh checks it under Wine.
    compute_toplevel_size (surface,
                           TRUE,
                           impl->next_layout.configured_width,
-@@ -3543,18 +3880,28 @@
+@@ -3546,18 +3885,39 @@
    g_clear_pointer (&impl->toplevel_layout, gdk_toplevel_layout_unref);
    impl->toplevel_layout = gdk_toplevel_layout_copy (layout);
    compute_toplevel_size (surface, FALSE, 0, 0, &width, &height);
@@ -955,6 +957,17 @@ native-frame-test.sh checks it under Wine.
      }
  
 -  if (gdk_toplevel_layout_get_fullscreen (layout, &fullscreen) && fullscreen)
++  /* Set for every new surface. Without Windows' own maximizing to wait for,
++   * nothing else would clear it, and nobody could move the window.
++   */
++  if (impl->native_frame && impl->inhibit_configure &&
++      !(surface->state & GDK_TOPLEVEL_STATE_FULLSCREEN))
++    {
++      impl->inhibit_configure = FALSE;
++      if (!(surface->state & GDK_TOPLEVEL_STATE_MAXIMIZED))
++        impl->force_recompute_size = TRUE;
++    }
++
 +  /* What a layout does not mention stays as it is */
 +  if (impl->native_frame && !gdk_toplevel_layout_get_fullscreen (layout, &fullscreen))
 +    {
@@ -963,9 +976,9 @@ native-frame-test.sh checks it under Wine.
      {
        GdkMonitor *monitor;
  
---- a/gdk/win32/gdksurface-win32.h	2026-12-22 22:37:22.643899411 -0800
-+++ b/gdk/win32/gdksurface-win32.h	2026-12-22 22:37:22.737286097 -0800
-@@ -181,6 +181,43 @@
+--- a/gdk/win32/gdksurface-win32.h
++++ b/gdk/win32/gdksurface-win32.h
+@@ -184,6 +184,43 @@
    /* Enable all decorations? */
    gboolean decorate_all;
  
@@ -1009,7 +1022,7 @@ native-frame-test.sh checks it under Wine.
    /* Temporary styles that this HWND got for the purpose of
     * handling WM_SYSMENU.
     * They are removed at the first opportunity (usually WM_INITMENU).
-@@ -219,6 +256,15 @@
+@@ -222,6 +259,15 @@
  
  void  _gdk_win32_surface_update_style_bits   (GdkSurface *surface);
  
@@ -1025,8 +1038,8 @@ native-frame-test.sh checks it under Wine.
  void gdk_win32_surface_move (GdkSurface *surface,
                               int         x,
                               int         y);
---- a/gdk/win32/gdkwin32messagesource.c	2026-11-22 09:37:38.000000000 -0800
-+++ b/gdk/win32/gdkwin32messagesource.c	2026-12-22 22:37:22.744206441 -0800
+--- a/gdk/win32/gdkwin32messagesource.c
++++ b/gdk/win32/gdkwin32messagesource.c
 @@ -6,6 +6,9 @@
  
  #include <windows.h>
@@ -1074,8 +1087,8 @@ native-frame-test.sh checks it under Wine.
  }
  
  static gboolean
---- a/gtk/gtkwindow.c	2026-11-22 09:37:38.000000000 -0800
-+++ b/gtk/gtkwindow.c	2026-12-22 22:37:22.747744160 -0800
+--- a/gtk/gtkwindow.c
++++ b/gtk/gtkwindow.c
 @@ -86,6 +86,11 @@
  
  #ifdef GDK_WINDOWING_WIN32
@@ -1088,7 +1101,7 @@ native-frame-test.sh checks it under Wine.
  #endif
  
  #ifdef GDK_WINDOWING_WAYLAND
-@@ -4182,6 +4187,12 @@
+@@ -4209,6 +4214,12 @@
    if (!priv->decorated)
      goto out;
  
@@ -1101,7 +1114,7 @@ native-frame-test.sh checks it under Wine.
    if (!priv->client_decorated ||
        !priv->use_client_shadow)
      goto out;
-@@ -4475,6 +4486,39 @@
+@@ -4503,6 +4514,39 @@
    gtk_widget_clear_resize_queued (widget);
  }
  
@@ -1141,7 +1154,7 @@ native-frame-test.sh checks it under Wine.
  static void
  gtk_window_realize (GtkWidget *widget)
  {
-@@ -4517,6 +4561,10 @@
+@@ -4545,6 +4589,10 @@
    surface = gdk_surface_new_toplevel (gtk_widget_get_display (widget));
    priv->surface = surface;
    gdk_surface_set_widget (surface, widget);
