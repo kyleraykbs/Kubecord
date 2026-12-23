@@ -1783,7 +1783,7 @@ Demos: `KUBECORD_DEMO=places-…` (list at the top of `demo.rs`).
 - The token is encrypted with DPAPI (`dpapi:` in the accounts file).
 - `packaging/windows/loaders.cache` lists the picture loaders (GIFs need it). Made with `gdk-pixbuf-query-loaders.exe` under Wine, run from the package's `bin`; paths must stay relative.
 - Wine for a look: run it inside `scripts/headless`, unset `GDK_BACKEND`, set the registry's `Software\\Wine\\Drivers` `Graphics` to `wayland`, and give it a real font: Wine's own Tahoma loses letters with straight strokes. Wine says little about toasts, WASAPI, capture, cameras or WebView2.
-- GTK is our own build of the sysroot's version, for `nix/windows/gtk/fractional-scale.patch` (GDK rounds the scale down to a whole number otherwise); `bundle.py` puts its DLL in. When `packages.json` moves to another GTK, move `gtk` in `nix/windows/default.nix` with it. Wine takes the scale from `HKCU\\Control Panel\\Desktop` `LogPixels`; its Wayland driver shows the window shrunk by it again, so look on a Weston with `--scale=2`. Restoring from maximized does not work under Wine, with the original GTK either.
+- GTK is our own build of the sysroot's version, for `nix/windows/gtk/fractional-scale.patch` (GDK rounds the scale down to a whole number otherwise); `bundle.py` puts its DLL in. When `packages.json` moves to another GTK, move `gtk` in `nix/windows/default.nix` with it. Wine takes the scale from `HKCU\\Control Panel\\Desktop` `LogPixels`; its Wayland driver shows the window shrunk by it again, so look on a Weston with `--scale=2`.
 - Media starts in `kc-media/src/windows/startup.rs`: a helper process (`kubecord.exe --media-helper`) reads the plugins and tries the card's encoders and decoder, each with a limit. Never call `gst::init` on Windows, always `kc_media::init()`: it fails at once on the main thread while media is pending. Interface code that plays something goes through `platform::when_media_ready`.
 - The log file is filtered on Windows (`logging::cleaned`), since testers send it. `docs/windows-checklist.md` is for a tester who is no developer.
 - Do not run `cargo fmt --all` here: the tree is not formatted that way and 169 files change.
@@ -1861,3 +1861,13 @@ Demos: `KUBECORD_DEMO=places-…` (list at the top of `demo.rs`).
   read keeps its place with text and author, instead of failing the page.
 - `queue_load_older` runs at `HIGH_IDLE`, above painting: on Windows an
   ordinary idle can wait for as long as anything animates.
+
+## Windows moves and snaps the window itself (2026-12-22)
+
+- GTK's windows had no frame styles on Windows and GDK moved them by hand, so nothing snapped, the size before maximizing was lost and a drag waited for every frame. `nix/windows/gtk/native-frame.patch` gives them an ordinary window's styles with a client area as large as the window (`WM_NCCALCSIZE`), and hands moving and sizing to Windows (`gdk_win32_surface_begin_native_drag`: a posted `WM_NCLBUTTONDOWN`). Pen and touch still use GDK's own way.
+- While Windows moves a window it reads the messages; GDK must not (`windows_reads_messages`), or movements and the release get lost. GTK's main loop runs in between, paced by `run_during_move`.
+- A snapped window is "tiled" to GTK (`IsWindowArranged`): no shadow, no round corners. Its size is never set by us then: that would undo the snap or become the size to restore.
+- The maximize button answers `HTMAXBUTTON` for Windows 11's layouts; its mouse messages are turned back into ordinary ones.
+- `nix/windows/gtk/native-frame-test.sh` checks this under Wine, without a display driver: under the Wayland driver the compositor sizes windows too, and maximizing comes out wrong there. Wine never snaps; the test replaces `IsWindowArranged`.
+- A toast's click goes through a COM activator (`platform/windows/activation.rs`), as Windows gives that call the right to come to the front. `gdk_toplevel_focus` now calls `SetForegroundWindow`; before, `present()` never came in front of another program. A click after Kubecord was closed starts it, but does not open the message.
+- libadwaita makes dialogs' header bars, alerts and the dimmed area window handles, one inside another. `dialog_drag.rs` silences them below the window's own title bar, on every system.

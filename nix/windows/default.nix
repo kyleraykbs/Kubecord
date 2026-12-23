@@ -201,6 +201,7 @@ let
       ./gtk/fractional-scale.patch
       ./gtk/draw-on-the-card.patch
       ./gtk/room-between-frames.patch
+      ./gtk/native-frame.patch
     ];
     nativeBuildInputs = [
       pkgs.meson

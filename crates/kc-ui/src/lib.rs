@@ -43,6 +43,7 @@ mod composer;
 mod upload_compress;
 mod connection_icons;
 mod devices;
+mod dialog_drag;
 mod new_server;
 mod content;
 mod declared;
