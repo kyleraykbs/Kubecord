@@ -889,6 +889,8 @@ button.kc-link-button:hover {
 
 .kc-poll .kc-poll-answer:disabled {
     opacity: 1;
+    /* libadwaita dims what is disabled with a filter, not with opacity. */
+    filter: none;
 }
 
 .kc-poll progressbar trough,
@@ -925,6 +927,7 @@ button.kc-link-button:hover {
 }
 
 .kc-app-invite-play:disabled {
+    filter: none;
     color: alpha(@window_fg_color, 0.5);
     background-color: alpha(@window_fg_color, 0.08);
 }
