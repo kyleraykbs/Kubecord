@@ -76,6 +76,7 @@ mod media_stream;
 mod members;
 mod memory;
 mod permissions_view;
+mod rich_text;
 mod person_settings;
 mod hidden_channels;
 mod history_stack;

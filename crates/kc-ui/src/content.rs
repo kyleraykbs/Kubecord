@@ -518,30 +518,6 @@ fn link_at(view: &gtk::TextView, links: &Links, x: f64, y: f64) -> Option<String
     })
 }
 
-/// Frames a text view is watched for after appearing or a resize.
-const SETTLE_FRAMES: u32 = 30;
-
-/// Asks a text view's parent to measure it again whenever its height (for
-/// its width) differs from what it was given, for [`SETTLE_FRAMES`] frames.
-pub(crate) fn settle_height(view: &gtk::TextView) {
-    let frames = std::cell::Cell::new(0);
-    view.add_tick_callback(move |view, _| {
-        let width = view.width();
-        if width > 0 {
-            let (height, ..) = view.measure(gtk::Orientation::Vertical, width);
-            if height != view.height() {
-                view.queue_resize();
-            }
-        }
-        frames.set(frames.get() + 1);
-        if frames.get() < SETTLE_FRAMES {
-            glib::ControlFlow::Continue
-        } else {
-            glib::ControlFlow::Break
-        }
-    });
-}
-
 /// A message split at its code blocks.
 enum CodeSegment {
     Prose(Vec<Piece>),
@@ -796,7 +772,7 @@ impl AppState {
         guild: Option<Snowflake>,
         resolver: &StateResolver,
     ) -> gtk::Widget {
-        let view = gtk::TextView::new();
+        let view = crate::rich_text::RichText::new();
         view.set_editable(false);
         view.set_cursor_visible(false);
         view.set_wrap_mode(gtk::WrapMode::WordChar);
@@ -805,11 +781,11 @@ impl AppState {
         let links: Rc<Links> = Rc::default();
         let pieces = Rc::new(pieces);
         let emoji_texts: Rc<EmojiTexts> = Rc::default();
-        self.fill_emoji_text(&view, &pieces, resolver, false, &links, &emoji_texts);
+        self.fill_emoji_text(view.upcast_ref(), &pieces, resolver, false, &links, &emoji_texts);
         // For copying a selection across messages, which reaches this view.
         EMOJI_TEXTS.with_borrow_mut(|views| {
             views.retain(|(view, _)| view.upgrade().is_some());
-            views.push((view.downgrade(), emoji_texts.clone()));
+            views.push((view.upcast_ref::<gtk::TextView>().downgrade(), emoji_texts.clone()));
         });
         // Copying gives each emoji image as text (the emoji, or `:name:`),
         // not the blank a text view gives an embedded widget.
@@ -860,32 +836,6 @@ impl AppState {
             view.set_cursor_from_name(Some(if over { "pointer" } else { "text" }));
         });
         view.add_controller(motion);
-        // A text view first measures itself before it knows its width (so
-        // as if every word wrapped), and does not ask again once it does:
-        // ask on the next frame, when it has its real width.
-        // A text view first measures itself before it knows its width (as if
-        // every word wrapped) and does not ask its parent again once its text
-        // wraps at the real width, so check for a short while after it
-        // appears, and again when the window's width changes.
-        let resized: Rc<RefCell<Option<(gtk::Window, glib::SignalHandlerId)>>> = Rc::default();
-        let on_resize = resized.clone();
-        view.connect_map(move |view| {
-            settle_height(view);
-            if let Some(window) = view.root().and_downcast::<gtk::Window>() {
-                let weak = view.downgrade();
-                let id = window.connect_default_width_notify(move |_| {
-                    if let Some(view) = weak.upgrade() {
-                        settle_height(&view);
-                    }
-                });
-                on_resize.replace(Some((window, id)));
-            }
-        });
-        view.connect_unmap(move |_| {
-            if let Some((window, id)) = resized.take() {
-                window.disconnect(id);
-            }
-        });
         view.upcast()
     }
 

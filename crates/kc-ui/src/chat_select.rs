@@ -186,9 +186,6 @@ fn select(text: &gtk::Widget, from: usize, to: usize) {
         if from < to {
             buffer.apply_tag(&tag, &buffer.iter_at_offset(from as i32), &buffer.iter_at_offset(to as i32));
         }
-        // A change of tags re-measures the view, at times as if every word
-        // wrapped: put its height right.
-        crate::content::settle_height(view);
     }
 }
 
@@ -209,7 +206,6 @@ fn clear_texts(bodies: &[gtk::Widget]) {
                     let mut probe = start;
                     if probe.has_tag(&tag) || probe.forward_to_tag_toggle(Some(&tag)) {
                         buffer.remove_tag(&tag, &start, &end);
-                        crate::content::settle_height(view);
                     }
                 }
             }

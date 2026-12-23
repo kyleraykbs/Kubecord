@@ -2447,6 +2447,8 @@ impl AppState {
             }
             // `scroll-audit`: see `scroll_audit`.
             "scroll-audit" => self.scroll_audit(&store),
+            // `row-heights`: no blank space left in messages (see there too).
+            "row-heights" => self.row_heights(&store),
             // `memory`: see `memory`.
             "memory" => self.demo_memory(&store),
             // `person-settings`: Ada's settings dialog (from the cog on her
