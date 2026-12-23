@@ -666,6 +666,18 @@ button.kc-link-button:hover {
     opacity: 0.55;
 }
 
+popover.kc-autoscroll.background > contents {
+    padding: 0;
+    min-width: 0;
+    min-height: 0;
+    border: 1px solid alpha(@popover_fg_color, 0.35);
+    /* Half its size, not "round": a popover is at least twice this wide. */
+    border-radius: 16px;
+    color: @popover_fg_color;
+    background-color: @popover_bg_color;
+    box-shadow: none;
+}
+
 .kc-toolbar {
     padding: 2px;
     border-radius: 8px;

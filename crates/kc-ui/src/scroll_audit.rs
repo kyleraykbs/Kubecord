@@ -13,6 +13,10 @@
 //! - the message list never moves within the scrolled content (nothing
 //!   above it, like a loading spinner, pushes it).
 //!
+//! With `KUBECORD_AUDIT_MIDDLE` set it scrolls by middle click
+//! ([`crate::autoscroll`]) instead of the wheel, and the message being
+//! followed must be exactly as far down as the view was scrolled up.
+//!
 //! It prints each fault and a summary, and exits 0 when the audit passed,
 //! 1 when it did not (the `scroll_audit` test runs it).
 
@@ -600,6 +604,10 @@ impl AppState {
                 }
                 clock.connect_after_paint(move |_| watch());
             }
+            let middle = std::env::var_os("KUBECORD_AUDIT_MIDDLE").is_some();
+            if middle && !crate::autoscroll::drive(&app.messages_scroll, -330.0) {
+                findings.borrow_mut().faults.push("the middle click started nothing".to_owned());
+            }
             // Spin the wheel up: steps 45 ms apart in bursts, pausing now
             // and then, as a person does.
             let tick = Rc::new(Cell::new(0u64));
@@ -622,7 +630,7 @@ impl AppState {
                     return glib::ControlFlow::Break;
                 }
                 // 14 steps on, 4 off.
-                if n % 18 < 14 {
+                if !middle && n % 18 < 14 {
                     crate::smooth_scroll::glide_by(&app.messages_scroll, -1.5);
                 }
                 glib::ControlFlow::Continue
@@ -641,7 +649,12 @@ impl AppState {
         }
         let adjustment = self.messages_scroll.vadjustment();
         let value = adjustment.value();
-        let glide = crate::smooth_scroll::glide_state(&self.messages_scroll);
+        // By middle click there is always more to go: far above, less what
+        // was scrolled so far. Another message is followed every so often.
+        let glide = crate::smooth_scroll::glide_state(&self.messages_scroll).or_else(|| {
+            let travelled = crate::autoscroll::travelled(&self.messages_scroll)?;
+            Some((value - 1_000_000.0 - travelled, u64::from(seen.frames / 100)))
+        });
         let left = glide.map_or(0.0, |(target, _)| target - value);
         let generation = glide.map_or(0, |(_, generation)| generation);
         if glide.is_some() {

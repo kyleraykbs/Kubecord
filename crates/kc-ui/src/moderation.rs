@@ -390,6 +390,7 @@ impl AppState {
             menu.append(&none);
         }
         let scroll = gtk::ScrolledWindow::new();
+        crate::smooth_scroll::attach(&scroll);
         scroll.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
         scroll.set_propagate_natural_height(true);
         scroll.set_max_content_height(420);
@@ -662,6 +663,7 @@ impl AppState {
         body.append(&hint);
         body.append(&list);
         let scroll = gtk::ScrolledWindow::new();
+        crate::smooth_scroll::attach(&scroll);
         scroll.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
         scroll.set_vexpand(true);
         scroll.set_child(Some(&body));

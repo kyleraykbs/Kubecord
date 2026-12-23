@@ -156,6 +156,7 @@ impl AppState {
         content.append(&hint);
         let list = gtk::Box::new(gtk::Orientation::Vertical, 8);
         let scroll = gtk::ScrolledWindow::new();
+        crate::smooth_scroll::attach(&scroll);
         scroll.set_hscrollbar_policy(gtk::PolicyType::Never);
         scroll.set_vexpand(true);
         scroll.set_child(Some(&list));

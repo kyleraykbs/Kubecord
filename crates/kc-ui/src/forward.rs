@@ -114,6 +114,7 @@ impl AppState {
         list.add_css_class("boxed-list");
         list.set_selection_mode(gtk::SelectionMode::None);
         let scroll = gtk::ScrolledWindow::new();
+        crate::smooth_scroll::attach(&scroll);
         scroll.set_hscrollbar_policy(gtk::PolicyType::Never);
         scroll.set_vexpand(true);
         scroll.set_child(Some(&list));

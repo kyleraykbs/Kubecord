@@ -1177,6 +1177,7 @@ fn build_panel() -> SearchPanel {
     column.append(&list);
     column.append(&footer);
     let scroll = gtk::ScrolledWindow::new();
+    crate::smooth_scroll::attach(&scroll);
     scroll.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
     scroll.set_vexpand(true);
     scroll.set_child(Some(&column));

@@ -816,6 +816,7 @@ fn popout(title: &str, action: &str) -> Popout {
     page.set_margin_start(18);
     page.set_margin_end(18);
     let scroll = gtk::ScrolledWindow::new();
+    crate::smooth_scroll::attach(&scroll);
     scroll.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
     scroll.set_vexpand(true);
     scroll.set_child(Some(&page));

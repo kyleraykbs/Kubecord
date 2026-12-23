@@ -6,6 +6,7 @@ mod add_app;
 mod activities;
 mod activity_mods;
 mod animation;
+mod autoscroll;
 mod call_bar;
 mod call_timer;
 pub mod app;

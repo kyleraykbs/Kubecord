@@ -10,6 +10,11 @@ use std::time::{Duration, Instant};
 
 /// Runs the audit with `profile` (fast, slow or mixed) at `hz`.
 fn audit(profile: &str, hz: u32) {
+    audit_by(profile, hz, false);
+}
+
+/// The same, scrolling by wheel or (`middle`) by middle click.
+fn audit_by(profile: &str, hz: u32, middle: bool) {
     let Ok(runtime) = std::env::var("XDG_RUNTIME_DIR") else {
         eprintln!("skipped: no XDG_RUNTIME_DIR");
         return;
@@ -18,8 +23,8 @@ fn audit(profile: &str, hz: u32) {
         eprintln!("skipped: weston is not installed (it is in the dev shell)");
         return;
     }
-    let socket = format!("kc-audit-{}-{profile}-{hz}", std::process::id());
-    let scratch = std::env::temp_dir().join(format!("kubecord-audit-test-{}-{profile}-{hz}", std::process::id()));
+    let socket = format!("kc-audit-{}-{profile}-{hz}-{middle}", std::process::id());
+    let scratch = std::env::temp_dir().join(format!("kubecord-audit-test-{}-{profile}-{hz}-{middle}", std::process::id()));
     let _ = std::fs::create_dir_all(&scratch);
     let mut weston = Command::new("weston")
         .args([
@@ -40,7 +45,11 @@ fn audit(profile: &str, hz: u32) {
     while !path.exists() && started.elapsed() < Duration::from_secs(10) {
         std::thread::sleep(Duration::from_millis(50));
     }
-    let output = Command::new(env!("CARGO_BIN_EXE_kubecord"))
+    let mut kubecord = Command::new(env!("CARGO_BIN_EXE_kubecord"));
+    if middle {
+        kubecord.env("KUBECORD_AUDIT_MIDDLE", "1");
+    }
+    let output = kubecord
         .env("WAYLAND_DISPLAY", &socket)
         .env("GDK_BACKEND", "wayland")
         .env("KUBECORD_DEMO", "scroll-audit")
@@ -78,6 +87,16 @@ fn scrolling_through_history_is_perfect_at_144_hz_with_everything_fast() {
 #[test]
 fn scrolling_through_history_is_perfect_at_144_hz_with_everything_slow() {
     audit("slow", 144);
+}
+
+#[test]
+fn middle_click_scrolling_through_history_is_perfect_with_mixed_timing() {
+    audit_by("mixed", 144, true);
+}
+
+#[test]
+fn middle_click_scrolling_through_history_is_perfect_with_everything_slow() {
+    audit_by("slow", 60, true);
 }
 
 #[test]

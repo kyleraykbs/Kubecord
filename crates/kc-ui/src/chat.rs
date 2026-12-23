@@ -455,11 +455,11 @@ impl AppState {
         wheel.set_propagation_phase(gtk::PropagationPhase::Capture);
         let let_go = release.clone();
         let app = Rc::downgrade(self);
-        wheel.connect_scroll(move |_, _, down| {
+        let scrolled = Rc::new(move |up: bool| {
             let_go();
             // At the very top a scroll up moves nothing, so nothing else
             // would ask again after a page that did not come.
-            if down < 0.0
+            if up
                 && let Some(app) = app.upgrade()
             {
                 let adjustment = app.messages_scroll.vadjustment();
@@ -469,6 +469,10 @@ impl AppState {
                     app.queue_load_older();
                 }
             }
+        });
+        crate::autoscroll::connect_scrolled(&self.messages_scroll, scrolled.clone());
+        wheel.connect_scroll(move |_, _, down| {
+            scrolled(down < 0.0);
             glib::Propagation::Proceed
         });
         self.messages_scroll.add_controller(wheel);
@@ -530,6 +534,7 @@ impl AppState {
     fn gliding_up(&self) -> bool {
         crate::smooth_scroll::glide_state(&self.messages_scroll)
             .is_some_and(|(target, _)| target < self.messages_scroll.vadjustment().value() - 1.0)
+            || crate::autoscroll::going_up(&self.messages_scroll)
     }
 
     /// Keeps what is on screen in place while the chat's width changes (a
@@ -665,6 +670,8 @@ impl AppState {
 
     fn rebuild_messages(self: &Rc<Self>, channel_id: Snowflake) {
         self.share_channel_changed(channel_id);
+        crate::autoscroll::stop();
+        crate::smooth_scroll::stop(&self.messages_scroll);
         if let Some((account, ..)) = self.active() {
             crate::logger::set_viewed(account, Some(channel_id));
             // Off the main thread: the log is big, and a click must not wait
@@ -3010,6 +3017,7 @@ impl AppState {
         }
 
         let scroll = gtk::ScrolledWindow::new();
+        crate::smooth_scroll::attach(&scroll);
         scroll.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
         scroll.set_child(Some(&list));
         let view = adw::ToolbarView::new();

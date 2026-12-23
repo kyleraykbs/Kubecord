@@ -281,6 +281,7 @@ impl AppState {
                     list.append(&app.removal_row(removal));
                 }
                 let scroll = gtk::ScrolledWindow::new();
+                crate::smooth_scroll::attach(&scroll);
                 scroll.set_hscrollbar_policy(gtk::PolicyType::Never);
                 scroll.set_vexpand(true);
                 scroll.set_child(Some(&list));
