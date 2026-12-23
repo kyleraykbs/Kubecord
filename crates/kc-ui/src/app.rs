@@ -628,6 +628,11 @@ pub fn run() -> glib::ExitCode {
         *state_slot.borrow_mut() = Some(state);
     });
 
+    // Windows adds an argument when it starts Kubecord for a click on an old
+    // notification; GTK would stop at it.
+    #[cfg(windows)]
+    let code = app.run_with_args::<&str>(&[]);
+    #[cfg(not(windows))]
     let code = app.run();
     if let Ok(runtime) = std::sync::Arc::try_unwrap(runtime) {
         runtime.shutdown_timeout(Duration::from_millis(250));
