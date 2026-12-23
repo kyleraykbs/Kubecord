@@ -1706,6 +1706,9 @@ tried in a real call.
   (`CallAudio.kt`). It keeps no connection: ringing needs the app connected.
   Android gives a service the microphone only when it starts while the app is
   on screen, so a call always starts from a tap in `CallActivity` or the app.
+- `ring` and `ringStopped` pass through `KubecordApp.onEvent` like all else and
+  reach `CallCenter` with no screen up; `ring` keeps the phone awake until the
+  notification is there.
 - **Devices** (`CallDevices.kt`, tested on the PC): "Default" is the plugged-in
   headset or the phone's microphone, and any headset or the speaker. A
   Bluetooth headset goes into call mode only when its own microphone is
@@ -1714,6 +1717,9 @@ tried in a real call.
 - **A telephone call** is seen by the audio mode (Android 12) and by focus:
   recorder and player stop ("On Hold") and come back after. Discord is told
   nothing. Losing the focus for good (someone starts music) stops nothing.
+- **Other sound of the app** goes through `Turn` (`Video.kt`): a call stops it
+  by the focus. Started during a call it plays beside the call without the
+  focus, which would put the call on hold. Clips (GIFs) are silent.
 - **Accept** is a slide on the call screen, and on the notification a tap
   that counts only 0.8 s after it appeared (`mayAccept`).
 - Ringing is a notification with the phone's ringtone and `FLAG_INSISTENT`;

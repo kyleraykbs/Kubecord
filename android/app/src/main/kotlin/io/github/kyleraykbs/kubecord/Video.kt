@@ -106,8 +106,32 @@ class RemoteFile(private val url: String) : MediaDataSource() {
     }
 }
 
+/**
+ * A file's right to be heard. It has the audio focus, so it stops for a call
+ * and for a telephone. Started during a call it plays beside it, without the
+ * focus: taking that would put the call on hold.
+ */
+class Turn(private val audio: AudioManager, private val calls: CallModel, sound: AudioAttributes, private val stop: () -> Unit) {
+    private val focus = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
+        .setAudioAttributes(sound)
+        .setOnAudioFocusChangeListener { if (it == AudioManager.AUDIOFOCUS_LOSS || it == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT) stop() }
+        .build()
+
+    fun take(): Boolean =
+        if (calls.call != null) !calls.sound.held else audio.requestAudioFocus(focus) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+
+    fun give() {
+        audio.abandonAudioFocusRequest(focus)
+    }
+
+    /** While it plays: a call began, ended, or was put on hold. */
+    fun callChanged() {
+        if (calls.call != null || !take()) stop()
+    }
+}
+
 /** What the screen shows of a playing file. */
-private class Playback(url: String, private val audio: AudioManager) : TextureView.SurfaceTextureListener {
+private class Playback(url: String, audio: AudioManager, calls: CallModel) : TextureView.SurfaceTextureListener {
     var ready by mutableStateOf(false)
     var failed by mutableStateOf(false)
     var waiting by mutableStateOf(true)
@@ -121,10 +145,7 @@ private class Playback(url: String, private val audio: AudioManager) : TextureVi
     private var released = false
     private val sound = AudioAttributes.Builder()
         .setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_MOVIE).build()
-    private val focus = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
-        .setAudioAttributes(sound)
-        .setOnAudioFocusChangeListener { if (it == AudioManager.AUDIOFOCUS_LOSS || it == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT) pause() }
-        .build()
+    private val turn = Turn(audio, calls, sound, ::pause)
 
     init {
         player.setAudioAttributes(sound)
@@ -146,7 +167,7 @@ private class Playback(url: String, private val audio: AudioManager) : TextureVi
         }
         player.setOnCompletionListener {
             playing = false
-            audio.abandonAudioFocusRequest(focus)
+            turn.give()
         }
         player.setOnErrorListener { _, _, _ ->
             fail()
@@ -169,7 +190,7 @@ private class Playback(url: String, private val audio: AudioManager) : TextureVi
 
     fun play() {
         if (!ready || released) return
-        if (audio.requestAudioFocus(focus) != AudioManager.AUDIOFOCUS_REQUEST_GRANTED) return
+        if (!turn.take()) return
         player.start()
         playing = true
     }
@@ -178,7 +199,11 @@ private class Playback(url: String, private val audio: AudioManager) : TextureVi
         if (!ready || released) return
         if (player.isPlaying) player.pause()
         playing = false
-        audio.abandonAudioFocusRequest(focus)
+        turn.give()
+    }
+
+    fun callChanged() {
+        if (playing) turn.callChanged()
     }
 
     fun seek(millis: Int) {
@@ -220,12 +245,13 @@ private class Playback(url: String, private val audio: AudioManager) : TextureVi
 
 /** A video (or a sound) over everything: tap for the controls. */
 @Composable
-fun VideoScreen(picture: Picture, url: String, close: () -> Unit) {
+fun VideoScreen(picture: Picture, url: String, calls: CallModel, close: () -> Unit) {
     BackHandler(onBack = close)
     val context = LocalContext.current
-    val playback = remember(url) { Playback(url, context.getSystemService(AudioManager::class.java)) }
+    val playback = remember(url) { Playback(url, context.getSystemService(AudioManager::class.java), calls) }
     DisposableEffect(playback) { onDispose(playback::close) }
     LifecycleStartEffect(playback) { onStopOrDispose { playback.pause() } }
+    LaunchedEffect(calls.call != null, calls.sound.held) { playback.callChanged() }
 
     var controls by remember { mutableStateOf(true) }
     var at by remember { mutableFloatStateOf(0f) }

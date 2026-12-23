@@ -1,7 +1,10 @@
 package io.github.kyleraykbs.kubecord
 
 import android.content.Intent
+import android.app.NotificationManager
 import android.app.Service
+import android.Manifest
+import android.os.Looper
 import java.util.concurrent.CopyOnWriteArrayList
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -15,6 +18,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowPowerManager
 
 /** The whole app over a made-up core, for what starts and stops it. */
 class MadeUpApp : KubecordApp() {
@@ -67,6 +71,23 @@ class ServiceTest {
     fun theAlarmReachesTheCore() {
         AlarmReceiver().onReceive(app, Intent())
         assertTrue(app.asked.any { it.getString("do") == "awake" })
+    }
+
+    /** No screen is up: this is all there is to see and hear of a call. */
+    @Test
+    fun aCallRingsWithTheAppClosed() {
+        shadowOf(app).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
+        val system = app.getSystemService(NotificationManager::class.java)
+        fun ringing() = system.activeNotifications.firstOrNull { it.id == CallCenter.RING_ID }?.notification
+        app.happen("""{"type": "ring", "channel": "30", "name": "Ann", "avatar": null, "group": false, "silent": false}""")
+        shadowOf(Looper.getMainLooper()).idle()
+        assertEquals(CallCenter.RINGING, ringing()!!.channelId)
+        assertNotNull(ringing()!!.fullScreenIntent)
+        assertTrue(ShadowPowerManager.getLatestWakeLock().isHeld)
+        app.happen("""{"type": "ringStopped", "channel": "30"}""")
+        shadowOf(Looper.getMainLooper()).idle()
+        assertNull(ringing())
+        assertTrue(app.asked.none { it.getString("do") == "acceptCall" })
     }
 
     @Test

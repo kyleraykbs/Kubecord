@@ -67,7 +67,10 @@ open class KubecordApp : Application() {
                 if (event.state == "signedOut") ConnectionService.stop(this)
             }
             "message", "missed", "read", "deleted", "unsent", "synced" -> notifications.onEvent(event)
-            else -> model.onEvent(text)
+            else -> {
+                if (event.type == "ring") calls.stayAwake()
+                model.onEvent(text)
+            }
         }
         if (event.type == "signedIn") ConnectionService.start(this)
     }

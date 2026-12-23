@@ -136,7 +136,7 @@ fun ChatScreen(model: AppModel) {
             }
             Composer(model, chat)
         }
-        viewing?.let { Viewer(it) { viewing = null } }
+        viewing?.let { Viewer(it, model.calls) { viewing = null } }
     }
     chosen?.let { MessageMenu(model, it) { chosen = null } }
 }
@@ -575,8 +575,8 @@ private fun MessageMenu(model: AppModel, row: MessageRow, close: () -> Unit) {
 
 /** One picture over everything: pinch to zoom, tap to close. */
 @Composable
-private fun Viewer(picture: Picture, close: () -> Unit) {
-    if (picture.play != null) return VideoScreen(picture, picture.play, close)
+private fun Viewer(picture: Picture, calls: CallModel, close: () -> Unit) {
+    if (picture.play != null) return VideoScreen(picture, picture.play, calls, close)
     BackHandler(onBack = close)
     val arrive = remember { Animatable(0f) }
     LaunchedEffect(Unit) { arrive.animateTo(1f, Motion.quick()) }
