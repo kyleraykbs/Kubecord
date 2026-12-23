@@ -63,6 +63,7 @@ pub mod logging;
 mod logger;
 mod login;
 mod markdown;
+mod max_width;
 mod media_menu;
 mod media_overlay;
 mod media_proxy;

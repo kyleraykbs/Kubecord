@@ -270,18 +270,8 @@ pub fn clear_list(list: &gtk::ListBox) {
 }
 
 /// Caps `child` at `width` pixels and keeps it at the start edge.
-///
-/// `AdwClamp` centres its child, and between its tightening threshold and its
-/// maximum it eases the child narrower than the space it was given. With the
-/// default threshold, a left-aligned card ends up shifted to the right. Equal
-/// threshold and maximum turn both behaviours off.
-pub fn max_width(child: &impl IsA<gtk::Widget>, width: i32) -> adw::Clamp {
-    let clamp = adw::Clamp::new();
-    clamp.set_maximum_size(width);
-    clamp.set_tightening_threshold(width);
-    clamp.set_halign(gtk::Align::Start);
-    clamp.set_child(Some(child));
-    clamp
+pub(crate) fn max_width(child: &impl IsA<gtk::Widget>, width: i32) -> crate::max_width::MaxWidth {
+    crate::max_width::MaxWidth::new(child, width)
 }
 
 /// A left-aligned, ellipsised label.

@@ -20,6 +20,9 @@ use crate::widgets::{clear_box, clear_list, empty_state, hex_color, icon_button,
 const GROUP_WINDOW_MS: u64 = 7 * 60 * 1000;
 /// Rows built when a channel is opened; older ones load on scroll.
 const INITIAL_ROWS: usize = 60;
+/// How long a channel being opened may build rows before it is shown: with
+/// large embeds, enough rows to fill the window took a fifth of a second.
+const OPEN_BUDGET: std::time::Duration = std::time::Duration::from_millis(12);
 /// Rows built at a time from messages already loaded; also the page for a
 /// jump to a message (the messages around it).
 const PAGE: u8 = 50;
@@ -686,13 +689,18 @@ impl AppState {
                 .get(&channel_id)
                 .map(|buffer| buffer.messages())
                 .unwrap_or(&[]);
-            let start = messages.len().saturating_sub(first);
-            unbuilt = start > 0;
-            let mut entries = Vec::with_capacity(messages.len() - start);
-            for index in start..messages.len() {
+            let started = std::time::Instant::now();
+            let mut entries = Vec::with_capacity(first.min(messages.len()));
+            // The newest first: those are at the bottom, where it opens.
+            for index in (messages.len().saturating_sub(first)..messages.len()).rev() {
                 let previous = (index > 0).then(|| &messages[index - 1]);
                 entries.push(self.build_entry(&messages[index], previous, state));
+                if started.elapsed() >= OPEN_BUDGET {
+                    break;
+                }
             }
+            unbuilt = entries.len() < messages.len();
+            entries.reverse();
             entries
         });
 
@@ -708,12 +716,13 @@ impl AppState {
         for entry in &entries {
             self.messages_list.append(&entry.row);
         }
+        let built = entries.len();
         self.chat.borrow_mut().rows = entries;
         self.set_history_loading(loading);
         self.scroll_to_bottom();
         self.update_present();
         if unbuilt {
-            self.build_older(channel_id, INITIAL_ROWS.saturating_sub(first), false);
+            self.build_older(channel_id, INITIAL_ROWS.saturating_sub(built), false);
         }
     }
 
