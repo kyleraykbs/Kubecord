@@ -1954,3 +1954,12 @@ Demos: `KUBECORD_DEMO=places-…` (list at the top of `demo.rs`).
 - `text_edges.rs` replaces `snapshot` in GtkLabel's class and adds a clear strip above and below the letters. They must not overlap the letters (an opacity over overlapping nodes costs an offscreen).
 - To see it, the text has to rest a few frames between one-pixel steps while something else is drawn (a glide's end on a fast monitor); otherwise the buffers' older damage covers it. `KUBECORD_DEMO=smears` does that: `weston --debug --renderer=gl` and `weston-screenshooter` at "demo: rest" and "demo: redrawn", in JetBrains Mono 16, must give the same picture.
 - `dbus-run-session` starts portals and the keyring helper on its bus, on the desktop's display. A `--config-file` without service folders does not.
+
+## Where Windows' memory went (2026-12-23)
+
+- The tester's PC: 640 MB after the start, 1.2 GB after 50 channels with two streams, pictures never over 86. Not a leak: 150 channel openings and streams playing for minutes stay flat.
+- Half of it was ours, at every start, on Linux too: `code::warm` compiled 26 languages' rules (syntect with `fancy-regex`, about 5 MB each, kept for ever: 140 MB), and the spell checker kept 370,000 words as strings in two hash tables (over 100 MB with Windows' heap, now 6: `spelling::Words`). A language is compiled by the first block in it, beside the main loop; don't warm them again.
+- Before and after with `KUBECORD_DEMO=memory` at 4K: Wine 574 -> 328 MB at the start, 697 -> 444 after the channels; Linux's own memory 241 -> 99 and 376 -> 186.
+- The log's `memory` line says what it is made of: `heap_*` is ours, GLib's and GTK's; `private_mb` less that is mostly drivers, `files_mb` programs and libraries; `videos` how many play. `KUBECORD_MEMORY_EVERY=<seconds>` logs it that often. Under Wine `own_mb` is 0.
+- To find who holds memory: `heaptrack` on the Linux debug build (names are there without debug info), flame graph by `peak`, grouped by the first `kc_` function.
+- Not done, not measurable here: every decoder and capture makes its own Direct3D 11 device, which NVIDIA's driver may charge much for. Sharing one makes streams wait for each other's lock.

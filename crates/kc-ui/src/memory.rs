@@ -1,5 +1,4 @@
-//! How much memory Kubecord uses: written to the log once a minute when it
-//! changed, with what Kubecord itself keeps, and a demo that looks through
+//! How much memory Kubecord uses: written to the log when it changed, with what Kubecord itself keeps, and a demo that looks through
 //! many channels full of pictures (`KUBECORD_DEMO=memory`).
 
 use std::cell::Cell;
@@ -145,21 +144,22 @@ impl AppState {
             .unwrap_or_default();
         let rows = self.chat.borrow().rows.len();
         let line = format!(
-            "resident_mb={} own_mb={} pictures={pictures} pictures_mb={} channels={channels} messages={messages} rows={rows}",
+            "resident_mb={} own_mb={} pictures={pictures} pictures_mb={} channels={channels} messages={messages} rows={rows} videos={}",
             resident / MB,
             own / MB,
             picture_bytes as u64 / MB,
+            self.videos.borrow().len(),
         );
         Some((own.max(resident), line))
     }
 
-    /// Logs it once a minute when it changed by a twentieth or more.
+    /// Logs it every half minute when it changed by a twentieth or more.
     pub(crate) fn watch_memory(self: &Rc<Self>) {
         let app = Rc::downgrade(self);
         let last = Cell::new(0u64);
         // Dev aid: `KUBECORD_MEMORY_EVERY=<seconds>`, changed or not.
         let every = std::env::var("KUBECORD_MEMORY_EVERY").ok().and_then(|every| every.parse::<u32>().ok());
-        glib::timeout_add_seconds_local(every.unwrap_or(60).max(1), move || {
+        glib::timeout_add_seconds_local(every.unwrap_or(30).max(1), move || {
             let Some(app) = app.upgrade() else { return glib::ControlFlow::Break };
             if let Some((used, line)) = app.memory_line()
                 && (every.is_some() || used.abs_diff(last.get()) >= (last.get() / 20).max(MB))
