@@ -352,16 +352,7 @@ pub fn status_dot(status: &str) -> gtk::Box {
     dot
 }
 
-pub fn status_label(status: &str) -> &'static str {
-    match status {
-        "online" => "Online",
-        "online-mobile" => "Online on Mobile",
-        "idle" => "Idle",
-        "dnd" => "Do Not Disturb",
-        "invisible" => "Invisible",
-        _ => "Offline",
-    }
-}
+pub use kc_app::profile::status_label;
 
 /// Wraps an avatar with a presence dot in its corner.
 pub fn avatar_with_status(avatar: &adw::Avatar, status: &str) -> gtk::Overlay {

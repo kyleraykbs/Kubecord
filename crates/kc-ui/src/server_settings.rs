@@ -11,6 +11,7 @@ use libadwaita as adw;
 use libadwaita::prelude::*;
 use serde_json::{Value, json};
 
+use kc_app::invites::{DEFAULT_AGE, INVITE_AGES, INVITE_USES};
 use kc_core::Snowflake;
 use kc_http::client::SettingsRead;
 use kc_http::{Invite, RoleEdit, cdn};
@@ -33,28 +34,6 @@ const AFK_TIMEOUTS: &[(&str, u32)] = &[
     ("15 Minutes", 900),
     ("30 Minutes", 1_800),
     ("1 Hour", 3_600),
-];
-
-/// Invite lifetimes, in seconds (0: never).
-pub(crate) const INVITE_AGES: &[(&str, u32)] = &[
-    ("30 Minutes", 1_800),
-    ("1 Hour", 3_600),
-    ("6 Hours", 21_600),
-    ("12 Hours", 43_200),
-    ("1 Day", 86_400),
-    ("7 Days", 604_800),
-    ("Never", 0),
-];
-
-/// Invite use limits (0: none).
-pub(crate) const INVITE_USES: &[(&str, u32)] = &[
-    ("No Limit", 0),
-    ("1 Use", 1),
-    ("5 Uses", 5),
-    ("10 Uses", 10),
-    ("25 Uses", 25),
-    ("50 Uses", 50),
-    ("100 Uses", 100),
 ];
 
 /// The pages, in order, with the permission that shows each.
@@ -1830,36 +1809,9 @@ impl AppState {
     /// Invite People: choose how long the link lasts and how often it can
     /// be used, then create and copy it.
     pub(crate) fn invite_dialog(self: &Rc<Self>, guild: Snowflake) {
-        let channels: Vec<(Snowflake, String)> = self
+        let channels = self
             .with_session(|session| {
-                let selected = session.selected_channel;
-                session.store.read(|state| {
-                    let mut channels: Vec<_> = state
-                        .channels
-                        .values()
-                        .filter(|channel| {
-                            channel.guild_id == Some(guild)
-                                && !channel.kind.is_category()
-                                && !channel.kind.is_thread()
-                                && state.can(channel.id, permissions::VIEW_CHANNEL)
-                                && state.can(channel.id, permissions::CREATE_INSTANT_INVITE)
-                        })
-                        .collect();
-                    channels.sort_by_key(|channel| {
-                        (
-                            Some(channel.id) != selected,
-                            !channel.kind.is_text(),
-                            channel.sort_key(),
-                        )
-                    });
-                    channels
-                        .into_iter()
-                        .map(|channel| {
-                            let prefix = if channel.kind.is_text() { "#" } else { "🔊 " };
-                            (channel.id, format!("{prefix}{}", channel.display_name()))
-                        })
-                        .collect()
-                })
+                session.store.read(|state| kc_app::invites::channels(state, guild, session.selected_channel))
             })
             .unwrap_or_default();
         if channels.is_empty() {
@@ -1889,7 +1841,7 @@ impl AppState {
         body.append(&channel);
         body.append(&caption("Expire After"));
         let age = gtk::DropDown::new(Some(string_list(INVITE_AGES)), gtk::Expression::NONE);
-        age.set_selected(5);
+        age.set_selected(DEFAULT_AGE as u32);
         body.append(&age);
         body.append(&caption("Max Number of Uses"));
         let uses = gtk::DropDown::new(Some(string_list(INVITE_USES)), gtk::Expression::NONE);
@@ -1930,7 +1882,7 @@ impl AppState {
             let link = link.downgrade();
             // The web client names the code it made last time for this
             // channel, which Discord hands back while it is still good.
-            let validate = LAST_INVITES.with_borrow(|last| last.get(&channel_id).cloned());
+            let validate = kc_app::invites::last(channel_id);
             spawn_local(
                 &app,
                 async move { http.create_invite_with(channel_id, validate.as_deref(), max_age, max_uses).await },
@@ -1940,8 +1892,8 @@ impl AppState {
                     }
                     match result {
                         Ok(code) if !code.is_empty() => {
-                            LAST_INVITES.with_borrow_mut(|last| last.insert(channel_id, code.clone()));
-                            let url = format!("https://discord.gg/{code}");
+                            kc_app::invites::note(channel_id, &code);
+                            let url = kc_app::invites::link(&code);
                             if let Some(link) = link.upgrade() {
                                 link.set_text(&url);
                                 link.set_visible(true);
@@ -2107,12 +2059,6 @@ impl AppState {
         }
         panel.audit.append(&list);
     }
-}
-
-thread_local! {
-    /// The invite code made last for each channel this session.
-    static LAST_INVITES: RefCell<std::collections::HashMap<Snowflake, String>> =
-        RefCell::new(std::collections::HashMap::new());
 }
 
 /// The role being edited, with its permissions as last sent.
