@@ -1617,9 +1617,9 @@ Demos: `KUBECORD_DEMO=places-…` (list at the top of `demo.rs`).
   in it, ever. kc-ui re-exports the old paths (`crate::session`,
   `crate::rich`, ...), so desktop code reads as before.
   - Media is behind `kc_app::media`: with the `gstreamer` feature (kc-ui turns
-    it on) that is kc-media itself; without, `media/none.rs`, where nothing can
-    be opened and a call connects silently. A new platform adds its own module
-    there; whatever `session.rs` newly uses of kc-media needs a stand-in in
+    it on) that is kc-media itself; without, `media/none.rs`, where no camera,
+    screen or video can be opened, and `media/plugged.rs` for a call's sound.
+    A new platform adds its own module there; whatever `session.rs` newly uses of kc-media needs a stand-in in
     `none.rs`, or only the Android build breaks.
   - Test it with `cargo test -p kc-app --features kc-app/gstreamer`: one test
     needs a real `is_keyframe`.
@@ -1649,15 +1649,46 @@ Demos: `KUBECORD_DEMO=places-…` (list at the top of `demo.rs`).
 - One account at a time, and no message log yet (`keep_nothing`). Nothing
   keeps the connection up in the background: that is the notification
   service's job, and Kyle wants every device notified always.
-- **Voice, later.** Kyle wants the microphone and the sound output chosen
-  separately. The bridge should list inputs and outputs, "Default" first, and
-  take one of each. On Android: `AudioManager.getDevices`,
-  `setPreferredDevice` on the recorder and the player, and
-  `setCommunicationDevice` only when a Bluetooth headset's own microphone is
-  chosen, so the phone's microphone with Bluetooth sound never forces the
-  headset into call mode. The reverse (headset microphone, phone speaker) is
-  up to the phone: Android may send the sound to the headset anyway. No
-  Voice settings until they do something.
+- Voice: see "Calls on Android" below.
+
+## Calls on Android (2026-12-22)
+
+Audio only: no video and no screen share, and no stage channels. Not yet
+tried in a real call.
+
+- **kc-audio** is what both platforms do with sound and has no GStreamer: the
+  gate, the encoder and its settings (`send.rs`), buffering, decoding and
+  mixing (`receive.rs`). kc-media re-exports it under the old names.
+  `plug.rs` is for a platform that runs its own recorder and player: they
+  push and pull 20 ms frames (`captured`, `play`), and the call that is on
+  gets them.
+- **kc-android/src/app/calls.rs** is the phone's half of kc-ui's `voice.rs`.
+  What it must keep: a call left while connecting stays left (`left`: what
+  the session still says about it is ignored until `VoiceLeft`), and
+  `acceptCall` joins only the call that rings and never rings anyone back.
+- **CallService** lives as long as the call and holds the recorder and player
+  (`CallAudio.kt`). It keeps no connection: ringing needs the app connected.
+  Android gives a service the microphone only when it starts while the app is
+  on screen, so a call always starts from a tap in `CallActivity` or the app.
+- **Devices** (`CallDevices.kt`, tested on the PC): "Default" is the plugged-in
+  headset or the phone's microphone, and any headset or the speaker. A
+  Bluetooth headset goes into call mode only when its own microphone is
+  chosen; otherwise it plays as media, with the audio mode normal, as call
+  sound is not routed to its good-quality profile.
+- **A telephone call** is seen by the audio mode (Android 12) and by focus:
+  recorder and player stop ("On Hold") and come back after. Discord is told
+  nothing. Losing the focus for good (someone starts music) stops nothing.
+- **Accept** is a slide on the call screen, and on the notification a tap
+  that counts only 0.8 s after it appeared (`mayAccept`).
+- Ringing is a notification with the phone's ringtone and `FLAG_INSISTENT`;
+  over the lock screen by full-screen intent, which Android 14 lets one turn
+  off. Without the notification permission there is only a card in the app,
+  without a sound.
+- Tests on a phone, no account: `:app:assembleCalltest
+  :app:assembleCalltestAndroidTest`, install both with `adb install -g`, then
+  `adb shell am instrument -w io.github.kyleraykbs.kubecord.calltest.test/androidx.test.runner.AndroidJUnitRunner`.
+  It is its own application, offline, beside the real one. It uses the
+  microphone for a few seconds, and takes the audio focus (music pauses).
 
 ## Opening a DM without a hitch, one spinner, the rail's bar (2026-12-22)
 

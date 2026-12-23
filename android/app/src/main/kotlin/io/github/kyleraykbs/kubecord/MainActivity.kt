@@ -67,6 +67,7 @@ private fun Root(model: AppModel) {
                 notices,
                 Modifier.align(Alignment.BottomCenter).navigationBarsPadding().imePadding(),
             )
+            CallOverlay(model)
             model.captcha?.let { CaptchaView(it, model::captchaAnswered) }
         }
     }

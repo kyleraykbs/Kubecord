@@ -1,0 +1,174 @@
+package io.github.kyleraykbs.kubecord
+
+import android.Manifest
+import android.app.Application
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.media.AudioAttributes
+import android.media.RingtoneManager
+import android.os.Build
+import android.util.Log
+import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.core.app.NotificationCompat
+import androidx.core.app.NotificationManagerCompat
+import androidx.core.app.Person
+import androidx.core.content.ContextCompat
+import androidx.core.content.getSystemService
+import androidx.core.graphics.drawable.IconCompat
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.MainScope
+import kotlinx.coroutines.launch
+
+/**
+ * Calls as the phone sees them: the ringing notification, and [CallService]
+ * for as long as there is a call. It keeps no connection of its own; a call
+ * can only ring while the app is connected.
+ */
+class CallCenter(private val app: Application, val model: AppModel) {
+    private val calls = model.calls
+    private val scope: CoroutineScope = MainScope()
+    val sound = CallSoundChoice(app).apply { onChange = { calls.sound = it } }
+
+    private var rung: Ring? = null
+    private var picture: Job? = null
+
+    init {
+        app.getSystemService<NotificationManager>()!!.createNotificationChannels(
+            listOf(
+                NotificationChannel(RINGING, "Incoming Calls", NotificationManager.IMPORTANCE_HIGH).apply {
+                    setSound(
+                        RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE),
+                        AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build(),
+                    )
+                    enableVibration(true)
+                    vibrationPattern = longArrayOf(0, 800, 800, 800, 800)
+                },
+                NotificationChannel(ONGOING, "Current Call", NotificationManager.IMPORTANCE_LOW),
+            ),
+        )
+        calls.onChange = ::changed
+        instance = this
+    }
+
+    private fun changed() {
+        val ring = calls.ring
+        if (ring != rung) {
+            picture?.cancel()
+            rung?.let { NotificationManagerCompat.from(app).cancel(it.channel, RING_ID) }
+            rung = ring
+            if (ring != null) {
+                show(ring, null)
+                picture = scope.launch { picture(ring.avatar)?.let { show(ring, it) } }
+            }
+        }
+        val service = CallService.running
+        if (service != null) service.update() else if (calls.call != null) startService()
+    }
+
+    private fun startService() {
+        try {
+            ContextCompat.startForegroundService(app, Intent(app, CallService::class.java))
+        } catch (error: IllegalStateException) {
+            // Android 12 refuses this from the background; joining is always
+            // a tap in the app, so it should not happen.
+            Log.w("kubecord", "the call service could not start: $error")
+        }
+    }
+
+    /** A caller's or a call's picture, for a notification. */
+    suspend fun picture(url: String?): Bitmap? =
+        url?.let { Media.load(it) }?.asAndroidBitmap()?.copy(Bitmap.Config.ARGB_8888, false)
+
+    fun person(name: String, picture: Bitmap?): Person =
+        Person.Builder().setName(name.ifBlank { "Call" }).setImportant(true)
+            .apply { picture?.let { setIcon(IconCompat.createWithBitmap(it)) } }.build()
+
+    /** Opens the call screen. */
+    fun screen(action: String, channel: String): PendingIntent = PendingIntent.getActivity(
+        app, "$action$channel".hashCode(),
+        CallActivity.intent(app, action, channel).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+        PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+    )
+
+    fun act(action: String, channel: String): PendingIntent = PendingIntent.getBroadcast(
+        app, "$action$channel".hashCode(),
+        Intent(app, CallReceiver::class.java).setAction(action).putExtra(CHANNEL, channel),
+        PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+    )
+
+    val mayNotify
+        get() = NotificationManagerCompat.from(app).areNotificationsEnabled() &&
+            (Build.VERSION.SDK_INT < 33 || app.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED)
+
+    private fun show(ring: Ring, picture: Bitmap?) {
+        if (!mayNotify || calls.ring?.channel != ring.channel) return
+        val screen = screen(CallActivity.RING, ring.channel)
+        val notification = NotificationCompat.Builder(app, RINGING)
+            .setSmallIcon(R.drawable.call)
+            .setCategory(NotificationCompat.CATEGORY_CALL)
+            .setPriority(NotificationCompat.PRIORITY_MAX)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setContentTitle(ring.name)
+            .setContentText(if (ring.group) "Incoming Group Call" else "Incoming Call")
+            .setContentIntent(screen)
+            // Over the lock screen; a card at the top while the phone is in
+            // use, which takes neither the keyboard nor a key press.
+            .setFullScreenIntent(screen, true)
+            .setStyle(
+                NotificationCompat.CallStyle.forIncomingCall(
+                    person(ring.name, picture), act(DECLINE, ring.channel), screen(CallActivity.ACCEPT, ring.channel),
+                ),
+            )
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setSilent(ring.silent)
+            .setTimeoutAfter(60_000)
+            .build()
+        // Rings until it is answered, not once.
+        if (!ring.silent) notification.flags = notification.flags or android.app.Notification.FLAG_INSISTENT
+        @Suppress("MissingPermission")
+        NotificationManagerCompat.from(app).notify(ring.channel, RING_ID, notification)
+    }
+
+    /** Opens the DM behind the call screen, and joins. */
+    fun accept(channel: String) {
+        model.openChannel(channel)
+        calls.accept(channel)
+    }
+
+    companion object {
+        const val RINGING = "ringing"
+        const val ONGOING = "call"
+        const val RING_ID = 0x4341
+        const val CALL_ID = 0x4342
+        const val CHANNEL = "channel"
+        const val DECLINE = "decline"
+        const val LEAVE = "leave"
+        const val MUTE = "mute"
+
+        /** The process's own; made with the application. */
+        var instance: CallCenter? = null
+            private set
+    }
+}
+
+/** The notifications' buttons that open nothing. */
+class CallReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        val calls = CallCenter.instance?.model?.calls ?: return
+        val channel = intent.getStringExtra(CallCenter.CHANNEL) ?: return
+        when (intent.action) {
+            CallCenter.DECLINE -> calls.decline(channel)
+            CallCenter.LEAVE -> calls.leave()
+            CallCenter.MUTE -> calls.mute(calls.call?.muted != true)
+        }
+    }
+}

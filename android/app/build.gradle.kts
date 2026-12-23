@@ -52,10 +52,19 @@ android {
         versionName = version
         versionCode = version.split(".").fold(0) { code, part -> code * 1000 + part.toInt() }
         ndk { abiFilters += "arm64-v8a" }
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
     buildTypes {
         release { isMinifyEnabled = false }
+        // The tests that need a phone (src/androidTest): an app of its own,
+        // beside the real one and its login, that asks Discord for nothing.
+        create("calltest") {
+            initWith(getByName("debug"))
+            applicationIdSuffix = ".calltest"
+            matchingFallbacks += "debug"
+        }
     }
+    testBuildType = "calltest"
     sourceSets["main"].jniLibs.srcDir(rustOut)
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
@@ -87,4 +96,7 @@ dependencies {
     testImplementation(platform("androidx.compose:compose-bom:2025.12.00"))
     testImplementation("androidx.compose.ui:ui-test-junit4")
     debugImplementation("androidx.compose.ui:ui-test-manifest")
+
+    androidTestImplementation("androidx.test:runner:1.7.0")
+    androidTestImplementation("androidx.test.ext:junit:1.3.0")
 }

@@ -118,6 +118,7 @@ fun ChatScreen(model: AppModel) {
     Box(Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize().imePadding()) {
             Header(model)
+            CallBar(model.calls)
             BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
                 val width = (maxWidth - SIDE * 2 - AVATAR - GAP).value.toInt()
                 val scale = LocalDensity.current.density
@@ -159,6 +160,7 @@ private fun Header(model: AppModel) {
                     )
                 }
             }
+            if (chat?.private == true) CallButton(model.calls, chat.id)
         }
     }
 }

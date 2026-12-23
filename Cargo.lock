@@ -2146,6 +2146,7 @@ dependencies = [
  "async-channel",
  "jni",
  "kc-app",
+ "kc-audio",
  "kc-core",
  "kc-http",
  "kc-state",
@@ -2161,6 +2162,7 @@ name = "kc-app"
 version = "2.1.1"
 dependencies = [
  "async-channel",
+ "kc-audio",
  "kc-core",
  "kc-gateway",
  "kc-http",

@@ -116,6 +116,7 @@ fun HomeScreen(model: AppModel) {
                         label = "list",
                     ) { if (it == null) DmList(model) else ChannelList(model) }
                 }
+                CallBar(model.calls)
                 Me(model)
             }
         }
@@ -295,6 +296,7 @@ private fun DmList(model: AppModel) {
                             )
                         }
                     }
+                    if (dm.id in model.calls.dmCalls) CallMark()
                     Badge(dm.mentions)
                 }
             }
@@ -330,9 +332,11 @@ private fun ChannelList(model: AppModel) {
                 }
                 // A closed category still shows what is unread or open.
                 items(section.channels.filter { !shut || it.unread || it.id == model.channel }, { it.id }) { channel ->
+                    val voice = channel.kind == "voice"
                     ListRow(
-                        channel.id == model.channel, { model.openChannel(channel.id) },
-                        Modifier.animateItem().alpha(if (!channel.opens || channel.muted) 0.5f else 1f), 44, channel.opens,
+                        channel.id == model.channel,
+                        { if (voice) model.calls.look(channel.id) else model.openChannel(channel.id) },
+                        Modifier.animateItem().alpha(if (!(channel.opens || voice) || channel.muted) 0.5f else 1f), 44, channel.opens || voice,
                     ) {
                         if (channel.kind == "thread") Spacer(Modifier.width(12.dp))
                         Icon(
@@ -348,6 +352,7 @@ private fun ChannelList(model: AppModel) {
                             null, Modifier.size(20.dp), MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                         RowName(channel.name, channel.unread, Modifier.weight(1f))
+                        if (voice) VoiceFaces(model.calls, channel.id)
                         Badge(channel.mentions)
                     }
                 }

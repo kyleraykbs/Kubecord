@@ -4,13 +4,19 @@ import android.app.Application
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import androidx.activity.ComponentActivity
+import androidx.compose.material3.Surface
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.click
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipe
 import java.io.File
 import java.util.concurrent.CopyOnWriteArrayList
 import org.json.JSONObject
@@ -20,6 +26,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 
@@ -36,6 +43,7 @@ class ScreensTest {
 
     private val asked = CopyOnWriteArrayList<JSONObject>()
     private var signedIn = true
+    private var call = "null"
     private var login = """{"busy": false}"""
 
     private fun model() = AppModel(TokenStore(RuntimeEnvironment.getApplication())) { request ->
@@ -50,6 +58,9 @@ class ScreensTest {
             "chat" -> CHAT
             "typingLine" -> "\"Ann is typing…\""
             "send" -> "true"
+            "call" -> call
+            "dmCalls" -> """["31"]"""
+            "voicePeople" -> """{"14": [{"id": "2", "name": "Ann"}, {"id": "1", "name": "Robin"}, {"id": "3", "name": "Sam"}]}"""
             else -> "null"
         }
     }
@@ -114,7 +125,98 @@ class ScreensTest {
         compose.waitUntil { !model.chatShown }
     }
 
+    @Test
+    fun callsInTheLists() {
+        val model = model()
+        call = CALL
+        show(model)
+        model.onEvent("""{"type": "changed", "what": ["calls"]}""")
+        compose.waitUntilAtLeastOneExists(hasText("Potting Shed"))
+        picture("dms-in-call")
+        compose.runOnIdle { model.showServer(Server("5", "Garden Club")) }
+        compose.waitUntilAtLeastOneExists(hasText("general"))
+        picture("channels-in-call")
+        compose.onNodeWithContentDescription("Mute").performClick()
+        compose.waitUntil { asked("mute").size == 1 }
+        compose.onNodeWithContentDescription("Leave Call").performClick()
+        compose.waitUntil { asked("leaveCall").size == 1 }
+    }
+
+    @Test
+    fun inACall() {
+        val model = model()
+        call = CALL
+        model.onEvent("""{"type": "changed", "what": ["calls"]}""")
+        model.onEvent("""{"type": "speaking", "user": "2", "speaking": true}""")
+        val sound = CallSoundChoice(RuntimeEnvironment.getApplication())
+        compose.setContent { KubecordTheme { Surface { CallScreen(model.calls, sound, {}, {}) } } }
+        compose.waitUntilAtLeastOneExists(hasText("Ann"))
+        picture("call")
+        compose.onNodeWithContentDescription("Deafen").performClick()
+        compose.waitUntil { asked("deafen").single().getBoolean("deafened") }
+    }
+
+    @Test
+    fun choosingTheSound() {
+        val phone = SoundDevice("Phone", "Phone", SoundKind.Phone, emptyList())
+        val buds = SoundDevice("Bluetooth:Buds", "Buds", SoundKind.Bluetooth, emptyList())
+        val speaker = SoundDevice("Speaker", "Speaker", SoundKind.Speaker, emptyList())
+        val chosen = mutableListOf<String?>()
+        val state = SoundState(listOf(phone, buds), listOf(speaker, buds), null, "Bluetooth:Buds", "Phone", "Buds")
+        compose.setContent { KubecordTheme { Surface { SoundChoices(state, {}, { chosen += it }, {}) } } }
+        picture("call-sound")
+        compose.onAllNodesWithText("Buds")[2].performClick()
+        compose.runOnIdle { assertTrue(chosen == listOf<String?>("Bluetooth:Buds")) }
+    }
+
+    @Test
+    fun aRingIsAnsweredOnlyBySlidingToTheEnd() {
+        val model = model()
+        model.onEvent("""{"type": "ring", "channel": "30", "name": "Ann", "avatar": null, "group": false, "silent": false}""")
+        var accepted = 0
+        val sound = CallSoundChoice(RuntimeEnvironment.getApplication())
+        compose.setContent { KubecordTheme { Surface { CallScreen(model.calls, sound, { accepted++ }, {}) } } }
+        compose.waitUntilAtLeastOneExists(hasText("Ann"))
+        picture("call-ringing")
+        val slide = compose.onNodeWithContentDescription("Accept")
+        slide.performTouchInput { click(center) }
+        slide.performTouchInput { click(centerLeft + Offset(80f, 0f)) }
+        slide.performTouchInput { swipe(centerLeft + Offset(80f, 0f), center, 300) }
+        compose.runOnIdle { assertTrue("a tap or half a slide does nothing", accepted == 0) }
+        slide.performTouchInput { swipe(centerLeft + Offset(80f, 0f), centerRight, 400) }
+        compose.waitForIdle()
+        assertTrue(accepted == 1)
+        compose.onNodeWithText("Decline").performClick()
+        compose.waitUntil { asked("declineCall").size == 1 }
+        assertTrue(asked("acceptCall").isEmpty() && asked("joinCall").isEmpty())
+    }
+
+    @Test
+    fun aRingIsANotificationThatGoesAway() {
+        val app = RuntimeEnvironment.getApplication()
+        shadowOf(app).grantPermissions(android.Manifest.permission.POST_NOTIFICATIONS)
+        val model = model()
+        CallCenter(app, model)
+        val shown = shadowOf(app.getSystemService(android.app.NotificationManager::class.java))
+        val ring = """{"type": "ring", "channel": "30", "name": "Ann", "avatar": null, "group": false, "silent": false}"""
+        model.onEvent(ring)
+        compose.waitUntil { shown.size() == 1 }
+        val notification = shown.allNotifications.single()
+        assertTrue(notification.fullScreenIntent != null)
+        assertTrue(notification.flags and android.app.Notification.FLAG_INSISTENT != 0)
+        assertTrue("too soon to be meant", !model.calls.mayAccept("30"))
+        android.os.SystemClock.sleep(CallModel.ACCEPT_AFTER)
+        assertTrue(model.calls.mayAccept("30"))
+        assertTrue(!model.calls.mayAccept("31"))
+        model.onEvent("""{"type": "ringStopped", "channel": "30"}""")
+        compose.waitUntil { shown.size() == 0 }
+        assertTrue(asked("acceptCall").isEmpty())
+    }
+
     private companion object {
+        const val CALL = """{"channel": "14", "title": "Potting Shed", "server": "Garden Club", "state": "connected", "since": 1766390000000,
+            "people": [{"id": "2", "name": "Ann"}, {"id": "1", "name": "Robin", "me": true},
+                {"id": "3", "name": "Sam", "muted": true, "deafened": true, "serverMuted": true}]}"""
         const val SERVERS = """[
             {"servers": [{"id": "5", "name": "Garden Club", "unread": true}]},
             {"folder": "1", "name": "Games", "color": 15105570, "servers": [

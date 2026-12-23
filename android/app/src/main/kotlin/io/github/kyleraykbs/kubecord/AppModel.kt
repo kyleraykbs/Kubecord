@@ -59,6 +59,9 @@ class AppModel(private val tokens: TokenStore, private val bridge: Bridge = Core
     val drafts = mutableStateMapOf<String, String>()
     val replies = mutableStateMapOf<String, MessageRow>()
 
+    /** Voice channels and calls. */
+    val calls = CallModel(scope, order, bridge)
+
     private val noticeQueue = Channel<String>(Channel.BUFFERED)
     val notices = noticeQueue.receiveAsFlow()
 
@@ -76,7 +79,9 @@ class AppModel(private val tokens: TokenStore, private val bridge: Bridge = Core
     }
 
     override fun onEvent(event: String) {
+        val text = event
         val event = json.decodeFromString<Event>(event)
+        if (calls.onEvent(event.type, text)) return
         // Saved at once, even if the app is about to be closed.
         if (event.type == "signedIn") tokens.save(event.token, event.name)
         scope.launch {
@@ -97,6 +102,7 @@ class AppModel(private val tokens: TokenStore, private val bridge: Bridge = Core
             "dms" -> dms = read<List<DmRow>>("dms").orEmpty()
             "channels" -> readChannels()
             "messages" -> readChat()
+            "calls" -> calls.refresh()
             "typing" -> typing = read<String>("typingLine").orEmpty()
         }
     }
@@ -143,6 +149,7 @@ class AppModel(private val tokens: TokenStore, private val bridge: Bridge = Core
 
     private fun closeAll() {
         server = null
+        calls.watch(null)
         channel = null
         chat = null
         chatShown = false
@@ -155,6 +162,7 @@ class AppModel(private val tokens: TokenStore, private val bridge: Bridge = Core
 
     fun showDms() {
         server = null
+        calls.watch(null)
     }
 
     fun showServer(open: Server) {
@@ -162,6 +170,7 @@ class AppModel(private val tokens: TokenStore, private val bridge: Bridge = Core
         server = open
         channels = emptyList()
         tell("openServer", "server" to open.id)
+        calls.watch(open.id)
         scope.launch { readChannels() }
     }
 
