@@ -310,6 +310,9 @@ impl AppState {
                 shown.list.insert(&row, at as i32);
                 shown.rows.insert(at, (friend.id, looks, row));
             }
+            if shown.limit < shown.total {
+                crate::widgets::has_more_rows(&shown.list);
+            }
             true
         })
     }
