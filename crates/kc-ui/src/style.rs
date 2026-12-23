@@ -1456,6 +1456,22 @@ image.kc-server-muted {
     font-size: 0.85em;
 }
 
+/* The mutual tabs: three titles in a narrow column. */
+.kc-mutual-tabs {
+    font-size: 0.8em;
+    padding-left: 0;
+    padding-right: 0;
+}
+
+.kc-mutual-tabs indicatorbin {
+    padding-left: 2px;
+    padding-right: 2px;
+}
+
+.kc-mutual-tabs indicatorbin > label {
+    padding: 0 3px;
+}
+
 .kc-profile-row {
     padding: 6px 8px;
     border-radius: 8px;

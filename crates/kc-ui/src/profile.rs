@@ -289,9 +289,9 @@ impl AppState {
                 let groups = list_box();
                 let count = profile.fill_mutual_groups(user_id, &groups);
                 let title = match count {
-                    1 => "1 Mutual Group DM".to_owned(),
-                    0 => "Mutual Group DMs".to_owned(),
-                    count => format!("{count} Mutual Group DMs"),
+                    1 => "1 Mutual Group".to_owned(),
+                    0 => "Mutual Groups".to_owned(),
+                    count => format!("{count} Mutual Groups"),
                 };
                 stack.add_titled(&scrolled(&groups), Some("groups"), &title);
             }
@@ -302,6 +302,9 @@ impl AppState {
         switcher.set_stack(Some(&stack));
         switcher.add_css_class("flat");
         switcher.add_css_class("kc-profile-tabs");
+        switcher.add_css_class("kc-mutual-tabs");
+        // Clear of the close button in the corner.
+        switcher.set_margin_end(24);
         // Each tab as wide as its title, so none is cut short.
         switcher.set_homogeneous(false);
         switcher.set_halign(gtk::Align::Start);
@@ -841,7 +844,9 @@ impl Profile {
                 let (note, hint) = (note.downgrade(), hint.downgrade());
                 move || {
                     if let (Some(note), Some(hint)) = (note.upgrade(), hint.upgrade()) {
-                        hint.set_visible(note.buffer().char_count() == 0 && !note.has_focus());
+                        // Faded out, not hidden: the box keeps its height by it.
+                        let shown = note.buffer().char_count() == 0 && !note.has_focus();
+                        hint.set_opacity(if shown { 1.0 } else { 0.0 });
                     }
                 }
             };
@@ -900,6 +905,9 @@ impl Profile {
             let holder = gtk::Overlay::new();
             holder.set_child(Some(&note));
             holder.add_overlay(&hint);
+            // An empty text view can come out shorter than a line of the hint.
+            hint.set_margin_bottom(6);
+            holder.set_measure_overlay(&hint, true);
             body.append(&holder);
         }
         body
