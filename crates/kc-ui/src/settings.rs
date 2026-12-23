@@ -134,7 +134,7 @@ pub struct CapturePreferences {
     pub stream_delay_ms: u64,
     /// Send every video packet a second time, 20 ms later.
     pub send_twice: bool,
-    /// Force the software x264 encoder instead of trying VA-API first.
+    /// Force the software x264 encoder instead of trying the graphics card first.
     pub cpu_encoder: bool,
     /// Microphone device node name; empty for the system default.
     pub input_device: String,
@@ -430,7 +430,8 @@ impl Default for CapturePreferences {
             retransmit_ms: 2000,
             stream_delay_ms: 0,
             send_twice: false,
-            cpu_encoder: true,
+            // On Windows each encoder is tried before a call uses it.
+            cpu_encoder: cfg!(not(windows)),
             input_device: String::new(),
             output_device: String::new(),
             input_volume: 1.0,
@@ -950,7 +951,8 @@ mod tests {
         assert!(!prefs.send_twice);
         assert_eq!(prefs.keyframe_secs, 0);
         // The processor encodes: every viewer can play what x264 makes.
-        assert!(prefs.cpu_encoder);
+        // On Windows the graphics card does, once it passed its trial.
+        assert_eq!(prefs.cpu_encoder, cfg!(not(windows)));
         assert!(prefs.log_to_file && !prefs.log_detailed);
         assert!(!prefs.use_24_hour);
         // Automatic bitrate stays within what Discord carries for a stream.

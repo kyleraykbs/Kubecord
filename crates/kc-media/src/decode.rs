@@ -294,9 +294,9 @@ pub fn test_pattern(frames: u32, keyframe_interval: u32) -> Result<Vec<Vec<u8>>>
     crate::init()?;
     let description = format!(
         "videotestsrc num-buffers={frames} pattern=ball ! \
-         video/x-raw,width=1280,height=720,framerate=30/1 ! \
+         video/x-raw,format=I420,width=1280,height=720,framerate=30/1 ! \
          x264enc tune=zerolatency speed-preset=veryfast bitrate=3000 key-int-max={keyframe_interval} ! \
-         video/x-h264,stream-format=byte-stream,alignment=au ! appsink name=out sync=false"
+         video/x-h264,profile=constrained-baseline,stream-format=byte-stream,alignment=au ! appsink name=out sync=false"
     );
     let pipeline = gst::parse::launch(&description)
         .map_err(|error| Error::Message(format!("test pattern: {error}")))?

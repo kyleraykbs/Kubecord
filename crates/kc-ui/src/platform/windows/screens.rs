@@ -1,8 +1,9 @@
 //! Writes to the log how things are drawn: each screen's size and scale, the
 //! scale the window has, and what draws it. At the start and when it changes.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 use gtk::gdk;
 use gtk::prelude::*;
@@ -24,6 +25,9 @@ pub(super) fn watch(app: &Rc<AppState>) {
                     .iter()
                     .any(|name| card.contains(name));
             tracing::info!(renderer = renderer.type_().name(), card, version, software, "drawing");
+        }
+        if let Some(clock) = window.frame_clock() {
+            time_paints(&clock);
         }
     });
 }
@@ -52,6 +56,29 @@ fn log_screens(surface: &gdk::Surface, last: &RefCell<String>) {
         tracing::info!(?screens, window, "screens");
         *last.borrow_mut() = now;
     }
+}
+
+/// Logs once a minute, if anything was drawn, how long that took.
+fn time_paints(clock: &gdk::FrameClock) {
+    let began: Rc<Cell<Option<Instant>>> = Rc::default();
+    let laid_out = began.clone();
+    // After GTK's own handler: what follows is the painting.
+    clock.connect_layout(move |_| laid_out.set(Some(Instant::now())));
+    let since = Cell::new(Instant::now());
+    let took: RefCell<Vec<Duration>> = RefCell::default();
+    clock.connect_after_paint(move |_| {
+        let Some(began) = began.take() else { return };
+        let mut took = took.borrow_mut();
+        took.push(began.elapsed());
+        if since.get().elapsed() < Duration::from_secs(60) {
+            return;
+        }
+        took.sort_unstable();
+        let at = |percent: usize| took[(took.len() - 1) * percent / 100].as_secs_f32() * 1000.0;
+        tracing::info!(frames = took.len(), median_ms = at(50), slowest_twentieth_ms = at(95), worst_ms = at(100), "painting");
+        took.clear();
+        since.set(Instant::now());
+    });
 }
 
 /// The card and version OpenGL works with, if GTK can use it.

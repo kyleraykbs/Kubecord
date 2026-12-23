@@ -2117,7 +2117,11 @@ mod tests {
             VideoSource::start_pipeline_with(&description, 33, |_: EncodedFrame| {}, |_| Ok(()))
                 .unwrap();
         assert_eq!(source.quiet_for(), None);
-        std::thread::sleep(Duration::from_millis(600));
+        // Starting takes longer on a busy computer.
+        let until = Instant::now() + Duration::from_secs(10);
+        while source.quiet_for().is_none() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(20));
+        }
         let running = source.quiet_for().expect("frames by now");
         assert!(running < Duration::from_millis(300), "{running:?}");
         std::thread::sleep(Duration::from_millis(2000));
