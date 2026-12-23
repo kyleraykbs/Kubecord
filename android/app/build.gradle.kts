@@ -18,6 +18,8 @@ val rustOut = layout.buildDirectory.dir("rust")
 // hundreds of megabytes.
 val buildRust by tasks.registering {
     val cargoTarget = System.getenv("CARGO_TARGET_DIR")?.let(::file) ?: repository.resolve("target")
+    val home = System.getProperty("user.home")
+    val cargoHome = System.getenv("CARGO_HOME")?.let(::file) ?: file("$home/.cargo")
     val ndk = System.getenv("ANDROID_NDK_HOME")
     val exec = serviceOf<ExecOperations>()
     outputs.dir(rustOut)
@@ -27,11 +29,21 @@ val buildRust by tasks.registering {
         exec.exec {
             workingDir = repository
             environment("CARGO_PROFILE_RELEASE_STRIP", "symbols")
+            // Panic messages and BoringSSL's errors name their source files:
+            // not by where they lie on the PC that built the app.
+            val hidden = mapOf(cargoHome to "/cargo", cargoTarget to "/target", repository to "/kubecord")
+            environment("RUSTFLAGS", hidden.entries.joinToString(" ") { (from, to) -> "--remap-path-prefix=$from=$to" })
+            val inC = hidden.entries.joinToString(" ") { (from, to) -> "-ffile-prefix-map=$from=$to" }
+            for (flags in listOf("CFLAGS", "CXXFLAGS")) {
+                val name = "${flags}_${rustTarget.replace('-', '_')}"
+                environment(name, "${System.getenv(name).orEmpty()} $inC")
+            }
             commandLine("cargo", "build", "-j", "8", "--release", "--locked", "-p", "kc-android", "--target", rustTarget)
         }
         val libraries = rustOut.get().dir("arm64-v8a").asFile.apply { mkdirs() }
         val sysroot = "$ndk/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/$rustTarget"
         for (library in listOf(cargoTarget.resolve("$rustTarget/release/libkubecord.so"), file("$sysroot/libc++_shared.so"))) {
+            check(!library.readBytes().toString(Charsets.ISO_8859_1).contains("$home/")) { "${library.name} names folders of this PC" }
             library.copyTo(libraries.resolve(library.name), overwrite = true).setWritable(true)
         }
     }
