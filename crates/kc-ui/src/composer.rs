@@ -204,7 +204,51 @@ thread_local! {
     /// The next send was confirmed despite repeating a message across
     /// channels.
     static REPEAT_CONFIRMED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// How the next send goes out if it is too long for one message, as
+    /// chosen in [`AppState::ask_how_to_send`].
+    static LONG_SEND: std::cell::Cell<Option<LongSend>> = const { std::cell::Cell::new(None) };
 }
+
+/// How a text too long for one message is sent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LongSend {
+    Messages,
+    File,
+}
+
+/// Why a long text cannot go as a file or as several messages, if so.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct LongSendLimits {
+    /// The second part would be refused.
+    slowmode: bool,
+    may_attach: bool,
+    /// Ten files are attached already.
+    files_full: bool,
+}
+
+impl LongSendLimits {
+    fn allows(self, how: LongSend) -> bool {
+        match how {
+            LongSend::Messages => !self.slowmode,
+            LongSend::File => self.may_attach && !self.files_full,
+        }
+    }
+
+    /// Said in the question when only one way (or none) is left.
+    fn reason(self) -> &'static str {
+        match (self.slowmode, self.may_attach, self.files_full) {
+            (true, true, false) => " Slowmode is on here, so it can't be split.",
+            (true, false, _) => " Slowmode is on here, so it can't be split, and you can't attach files here.",
+            (true, true, true) => " Slowmode is on here, so it can't be split, and there is no room for another file.",
+            (false, false, _) => " You can't attach files here.",
+            (false, true, true) => " There is no room for another file.",
+            (false, true, false) => "",
+        }
+    }
+}
+
+/// The name Discord gives a long message sent as a file.
+const LONG_MESSAGE_FILE: &str = "message.txt";
 
 thread_local! {
     /// The composer's undo history.
@@ -990,7 +1034,7 @@ impl AppState {
         let parts = split_message(&self.outgoing_content(typed), limit).len();
         label.set_text(&format!("{count}/{limit} ×{parts}"));
         label.set_tooltip_text(Some(&format!(
-            "{count} characters is over the {limit} limit: it will be sent as {parts} messages, one after another."
+            "{count} characters is over the {limit} limit: sending asks whether it goes as {parts} messages or as a file."
         )));
     }
 
@@ -1028,11 +1072,55 @@ impl AppState {
         })
     }
 
+    /// Asks how to send a text too long for one message; sends it again once
+    /// answered. Cancel (also what Enter does, so holding it sends nothing)
+    /// leaves the text in the message box.
+    fn ask_how_to_send(self: &Rc<Self>, channel: Snowflake, length: usize, parts: usize, limits: LongSendLimits) {
+        use libadwaita as adw;
+        use adw::prelude::*;
+        let Some((account, _, _)) = self.active() else {
+            return;
+        };
+        let limit = self.message_limit();
+        let dialog = adw::AlertDialog::new(
+            Some("This Message Is Too Long"),
+            Some(&format!(
+                "It has {length} characters and one message holds {limit}.{}",
+                limits.reason()
+            )),
+        );
+        dialog.add_responses(&[
+            ("cancel", "Cancel"),
+            ("messages", &format!("Send as {parts} Messages")),
+            ("file", "Send as a File"),
+        ]);
+        dialog.set_response_enabled("messages", limits.allows(LongSend::Messages));
+        dialog.set_response_enabled("file", limits.allows(LongSend::File));
+        dialog.set_response_appearance("file", adw::ResponseAppearance::Suggested);
+        dialog.set_default_response(Some("cancel"));
+        dialog.set_close_response("cancel");
+        let app = self.clone();
+        dialog.connect_response(None, move |_, response| {
+            let how = match response {
+                "messages" => LongSend::Messages,
+                "file" => LongSend::File,
+                _ => return,
+            };
+            // A notification may have opened another channel meanwhile.
+            if app.is_open(account, channel) {
+                LONG_SEND.set(Some(how));
+                app.send_current();
+            }
+        });
+        dialog.present(Some(&self.window));
+    }
+
     pub(crate) fn send_current(self: &Rc<Self>) {
+        let long_send = LONG_SEND.take();
         let typed = self.composer_text();
         let mut content = self.outgoing_content(&typed);
 
-        let Some((channel, editing, reply_to, uploads)) = self
+        let Some((channel, editing, reply_to, mut uploads)) = self
             .with_session(|session| {
                 Some((
                     session.selected_channel?,
@@ -1048,6 +1136,8 @@ impl AppState {
         let Some((_, http, _)) = self.active() else {
             return;
         };
+        // What a file would hold: names rather than mention codes.
+        let mut readable = typed.trim().to_owned();
         // A slash command runs instead of being sent (a built-in one turns
         // into the text to send).
         if editing.is_none() && uploads.is_empty() && content.starts_with('/') {
@@ -1058,7 +1148,10 @@ impl AppState {
                     }
                     return;
                 }
-                crate::slash::Sent::Text(text) => content = text,
+                crate::slash::Sent::Text(text) => {
+                    readable = text.clone();
+                    content = text;
+                }
                 crate::slash::Sent::NotCommand => {}
             }
         }
@@ -1066,13 +1159,13 @@ impl AppState {
         // editing alike.
         if self.capture.borrow().strip_tracking {
             content = crate::link_tracking::strip_tracking(&content);
+            readable = crate::link_tracking::strip_tracking(&readable);
         }
         if content.is_empty() && uploads.is_empty() {
             return;
         }
-        // Too long for one message: an edit cannot be split, and in
-        // slowmode the second part would be refused; otherwise it goes as
-        // several messages.
+        // Too long for one message: an edit cannot be split; otherwise it
+        // goes as several messages or as a file, as chosen below.
         let limit = self.message_limit();
         // No text (files only) is still one message, carrying the files.
         let mut parts = split_message(&content, limit);
@@ -1081,18 +1174,6 @@ impl AppState {
         }
         if parts.len() > 1 && editing.is_some() {
             self.set_status(&format!("Edits are limited to {limit} characters"));
-            return;
-        }
-        if parts.len() > 1
-            && self
-                .with_session(|session| session.store.read(|state| state.slowmode(channel)))
-                .flatten()
-                .is_some_and(|seconds| seconds > 0)
-        {
-            self.set_status(&format!(
-                "Slowmode is on here, so this can't be split into {} messages: shorten it to {limit} characters",
-                parts.len()
-            ));
             return;
         }
         // Slowmode: keep the text and say how long, rather than sending a
@@ -1107,11 +1188,39 @@ impl AppState {
             return;
         }
 
+        if parts.len() > 1 {
+            let limits = self
+                .with_session(|session| {
+                    session.store.read(|state| LongSendLimits {
+                        slowmode: state.slowmode(channel).is_some_and(|seconds| seconds > 0),
+                        may_attach: state.channels.get(&channel).is_some_and(|open| open.is_private())
+                            || state.permissions_in(channel) & kc_state::permissions::ATTACH_FILES != 0,
+                        files_full: uploads.len() >= 10,
+                    })
+                })
+                .unwrap_or(LongSendLimits { slowmode: false, may_attach: false, files_full: false });
+            match long_send.filter(|how| limits.allows(*how)) {
+                Some(LongSend::Messages) => {}
+                Some(LongSend::File) => {
+                    uploads.push(Upload {
+                        name: LONG_MESSAGE_FILE.to_owned(),
+                        bytes: Arc::new(readable.into_bytes()),
+                    });
+                    parts = vec![String::new()];
+                }
+                None => {
+                    self.ask_how_to_send(channel, content.chars().count(), parts.len(), limits);
+                    return;
+                }
+            }
+        }
+
         // The same text into a third channel within minutes looks like
         // spam: ask first (sending again once confirmed).
         if editing.is_none() && !REPEAT_CONFIRMED.replace(false) && self.would_repeat(channel, &content) {
-            self.ask_repeat(|app| {
+            self.ask_repeat(move |app| {
                 REPEAT_CONFIRMED.set(true);
+                LONG_SEND.set(long_send);
                 app.send_current();
             });
             return;
@@ -3643,6 +3752,22 @@ pub(crate) fn split_message(text: &str, limit: usize) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_long_message_is_offered_only_the_ways_it_can_go() {
+        let free = LongSendLimits { slowmode: false, may_attach: true, files_full: false };
+        assert!(free.allows(LongSend::Messages) && free.allows(LongSend::File));
+        assert!(free.reason().is_empty());
+        let slow = LongSendLimits { slowmode: true, ..free };
+        assert!(!slow.allows(LongSend::Messages) && slow.allows(LongSend::File));
+        for no_file in [
+            LongSendLimits { may_attach: false, ..free },
+            LongSendLimits { files_full: true, ..free },
+        ] {
+            assert!(no_file.allows(LongSend::Messages) && !no_file.allows(LongSend::File));
+            assert!(!no_file.reason().is_empty());
+        }
+    }
 
     #[test]
     fn gifs_keep_their_shape_at_the_column_width() {

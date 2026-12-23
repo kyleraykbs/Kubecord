@@ -3053,10 +3053,26 @@ impl AppState {
                     eprintln!("demo: over the limit: {:?} ({} characters)", app.length_label.text(), long.chars().count());
                     eprintln!("demo: parts: {:?}", crate::composer::split_message(long.trim(), 2000).iter().map(|part| part.chars().count()).collect::<Vec<_>>());
                     if std::env::var_os("KUBECORD_LONG_SEND").is_some() {
+                        // `ask` leaves the question open; `file` and
+                        // `messages` answer it.
+                        let answer = std::env::var("KUBECORD_LONG_SEND").unwrap_or_default();
                         app.send_current();
                         let app = app.clone();
-                        glib::timeout_add_local_once(Duration::from_millis(2500), move || {
-                            eprintln!("demo: after sending, the box holds {} characters", app.composer_text().chars().count());
+                        glib::timeout_add_local_once(Duration::from_millis(700), move || {
+                            use adw::prelude::*;
+                            let question = app.window.visible_dialog().and_downcast::<adw::AlertDialog>();
+                            eprintln!("demo: asked: {:?}, box still holds {} characters", question.as_ref().and_then(|dialog| dialog.body().split('.').next().map(str::to_owned)), app.composer_text().chars().count());
+                            let Some(question) = question.filter(|_| answer != "ask") else { return };
+                            let wanted = if answer == "file" { "Send as a File" } else { "Send as 3 Messages" };
+                            if let Some(button) = descendants::<gtk::Button>(question.upcast_ref()).into_iter().find(|button| descendants::<gtk::Label>(button.upcast_ref()).iter().any(|label| label.text() == wanted)) {
+                                button.emit_clicked();
+                            }
+                            let sent = || app.chat.borrow().pending_sends.values().map(|draft| (draft.content.chars().count(), draft.uploads.iter().map(|file| (file.name.clone(), file.bytes.len())).collect::<Vec<_>>())).collect::<Vec<_>>();
+                            eprintln!("demo: on its way: {:?}", sent());
+                            let app = app.clone();
+                            glib::timeout_add_local_once(Duration::from_millis(1500), move || {
+                                eprintln!("demo: after sending, the box holds {} characters", app.composer_text().chars().count());
+                            });
                         });
                     }
                 });

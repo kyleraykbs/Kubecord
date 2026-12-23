@@ -199,6 +199,7 @@ let
       # MSYS2's own: font hinting.
       ./gtk/font-rendering.patch
       ./gtk/fractional-scale.patch
+      ./gtk/room-between-frames.patch
     ];
     nativeBuildInputs = [
       pkgs.meson
