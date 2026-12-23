@@ -241,6 +241,8 @@ Kubecord uses when neither the app nor your configuration sets a value.
 | `sound_volume` | `0.6` | Their overall volume, `0.0` to `1.0`. |
 | `sounds_off` | `[ ]` | Sounds switched off, by key (`"message"`, `"user_join"`, …; the keys are listed on the Sounds page's sounds). |
 | `sound_volumes` | `{ }` | Each sound's own volume, `0.0` to `1.0`, by key, on top of `sound_volume`; unlisted sounds play at `1.0`. |
+| `sound_pack` | `"classic"` | Which of Discord's sound packs plays: `"classic"`, `"retro"`, `"bubble"`, `"ducky"`, `"lofi"`, `"asmr"`, `"discodo"`, `"halloween"` or `"winter"`. |
+| `seasonal_sounds` | `true` | Use the current season's sounds (Halloween, winter) in place of the pack's. |
 
 ### Voice
 

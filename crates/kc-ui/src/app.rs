@@ -210,6 +210,7 @@ pub fn run() -> glib::ExitCode {
         if !demo {
             state.start_existing();
         }
+        state.keep_sounds_ready();
         state.window.present();
 
         let identifier_state = state.clone();

@@ -635,6 +635,73 @@ impl AppState {
         preview
     }
 
+    /// Which kind of sounds plays: the seasonal switch (returned as well)
+    /// and the packs, each with a sample.
+    fn sound_pack_group(self: &Rc<Self>) -> (adw::PreferencesGroup, adw::SwitchRow) {
+        use kc_app::sound_packs::SoundPack;
+
+        let group = adw::PreferencesGroup::new();
+        group.set_title("Sound Pack");
+        group.set_description(Some(
+            "Which kind of sounds to use. Sounds a pack doesn't have play Discord's default.",
+        ));
+        let seasonal = self.pref_switch(
+            "Seasonal Sounds",
+            &crate::sounds::season_text(),
+            |prefs| prefs.seasonal_sounds,
+            |prefs, on| prefs.seasonal_sounds = on,
+            "seasonal_sounds",
+        );
+        let app = self.clone();
+        seasonal.connect_active_notify(move |_| app.sound_choice_changed());
+        group.add(&seasonal);
+
+        let chosen = self.capture.borrow().sound_pack;
+        let mut first: Option<gtk::CheckButton> = None;
+        for pack in SoundPack::ALL {
+            let row = adw::ActionRow::builder().title(pack.title()).subtitle(pack.contents()).build();
+            let check = gtk::CheckButton::new();
+            check.set_valign(gtk::Align::Center);
+            match &first {
+                Some(first) => check.set_group(Some(first)),
+                None => first = Some(check.clone()),
+            }
+            check.set_active(pack == chosen);
+            if pack == chosen {
+                mark_declared(&row, "sound_pack");
+            }
+            let app = self.clone();
+            check.connect_toggled(move |check| {
+                if check.is_active() {
+                    app.update_prefs(|prefs| prefs.sound_pack = pack);
+                    app.sound_choice_changed();
+                }
+            });
+            row.add_prefix(&check);
+            row.set_activatable_widget(Some(&check));
+
+            let play = gtk::Button::from_icon_name("media-playback-start-symbolic");
+            play.add_css_class("flat");
+            play.set_valign(gtk::Align::Center);
+            play.set_tooltip_text(Some("Play a sample"));
+            let (app, shown) = (self.clone(), row.downgrade());
+            play.connect_clicked(move |play| {
+                // One at a time while it downloads.
+                play.set_sensitive(false);
+                let (play, shown) = (play.downgrade(), shown.clone());
+                app.play_pack_sample(pack, move |played| {
+                    if let (Some(play), Some(row)) = (play.upgrade(), shown.upgrade()) {
+                        play.set_sensitive(true);
+                        row.set_subtitle(if played { pack.contents() } else { "The sample could not be downloaded" });
+                    }
+                });
+            });
+            row.add_suffix(&play);
+            group.add(&row);
+        }
+        (group, seasonal)
+    }
+
     /// Interface sounds: on or off, how loud, where they come from, and
     /// each one with a preview.
     fn sounds_page(self: &Rc<Self>) -> gtk::Box {
@@ -697,6 +764,8 @@ impl AppState {
         board_row.add_suffix(&board);
         general.add(&board_row);
         page.append(&general);
+        let (packs, seasonal) = self.sound_pack_group();
+        page.append(&packs);
 
         let source = adw::PreferencesGroup::new();
         source.set_title("Discord's Sounds");
@@ -783,7 +852,11 @@ impl AppState {
         // Each row says where its sound comes from, and follows downloads.
         let show_sources = {
             let app = Rc::downgrade(self);
+            let seasonal = seasonal.downgrade();
             move || {
+                if let Some(seasonal) = seasonal.upgrade() {
+                    seasonal.set_subtitle(&crate::sounds::season_text());
+                }
                 let Some(app) = app.upgrade() else {
                     return false;
                 };

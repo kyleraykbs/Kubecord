@@ -177,3 +177,17 @@ pub fn init() {
             .init(),
     }
 }
+
+#[cfg(test)]
+mod share_tests {
+    use gtk::prelude::*;
+
+    #[gtk::test]
+    fn a_copied_file_is_offered_as_a_file() {
+        let files = gtk::gdk::FileList::from_array(&[gtk::gio::File::for_path("/tmp/a log.txt")]);
+        let offered = gtk::gdk::ContentProvider::for_value(&files.to_value())
+            .formats()
+            .union_serialize_mime_types();
+        assert!(offered.contain_mime_type("text/uri-list"), "{offered}");
+    }
+}
