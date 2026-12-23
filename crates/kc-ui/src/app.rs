@@ -274,7 +274,9 @@ pub fn run() -> glib::ExitCode {
         if let Ok(mode) = std::env::var("KUBECORD_VIDEO_DEMO") {
             let app_state = state.clone();
             glib::timeout_add_local_once(Duration::from_millis(4000), move || {
-                crate::stalls::step("the video demo", || app_state.show_video_demo(&mode));
+                crate::platform::when_media_ready(move || {
+                    crate::stalls::step("the video demo", || app_state.show_video_demo(&mode));
+                });
             });
         }
         if let Ok(mode) = std::env::var("KUBECORD_DEMO") {
@@ -2122,15 +2124,21 @@ impl AppState {
                 stream,
                 feed,
             } => {
-                if let Some(video) = crate::live::LiveVideo::start(feed) {
-                    self.videos
-                        .borrow_mut()
-                        .insert((account, user_id, stream), video);
-                }
-                self.update_popout((account, user_id, stream));
-                if self.model.borrow().active == Some(account) {
-                    self.refresh_voice_view();
-                }
+                // The first start after an update takes seconds to be ready
+                // for video; one that is over by then has let go of its feed.
+                let (app, waiting) = (self.clone(), std::sync::Arc::downgrade(&feed));
+                crate::platform::when_media_ready(move || {
+                    let Some(feed) = waiting.upgrade() else { return };
+                    if let Some(video) = crate::live::LiveVideo::start(feed) {
+                        app.videos
+                            .borrow_mut()
+                            .insert((account, user_id, stream), video);
+                    }
+                    app.update_popout((account, user_id, stream));
+                    if app.model.borrow().active == Some(account) {
+                        app.refresh_voice_view();
+                    }
+                });
             }
             UiEvent::VideoStopped {
                 account,

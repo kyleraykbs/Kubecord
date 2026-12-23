@@ -1970,3 +1970,12 @@ Demos: `KUBECORD_DEMO=places-…` (list at the top of `demo.rs`).
 - Kept as a new setting: a value of the wrong type makes the whole settings file unreadable, so the old one's type must not change.
 - niri offers the protocol only with `prefer-no-csd` in its config; without it the log says "no border fix", and only a window rule (`draw-border-with-background false`) helps.
 - Seen in a niri of its own inside the headless weston (`niri -c <config> -- kubecord`, own `XDG_RUNTIME_DIR` holding a link to weston's socket, `niri msg action screenshot-screen`).
+
+## Every Windows check in one command (2026-12-23)
+
+- `nix develop .#windows -c scripts/windows-tests build`, then `KC_WINE=.../bin/wine nix develop -c scripts/windows-tests [name]...`: about five minutes. Needs `target/windows` (bundle.py with `--installer`). Runs the unit tests of eight crates as Windows programs, GTK's window frame at 100 and 150 %, real mouse drags of the main window and a stream's window, install/reinstall/start/uninstall, memory after 150 channels, and the demos `heavy` (slow driver, slow frames), `scroll-audit` and `windows`. Only failures keep their folder.
+- `heavy` now fails when an opened channel is not painted within 900 ms of the click, also after minimizing.
+- A freeze fails with what held the window, from the program's own log.
+- First catch: a video that arrived before GStreamer was ready (the first start after an install) was never shown; `VideoStarted` now waits with `when_media_ready`.
+- `Moment` ignored the tests' clock outside Linux, so three kc-gateway tests could never pass on Windows; the waits themselves were right.
+- Not covered: the tester's graphics driver, WebView2, frosted glass, snapping, notifications.

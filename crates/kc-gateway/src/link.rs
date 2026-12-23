@@ -191,6 +191,10 @@ impl Moment {
 
     #[cfg(not(any(target_os = "linux", target_os = "android")))]
     pub fn now() -> Self {
+        #[cfg(test)]
+        if let Some(now) = tests::pretend_now() {
+            return now;
+        }
         static START: LazyLock<std::time::Instant> = LazyLock::new(std::time::Instant::now);
         Self(START.elapsed())
     }

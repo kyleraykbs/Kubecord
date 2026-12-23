@@ -1,7 +1,9 @@
 //! Demo `heavy`: an account as big as they come, in a call with video
 //! (`KUBECORD_VIDEO_DEMO=popout` beside it), that opens channels full of
 //! embeds and pictures and DMs, and scrolls, while the member list changes.
-//! Prints how long the turns of the main loop were in each part.
+//! Prints how long the turns of the main loop were in each part, and a FAULT
+//! for a channel that was not painted in time or a window that came back from
+//! being minimized without one. `scripts/windows-tests` runs it under Wine.
 
 use std::rc::Rc;
 use std::time::Duration;
@@ -98,7 +100,52 @@ fn say(part: &str) {
     );
 }
 
+/// How long an opened channel may take until its messages are painted.
+const OPENED_WITHIN: Duration = Duration::from_millis(900);
+
 impl AppState {
+    /// Opens channel `id` as a click does and waits until a frame with its
+    /// messages was painted, which is to say until the click did something.
+    async fn open_and_see(self: &Rc<Self>, store: &kc_state::Store, id: u64, part: &str) {
+        let id = Snowflake::new(id);
+        let Some(channel) = store.read(|state| state.channels.get(&id).cloned()) else {
+            eprintln!("heavy: FAULT {part}: channel {id} is not there");
+            return;
+        };
+        let painted = Rc::new(std::cell::Cell::new(None));
+        let clock = self.window.frame_clock();
+        let began = std::time::Instant::now();
+        let watch = clock.as_ref().map(|clock| {
+            let (app, painted) = (self.clone(), painted.clone());
+            clock.connect_after_paint(move |_| {
+                let chat = app.chat.borrow();
+                if painted.get().is_none() && chat.channel == Some(id) && !chat.rows.is_empty() {
+                    painted.set(Some(began.elapsed()));
+                }
+            })
+        });
+        self.open_channel(channel);
+        glib::timeout_future(OPENED_WITHIN).await;
+        if let (Some(clock), Some(watch)) = (clock, watch) {
+            clock.disconnect(watch);
+        }
+        if painted.get().is_none_or(|took| took > OPENED_WITHIN) {
+            eprintln!("heavy: FAULT {part}: channel {id} was not painted within {} ms of the click", OPENED_WITHIN.as_millis());
+        }
+    }
+
+    /// Until the made-up call shows its videos: the first start of all takes
+    /// a while to be ready for them.
+    async fn videos_to_play(&self) {
+        for _ in 0..300 {
+            if !self.videos.borrow().is_empty() {
+                break;
+            }
+            glib::timeout_future(Duration::from_millis(100)).await;
+        }
+        glib::timeout_future(Duration::from_millis(1000)).await;
+    }
+
     /// Demo `windows` (beside `KUBECORD_VIDEO_DEMO=grid`): with videos
     /// playing, the stream's own window opens and closes 20 times, the main
     /// window is resized and maximized, and the program is closed.
@@ -106,7 +153,8 @@ impl AppState {
         let app = self.clone();
         glib::spawn_future_local(async move {
             let wait = |ms| glib::timeout_future(Duration::from_millis(ms));
-            wait(5000).await;
+            wait(4000).await;
+            app.videos_to_play().await;
             let account = app.model.borrow().active.unwrap_or(0);
             let key = (account, Snowflake::new(1), true);
             crate::stalls::collected();
@@ -156,6 +204,9 @@ impl AppState {
         glib::spawn_future_local(async move {
             let wait = |ms| glib::timeout_future(Duration::from_millis(ms));
             wait(3500).await;
+            if std::env::var_os("KUBECORD_VIDEO_DEMO").is_some() {
+                app.videos_to_play().await;
+            }
             say("start");
             let dir = std::env::temp_dir().join(format!("kubecord-heavy-{}", std::process::id()));
             let _ = std::fs::create_dir_all(&dir);
@@ -182,19 +233,21 @@ impl AppState {
             for (channels, part) in [(CHANNELS.collect::<Vec<_>>(), "channels"), (DMS.collect(), "DMs")] {
                 for round in ["first", "again"] {
                     for id in &channels {
-                        let channel = store.read(|state| state.channels.get(&Snowflake::new(*id)).cloned());
-                        if let Some(channel) = channel {
-                            app.open_channel(channel);
-                        }
-                        wait(900).await;
+                        app.open_and_see(&store, *id, part).await;
                     }
                     say(&format!("{part}, {round}"));
                 }
             }
-            if let Some(channel) = store.read(|state| state.channels.get(&Snowflake::new(*CHANNELS.start())).cloned()) {
-                app.open_channel(channel);
+            // Clicks still work after the window was away.
+            for id in CHANNELS.take(3) {
+                app.window.minimize();
+                wait(700).await;
+                app.window.present();
+                wait(300).await;
+                app.open_and_see(&store, id, "after minimizing").await;
             }
-            wait(900).await;
+            say("minimized and back");
+            app.open_and_see(&store, *CHANNELS.start(), "before scrolling").await;
             crate::stalls::collected();
             for step in 0..60 {
                 crate::smooth_scroll::glide_by(&app.messages_scroll, if step < 40 { -3.0 } else { 3.0 });
@@ -205,6 +258,7 @@ impl AppState {
             say("nothing but the call");
             let _ = std::fs::remove_dir_all(&dir);
             eprintln!("heavy: done");
+            app.window.close();
         });
     }
 }
