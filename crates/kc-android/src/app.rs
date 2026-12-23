@@ -26,6 +26,8 @@ use tokio::sync::{Notify, oneshot};
 
 use crate::view;
 
+mod calls;
+
 /// How long changes gather before the interface hears of them, so a burst
 /// (READY, a busy channel) is drawn once.
 const GATHER: Duration = Duration::from_millis(30);
@@ -96,6 +98,9 @@ enum Request {
     Send { channel: Snowflake, text: String, reply_to: Option<Snowflake> },
     Retry { channel: Snowflake, nonce: String },
     Discard { channel: Snowflake, nonce: String },
+
+    #[serde(untagged)]
+    Call(calls::Request),
 }
 
 /// An ack already sent for a channel, and whether another waits.
@@ -139,6 +144,7 @@ struct Inner {
     window_height: i32,
     focused: bool,
     reading: bool,
+    calls: calls::Calls,
 }
 
 struct Shared {
@@ -204,6 +210,7 @@ impl App {
                 window_height: 800,
                 focused: true,
                 reading: false,
+                calls: Default::default(),
             }),
             commands,
             runtime: runtime.handle().clone(),
@@ -362,6 +369,7 @@ impl Shared {
                 self.lock().unsent.remove(&nonce);
                 self.drop_pending(channel, &nonce);
             }
+            Request::Call(request) => return self.call_request(request),
         }
         Value::Null
     }
@@ -587,7 +595,7 @@ impl Shared {
 
     // -- the account ---------------------------------------------------------
 
-    fn start_account(&self, token: Token, user_id: Option<Snowflake>, label: Option<String>) {
+    fn start_account(self: &Arc<Self>, token: Token, user_id: Option<Snowflake>, label: Option<String>) {
         let id = session::account_id(&token);
         let store = {
             let mut inner = self.lock();
@@ -609,6 +617,7 @@ impl Shared {
             inner.unsent.clear();
             store
         };
+        self.forget_calls();
         self.command(Command::StartAccount {
             account: id,
             token,
@@ -617,7 +626,8 @@ impl Shared {
         self.mark(changed::ALL);
     }
 
-    fn log_out(&self) {
+    fn log_out(self: &Arc<Self>) {
+        self.forget_calls();
         let mut inner = self.lock();
         if let Some(account) = inner.account.take() {
             self.command(Command::StopAccount { account });
@@ -742,8 +752,8 @@ impl Shared {
                 self.mark(changed::MESSAGES);
                 self.notice(message);
             }
-            // Calls, video and the account features have no screen here yet.
-            _ => {}
+            // Video and the account features have no screen here yet.
+            other => self.call_event(other),
         }
     }
 
@@ -804,6 +814,7 @@ impl Shared {
     }
 
     fn store_event(self: &Arc<Self>, event: StoreEvent) {
+        self.call_store_event(&event);
         let selected = self.draw_selected();
         let bits = match event {
             StoreEvent::Ready => changed::ALL & !changed::LOGIN,

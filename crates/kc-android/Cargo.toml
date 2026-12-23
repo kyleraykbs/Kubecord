@@ -15,6 +15,7 @@ crate-type = ["cdylib", "rlib"]
 [dependencies]
 async-channel = "2"
 kc-app.workspace = true
+kc-audio.workspace = true
 kc-core.workspace = true
 kc-http.workspace = true
 kc-state.workspace = true
