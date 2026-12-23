@@ -25,6 +25,7 @@ pub(super) fn watch(app: &Rc<AppState>) {
                     .iter()
                     .any(|name| card.contains(name));
             tracing::info!(renderer = renderer.type_().name(), card, version, software, "drawing");
+            super::drawing::watch(window, &renderer);
         }
         if let Some(clock) = window.frame_clock() {
             time_paints(&clock);
@@ -58,19 +59,20 @@ fn log_screens(surface: &gdk::Surface, last: &RefCell<String>) {
     }
 }
 
-/// Logs once a minute, if anything was drawn, how long that took.
+/// Logs after ten seconds and then once a minute, if anything was drawn, how long that took.
 fn time_paints(clock: &gdk::FrameClock) {
     let began: Rc<Cell<Option<Instant>>> = Rc::default();
     let laid_out = began.clone();
     // After GTK's own handler: what follows is the painting.
     clock.connect_layout(move |_| laid_out.set(Some(Instant::now())));
     let since = Cell::new(Instant::now());
+    let every = Cell::new(Duration::from_secs(10));
     let took: RefCell<Vec<Duration>> = RefCell::default();
     clock.connect_after_paint(move |_| {
         let Some(began) = began.take() else { return };
         let mut took = took.borrow_mut();
         took.push(began.elapsed());
-        if since.get().elapsed() < Duration::from_secs(60) {
+        if since.get().elapsed() < every.get() {
             return;
         }
         took.sort_unstable();
@@ -78,6 +80,7 @@ fn time_paints(clock: &gdk::FrameClock) {
         tracing::info!(frames = took.len(), median_ms = at(50), slowest_twentieth_ms = at(95), worst_ms = at(100), "painting");
         took.clear();
         since.set(Instant::now());
+        every.set(Duration::from_secs(60));
     });
 }
 

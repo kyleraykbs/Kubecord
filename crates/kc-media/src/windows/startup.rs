@@ -223,6 +223,7 @@ pub fn start() {
                 .map(|()| drop(gst::ElementFactory::make("d3d11screencapturesrc").build()));
             match result {
                 Ok(()) => {
+                    leave_out_d3d12();
                     tracing::info!(
                         took_ms = began.elapsed().as_millis() as u64,
                         after_ms = running_for().as_millis() as u64,
@@ -248,6 +249,18 @@ pub fn start() {
         let _ = TRIALS.set(trials);
         CHANGED.notify_all();
     });
+}
+
+/// Videos and GIFs would be decoded through Direct3D 12 first. On a tester's
+/// PC that took the graphics card's driver down in the middle of a call;
+/// Direct3D 11 does the same work.
+fn leave_out_d3d12() {
+    use gst::prelude::{GstObjectExt, PluginFeatureExtManual};
+    for decoder in gst::ElementFactory::factories_with_type(gst::ElementFactoryType::DECODER, gst::Rank::MARGINAL) {
+        if decoder.name().starts_with("d3d12") {
+            decoder.set_rank(gst::Rank::NONE);
+        }
+    }
 }
 
 // -- reading the plugins ----------------------------------------------------

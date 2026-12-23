@@ -21,7 +21,11 @@ pub async fn messages(
     limit: u8,
     before: Option<Snowflake>,
 ) -> Result<Vec<Message>, Error> {
-    persist(PAGE_TIMEOUT, &PAGE_WAITS, || http.messages(channel, limit, before)).await
+    let asked = std::time::Instant::now();
+    let page = persist(PAGE_TIMEOUT, &PAGE_WAITS, || http.messages(channel, limit, before)).await;
+    let took_ms = asked.elapsed().as_millis() as u64;
+    tracing::info!(took_ms, older = before.is_some(), came = page.as_ref().map_or(0, Vec::len), ok = page.is_ok(), "messages asked for");
+    page
 }
 
 async fn persist<T, F: Future<Output = Result<T, Error>>>(
