@@ -199,6 +199,8 @@ let
       # MSYS2's own: font hinting.
       ./gtk/font-rendering.patch
       ./gtk/fractional-scale.patch
+      ./gtk/draw-on-the-card.patch
+      ./gtk/room-between-frames.patch
       ./gtk/native-frame.patch
     ];
     nativeBuildInputs = [

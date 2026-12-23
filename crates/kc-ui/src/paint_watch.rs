@@ -17,6 +17,32 @@ const BUSY: Duration = Duration::from_millis(200);
 /// Looks this many times before giving up.
 const LOOKS: u32 = 10;
 
+thread_local! {
+    static CLICKED: Cell<Option<Instant>> = const { Cell::new(None) };
+}
+
+/// Logs what a click on a channel waited for: until it was opened, until
+/// the window was filled, and until that was drawn. Call it first; what it
+/// returns, when the window is filled.
+pub(crate) fn channel_opens(window: &impl IsA<gtk::Widget>) -> impl FnOnce() + 'static {
+    let since_click = CLICKED.take().map(|clicked| clicked.elapsed());
+    let clock = window.as_ref().frame_clock();
+    let began = Instant::now();
+    move || {
+        let filled = began.elapsed();
+        let Some(clock) = clock else { return };
+        let handler: Rc<Cell<Option<glib::SignalHandlerId>>> = Rc::default();
+        let own = handler.clone();
+        handler.set(Some(clock.connect_after_paint(move |clock| {
+            if let Some(handler) = own.take() {
+                clock.disconnect(handler);
+            }
+            tracing::info!(?since_click, ?filled, drawn = ?began.elapsed(), "a channel was opened");
+        })));
+        clock.request_phase(gtk::gdk::FrameClockPhase::PAINT);
+    }
+}
+
 pub(crate) fn install(window: &impl IsA<gtk::Widget>) {
     let click = gtk::GestureClick::new();
     click.set_button(0);
@@ -32,6 +58,7 @@ pub(crate) fn install(window: &impl IsA<gtk::Widget>) {
 
 fn watch(clock: gtk::gdk::FrameClock) {
     let clicked = Instant::now();
+    CLICKED.set(Some(clicked));
     let painted = Rc::new(Cell::new(None::<Duration>));
     let seen = painted.clone();
     let mut handler = Some(clock.connect_after_paint(move |_| {
