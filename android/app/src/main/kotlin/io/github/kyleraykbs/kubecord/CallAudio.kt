@@ -13,7 +13,6 @@ import android.media.AudioManager
 import android.media.AudioRecord
 import android.media.AudioTrack
 import android.media.MediaRecorder
-import android.media.ToneGenerator
 import android.media.audiofx.AcousticEchoCanceler
 import android.media.audiofx.NoiseSuppressor
 import android.os.Build
@@ -74,9 +73,11 @@ class CallSoundChoice(private val context: Context) {
 
     fun route() = CallDevices.route(CallDevices.input(inputs, input), CallDevices.output(outputs, output))
 
+    @SuppressLint("WrongConstant") // GET_DEVICES_ALL is both of those lint knows.
     fun find(port: Port?): AudioDeviceInfo? =
         port?.let { manager.getDevices(AudioManager.GET_DEVICES_ALL).find { device -> device.id == it.id } }
 
+    @SuppressLint("WrongConstant")
     private fun read() {
         val ports = manager.getDevices(AudioManager.GET_DEVICES_ALL)
             .flatMap { device ->
@@ -176,7 +177,6 @@ class CallAudio(private val context: Context, private val choice: CallSoundChoic
         choice.unwatch()
         if (Build.VERSION.SDK_INT >= 31) manager.removeOnModeChangedListener(mode!!)
         silence()
-        calling(false)
         manager.abandonAudioFocusRequest(focus)
         choice.held = false
     }
@@ -237,21 +237,9 @@ class CallAudio(private val context: Context, private val choice: CallSoundChoic
         }
         route = null
     }
-
-    // The tone while the others are being rung.
-    private var tone: ToneGenerator? = null
-
-    fun calling(on: Boolean) {
-        if (on == (tone != null)) return
-        tone?.release()
-        tone = if (!on) null else runCatching {
-            val stream = if (route?.media == true) AudioManager.STREAM_MUSIC else AudioManager.STREAM_VOICE_CALL
-            ToneGenerator(stream, 50).apply { startTone(ToneGenerator.TONE_SUP_RINGTONE) }
-        }.getOrNull()
-    }
 }
 
-private fun attributes(media: Boolean) = AudioAttributes.Builder()
+fun attributes(media: Boolean) = AudioAttributes.Builder()
     .setUsage(if (media) AudioAttributes.USAGE_MEDIA else AudioAttributes.USAGE_VOICE_COMMUNICATION)
     .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
     .build()

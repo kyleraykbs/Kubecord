@@ -10,6 +10,7 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
@@ -77,6 +78,7 @@ enum class SettingsPage(val title: String, val about: String, val body: @Composa
     NOTIFICATIONS("Notifications", "What makes a sound, running in the background", { NotificationsPage() }),
     LOG("Message Log", "Deleted and edited messages, and how long they are kept", { LogPage(it) }),
     VOICE("Voice and Video", "Microphone, output, camera and screen share quality", { VoicePage(it) }),
+    SOUNDS("Call Sounds", "Joining, muting, calling, seasonal sounds", { SoundsPage(it) }),
     STORAGE("Storage", "Pictures kept on this phone", { StoragePage() }),
 }
 
@@ -222,6 +224,31 @@ private fun VoicePage(model: AppModel) {
     }
     VideoQualitySettings(Modifier.padding(start = 20.dp, end = 20.dp, bottom = 16.dp))
     lockScreenSettings(context)?.let { SettingsRow("Show Calls over the Lock Screen", "Not allowed yet", { context.startActivity(it) }) { Chevron() } }
+}
+
+@Composable
+private fun SoundsPage(model: AppModel) {
+    val row = @Composable { title: String, about: String?, on: Boolean, set: (Boolean) -> Unit ->
+        SwitchRow(title, about, on) {
+            set(it)
+            model.soundsChanged()
+        }
+    }
+    row("Call Sounds", null, Prefs.callSounds) { Prefs.callSounds = it }
+    AnimatedVisibility(Prefs.callSounds) {
+        Column {
+            row("Joining and Leaving", null, Prefs.joinSounds) { Prefs.joinSounds = it }
+            row("Mute and Deafen", null, Prefs.muteSounds) { Prefs.muteSounds = it }
+            row("Calling Someone", null, Prefs.ringSounds) { Prefs.ringSounds = it }
+            row("Your Stream", "Starting, ending, and who watches", Prefs.streamSounds) { Prefs.streamSounds = it }
+            Heading("Sound Pack")
+            row("Seasonal Sounds", "Halloween's and winter's, while they last", Prefs.seasonalSounds) { Prefs.seasonalSounds = it }
+            Options(Prefs.Pack.entries, Prefs.soundPack, { it.label }) {
+                Prefs.soundPack = it
+                model.soundsChanged()
+            }
+        }
+    }
 }
 
 @Composable

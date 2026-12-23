@@ -207,7 +207,7 @@ fun Composer(model: AppModel, chat: Chat?) {
                 }
                 AnimatedVisibility((text.isNotBlank() || uploads.isNotEmpty()) && canSend, enter = scaleIn(Motion.bouncy()) + fadeIn(), exit = scaleOut(Motion.quick()) + fadeOut()) {
                     Box(
-                        Modifier.size(48.dp).pressable(wait == 0, sink = 0.85f, onClick = model::send).clip(CircleShape)
+                        Modifier.size(48.dp).pressable(wait == 0, sink = 0.85f, onClick = { model.send() }).clip(CircleShape)
                             .background(if (wait == 0) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHighest),
                         Alignment.Center,
                     ) {

@@ -1736,7 +1736,7 @@ No stage channels. Video is under "Video on Android" below.
 - **Why a call ended by itself** (another device took it over, say) comes as a
   `VoiceError` just after `VoiceLeft` and goes to Kotlin as `callEnded`: said
   on the call screen for 4 s, else in the app, else in a silent notification.
-  The phone has no sound for a call's end. A ring stops by `CallRinging`, or
+  The phone's sounds for a call: see "The call's sounds" below. A ring stops by `CallRinging`, or
   when our own voice state is in the channel that rings.
 - Ringing is a notification with the phone's ringtone and `FLAG_INSISTENT`;
   over the lock screen by full-screen intent, which Android 14 lets one turn
@@ -1983,6 +1983,29 @@ not yet in a real one.
   one: a software canvas cuts such a layer off at its old place.
 - Hidden channels: `Prefs.hiddenChannels`, told to Rust as `showHidden`. They
   open a page of facts and are never fetched.
+
+### What the desktop had and the phone did not (2026-12-23)
+
+- `UiEvent::HistoryFailed` → `Chat.failed`/`refused`; Try Again is
+  `openChannel`. `History.top` is honoured through `view::at_top`. A server's
+  channels are `channel_list` with the open channel and the call's as `open`,
+  or `channel_tree_with_hidden` with Show Hidden Channels on.
+- A message too long: `send` answers `{"tooLong": …}` instead of true or
+  false, and Kotlin asks. Several messages is `send` again with `split`; a
+  file is made by Kotlin (`Upload.of(text)`) and sent with no text. An answer
+  typed in a notification is still split without asking.
+- **The call's sounds:** `kc_app::call_sounds` has the parts of kc-ui's
+  `sounds.rs` that do not need GTK (finding and fetching Discord's files, who
+  is heard coming and going). kc-ui still has its own copy: moving it onto
+  this one is to be done, and a fix to either belongs in both until then.
+  `app/call_sounds.rs` decides and says `sound` with a file, `CallSounds.kt`
+  plays it. The files are fetched from the first call on (the web app's
+  scripts are several MB); tones play until then. Messages and incoming calls
+  sound as Android's notification channels say, so packs are not for them.
+- `Command::JoinVoice` has `ring`: the session rings once the call exists.
+  A group's Call asks whether to ring (`joinCall` with `ring`). Not on the
+  phone yet: ringing one person of a call, and stopping it.
+- `:app:lintDebug -x buildRust` has no errors; keep it so.
 
 ## Building for Windows (2026-12-22)
 

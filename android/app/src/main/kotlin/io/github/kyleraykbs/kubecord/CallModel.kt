@@ -46,6 +46,8 @@ data class Call(
     val muted: Boolean = false,
     val deafened: Boolean = false,
     val calling: Boolean = false,
+    /** What plays while they are rung; none when switched off. */
+    val ringSound: String? = null,
     val canJoin: Boolean = true,
     val refusal: String? = null,
     val since: Long? = null,
@@ -79,6 +81,9 @@ private data class Speaking(val user: String, val speaking: Boolean)
 
 @Serializable
 private data class Trouble(val text: String)
+
+@Serializable
+private data class Heard(val file: String)
 
 @Serializable
 private data class RingStopped(val channel: String)
@@ -138,6 +143,9 @@ class CallModel(private val scope: CoroutineScope, private val order: CoroutineD
     /** Told why, as no screen may be up. */
     var onEnded: (String) -> Unit = {}
 
+    /** Plays one of the call's sounds. */
+    var onSound: (String) -> Unit = {}
+
     /** Told when our camera did not start. */
     var onCameraFailed: () -> Unit = {}
 
@@ -158,6 +166,7 @@ class CallModel(private val scope: CoroutineScope, private val order: CoroutineD
                 }
             }
             "cameraFailed" -> scope.launch { onCameraFailed() }
+            "sound" -> json.decodeFromString<Heard>(event).let { scope.launch { onSound(it.file) } }
             "callsChanged" -> scope.launch { refresh() }
             "ring" -> json.decodeFromString<Ring>(event).let { scope.launch { ringing(it) } }
             "ringStopped" -> json.decodeFromString<RingStopped>(event).let { scope.launch { stopped(it.channel) } }
@@ -224,7 +233,8 @@ class CallModel(private val scope: CoroutineScope, private val order: CoroutineD
         if (looking == channel) preview = read
     }
 
-    fun join(channel: String) = tell("joinCall", "channel" to channel)
+    /** Starting a call rings the others in it unless not [ring]. */
+    fun join(channel: String, ring: Boolean = true) = tell("joinCall", "channel" to channel, "ring" to ring)
     /** Joins the call that rings, and never rings anyone back. */
     fun accept(channel: String) = tell("acceptCall", "channel" to channel)
     fun leave() = tell("leaveCall")

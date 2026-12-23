@@ -36,6 +36,7 @@ class CallCenter(private val app: Application, val model: AppModel) {
     private val calls = model.calls
     private val scope: CoroutineScope = MainScope()
     val sound = CallSoundChoice(app).apply { onChange = { calls.sound = it } }
+    val sounds = CallSounds(sound)
     val capture = CallCapture(app, calls)
 
     private var rung: Ring? = null
@@ -63,6 +64,7 @@ class CallCenter(private val app: Application, val model: AppModel) {
         )
         calls.onChange = ::changed
         calls.onEnded = ::ended
+        calls.onSound = sounds::play
         calls.onCameraFailed = capture::endCamera
         instance = this
     }

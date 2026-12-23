@@ -5,7 +5,7 @@
 use kc_app::emoji_usage::{self, Used};
 use kc_app::{greeting, links};
 use kc_app::rich::{self, Mention, Piece};
-use kc_app::session::Session;
+use kc_app::session::{History, Session};
 use kc_core::Snowflake;
 use kc_http::cdn;
 use kc_state::{permissions, Channel, ChannelType, GuildEntry, Message, SendState, State};
@@ -542,11 +542,28 @@ pub struct Chat {
     /// The largest file that can be sent here, in bytes.
     pub upload_limit: u64,
     pub loading: bool,
+    /// Its messages could not be fetched, and whether because the account
+    /// may not read them.
+    pub failed: bool,
+    pub refused: bool,
+    /// What was written before may not be read.
+    pub no_history: bool,
     pub reached_top: bool,
     /// Whether anything was loaded yet: an empty channel differs from one
     /// whose messages are on their way.
     pub loaded: bool,
     pub messages: Vec<MessageRow>,
+}
+
+/// The oldest message Discord has of those loaded.
+pub fn oldest<'a>(messages: impl IntoIterator<Item = &'a Message>) -> Option<Snowflake> {
+    messages.into_iter().find(|message| message.send_state == SendState::Sent).map(|message| message.id)
+}
+
+/// Whether nothing is older than `oldest`. A channel whose far end was let go
+/// of since is not at its top any more.
+pub fn at_top(history: &History, oldest: Option<Snowflake>) -> bool {
+    history.reached_top && history.top.is_none_or(|top| oldest.is_none_or(|oldest| oldest <= top))
 }
 
 /// The open channel, for a message column `width` dp wide on a screen of
@@ -570,7 +587,10 @@ pub fn chat(session: &Session, channel: &Channel, width: i32, scale: f32) -> Cha
             can_manage: !channel.is_private() && granted & permissions::MANAGE_MESSAGES != 0,
             upload_limit: upload_limit(session, state, channel),
             loading: history.loading,
-            reached_top: history.reached_top,
+            failed: history.failed && list.is_empty(),
+            refused: history.refused,
+            no_history: !channel.is_private() && granted & permissions::READ_MESSAGE_HISTORY == 0,
+            reached_top: at_top(&history, oldest(list)),
             loaded: messages.is_some() && !history.loading || !list.is_empty(),
             messages: list
                 .iter()

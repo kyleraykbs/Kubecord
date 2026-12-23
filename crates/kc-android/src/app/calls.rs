@@ -6,6 +6,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, MutexGuard};
 use std::time::{Duration, Instant};
 
+use kc_app::call_sounds::{CallSound, Wishes};
 use kc_app::media;
 use kc_app::media::portal::ShareSources;
 use kc_app::media::share_audio::AudioShare;
@@ -20,6 +21,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::accounts::{self, OnSide};
+use super::call_sounds::Sounds;
 use super::{Inner, Shared, to_json};
 
 /// Avatars in a call are asked for at this many pixels.
@@ -42,7 +44,12 @@ const LEAVE_LIMIT: Duration = Duration::from_secs(10);
 pub(super) enum Request {
     /// Joins a voice channel, or the call in a DM (starting it if there is
     /// none, which rings the others).
-    JoinCall { channel: Snowflake },
+    JoinCall {
+        channel: Snowflake,
+        /// Off: a call started here rings nobody.
+        #[serde(default = "super::yes")]
+        ring: bool,
+    },
     /// Joins the call that rings us; never rings anyone back.
     AcceptCall { channel: Snowflake },
     LeaveCall,
@@ -74,6 +81,8 @@ pub(super) enum Request {
     VoicePeople { server: Snowflake },
     /// The DMs with a call going on.
     DmCalls,
+    /// Which sounds of a call are wanted.
+    Sounds { wishes: Wishes },
 }
 
 /// A video's size and framerate, as the desktop offers them.
@@ -139,6 +148,7 @@ pub(super) struct Calls {
     /// stream. Our own camera is among them.
     videos: HashMap<(Snowflake, bool), Incoming>,
     share: Share,
+    pub(super) sounds: Sounds,
     /// A picture of our stream is being sent, and the one to send after it.
     still: Option<Option<Vec<u8>>>,
     /// The interface is about to be told of a change.
@@ -222,6 +232,8 @@ struct CallView {
     deafened: bool,
     /// The others are being rung.
     calling: bool,
+    /// What plays while they are rung; none when switched off.
+    ring_sound: Option<String>,
     can_join: bool,
     /// Why not, when it cannot be joined.
     refusal: Option<&'static str>,
@@ -334,6 +346,7 @@ fn view(inner: &mut Inner, id: Snowflake, named: Option<String>) -> Value {
         (_, Share::Starting) => "starting",
         (_, Share::Live) => "live",
     };
+    let ring_sound = calling.then(|| calls.sounds.file(CallSound::Calling)).flatten();
     session.store.read(|state| {
         let Some(channel) = state.channels.get(&id) else { return Value::Null };
         let people = people(state, channel, own, calls);
@@ -350,6 +363,7 @@ fn view(inner: &mut Inner, id: Snowflake, named: Option<String>) -> Value {
             muted: here.is_some_and(|voice| voice.muted || voice.deafened),
             deafened: here.is_some_and(|voice| voice.deafened),
             calling,
+            ring_sound,
             can_join: refusal.is_none(),
             refusal,
             since: state.call_starts.get(&id).filter(|start| start.exact && !people.is_empty()).map(|start| start.at),
@@ -378,7 +392,7 @@ fn icon(channel: &Channel, person: Option<(Snowflake, Option<&str>)>) -> Option<
 impl Shared {
     pub(super) fn call_request(self: &Arc<Self>, request: Request) -> Value {
         match request {
-            Request::JoinCall { channel } => self.join_call(channel, true),
+            Request::JoinCall { channel, ring } => self.join_call(channel, ring),
             Request::AcceptCall { channel } => {
                 let ringing = self.lock().calls.ringing;
                 match ringing {
@@ -394,18 +408,19 @@ impl Shared {
                     _ => self.notice("The call is over"),
                 }
             }
+            Request::Sounds { wishes } => self.set_sounds(wishes),
             Request::LeaveCall => self.leave_call(),
             Request::DeclineCall { channel } => self.decline_call(channel),
             Request::Mute { muted } => self.set_voice_flags(|voice| {
                 let changed = voice.muted != muted;
                 voice.muted = muted;
                 changed
-            }, |account| Command::SetMute { account, muted }),
+            }, |account| Command::SetMute { account, muted }, if muted { CallSound::Mute } else { CallSound::Unmute }),
             Request::Deafen { deafened } => self.set_voice_flags(|voice| {
                 let changed = voice.deafened != deafened;
                 voice.deafened = deafened;
                 changed
-            }, |account| Command::SetDeafen { account, deafened }),
+            }, |account| Command::SetDeafen { account, deafened }, if deafened { CallSound::Deafen } else { CallSound::Undeafen }),
             Request::UserVolume { user, volume } => self.set_user_volume(user, volume),
             Request::Camera { quality } => return json!(self.start_camera(quality)),
             Request::CameraOff => {
@@ -540,6 +555,9 @@ impl Shared {
             channel_id: id,
             ring,
         });
+        // Once this lets go of the account.
+        let fetching = self.clone();
+        self.runtime.spawn(async move { fetching.fetch_sounds() });
         let calls = &mut inner.calls;
         calls.joining = Some(id);
         calls.link = Link::Connecting;
@@ -584,7 +602,11 @@ impl Shared {
         inner.calls.calling = None;
         inner.calls.end_video();
         inner.calls.left = Some(Instant::now());
+        inner.calls.sounds.left();
         self.command(Command::LeaveVoice { account });
+        if was_in {
+            self.hear(&mut inner.calls, CallSound::VoiceLeave);
+        }
         self.calls_changed();
     }
 
@@ -611,14 +633,17 @@ impl Shared {
         self: &Arc<Self>,
         change: impl FnOnce(&mut VoiceUiState) -> bool,
         command: impl FnOnce(AccountId) -> Command,
+        sound: CallSound,
     ) {
         let mut inner = self.call_side();
+        let inner = &mut *inner;
         let account = inner.account;
         let voice = inner.session.as_mut().and_then(|session| session.voice.as_mut());
         if let (Some(account), Some(voice)) = (account, voice)
             && change(voice)
         {
             self.command(command(account));
+            self.hear(&mut inner.calls, sound);
             self.calls_changed();
         }
     }
@@ -776,6 +801,12 @@ impl Shared {
                 });
                 // As the desktop: the channel's bitrate, 64 kbps in DMs.
                 kc_audio::send::set_channel_bitrate(bitrate.unwrap_or(64_000));
+                if voice != Some(channel_id) {
+                    session.store.read(|state| inner.calls.sounds.joined(state, guild_id, channel_id));
+                }
+                if voice.is_none() {
+                    self.hear(&mut inner.calls, CallSound::VoiceJoin);
+                }
                 match &mut session.voice {
                     Some(voice) if voice.channel_id == channel_id => {}
                     // Moved: the switches stay as they were.
@@ -799,15 +830,18 @@ impl Shared {
                     }
                 }
             }
-            UiEvent::VoiceLeft { account, .. } if current == Some(account) => {
+            UiEvent::VoiceLeft { account, lost } if current == Some(account) => {
                 let mut inner = self.call_side();
+                let inner = &mut *inner;
                 inner.calls.left = None;
                 inner.calls.end_video();
                 if inner.calls.joining.is_none() {
                     inner.calls.calling = None;
                 }
-                if let Some(session) = &mut inner.session {
-                    session.voice = None;
+                // Hanging up was heard as it was tapped.
+                if inner.session.as_mut().is_some_and(|session| session.voice.take().is_some()) {
+                    inner.calls.sounds.left();
+                    self.hear(&mut inner.calls, if lost { CallSound::Disconnected } else { CallSound::VoiceLeave });
                 }
             }
             UiEvent::VoiceSpeaking {
@@ -833,13 +867,17 @@ impl Shared {
             }
             UiEvent::StreamStarted { account } if current == Some(account) => {
                 self.own_voice(|voice, calls| {
-                    voice.streaming = true;
+                    if !std::mem::replace(&mut voice.streaming, true) {
+                        self.hear(calls, CallSound::StreamStart);
+                    }
                     calls.share = Share::Live;
                 });
             }
             UiEvent::StreamStopped { account } if current == Some(account) => {
                 self.own_voice(|voice, calls| {
-                    voice.streaming = false;
+                    if std::mem::replace(&mut voice.streaming, false) {
+                        self.hear(calls, CallSound::StreamStop);
+                    }
                     calls.share = Share::Off;
                 });
             }
@@ -952,6 +990,21 @@ impl Shared {
                     // They answered.
                     inner.calls.calling = None;
                 }
+                if let Some(session) = &inner.session
+                    && let Some(sound) = session.store.read(|state| inner.calls.sounds.someone(state))
+                {
+                    self.hear(&mut inner.calls, sound);
+                }
+            }
+            StoreEvent::StreamUpdated(key) if mine => {
+                let mut inner = self.call_side();
+                let inner = &mut *inner;
+                if let Some(session) = &inner.session
+                    && let Some(sound) = session.store.read(|state| inner.calls.sounds.viewers(state, key))
+                {
+                    self.hear(&mut inner.calls, sound);
+                }
+                return;
             }
             StoreEvent::Ready
             | StoreEvent::VoiceStateUpdated { .. }
@@ -983,6 +1036,7 @@ impl Shared {
         }
         let calls = &mut inner.calls;
         calls.end_video();
+        calls.sounds.left();
         (calls.account, calls.joining, calls.calling, calls.left) = (None, None, None, None);
         self.calls_changed();
     }
@@ -1215,6 +1269,72 @@ mod tests {
         assert_eq!((&call["title"], &call["state"], &call["muted"]), (&json!("Lawn"), &json!("connecting"), &json!(true)));
         phone.event(UiEvent::VoiceLeft { account: ME, lost: true });
         assert_eq!(phone.ask(json!({"do": "call"})), Value::Null);
+    }
+
+    #[test]
+    fn the_call_is_heard_and_a_new_session_is_nobody_leaving() {
+        let phone = Phone::new();
+        let heard = || {
+            let mut said = phone.said.lock().unwrap();
+            let files: Vec<String> = said
+                .iter()
+                .filter(|event| event["type"] == "sound")
+                .map(|event| event["file"].as_str().unwrap().rsplit('/').next().unwrap().to_owned())
+                .collect();
+            said.retain(|event| event["type"] != "sound");
+            files
+        };
+        phone.in_voice(2, Some(5), Some(VOICE));
+        phone.ask(json!({"do": "joinCall", "channel": "20"}));
+        phone.joined(VOICE);
+        phone.joined(VOICE);
+        assert_eq!(heard(), ["voicejoin.wav"], "once, and not for who was there");
+        let store = phone.app.shared.lock().session.as_ref().unwrap().store.clone();
+        let told = |event| phone.app.shared.call_store_event(ME, &event);
+        let update = |user: u64, channel| {
+            phone.in_voice(user, Some(5), channel);
+            told(StoreEvent::VoiceStateUpdated { guild_id: Some(Snowflake(5)), user_id: Snowflake(user) });
+        };
+        update(3, Some(VOICE));
+        update(3, Some(VOICE));
+        update(3, None);
+        assert_eq!(heard(), ["userjoin.wav", "userleave.wav"]);
+
+        // The connection was away: Discord tells anew who is there.
+        store.apply("GUILD_CREATE", &json!({"id": "5", "name": "Garden", "voice_states": []}));
+        told(StoreEvent::VoiceStatesReplaced);
+        assert!(heard().is_empty());
+
+        phone.ask(json!({"do": "mute", "muted": true}));
+        phone.ask(json!({"do": "mute", "muted": true}));
+        phone.ask(json!({"do": "sounds", "wishes": {"muting": false}}));
+        phone.ask(json!({"do": "mute", "muted": false}));
+        assert_eq!(heard(), ["mute.wav"]);
+        phone.ask(json!({"do": "leaveCall"}));
+        phone.event(UiEvent::VoiceLeft { account: ME, lost: false });
+        assert_eq!(heard(), ["voiceleave.wav"], "once");
+
+        // Rung with a sound, which can be switched off.
+        phone.ask(json!({"do": "joinCall", "channel": "10"}));
+        assert!(phone.ask(json!({"do": "call"}))["ringSound"].as_str().unwrap().ends_with("calling.wav"));
+        phone.ask(json!({"do": "sounds", "wishes": {"on": false}}));
+        assert_eq!(phone.ask(json!({"do": "call"}))["ringSound"], Value::Null);
+    }
+
+    #[test]
+    fn a_groups_call_can_be_started_without_ringing() {
+        let phone = Phone::new();
+        let store = phone.app.shared.lock().session.as_ref().unwrap().store.clone();
+        store.apply("CHANNEL_CREATE", &json!({"id": "11", "type": 3, "name": "Weeders", "recipients": [{"id": "2", "username": "ann"}]}));
+        phone.ask(json!({"do": "joinCall", "channel": "11", "ring": false}));
+        assert_eq!(phone.ask(json!({"do": "call"}))["calling"], false);
+        phone.ask(json!({"do": "leaveCall"}));
+        phone.ask(json!({"do": "joinCall", "channel": "11", "ring": true}));
+        assert_eq!(phone.ask(json!({"do": "call"}))["calling"], true);
+        phone.ask(json!({"do": "leaveCall"}));
+        phone.in_voice(2, None, Some(Snowflake(11)));
+        phone.ask(json!({"do": "joinCall", "channel": "11", "ring": true}));
+        assert_eq!(phone.ask(json!({"do": "call"}))["calling"], false, "someone is in it already");
     }
 
     #[test]

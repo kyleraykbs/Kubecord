@@ -32,6 +32,13 @@ class Upload(val file: File, val name: String, val width: Int?, val height: Int?
             return Upload(file, name, width, height)
         }
 
+        /** A text sent as a file. */
+        fun of(context: Context, text: String, name: String): Upload {
+            val file = folder(context).apply { mkdirs() }.resolve(UUID.randomUUID().toString())
+            file.writeText(text)
+            return Upload(file, name, null, null)
+        }
+
         /** Copies left by an app that was closed while sending. */
         fun clear(context: Context) {
             folder(context).deleteRecursively()

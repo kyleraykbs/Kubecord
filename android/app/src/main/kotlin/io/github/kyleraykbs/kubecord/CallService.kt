@@ -62,6 +62,7 @@ class CallService : Service() {
     override fun onDestroy() {
         running = null
         audio?.stop()
+        center?.sounds?.ring(null)
         scope.cancel()
         awake.release()
         super.onDestroy()
@@ -73,7 +74,7 @@ class CallService : Service() {
     fun update() {
         val center = center ?: return
         val call = center.model.calls.call ?: return stopSelf()
-        audio?.calling(call.calling)
+        center.sounds.ring(call.ringSound)
         if (pictureOf != call.icon) {
             pictureOf = call.icon
             picture = null

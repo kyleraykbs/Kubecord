@@ -29,6 +29,7 @@ use tokio::sync::{Notify, oneshot};
 use crate::notify::{self, Notice, Seen};
 use crate::view;
 
+mod call_sounds;
 mod calls;
 mod accounts;
 mod add_app;
@@ -144,6 +145,9 @@ enum Request {
         /// Whether trackers are taken off the links.
         #[serde(default = "yes")]
         clean: bool,
+        /// Too long for one message: send several, as was chosen.
+        #[serde(default)]
+        split: bool,
     },
     Edit {
         channel: Snowflake,
@@ -397,6 +401,7 @@ impl App {
             ready: Notify::new(),
             seen_file: PathBuf::from(config["files"].as_str().unwrap_or_default()).join("newest-message"),
         });
+        shared.lock().calls.sounds.offline = config["offline"] == true;
         let pulses = shared.clone();
         link::on_pulse(move |pulse| pulses.pulse(pulse));
         let events = shared.clone();
@@ -550,9 +555,9 @@ impl Shared {
             Request::Older { channel } => self.load_older(channel),
             Request::Typing => self.send_typing(),
             Request::TypingLine => return self.typing_line(),
-            Request::Send { channel, text, reply_to, mention, tokens, files, clean } => {
+            Request::Send { channel, text, reply_to, mention, tokens, files, clean, split } => {
                 let draft = Draft { text: String::new(), reply_to, mention, files };
-                return Value::Bool(self.send_typed(channel, text, tokens, draft, clean));
+                return self.send_typed(channel, text, tokens, draft, clean, split);
             }
             Request::Edit { channel, message, text, tokens, clean } => {
                 let text = self.edited_text(&text, tokens, clean);
@@ -975,23 +980,20 @@ impl Shared {
                 }
             }
             UiEvent::Error { account, message } => {
-                {
-                    let mut inner = self.lock();
-                    if account.is_some() && account != inner.account {
-                        return;
-                    }
-                    // A channel whose first messages did not come may be
-                    // tried again by opening it again.
-                    if let Some(session) = &mut inner.session
-                        && let Some(channel) = session.selected_channel
-                        && session.store.read(|state| state.messages(channel).is_empty())
-                    {
-                        session.fetched.remove(&channel);
-                        session.history.entry(channel).or_default().loading = false;
-                    }
+                if account.is_some() && account != self.lock().account {
+                    return;
                 }
-                self.mark(changed::MESSAGES);
                 self.notice(message);
+            }
+            UiEvent::HistoryFailed { account, channel, refused } => {
+                self.lock().aside(account, |inner| {
+                    let Some(session) = &mut inner.session else { return };
+                    // Not opened yet, then: opening it again asks again.
+                    session.fetched.remove(&channel);
+                    let history = session.history.entry(channel).or_default();
+                    (history.loading, history.failed, history.refused) = (false, true, refused);
+                });
+                self.mark(changed::MESSAGES);
             }
             UiEvent::Interaction { account, name, data } => self.interaction_event(account, &name, &data),
             UiEvent::AccountChange { account, change } => self.account_change(account, change),
@@ -1048,7 +1050,7 @@ impl Shared {
         });
         let Some(channel) = session.selected_channel else { return };
         session.fetched.insert(channel);
-        session.history.entry(channel).or_default().loading = true;
+        session.history.insert(channel, session::History { loading: true, ..Default::default() });
         self.command(Command::FetchHistory {
             account,
             http: session.http.clone(),
@@ -1449,7 +1451,7 @@ impl Shared {
                 session.last_channel.insert(guild, id);
             }
             if session.fetched.insert(id) {
-                session.history.entry(id).or_default().loading = true;
+                session.history.insert(id, session::History { loading: true, ..Default::default() });
                 self.command(Command::FetchHistory {
                     account,
                     http: session.http.clone(),
@@ -1468,7 +1470,8 @@ impl Shared {
             inner.shown = true;
         }
         self.read_open_channel();
-        self.mark(changed::MESSAGES | changed::TYPING);
+        // The list keeps the open channel, picked or not.
+        self.mark(changed::MESSAGES | changed::TYPING | changed::CHANNELS);
     }
 
     fn history_loaded(&self, account: AccountId, channel: Snowflake) {
@@ -1478,19 +1481,18 @@ impl Shared {
     fn note_history(inner: &mut Inner, channel: Snowflake) {
         let first_page = usize::from(pages::initial_page(inner.window_height));
         let Some(session) = &mut inner.session else { return };
-        let count = session.store.read(|state| {
-            state.messages.get(&channel).map_or(0, |buffer| {
-                buffer
-                    .messages()
-                    .iter()
-                    .filter(|message| message.send_state == SendState::Sent)
-                    .count()
-            })
+        let (count, oldest) = session.store.read(|state| {
+            let messages = state.messages.get(&channel).map(|buffer| buffer.messages()).unwrap_or_default();
+            (messages.iter().filter(|message| message.send_state == SendState::Sent).count(), view::oldest(messages))
         });
         let history = session.history.entry(channel).or_default();
         history.loading = false;
+        history.failed = false;
         // Fewer than were asked for: that is all there is.
-        history.reached_top |= count < first_page;
+        if count < first_page {
+            history.reached_top = true;
+            history.top = oldest;
+        }
     }
 
     fn load_older(self: &Arc<Self>, channel: Snowflake) {
@@ -1498,16 +1500,9 @@ impl Shared {
         let account = inner.account;
         let page = pages::scroll_page(inner.window_height);
         let Some(session) = &mut inner.session else { return };
-        let oldest = session.store.read(|state| {
-            let messages = state.messages.get(&channel)?.messages();
-            messages
-                .iter()
-                .find(|message| message.send_state == SendState::Sent)
-                .map(|message| message.id)
-        });
-        let Some(oldest) = oldest else { return };
+        let Some(oldest) = session.store.read(|state| view::oldest(state.messages.get(&channel)?.messages())) else { return };
         let history = session.history.entry(channel).or_default();
-        if history.loading || history.reached_top {
+        if history.loading || view::at_top(history, Some(oldest)) {
             return;
         }
         history.loading = true;
@@ -1516,7 +1511,7 @@ impl Shared {
         self.mark(changed::MESSAGES);
         let shared = self.clone();
         self.runtime.spawn(async move {
-            let result = http.messages(channel, page, Some(oldest)).await;
+            let result = pages::messages(&http, channel, page, Some(oldest)).await;
             {
                 let mut inner = shared.lock();
                 let known = account.and_then(|account| {
@@ -1525,6 +1520,7 @@ impl Shared {
                         history.loading = false;
                         if let Ok(messages) = &result {
                             history.reached_top = messages.len() < usize::from(page);
+                            history.top = messages.iter().map(|message| message.id).min().or(Some(oldest));
                         }
                         Some(())
                     })

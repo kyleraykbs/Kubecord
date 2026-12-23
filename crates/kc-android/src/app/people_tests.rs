@@ -445,6 +445,51 @@ fn signing_in_again_takes_the_old_logins_place() {
 }
 
 #[test]
+fn channels_not_picked_are_listed_only_when_open_or_asked_for() {
+    let phone = Phone::new(1017, vec![]);
+    let channel = |id: u64| json!({"id": id.to_string(), "type": 0, "name": format!("c{id}"), "position": id});
+    phone.store().apply("READY", &json!({
+        "v": 9, "session_id": "s", "user": {"id": "1017", "username": "me"},
+        "guilds": [{"id": "50", "name": "g", "owner_id": "2", "roles": [{"id": "50", "name": "@everyone", "permissions": "68608"}],
+            "features": ["COMMUNITY", "GUILD_ONBOARDING", "GUILD_SERVER_GUIDE"], "channels": [channel(60), channel(61)]}],
+        "user_guild_settings": [{"guild_id": "50", "flags": 1 << 14, "channel_overrides": [{"channel_id": "60", "flags": 1 << 12}]}],
+    }));
+    let listed = || {
+        let sections = phone.ask(json!({"do": "channels", "server": "50"}));
+        let rows = sections.as_array().unwrap().iter().flat_map(|section| section["channels"].as_array().unwrap().clone());
+        rows.map(|row| row["id"].as_str().unwrap().to_owned()).collect::<Vec<_>>()
+    };
+    assert_eq!(listed(), ["60"]);
+    phone.ask(json!({"do": "openChannel", "channel": "61"}));
+    assert_eq!(listed(), ["60", "61"], "the one open stays");
+    phone.ask(json!({"do": "openChannel", "channel": "60"}));
+    assert_eq!(listed(), ["60"]);
+    phone.ask(json!({"do": "showHidden", "on": true}));
+    assert_eq!(listed(), ["60", "61"]);
+}
+
+#[test]
+fn messages_that_did_not_load_say_so_and_are_asked_for_again() {
+    let phone = Phone::new(1016, vec![]);
+    let chat = || phone.ask(json!({"do": "chat", "channel": "10", "width": 300, "scale": 3.0}));
+    let fail = |refused| phone.event(UiEvent::HistoryFailed { account: ME, channel: DM, refused });
+    phone.ask(json!({"do": "openChannel", "channel": "10"}));
+    assert_eq!((&chat()["loading"], &chat()["failed"]), (&json!(true), &json!(false)));
+    fail(false);
+    assert_eq!((&chat()["loading"], &chat()["failed"], &chat()["refused"]), (&json!(false), &json!(true), &json!(false)));
+    // Opened again, it is on its way again.
+    phone.ask(json!({"do": "openChannel", "channel": "10"}));
+    assert_eq!((&chat()["loading"], &chat()["failed"]), (&json!(true), &json!(false)));
+    fail(true);
+    assert_eq!(chat()["refused"], true);
+    // What is there after all is shown.
+    let message = json!({"id": "70", "channel_id": "10", "type": 0, "content": "hi", "timestamp": "2026-12-22T10:00:00.000000+00:00",
+        "author": {"id": "2", "username": "ann"}});
+    phone.store().load_history(DM, vec![serde_json::from_value(message).unwrap()]);
+    assert_eq!(chat()["failed"], false);
+}
+
+#[test]
 fn what_is_sent_stays_with_the_account_it_was_written_on() {
     let taken = |channel: &str| {
         json!({"id": "9000", "channel_id": channel, "type": 0, "content": "", "timestamp": "2026-12-22T10:00:00.000000+00:00",
@@ -458,7 +503,12 @@ fn what_is_sent_stays_with_the_account_it_was_written_on() {
 
     // Two parts, and the account is switched before they are out.
     let long = format!("{} {}", "a".repeat(1990), "b".repeat(1990));
-    assert_eq!(phone.ask(json!({"do": "send", "channel": "10", "text": long, "replyTo": null})), true);
+    let asks = phone.ask(json!({"do": "send", "channel": "10", "text": long, "replyTo": null}));
+    let long_one = &asks["tooLong"];
+    assert_eq!((&long_one["length"], &long_one["limit"], &long_one["parts"]), (&json!(3981), &json!(2000), &json!(2)));
+    assert_eq!((&long_one["mayAttach"], &long_one["slowmode"], &long_one["filesFull"]), (&json!(true), &json!(false), &json!(false)));
+    assert_eq!(long_one["text"], long.as_str());
+    assert_eq!(phone.ask(json!({"do": "send", "channel": "10", "text": long, "replyTo": null, "split": true})), true);
     phone.ask(json!({"do": "switchAccount", "account": "second"}));
     let sends = |asked: &Mutex<Vec<String>>, channel: &str| {
         let start = format!("POST /channels/{channel}/messages");

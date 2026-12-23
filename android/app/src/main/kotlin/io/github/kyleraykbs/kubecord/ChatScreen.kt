@@ -49,6 +49,8 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -59,6 +61,7 @@ import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -92,6 +95,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -128,7 +132,12 @@ fun ChatScreen(model: AppModel) {
                 val scale = LocalDensity.current.density
                 LaunchedEffect(width, scale) { model.setChatSize(width, scale) }
                 when {
+                    chat?.failed == true && chat.refused ->
+                        Nothing("You Can't Read This Channel", "Discord did not allow its messages to be read.")
+                    chat?.failed == true -> Nothing("Messages Did Not Load", "Discord did not answer.") { model.openChannel(chat.id) }
                     chat == null || !chat.loaded -> Box(Modifier.fillMaxSize(), Alignment.Center) { CircularProgressIndicator() }
+                    chat.messages.isEmpty() && chat.noHistory ->
+                        Nothing("No Message History", "You are not allowed to see what was written here before.")
                     chat.messages.isEmpty() -> Box(Modifier.fillMaxSize(), Alignment.Center) {
                         Text("No messages yet", color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
@@ -146,6 +155,7 @@ fun ChatScreen(model: AppModel) {
     if (sharing?.asking == true) ShareSheet(sharing)
     model.talk.form?.let { FormSheet(model, it) }
     model.tooLarge.firstOrNull()?.let { TooLargeDialog(model, it) }
+    model.tooLong?.let { TooLongDialog(model, it) }
     val player = model.player
     LaunchedEffect(model.calls.call != null, model.calls.sound.held) { player.callChanged() }
     LaunchedEffect(model.channel, model.chatShown) { if (!model.chatShown) player.pause() }
@@ -153,6 +163,37 @@ fun ChatScreen(model: AppModel) {
 }
 
 private enum class Overlay { Search, Pins }
+
+/** Asks how a text too long for one message goes; put away, it stays in the box. */
+@Composable
+private fun TooLongDialog(model: AppModel, long: TooLong) {
+    val context = LocalContext.current
+    AlertDialog(
+        model::keepWriting,
+        title = { Text("This Message Is Too Long") },
+        text = { Text("It has ${long.length} characters and one message holds ${long.limit}. ${long.reason}".trim()) },
+        confirmButton = {
+            Column(horizontalAlignment = Alignment.End) {
+                TextButton({ model.sendAsFile(context) }, enabled = long.asFile) { Text("Send as a File") }
+                TextButton(model::sendInParts, enabled = !long.slowmode) { Text("Send as ${long.parts} Messages") }
+                TextButton(model::keepWriting) { Text("Cancel") }
+            }
+        },
+    )
+}
+
+/** Why no messages are here. */
+@Composable
+private fun Nothing(title: String, text: String, again: (() -> Unit)? = null) {
+    Column(
+        Modifier.fillMaxSize().padding(32.dp),
+        Arrangement.spacedBy(6.dp, Alignment.CenterVertically), Alignment.CenterHorizontally,
+    ) {
+        Text(title, style = MaterialTheme.typography.titleMedium, textAlign = TextAlign.Center)
+        Text(text, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
+        if (again != null) Button(again, Modifier.padding(top = 10.dp)) { Text("Try Again") }
+    }
+}
 
 @Composable
 private fun Header(model: AppModel, show: (Overlay) -> Unit) {
@@ -178,9 +219,9 @@ private fun Header(model: AppModel, show: (Overlay) -> Unit) {
             if (chat != null) {
                 IconButton({ show(Overlay.Search) }) { Icon(painterResource(R.drawable.search), "Search Messages") }
             }
-            if (chat?.private == true) CallButton(model.calls, chat.id)
             // Who is here: one person's profile, or the member list.
             val person = model.dms.firstOrNull { it.id == chat?.id }?.user
+            if (chat?.private == true) CallButton(model.calls, chat.id, group = person == null)
             if (person != null) IconButton({ model.people.openProfile(person, null) }) {
                 Icon(painterResource(R.drawable.person), "Profile")
             } else if (chat != null) IconButton({ model.people.open(Page.MemberList(chat.id)) }) {

@@ -13,6 +13,8 @@ import kotlin.reflect.KProperty
  * changes. Set from the main thread. */
 object Prefs {
     enum class Look(val label: String) { SYSTEM("Same as Phone"), LIGHT("Light"), DARK("Dark") }
+    /** Sounds of a call; `key` is the Rust side's name. */
+    enum class Pack(val label: String, val key: String) { DEFAULT("Discord Default", "classic"), HALLOWEEN("Halloween", "halloween"), WINTER("Winter", "winter") }
     enum class Clock(val label: String) { SYSTEM("Same as Phone"), HOURS_12("12-Hour"), HOURS_24("24-Hour") }
 
     private var store: SharedPreferences? = null
@@ -26,10 +28,20 @@ object Prefs {
     var playGifs by switch("play-gifs", true)
     /** Whether others see that you are typing. */
     var showTyping by switch("show-typing", true)
-    /** Channels the account may not view are listed too, locked. */
+    /** Channels not picked in Browse Channels are listed too, and, locked,
+     * those the account may not view. */
     var hiddenChannels by switch("hidden-channels", false)
     /** Whether trackers are taken off the links you send. */
     var cleanLinks by switch("clean-links", true)
+
+    var callSounds by switch("call-sounds", true)
+    var joinSounds by switch("join-sounds", true)
+    var muteSounds by switch("mute-sounds", true)
+    var ringSounds by switch("ring-sounds", true)
+    var streamSounds by switch("stream-sounds", true)
+    /** Halloween's and winter's own, while they last. */
+    var seasonalSounds by switch("seasonal-sounds", true)
+    var soundPack by choice("sound-pack", Pack.DEFAULT)
 
     fun load(context: Context) {
         val opened = context.getSharedPreferences("settings", Context.MODE_PRIVATE)

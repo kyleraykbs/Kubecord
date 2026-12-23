@@ -13,8 +13,14 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.serializer
 import org.json.JSONArray
+import org.json.JSONObject
 
 /** Discord wants a captcha: the page showing it, and the browser it is for. */
 class Captcha(val page: String, val userAgent: String)
@@ -141,6 +147,7 @@ class AppModel(
         scope.launch {
             withContext(order) {
                 if (Prefs.hiddenChannels) bridge.ask("showHidden", "on" to true)
+                bridge.ask("sounds", "wishes" to soundWishes())
                 tokens.load().forEachIndexed { index, login ->
                     bridge.ask(
                         "resume", "token" to login.token, "name" to login.name, "key" to login.account, "front" to (index == 0),
@@ -151,6 +158,12 @@ class AppModel(
             started = true
         }
     }
+
+    private fun soundWishes() = JSONObject().put("on", Prefs.callSounds).put("joining", Prefs.joinSounds).put("muting", Prefs.muteSounds)
+        .put("calling", Prefs.ringSounds).put("streams", Prefs.streamSounds).put("pack", Prefs.soundPack.key).put("seasonal", Prefs.seasonalSounds)
+
+    /** What Settings says of the call's sounds changed. */
+    fun soundsChanged() = tell("sounds", "wishes" to soundWishes())
 
     override fun onEvent(event: String) {
         val text = event
@@ -289,6 +302,7 @@ class AppModel(
         player.close()
         sharing.stop()
         tooLarge = emptyList()
+        tooLong = null
         draftsOf = null
         wantedServer = null
         people.closeAll()
@@ -354,6 +368,7 @@ class AppModel(
     fun openChannel(id: String) {
         if (channel != id) {
             sharing.stop()
+            tooLong = null
             talk.jumpTo = null
             chat = null
             typing = ""
@@ -450,7 +465,32 @@ class AppModel(
         if (Prefs.showTyping && text.isNotBlank() && !text.startsWith("/")) tell("typing")
     }
 
-    fun send() {
+    /** A message of the open channel that is too long: how it goes is asked. */
+    var tooLong by mutableStateOf<TooLong?>(null)
+        private set
+
+    fun keepWriting() {
+        tooLong = null
+    }
+
+    fun sendInParts() {
+        tooLong = null
+        send(split = true)
+    }
+
+    fun sendAsFile(context: Context) {
+        val long = tooLong ?: return
+        val open = channel ?: return
+        tooLong = null
+        scope.launch {
+            val file = withContext(Dispatchers.IO) { runCatching { Upload.of(context.applicationContext, long.text, "message.txt") }.getOrNull() }
+                ?: return@launch noticeQueue.send("The file could not be made")
+            if (channel != open) return@launch file.file.delete().let {}
+            send(asFile = file)
+        }
+    }
+
+    fun send(split: Boolean = false, asFile: Upload? = null) {
         val open = channel ?: return
         if (editing != null) return saveEdit(open)
         val text = drafts[open].orEmpty()
@@ -465,10 +505,18 @@ class AppModel(
         keepDraft(open)
         uploads.remove(open)
         scope.launch {
-            val sent = read<Boolean>(
-                "send", "channel" to open, "text" to text, "replyTo" to reply?.id,
-                "tokens" to tokens, "mention" to ping, "clean" to Prefs.cleanLinks, "files" to JSONArray(files.map(Upload::toJson)),
-            ) == true
+            val answer = read<JsonElement>(
+                "send", "channel" to open, "text" to if (asFile == null) text else "", "replyTo" to reply?.id,
+                "tokens" to tokens, "mention" to ping, "clean" to Prefs.cleanLinks, "split" to split,
+                "files" to JSONArray((files + listOfNotNull(asFile)).map(Upload::toJson)),
+            )
+            val sent = (answer as? JsonPrimitive)?.booleanOrNull == true
+            if (!sent) {
+                asFile?.file?.delete()
+                talk.ping = ping
+                val long = (answer as? JsonObject)?.get("tooLong")
+                if (long != null && channel == open) tooLong = json.decodeFromJsonElement<TooLong>(long)
+            }
             // Not sent (too long, say): the text goes back unless something
             // new was typed.
             if (!sent) {

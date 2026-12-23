@@ -17,8 +17,8 @@ use kc_core::Snowflake;
 use kc_http::commands::context;
 use kc_http::search::{Has, Scope, Sort, Tab};
 use kc_http::{Command, CommandIndex, CommandOption, CommandScope, Gif, HttpClient, InteractionPlace, NewPoll, Outgoing};
-use kc_state::{Message, SendState, StickerPack, StoreEvent, permissions};
-use serde::Deserialize;
+use kc_state::{Channel, Message, SendState, StickerPack, StoreEvent, permissions};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::{Draft, Inner, Shared, Upload, changed, to_json, upload};
@@ -265,6 +265,24 @@ fn units(text: &str, characters: i32) -> usize {
 fn message_limit(inner: &Inner) -> usize {
     let nitro = inner.session.as_ref().and_then(|session| session.user.as_ref()?.premium_type) == Some(2);
     if nitro { MESSAGE_LIMIT_NITRO } else { MESSAGE_LIMIT }
+}
+
+/// As many files as one message carries.
+const MOST_FILES: usize = 10;
+
+/// A text too long for one message: how it goes is asked. As several
+/// messages it is sent again with `split`; as a file, `text` is attached.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct TooLong {
+    length: usize,
+    limit: usize,
+    parts: usize,
+    /// The second part would be refused.
+    slowmode: bool,
+    may_attach: bool,
+    files_full: bool,
+    text: String,
 }
 
 impl Shared {
@@ -1127,7 +1145,8 @@ impl Shared {
     // -- sending -------------------------------------------------------------
 
     /// The desktop's `send_current`: what is typed becomes a command or one
-    /// or more messages. False when it stays in the box.
+    /// or more messages. False when it stays in the box, and a [`TooLong`]
+    /// when it first has to be asked how it goes.
     pub(super) fn send_typed(
         self: &Arc<Self>,
         channel: Snowflake,
@@ -1135,20 +1154,27 @@ impl Shared {
         tokens: Vec<(String, String)>,
         draft: Draft,
         clean: bool,
-    ) -> bool {
-        let Some(account) = self.lock().account else { return false };
+        split: bool,
+    ) -> Value {
+        let Some(account) = self.lock().account else { return json!(false) };
         let mut content = self.outgoing(&typed, tokens);
+        // What a file would hold: names rather than mention codes.
+        let mut readable = typed.trim().to_owned();
         if draft.files.is_empty() && content.starts_with('/') {
             match self.run_command_line(channel, content, &typed) {
-                Ok(run) => return run,
-                Err(text) => content = text,
+                Ok(run) => return json!(run),
+                Err(text) => {
+                    readable.clone_from(&text);
+                    content = text;
+                }
             }
         }
         if clean {
             content = link_tracking::strip_tracking(&content);
+            readable = link_tracking::strip_tracking(&readable);
         }
         if content.is_empty() && draft.files.is_empty() {
-            return false;
+            return json!(false);
         }
         let limit = self.message_limit();
         let mut texts = compose::split_message(&content, limit);
@@ -1156,19 +1182,29 @@ impl Shared {
             texts.push(String::new());
         }
         let slowmode = self.lock().session.as_ref().and_then(|session| session.store.read(|state| state.slowmode(channel)));
-        if texts.len() > 1 && slowmode.is_some() {
-            self.notice(format!(
-                "Slowmode is on here, so this can't be split into {} messages: shorten it to {limit} characters",
-                texts.len()
-            ));
-            return false;
-        }
         if let Some(until) = self.lock().talk.slow_until.get(&channel).copied()
             && let left = until.saturating_duration_since(Instant::now())
             && !left.is_zero()
         {
             self.notice(format!("Slowmode is on: you can send again in {} s", left.as_secs() + 1));
-            return false;
+            return json!(false);
+        }
+        if texts.len() > 1 && !(split && slowmode.is_none()) {
+            let may_attach = self.lock().session.as_ref().is_some_and(|session| {
+                session.store.read(|state| {
+                    state.channels.get(&channel).is_some_and(Channel::is_private) || state.can(channel, permissions::ATTACH_FILES)
+                })
+            });
+            let too_long = TooLong {
+                length: content.chars().count(),
+                limit,
+                parts: texts.len(),
+                slowmode: slowmode.is_some(),
+                may_attach,
+                files_full: draft.files.len() >= MOST_FILES,
+                text: readable,
+            };
+            return json!({"tooLong": too_long});
         }
         emoji_usage::record_message(&content);
 
@@ -1194,7 +1230,7 @@ impl Shared {
         if let Some(seconds) = slowmode {
             self.start_slowmode(account, channel, Duration::from_secs(seconds.into()));
         }
-        true
+        json!(true)
     }
 
     /// Sends text as it is, from a notification. False when there is none.

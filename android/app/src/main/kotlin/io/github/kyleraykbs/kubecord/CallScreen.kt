@@ -430,23 +430,23 @@ private fun leaves(calls: CallModel): String? = calls.call?.let { call ->
  * leaving a call on another account unless that was asked (`true`).
  */
 @Composable
-private fun rememberJoin(calls: CallModel): (String, Boolean) -> Unit {
+private fun rememberJoin(calls: CallModel): (channel: String, asked: Boolean, ring: Boolean) -> Unit {
     val context = LocalContext.current
-    var waiting by remember { mutableStateOf<String?>(null) }
-    val join = { channel: String ->
-        calls.join(channel)
+    var waiting by remember { mutableStateOf<Pair<String, Boolean>?>(null) }
+    val join = { channel: String, ring: Boolean ->
+        calls.join(channel, ring)
         context.startActivity(CallActivity.intent(context, CallActivity.SHOW, channel))
     }
     val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
         // Refused: they can still listen.
-        waiting?.let(join)
+        waiting?.let { (channel, ring) -> join(channel, ring) }
         waiting = null
     }
-    val allowed = { channel: String ->
+    val enter = { channel: String, ring: Boolean ->
         if (CallCenter.instance?.sound?.microphoneAllowed != false) {
-            join(channel)
+            join(channel, ring)
         } else {
-            waiting = channel
+            waiting = channel to ring
             ask.launch(Manifest.permission.RECORD_AUDIO)
         }
     }
@@ -459,13 +459,13 @@ private fun rememberJoin(calls: CallModel): (String, Boolean) -> Unit {
             confirmButton = {
                 TextButton({
                     leaving = null
-                    allowed(channel)
+                    enter(channel, true)
                 }) { Text("Leave and Join") }
             },
             dismissButton = { TextButton({ leaving = null }) { Text("Cancel") } },
         )
     }
-    return { channel, asked -> if (asked || leaves(calls) == null) allowed(channel) else leaving = channel }
+    return { channel, asked, ring -> if (asked || leaves(calls) == null) enter(channel, ring) else leaving = channel }
 }
 
 /** The call going on, wherever one is in the app: a tap opens it. */
@@ -498,12 +498,12 @@ fun CallBar(calls: CallModel) {
 
 /** In a DM's header: call, or join the call going on. */
 @Composable
-fun CallButton(calls: CallModel, channel: String) {
+fun CallButton(calls: CallModel, channel: String, group: Boolean = false) {
     if (calls.isIn(channel)) return
     val join = rememberJoin(calls)
     val going = channel in calls.dmCalls
     if (going) {
-        Button({ join(channel, false) }, contentPadding = PaddingValues(horizontal = 14.dp)) { Text("Join Call") }
+        Button({ join(channel, false, true) }, contentPadding = PaddingValues(horizontal = 14.dp)) { Text("Join Call") }
         return
     }
     // Ringing someone by a stray tap is asked about first.
@@ -514,12 +514,17 @@ fun CallButton(calls: CallModel, channel: String) {
         title = { Text("Start a call?") },
         text = leaves(calls)?.let { { Text(it) } },
         confirmButton = {
-            TextButton({
+            val start = { ring: Boolean ->
                 asking = false
-                join(channel, true)
-            }) { Text("Call") }
+                join(channel, true, ring)
+            }
+            if (group) Column(horizontalAlignment = Alignment.End) {
+                TextButton({ start(true) }) { Text("Call and Ring Everyone") }
+                TextButton({ start(false) }) { Text("Join Silently") }
+                TextButton({ asking = false }) { Text("Cancel") }
+            } else TextButton({ start(true) }) { Text("Call") }
         },
-        dismissButton = { TextButton({ asking = false }) { Text("Cancel") } },
+        dismissButton = if (group) null else ({ TextButton({ asking = false }) { Text("Cancel") } }),
     )
 }
 
@@ -557,7 +562,7 @@ fun CallOverlay(model: AppModel) {
         ModalBottomSheet({ calls.look(null) }) {
             VoicePreview(call, calls.isIn(call.channel), model.calls.call != null) {
                 calls.look(null)
-                join(call.channel, false)
+                join(call.channel, false, true)
             }
         }
     }

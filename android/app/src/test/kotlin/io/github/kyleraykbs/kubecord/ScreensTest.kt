@@ -4,10 +4,12 @@ import android.app.Application
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.os.Looper
+import android.view.View
 import androidx.activity.ComponentActivity
 import androidx.compose.material3.Surface
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasText
@@ -17,6 +19,7 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipe
@@ -48,6 +51,8 @@ class ScreensTest {
     private val asked = CopyOnWriteArrayList<JSONObject>()
     private var signedIn = true
     private var call = "null"
+    private var chat = CHAT
+    private var sent = "true"
     private var login = """{"busy": false}"""
 
     private fun model() = AppModel(TokenStore(RuntimeEnvironment.getApplication()), bridge = { request ->
@@ -59,9 +64,10 @@ class ScreensTest {
             "servers" -> SERVERS
             "channels" -> CHANNELS
             "dms" -> DMS
-            "chat" -> CHAT
+            "chat" -> chat
             "typingLine" -> "\"Ann is typing…\""
-            "send", "edit" -> "true"
+            "send" -> sent
+            "edit" -> "true"
             "emojis" -> EMOJIS
             "call" -> call
             "callIn" -> LOOKED_AT
@@ -86,7 +92,10 @@ class ScreensTest {
         compose.waitForIdle()
         val file = File("build/screens/$name.png").apply { parentFile!!.mkdirs() }
         file.outputStream().use {
-            val view = compose.activity.window.decorView
+            // A dialog is a window of its own, over the others.
+            val global = Class.forName("android.view.WindowManagerGlobal")
+            val views = global.getDeclaredField("mViews").apply { isAccessible = true }.get(global.getMethod("getInstance").invoke(null))
+            val view = (views as List<*>).filterIsInstance<View>().last { it.width > 0 && it.isShown }
             val bitmap = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)
             compose.runOnUiThread { view.draw(Canvas(bitmap)) }
             bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)
@@ -94,6 +103,104 @@ class ScreensTest {
     }
 
     private fun asked(what: String) = asked.filter { it.getString("do") == what }
+
+    @Test
+    fun messagesThatDidNotLoad() {
+        chat = """{"id": "10", "title": "general", "failed": true}"""
+        val model = model()
+        show(model)
+        compose.runOnIdle { model.openChannel("10") }
+        compose.waitUntilAtLeastOneExists(hasText("Messages Did Not Load"))
+        picture("history-failed")
+        compose.onNodeWithText("Try Again").performClick()
+        compose.waitUntil { asked("openChannel").size == 2 }
+        chat = """{"id": "10", "title": "general", "failed": true, "refused": true}"""
+        model.onEvent("""{"type": "changed", "what": ["messages"]}""")
+        compose.waitUntilAtLeastOneExists(hasText("You Can't Read This Channel"))
+        compose.onNodeWithText("Try Again").assertDoesNotExist()
+    }
+
+    @Test
+    fun aMessageThatIsTooLong() {
+        val model = model()
+        show(model)
+        compose.runOnIdle { model.openChannel("10") }
+        compose.waitUntilAtLeastOneExists(hasText("Good morning", substring = true))
+        compose.onNodeWithText("Message #general").performTextInput("a long story")
+        sent = """{"tooLong": {"length": 5210, "limit": 2000, "parts": 3, "slowmode": false, "mayAttach": true, "filesFull": false, "text": "a long story"}}"""
+        compose.onNodeWithContentDescription("Send").performClick()
+        compose.waitUntilAtLeastOneExists(hasText("This Message Is Too Long"))
+        picture("too-long")
+        // Cancelled, it is still in the box.
+        compose.onNodeWithText("Cancel").performClick()
+        compose.waitForIdle()
+        assertTrue(model.drafts["10"] == "a long story" && model.tooLong == null)
+
+        compose.onNodeWithContentDescription("Send").performClick()
+        compose.waitUntilAtLeastOneExists(hasText("Send as 3 Messages"))
+        sent = "true"
+        compose.onNodeWithText("Send as 3 Messages").performClick()
+        compose.waitUntil { asked("send").size == 3 }
+        assertTrue(asked("send").last().run { getBoolean("split") && getString("text") == "a long story" })
+        compose.waitUntil { model.drafts["10"].isNullOrEmpty() }
+
+        compose.runOnIdle { model.edited("a long story") }
+        sent = """{"tooLong": {"length": 5210, "limit": 2000, "parts": 3, "slowmode": true, "mayAttach": true, "filesFull": false, "text": "a long story"}}"""
+        compose.runOnIdle { model.send() }
+        compose.waitUntilAtLeastOneExists(hasText("Slowmode is on here", substring = true))
+        compose.onNodeWithText("Send as 3 Messages").assertIsNotEnabled()
+        sent = "true"
+        compose.onNodeWithText("Send as a File").performClick()
+        // Written on another thread, and gone on with on this one.
+        compose.waitUntil(5000) {
+            shadowOf(Looper.getMainLooper()).idle()
+            asked("send").size == 5
+        }
+        val file = asked("send").last().run {
+            assertTrue(getString("text").isEmpty())
+            getJSONArray("files").getJSONObject(0)
+        }
+        assertTrue(file.getString("name") == "message.txt" && File(file.getString("path")).readText() == "a long story")
+    }
+
+    @Test
+    fun aGroupsCallAsksWhomItRings() {
+        shadowOf(RuntimeEnvironment.getApplication()).grantPermissions(android.Manifest.permission.RECORD_AUDIO)
+        chat = """{"id": "31", "title": "Book Club", "private": true, "canSend": true, "loaded": true}"""
+        val model = model()
+        show(model)
+        compose.runOnIdle { model.openChannel("31") }
+        compose.waitUntilAtLeastOneExists(hasContentDescription("Call"))
+        compose.onNodeWithContentDescription("Call").performClick()
+        compose.waitUntilAtLeastOneExists(hasText("Call and Ring Everyone"))
+        picture("call-group")
+        assertTrue(asked("joinCall").isEmpty())
+        compose.onNodeWithText("Join Silently").performClick()
+        compose.waitUntil { asked("joinCall").size == 1 }
+        assertTrue(!asked("joinCall").single().getBoolean("ring"))
+    }
+
+    @Test
+    fun callSoundsAreChosen() {
+        val model = model()
+        show(model)
+        compose.runOnIdle { model.showSettings(true) }
+        compose.onNodeWithText("Call Sounds").performScrollTo().performClick()
+        compose.waitUntilAtLeastOneExists(hasText("Seasonal Sounds"))
+        compose.waitForIdle()
+        picture("settings-sounds")
+        assertTrue(Prefs.seasonalSounds)
+        compose.onNodeWithText("Mute and Deafen").performClick()
+        compose.onNodeWithText("Winter").performClick()
+        compose.waitUntil { asked("sounds").size == 2 }
+        asked("sounds").last().getJSONObject("wishes").run {
+            assertTrue(getBoolean("on") && !getBoolean("muting") && getBoolean("seasonal") && getString("pack") == "winter")
+        }
+        compose.runOnIdle {
+            Prefs.muteSounds = true
+            Prefs.soundPack = Prefs.Pack.DEFAULT
+        }
+    }
 
     @Test
     fun loggingIn() {

@@ -70,7 +70,7 @@ fun ServerMenuView(model: AppModel) {
         SheetRow("Your Permissions") {
             people.open(Page.Admin(place("allowed", "server" to server.id, "user" to server.me)))
         }
-        SwitchRow("Show Hidden Channels", Prefs.hiddenChannels, "In every server. What is in them stays hidden.") {
+        SwitchRow("Show Hidden Channels", Prefs.hiddenChannels, "In every server: those you did not pick, and those you may not open.") {
             people.showHidden(it)
         }
         SheetRow("Edit Server Profile") { people.open(Page.EditProfile(server.id)) }

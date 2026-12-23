@@ -264,6 +264,11 @@ data class Chat(
     val canManage: Boolean = false,
     val uploadLimit: Long = 0,
     val loading: Boolean = false,
+    /** Its messages could not be fetched, and whether as they may not be read. */
+    val failed: Boolean = false,
+    val refused: Boolean = false,
+    /** What was written before may not be read. */
+    val noHistory: Boolean = false,
     val reachedTop: Boolean = false,
     val loaded: Boolean = false,
     /** The server it is in; none for a DM. */
@@ -283,6 +288,26 @@ data class Chat(
     val busy: List<String> = emptyList(),
     val messages: List<MessageRow> = emptyList(),
 )
+
+/** A text too long for one message, and why it cannot go in some way. */
+@Immutable @Serializable
+data class TooLong(
+    val length: Int,
+    val limit: Int,
+    val parts: Int,
+    val slowmode: Boolean = false,
+    val mayAttach: Boolean = false,
+    val filesFull: Boolean = false,
+    /** What a file of it holds. */
+    val text: String = "",
+) {
+    val asFile get() = mayAttach && !filesFull
+
+    val reason get() = listOfNotNull(
+        "Slowmode is on here, so it can't be split.".takeIf { slowmode },
+        if (!mayAttach) "You can't attach files here." else "There is no room for another file.".takeIf { filesFull },
+    ).joinToString(" ")
+}
 
 @Serializable
 data class Sender(val id: String, val name: String, val avatar: String)
