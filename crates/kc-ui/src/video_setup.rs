@@ -1054,9 +1054,11 @@ impl AppState {
         };
         group.append(&caption("Stream Audio"));
         let saved_gain = prefs.borrow().stream_audio_gain;
-        let modes: Vec<String> = AUDIO_MODES.iter().map(|name| (*name).to_owned()).collect();
+        // There are no patchbays on Windows.
+        let modes = &AUDIO_MODES[..if cfg!(windows) { 3 } else { 4 }];
+        let modes: Vec<String> = modes.iter().map(|name| (*name).to_owned()).collect();
         let mode = string_dropdown(&modes);
-        mode.set_selected(prefs.borrow().share_audio.min(AUDIO_MODES.len() as u32 - 1));
+        mode.set_selected(prefs.borrow().share_audio.min(modes.len() as u32 - 1));
         group.append(&mode);
         let help = gtk::Label::new(Some(AUDIO_MODE_HELP[mode.selected() as usize]));
         help.set_xalign(0.0);

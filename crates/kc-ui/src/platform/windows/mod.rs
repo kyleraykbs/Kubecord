@@ -1,0 +1,40 @@
+//! Windows: Kubecord's own screen picker, toasts from the system, and a
+//! named event that keeps it to one instance.
+
+mod instance;
+mod picker;
+mod toasts;
+
+use std::rc::Rc;
+
+use gtk::gio;
+use gtk::prelude::*;
+use libadwaita as adw;
+
+use crate::shell::AppState;
+
+pub(crate) use instance::another_is_running;
+pub(crate) use toasts::{Notification, notify, withdraw};
+
+/// Windows draws no second title bar, so there is nothing to work around.
+pub(crate) const HAS_KDE_WORKAROUND: bool = false;
+
+pub(crate) fn watch(_: &impl IsA<gtk::Window>) {}
+
+pub(crate) fn set_server_side(_: &impl IsA<gtk::Window>, _: bool) {}
+
+/// Pickers are Kubecord's own and belong to its window anyway.
+pub(crate) async fn picker_parent(_: &adw::ApplicationWindow) -> Option<kc_media::portal::PickerParent> {
+    None
+}
+
+/// GLib would start a D-Bus daemon to find another instance;
+/// [`another_is_running`] does it instead.
+pub(crate) const UNIQUE: gio::ApplicationFlags = gio::ApplicationFlags::NON_UNIQUE;
+
+/// Sets up what needs the window.
+pub(crate) fn install(app: &Rc<AppState>) {
+    picker::install(app);
+    instance::present_when_asked(app);
+    toasts::register();
+}

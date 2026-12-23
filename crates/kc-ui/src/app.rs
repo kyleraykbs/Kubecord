@@ -35,7 +35,7 @@ pub fn build_app() -> adw::Application {
     {
         gtk::gio::ApplicationFlags::NON_UNIQUE
     } else {
-        gtk::gio::ApplicationFlags::empty()
+        crate::platform::UNIQUE
     };
     adw::Application::builder()
         .application_id("io.github.kyleraykbs.Kubecord")
@@ -45,9 +45,16 @@ pub fn build_app() -> adw::Application {
 
 /// Runs the GTK main loop with a background Tokio runtime.
 pub fn run() -> glib::ExitCode {
+    // A demo or screenshot runs beside an open Kubecord.
+    let beside = ["KUBECORD_SCREENSHOT", "KUBECORD_DEMO", "KUBECORD_ACTIVITY", "KUBECORD_ACTIVITY_JOIN"]
+        .iter()
+        .any(|name| std::env::var_os(name).is_some());
+    if !beside && crate::platform::another_is_running() {
+        return glib::ExitCode::SUCCESS;
+    }
     match kc_media::video::preload_pipewire() {
-        Ok(()) => tracing::info!("gstreamer pipewire plugin preloaded"),
-        Err(error) => tracing::warn!(%error, "could not preload pipewire plugin"),
+        Ok(()) => tracing::info!("gstreamer screen capture plugin preloaded"),
+        Err(error) => tracing::warn!(%error, "could not preload the screen capture plugin"),
     }
     // A watchdog on a plain OS thread, to compare against the main-loop one.
     // If both stall together the whole process was starved of CPU (heavy
@@ -157,6 +164,7 @@ pub fn run() -> glib::ExitCode {
         crate::motion::apply(&state.capture.borrow());
         crate::smooth_scroll::set(state.capture.borrow().smooth_scrolling);
         state.install_notification_actions(app);
+        crate::platform::install(&state);
 
         let receiver = ui_rx_slot
             .borrow_mut()
@@ -214,7 +222,7 @@ pub fn run() -> glib::ExitCode {
 
         let identifier_state = state.clone();
         glib::MainContext::default().spawn_local(async move {
-            let identifier = ashpd::WindowIdentifier::from_native(&identifier_state.window).await;
+            let identifier = crate::platform::picker_parent(&identifier_state.window).await;
             tracing::info!(
                 available = identifier.is_some(),
                 "portal parent window identifier"
@@ -655,8 +663,8 @@ impl AppState {
         let emoji = self.capture.borrow().discord_emoji;
         self.apply_discord_emoji(emoji);
         // The KDE transparency workaround, if chosen.
-        crate::decorations::watch(&self.window);
-        crate::decorations::set_server_side(&self.window, self.capture.borrow().kde_transparency_workaround);
+        crate::platform::watch(&self.window);
+        crate::platform::set_server_side(&self.window, self.capture.borrow().kde_transparency_workaround);
         // The message log drops what has expired, now and every hour.
         std::thread::spawn(crate::logger::prune);
         glib::timeout_add_seconds_local(60 * 60, || {

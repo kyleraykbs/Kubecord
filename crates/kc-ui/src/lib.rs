@@ -45,6 +45,7 @@ mod devices;
 mod new_server;
 mod content;
 mod declared;
+#[cfg(target_os = "linux")]
 mod decorations;
 mod demo;
 mod discord_emoji;
@@ -80,6 +81,7 @@ mod name_status;
 mod notifications;
 mod removals;
 mod ping;
+mod platform;
 mod play_glyph;
 mod rail_pill;
 mod player;

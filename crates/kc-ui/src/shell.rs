@@ -209,7 +209,7 @@ pub(crate) struct AppState {
     pub capture: RefCell<CapturePreferences>,
     /// The Go Live that is running, as it was started and changed since.
     pub live_stream: RefCell<Option<crate::share_menu::LiveStream>>,
-    pub window_identifier: RefCell<Option<Arc<ashpd::WindowIdentifier>>>,
+    pub window_identifier: RefCell<Option<Arc<kc_media::portal::PickerParent>>>,
     pub chat: RefCell<ChatView>,
     pub show_members: Cell<bool>,
     /// Voice channels show their text chat beside the call.

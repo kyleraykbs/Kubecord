@@ -8,7 +8,6 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
-ashpd.workspace = true
 anyhow.workspace = true
 async-channel = "2"
 # Standard emoji for the picker: characters, names, groups, shortcodes.
@@ -43,13 +42,30 @@ tracing.workspace = true
 tracing-subscriber.workspace = true
 webkit6 = { workspace = true, optional = true }
 rusqlite = { version = "0.43.0", features = ["bundled"] }
+two-face = { version = "0.5.2", default-features = false, features = ["syntect-default-fancy"] }
+syntect = { version = "5.3.0", default-features = false, features = ["default-fancy"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+ashpd.workspace = true
 # Telling niri the window needs no backdrop behind it (see `decorations`):
 # GTK's own Wayland connection, and KDE's server-decoration protocol.
 gdk4-wayland = { version = "0.11", features = ["wayland_crate"] }
 wayland-client = "0.31"
 wayland-protocols-plasma = { version = "0.3", features = ["client"] }
-two-face = { version = "0.5.2", default-features = false, features = ["syntect-default-fancy"] }
-syntect = { version = "5.3.0", default-features = false, features = ["default-fancy"] }
+
+# Toasts, and finding a Kubecord that is already open.
+[target.'cfg(windows)'.dependencies]
+windows = { workspace = true, features = [
+  "Data_Xml_Dom",
+  "Foundation",
+  "UI_Notifications",
+  "Win32_Foundation",
+  "Win32_Security",
+  "Win32_System_Registry",
+  "Win32_System_Threading",
+  "Win32_UI_Shell",
+  "Win32_UI_WindowsAndMessaging",
+] }
 
 [features]
 # Solve Discord's captchas in an embedded WebKitGTK view.

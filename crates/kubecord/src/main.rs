@@ -1,4 +1,8 @@
+// No console window behind Kubecord on Windows.
+#![cfg_attr(windows, windows_subsystem = "windows")]
+
 fn main() -> glib::ExitCode {
+    #[cfg(target_os = "linux")]
     use_freedesktop_notifications();
     kc_ui::logging::init();
     kc_ui::run()
@@ -11,6 +15,7 @@ fn main() -> glib::ExitCode {
 /// GNOME Shell is not running -- dropping every notification silently. Inside
 /// a Flatpak the portal is the only way out, so it is left alone there, and an
 /// explicit `GNOTIFICATION_BACKEND` from the user always wins.
+#[cfg(target_os = "linux")]
 fn use_freedesktop_notifications() {
     let sandboxed = std::path::Path::new("/.flatpak-info").exists();
     if sandboxed || std::env::var_os("GNOTIFICATION_BACKEND").is_some() {

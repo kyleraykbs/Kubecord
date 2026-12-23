@@ -1671,10 +1671,11 @@ impl AppState {
         workaround.connect_active_notify(move |row| {
             let on = row.is_active();
             app.update_prefs(|prefs| prefs.kde_transparency_workaround = on);
-            crate::decorations::set_server_side(&app.window, on);
+            crate::platform::set_server_side(&app.window, on);
         });
         window.add(&see_through);
         window.add(&opacity);
+        workaround.set_visible(crate::platform::HAS_KDE_WORKAROUND);
         window.add(&workaround);
         page.append(&window);
 

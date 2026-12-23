@@ -375,7 +375,7 @@ const FORMAT: &str = "bv*[height<=1080][vcodec^=avc1]+ba[acodec^=mp4a]/bv*[heigh
 
 /// Asks yt-dlp for the streams of a video page.
 pub async fn resolve(page: String) -> Result<Vec<SiteStream>, ResolveError> {
-    let run = tokio::process::Command::new("yt-dlp")
+    let run = crate::platform::quiet_command("yt-dlp")
         .args(["--no-warnings", "--no-playlist", "--dump-json", "--format", FORMAT, "--", &page])
         .kill_on_drop(true)
         .output();

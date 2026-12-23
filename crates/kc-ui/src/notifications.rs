@@ -320,7 +320,7 @@ impl AppState {
             return;
         }
         if let Some(application) = self.window.application() {
-            application.withdraw_notification(id);
+            crate::platform::withdraw(&application, id);
         }
     }
 
@@ -356,21 +356,18 @@ impl AppState {
         let Some(application) = self.window.application() else {
             return;
         };
-        let notification = gio::Notification::new(title);
-        notification.set_body(Some(body));
-        if let Some(path) = icon {
-            notification.set_icon(&gio::FileIcon::new(&gio::File::for_path(path)));
-        }
-        notification.set_priority(if important {
-            gio::NotificationPriority::High
-        } else {
-            gio::NotificationPriority::Normal
-        });
-        notification.set_default_action_and_target_value(
-            &format!("app.{action}"),
-            Some(&target.to_variant()),
+        crate::platform::notify(
+            &application,
+            crate::platform::Notification {
+                id,
+                title,
+                body,
+                action,
+                target,
+                icon,
+                important,
+            },
         );
-        application.send_notification(Some(id), &notification);
     }
 
     /// Takes a channel's notifications off the desktop (it was opened).
@@ -443,7 +440,7 @@ impl AppState {
             return;
         }
         if let Some(application) = self.window.application() {
-            application.withdraw_notification(&call_id_name(channel_id));
+            crate::platform::withdraw(&application, &call_id_name(channel_id));
         }
     }
 
