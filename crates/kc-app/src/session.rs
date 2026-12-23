@@ -1037,6 +1037,8 @@ fn spawn_account(
             stream_generation: 0,
             stream_attempt: 0,
             watch: None,
+            dropped_watch: None,
+            rewatch: None,
             watch_generation: 0,
             // The volumes set for people last time, applied once a call
             // connects.
@@ -1403,6 +1405,11 @@ struct VoiceRuntime {
     /// Someone else's stream being watched.
     watch: Option<Watch>,
     watch_generation: u64,
+    /// Whose stream was being watched when its server dropped us, and when:
+    /// if that was the gateway session dying, it is watched again.
+    dropped_watch: Option<(Snowflake, Instant)>,
+    /// Whose stream to watch again once the call is back.
+    rewatch: Option<Snowflake>,
     /// Local per-user voice playback volumes, re-applied after each
     /// (re)connect.
     user_volumes: HashMap<Snowflake, f32>,
@@ -1753,6 +1760,12 @@ enum VoiceControl {
     WatchClosed {
         generation: u64,
     },
+    /// The Go Live's server let it go `RELOCATE_WAIT` ago; if nothing has
+    /// taken its place, it is over.
+    StreamLost {
+        generation: u64,
+        message: String,
+    },
 }
 
 /// Acts on a signal from one of the account's voice connections (see
@@ -1840,6 +1853,9 @@ async fn handle_voice_control(
                     .await;
             }
             restart_carried_stream(voice, control_tx);
+            if let Some(owner) = voice.rewatch.take() {
+                watch_stream(voice, account, ui, owner).await;
+            }
         }
         VoiceControl::RetryVoice { generation } => {
             if generation == voice.generation && voice.connection.is_some() && !voice.relocating {
@@ -1959,7 +1975,18 @@ async fn handle_voice_control(
                 .as_ref()
                 .is_some_and(|watch| watch.generation == generation)
             {
+                let owner = voice.watch.as_ref().map(|watch| watch.owner);
                 stop_watching(voice, account, ui, true).await;
+                voice.dropped_watch = owner.map(|owner| (owner, Instant::now()));
+            }
+        }
+        VoiceControl::StreamLost {
+            generation,
+            message,
+        } => {
+            if generation == voice.stream_generation && voice.stream_connection.is_some() {
+                let _ = ui.send(UiEvent::StreamError { account, message }).await;
+                stop_stream(voice, account, ui, true).await;
             }
         }
         VoiceControl::StreamClosed {
@@ -1999,6 +2026,21 @@ async fn handle_voice_control(
             } else {
                 format!("The stream's connection closed: {reason}")
             };
+            if action == CloseAction::AwaitServer && capturing {
+                // Discord also drops the stream when our gateway session
+                // dies, moments before the gateway says so. The capture is
+                // kept for the new session; if the stream really ended,
+                // the gateway says that too, or the wait runs out.
+                let control = control_tx.clone();
+                tokio::spawn(async move {
+                    tokio::time::sleep(RELOCATE_WAIT).await;
+                    let _ = control.send(VoiceControl::StreamLost {
+                        generation,
+                        message,
+                    });
+                });
+                return;
+            }
             let _ = ui.send(UiEvent::StreamError { account, message }).await;
             // Deleted on Discord too (harmless if it is gone already), so
             // the next Go Live is answered.
@@ -2456,6 +2498,13 @@ async fn handle_stream_delete(
     let Some(key) = data["stream_key"].as_str() else {
         return;
     };
+    // Ended for good, rather than lost with the gateway session.
+    if voice
+        .dropped_watch
+        .is_some_and(|(owner, _)| key.ends_with(&format!(":{owner}")))
+    {
+        voice.dropped_watch = None;
+    }
     if voice.watch.as_ref().is_some_and(|watch| watch.key == key) {
         let reason = data["reason"].as_str().unwrap_or("");
         tracing::info!(key, reason, "watched stream ended");
@@ -3061,6 +3110,10 @@ const VOICE_RETRIES: u32 = 5;
 /// after the old one let it go, or after the gateway session was replaced.
 const RELOCATE_WAIT: Duration = Duration::from_secs(15);
 
+/// A watched stream dropped at most this long before a new gateway session
+/// was lost with the old one, and is watched again.
+const REWATCH_WITHIN: Duration = Duration::from_secs(60);
+
 /// Schedules the next attempt to reconnect the call to the same server,
 /// with a growing pause (1, 2, 4, 8, 16 s). Returns false once the
 /// attempts are used up.
@@ -3227,7 +3280,17 @@ async fn rejoin_after_new_session(
     };
     tracing::warn!(%channel_id, "the gateway started a new session during a call; joining it again");
     voice.session_id = None;
+    let watched = voice.watch.as_ref().map(|watch| watch.owner).or_else(|| {
+        voice
+            .dropped_watch
+            .filter(|(_, when)| when.elapsed() < REWATCH_WITHIN)
+            .map(|(owner, _)| owner)
+    });
     stop_watching(voice, account, ui, false).await;
+    voice.dropped_watch = None;
+    if watched.is_some() {
+        voice.rewatch = watched;
+    }
     match voice.stream_connection.take() {
         Some(stream) if stream.source.is_some() => {
             voice.stream_carry = Some(stream);
@@ -3244,8 +3307,12 @@ async fn rejoin_after_new_session(
         }
     }
     announce_voice_state(voice);
+    // Said already when the voice server closed the call first.
+    let told = voice.relocating;
     await_relocation(voice, control_tx);
-    tell_reconnecting(account, ui).await;
+    if !told {
+        tell_reconnecting(account, ui).await;
+    }
 }
 
 async fn start_camera(
@@ -3650,34 +3717,11 @@ async fn apply_voice_command(
             }
         }
         VoiceCommand::WatchStream { user_id } => {
-            let Some(connection) = &voice.connection else {
-                return;
-            };
-            let key = stream_key(connection.guild_id, connection.channel_id, user_id);
-            if voice.watch.as_ref().is_some_and(|watch| watch.key == key) {
-                return;
-            }
-            stop_watching(voice, account, ui, true).await;
-            voice.watch_generation = voice.watch_generation.wrapping_add(1);
-            tracing::info!(%key, "asking to watch stream");
-            voice.handle.stream_watch(&key);
-            voice.watch = Some(Watch {
-                key,
-                owner: user_id,
-                rtc_id: None,
-                token: None,
-                endpoint: None,
-                handle: None,
-                generation: voice.watch_generation,
-            });
-            let _ = ui
-                .send(UiEvent::StreamWatch {
-                    account,
-                    user_id: Some(user_id),
-                })
-                .await;
+            watch_stream(voice, account, ui, user_id).await;
         }
         VoiceCommand::StopWatching => {
+            voice.dropped_watch = None;
+            voice.rewatch = None;
             stop_watching(voice, account, ui, true).await;
         }
     }
@@ -3829,6 +3873,43 @@ async fn maybe_start_watch(
 }
 
 /// Stops watching. `tell_server` is false when the server ended it.
+/// Asks to watch someone's stream in the call we are in.
+async fn watch_stream(
+    voice: &mut VoiceRuntime,
+    account: AccountId,
+    ui: &async_channel::Sender<UiEvent>,
+    user_id: Snowflake,
+) {
+    voice.dropped_watch = None;
+    voice.rewatch = None;
+    let Some(connection) = &voice.connection else {
+        return;
+    };
+    let key = stream_key(connection.guild_id, connection.channel_id, user_id);
+    if voice.watch.as_ref().is_some_and(|watch| watch.key == key) {
+        return;
+    }
+    stop_watching(voice, account, ui, true).await;
+    voice.watch_generation = voice.watch_generation.wrapping_add(1);
+    tracing::info!(%key, "asking to watch stream");
+    voice.handle.stream_watch(&key);
+    voice.watch = Some(Watch {
+        key,
+        owner: user_id,
+        rtc_id: None,
+        token: None,
+        endpoint: None,
+        handle: None,
+        generation: voice.watch_generation,
+    });
+    let _ = ui
+        .send(UiEvent::StreamWatch {
+            account,
+            user_id: Some(user_id),
+        })
+        .await;
+}
+
 async fn stop_watching(
     voice: &mut VoiceRuntime,
     account: AccountId,
@@ -3958,6 +4039,8 @@ async fn teardown_voice(
     }
     voice.relocating = false;
     voice.voice_retries = 0;
+    voice.dropped_watch = None;
+    voice.rewatch = None;
     stop_watching(voice, account, ui, true).await;
     stop_stream(voice, account, ui, notify).await;
     if let Some(connection) = voice.connection.take() {
@@ -4138,6 +4221,8 @@ mod tests {
             stream_generation: 0,
             stream_attempt: 0,
             watch: None,
+            dropped_watch: None,
+            rewatch: None,
             watch_generation: 0,
             user_volumes: HashMap::new(),
             stream_volumes: HashMap::new(),
@@ -4642,6 +4727,60 @@ mod tests {
         assert_eq!(voice.generation, generation + 1);
         assert!(!voice.relocating);
         assert!(!told(&ui_rx).contains(&"left"));
+    }
+
+    #[tokio::test]
+    async fn a_watched_stream_lost_with_the_gateway_session_is_watched_again() {
+        // The stream's server may drop us before the new session or not.
+        for dropped_first in [true, false] {
+            let (ui_tx, _ui_rx) = async_channel::unbounded();
+            let (control_tx, _control_rx) = mpsc::unbounded_channel();
+            let (mut voice, _sent) = in_a_call().await;
+            watch_stream(&mut voice, 0, &ui_tx, Snowflake(9)).await;
+            if dropped_first {
+                let generation = voice.watch_generation;
+                let closed = VoiceControl::WatchClosed { generation };
+                handle_voice_control(&mut voice, closed, 0, &ui_tx, &control_tx).await;
+            }
+            rejoin_after_new_session(&mut voice, 0, &ui_tx, &control_tx).await;
+            assert!(voice.watch.is_none(), "not before the call is back");
+            let generation = voice.generation;
+            let ready = VoiceControl::VoiceReady { generation };
+            handle_voice_control(&mut voice, ready, 0, &ui_tx, &control_tx).await;
+            let owner = voice.watch.as_ref().map(|watch| watch.owner);
+            assert_eq!(owner, Some(Snowflake(9)), "dropped first: {dropped_first}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_watched_stream_that_ended_is_not_watched_again() {
+        let (ui_tx, _ui_rx) = async_channel::unbounded();
+        let (control_tx, _control_rx) = mpsc::unbounded_channel();
+        let (mut voice, _sent) = in_a_call().await;
+        watch_stream(&mut voice, 0, &ui_tx, Snowflake(9)).await;
+        let key = voice.watch.as_ref().unwrap().key.clone();
+        let generation = voice.watch_generation;
+        let closed = VoiceControl::WatchClosed { generation };
+        handle_voice_control(&mut voice, closed, 0, &ui_tx, &control_tx).await;
+        handle_stream_delete(&mut voice, &json!({"stream_key": key}), 0, &ui_tx).await;
+        rejoin_after_new_session(&mut voice, 0, &ui_tx, &control_tx).await;
+        assert!(voice.rewatch.is_none());
+    }
+
+    #[tokio::test]
+    async fn reconnecting_is_said_once() {
+        let (ui_tx, ui_rx) = async_channel::unbounded();
+        let (control_tx, _control_rx) = mpsc::unbounded_channel();
+        let (mut voice, _sent) = in_a_call().await;
+        let closed = VoiceControl::Closed {
+            generation: voice.generation,
+            code: Some(4014),
+            reason: "Disconnected.".to_owned(),
+        };
+        handle_voice_control(&mut voice, closed, 0, &ui_tx, &control_tx).await;
+        rejoin_after_new_session(&mut voice, 0, &ui_tx, &control_tx).await;
+        let said = told(&ui_rx);
+        assert_eq!(said.iter().filter(|kind| **kind == "voice-error").count(), 1);
     }
 
     #[tokio::test]

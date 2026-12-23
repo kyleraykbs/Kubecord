@@ -46,6 +46,22 @@ pub fn path() -> Option<PathBuf> {
     Some(kc_core::paths::cache_dir().ok()?.join("kubecord.log"))
 }
 
+/// Puts this run's log and the one before into one file, to be sent to
+/// somebody; the file. It lies in the cache folder: the clipboard only
+/// names it, so it has to stay.
+pub(crate) fn copy_to_share() -> std::io::Result<PathBuf> {
+    let log = path().ok_or_else(|| std::io::Error::from(std::io::ErrorKind::NotFound))?;
+    let end = if cfg!(windows) { "\r\n" } else { "\n" };
+    let mut text = format!("--- the run before ---{end}").into_bytes();
+    text.extend(std::fs::read(log.with_file_name("kubecord.log.1")).unwrap_or_default());
+    text.extend(format!("{end}--- this run ---{end}").bytes());
+    text.extend(std::fs::read(&log)?);
+    let copy = log.with_file_name("Kubecord log.txt");
+    std::fs::write(&copy, text)?;
+    let _ = kc_core::paths::restrict(&copy);
+    Ok(copy)
+}
+
 /// Bytes written to the log file since launch.
 pub fn written() -> u64 {
     WRITTEN.load(Ordering::Relaxed)
@@ -127,19 +143,13 @@ fn cleaned(line: &[u8]) -> Vec<u8> {
     }
 }
 
-/// Puts this run's log and the one before into one file on the desktop, to
-/// be sent to somebody; the file.
+/// The same file on the desktop.
 #[cfg(windows)]
 pub(crate) fn copy_to_desktop() -> std::io::Result<PathBuf> {
-    let missing = || std::io::Error::from(std::io::ErrorKind::NotFound);
-    let log = path().ok_or_else(missing)?;
-    let desktop = gtk::glib::user_special_dir(gtk::glib::UserDirectory::Desktop).ok_or_else(missing)?;
-    let mut text = b"--- the run before ---\r\n".to_vec();
-    text.extend(std::fs::read(log.with_file_name("kubecord.log.1")).unwrap_or_default());
-    text.extend(b"\r\n--- this run ---\r\n");
-    text.extend(std::fs::read(&log)?);
+    let desktop = gtk::glib::user_special_dir(gtk::glib::UserDirectory::Desktop)
+        .ok_or_else(|| std::io::Error::from(std::io::ErrorKind::NotFound))?;
     let copy = desktop.join("Kubecord log.txt");
-    std::fs::write(&copy, text)?;
+    std::fs::copy(copy_to_share()?, &copy)?;
     Ok(copy)
 }
 
@@ -251,5 +261,19 @@ mod tests {
         assert_eq!(clean(useful), useful);
         let device = r"\\?\SWD#MMDEVAPI#{0.0.1.00000000}.{e6327cad-dcec-4949-ae8a-991e976a79d2}";
         assert_eq!(clean(device), device);
+    }
+}
+
+#[cfg(all(test, not(windows)))]
+mod share_tests {
+    use gtk::prelude::*;
+
+    #[gtk::test]
+    fn a_copied_file_is_offered_as_a_file() {
+        let files = gtk::gdk::FileList::from_array(&[gtk::gio::File::for_path("/tmp/a log.txt")]);
+        let offered = gtk::gdk::ContentProvider::for_value(&files.to_value())
+            .formats()
+            .union_serialize_mime_types();
+        assert!(offered.contain_mime_type("text/uri-list"), "{offered}");
     }
 }

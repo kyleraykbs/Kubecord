@@ -308,6 +308,8 @@ The smaller differences are listed in
 - **Voice calls**: send and receive audio, and see who's talking.
 - **Per-user volume**: turn anyone up or down, boosted up to 5×.
 - **Call sounds**: Discord's own join, leave, mute and deafen sounds with individual volume adjustment.
+- **Sound packs**: Discord's Retro, Bubble, Ducky, Lofi, ASMR, Discodo, Halloween
+  and Winter sounds, with the current season's used by themselves.
 
   <img src="https://github.com/user-attachments/assets/e46c6fed-7ef3-4d15-b2d2-158508b4c13e" width="653" alt="A voice call">
 

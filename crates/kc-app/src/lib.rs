@@ -12,4 +12,5 @@ pub mod media;
 pub mod pages;
 pub mod rich;
 pub mod session;
+pub mod sound_packs;
 pub mod volumes;

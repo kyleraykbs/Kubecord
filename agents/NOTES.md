@@ -1815,3 +1815,17 @@ Demos: `KUBECORD_DEMO=places-…` (list at the top of `demo.rs`).
 
 - Reported: a friend's mouse clicks heard on every setting, Strong the worst. Measured with made-up clicks and espeak voices: Off -12.9 dB (typical click), Standard -20, RNNoise alone -22.6 but its loudest clicks (-8.2) above Standard's (-11).
 - Strong is now `webrtcdsp` at `high`, then `audiornnoise` with `voice-activity-threshold=0.5`: 116 of 117 clicks silenced (four voices), voice level -0.4 dB, 1-5 % of speech frames lost (the quietest voice the most). Either change alone was not enough. With `webrtc-apm` the `webrtcdsp` stage is still needed, as `apm` runs after RNNoise.
+
+## Sound packs and seasonal sounds (2026-12-22)
+
+- `kc_app::sound_packs` decides which of Discord's files plays (season, then chosen pack, then default); `sounds.rs` downloads and plays. The table is the web app's own (module 458640 in `web.*.js`, search `halloween_call_calling`): Retro, Bubble (`bop_`), Ducky, Lofi, ASMR and Discodo replace only the message sound; Halloween has ten sounds; Winter has nine and no message sound. The bundle's sound map also has misspelt `halloween_defean`/`undefean`, which nothing uses.
+- Winter's dates are in the bundle (`startTimeMs`/`endTimeMs` beside `2026-11-holiday-ringtone`: 14 December 2026 to 4 January 2027), taken as every year's. Halloween's were not, so all of October. Look again next autumn.
+- The chosen pack's and the season's files are fetched at start, a season's a week ahead. Failed downloads are tried again after 1 min, doubling up to a day. Names Discord drops from the bundle stay in `manifest.json`.
+- Only this program's settings change (`sound_pack`, `seasonal_sounds`); nothing is sent with the account.
+- The settings page cuts subtitles over 110 characters to their first sentence (`condense`).
+
+## A gateway session that dies takes the call's streams along (2026-12-22)
+
+- From a real log: gateway close 4000, then within 60 ms the voice server closes the call, the watched stream and our Go Live with 4014; the resume is refused, READY comes 5 s later. The call came back, both streams did not.
+- A Go Live closed with "await the server" keeps its capture for `RELOCATE_WAIT` (`VoiceControl::StreamLost`); `rejoin_after_new_session` carries it. A watched stream is remembered (`dropped_watch`) and asked for again after the call is ready (`rewatch`). A `STREAM_DELETE` for it cancels that.
+- Tested with made-up events only, not with a real dying session.

@@ -33,6 +33,15 @@ pub(crate) fn when_media_ready(play: impl FnOnce() + 'static) {
     play();
 }
 
+/// Puts the file itself on the clipboard.
+pub(crate) fn copy_file(window: &impl IsA<gtk::Widget>, path: &std::path::Path) -> std::io::Result<()> {
+    let files = gtk::gdk::FileList::from_array(&[gio::File::for_path(path)]);
+    window
+        .clipboard()
+        .set_content(Some(&gtk::gdk::ContentProvider::for_value(&files.to_value())))
+        .map_err(std::io::Error::other)
+}
+
 /// Nothing to set up.
 pub(crate) fn install(_: &Rc<AppState>) {}
 

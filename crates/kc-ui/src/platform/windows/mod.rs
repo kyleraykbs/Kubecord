@@ -2,6 +2,7 @@
 //! named event that keeps it to one instance.
 
 mod captcha;
+mod files;
 mod instance;
 mod picker;
 mod screens;
@@ -17,9 +18,21 @@ use libadwaita as adw;
 use crate::shell::AppState;
 
 pub(crate) use captcha::show_captcha;
+pub(crate) use files::copy_file;
 pub(crate) use instance::another_is_running;
 pub(crate) use toasts::{Notification, notify, withdraw};
 pub(crate) use webview::{Events, Setup, WebWindow, missing as web_view_missing};
+
+/// The window as Windows knows it, once it is up.
+fn handle_of(window: &impl IsA<gtk::Window>) -> Option<::windows::Win32::Foundation::HWND> {
+    unsafe extern "C" {
+        fn gdk_win32_surface_get_handle(surface: *mut gtk::gdk::ffi::GdkSurface) -> *mut std::ffi::c_void;
+    }
+    let surface = window.as_ref().surface()?;
+    // SAFETY: on Windows every surface is a GdkWin32Surface.
+    let handle = unsafe { gdk_win32_surface_get_handle(surface.as_ptr()) };
+    (!handle.is_null()).then_some(::windows::Win32::Foundation::HWND(handle))
+}
 
 /// Windows draws no second title bar, so there is nothing to work around.
 pub(crate) const HAS_KDE_WORKAROUND: bool = false;

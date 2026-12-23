@@ -136,6 +136,10 @@ pub struct CapturePreferences {
     pub send_twice: bool,
     /// Force the software x264 encoder instead of trying the graphics card first.
     pub cpu_encoder: bool,
+    /// Windows builds before the card's encoders were tried saved
+    /// `cpu_encoder` as on, which nobody had chosen; it was switched off once.
+    #[serde(default)]
+    pub cpu_encoder_was_reset: bool,
     /// Microphone device node name; empty for the system default.
     pub input_device: String,
     /// Output (speaker/headphone) device node name; empty for the default.
@@ -377,6 +381,10 @@ pub struct CapturePreferences {
     /// Each sound's own volume, 0.0 to 1.0, by key; applied on top of
     /// `sound_volume`. A sound not listed plays at 1.0 (100 %).
     pub sound_volumes: std::collections::BTreeMap<String, f32>,
+    /// Which of Discord's sound packs plays.
+    pub sound_pack: kc_app::sound_packs::SoundPack,
+    /// Use the current season's sounds in place of the pack's.
+    pub seasonal_sounds: bool,
 }
 
 impl CapturePreferences {
@@ -432,6 +440,7 @@ impl Default for CapturePreferences {
             send_twice: false,
             // On Windows each encoder is tried before a call uses it.
             cpu_encoder: cfg!(not(windows)),
+            cpu_encoder_was_reset: true,
             input_device: String::new(),
             output_device: String::new(),
             input_volume: 1.0,
@@ -534,6 +543,8 @@ impl Default for CapturePreferences {
             sound_volume: 0.6,
             sounds_off: Vec::new(),
             sound_volumes: std::collections::BTreeMap::new(),
+            sound_pack: Default::default(),
+            seasonal_sounds: true,
         }
     }
 }
@@ -611,11 +622,14 @@ impl CapturePreferences {
         // The app's settings in full (defaults filled in), so a declared
         // value deep inside one (logger.viewed.media) has the rest around
         // it, and putting a declared value back on save leaves it complete.
-        let own: Self = config_dir()
+        let mut own: Self = config_dir()
             .ok()
             .and_then(|dir| std::fs::read(dir.join("settings.json")).ok())
             .and_then(|bytes| serde_json::from_slice(&bytes).ok())
             .unwrap_or_default();
+        if cfg!(windows) {
+            own.reset_encoder_once();
+        }
         let imperative = serde_json::to_value(&own).unwrap_or_else(|_| serde_json::Value::Object(Default::default()));
         let system = declared::read(&declared::system_path());
         let user = declared::user_path()
@@ -768,6 +782,12 @@ impl CapturePreferences {
         std::fs::write(&path, bytes).map_err(|error| error.to_string())?;
         let _ = kc_core::paths::restrict(&path);
         Ok(())
+    }
+
+    fn reset_encoder_once(&mut self) {
+        if !std::mem::replace(&mut self.cpu_encoder_was_reset, true) {
+            self.cpu_encoder = false;
+        }
     }
 
     fn normalize(&mut self) {
@@ -943,6 +963,19 @@ mod tests {
     }
 
     #[test]
+    fn an_old_encoder_default_is_left_once() {
+        let mut old: CapturePreferences = serde_json::from_str(r#"{"cpu_encoder":true}"#).unwrap();
+        old.reset_encoder_once();
+        assert!(!old.cpu_encoder);
+        // Switched on after that, it stays.
+        old.cpu_encoder = true;
+        let saved = serde_json::to_string(&old).unwrap();
+        let mut again: CapturePreferences = serde_json::from_str(&saved).unwrap();
+        again.reset_encoder_once();
+        assert!(again.cpu_encoder);
+    }
+
+    #[test]
     fn defaults_are_the_recommended_settings() {
         let prefs = CapturePreferences::default();
         assert_eq!((prefs.width, prefs.height, prefs.fps), (1280, 720, 30));
@@ -968,6 +1001,18 @@ mod tests {
         let set: CapturePreferences =
             serde_json::from_str(r#"{"use_24_hour_time": true}"#).unwrap();
         assert!(set.use_24_hour);
+    }
+
+    #[test]
+    fn old_settings_get_the_default_pack_and_seasonal_sounds() {
+        use kc_app::sound_packs::SoundPack;
+        let old: CapturePreferences = serde_json::from_str(r#"{"sound_volume": 0.3}"#).unwrap();
+        assert!(old.seasonal_sounds);
+        assert_eq!(old.sound_pack, SoundPack::Classic);
+        let set: CapturePreferences =
+            serde_json::from_str(r#"{"sound_pack": "ducky", "seasonal_sounds": false}"#).unwrap();
+        assert!(!set.seasonal_sounds);
+        assert_eq!(set.sound_pack, SoundPack::Ducky);
     }
 
     #[test]
