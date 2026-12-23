@@ -494,6 +494,11 @@ fn queue_properties(settings: &VideoSettings) -> &'static str {
 }
 
 fn pipeline_downstream(settings: &VideoSettings, hardware: bool) -> String {
+    let format = if hardware { "NV12" } else { "I420" };
+    pipeline_downstream_with(settings, format, &encoder_chain(settings, hardware))
+}
+
+fn pipeline_downstream_with(settings: &VideoSettings, format: &str, encoder: &str) -> String {
     format!(
         // Leave the source format unconstrained. Forcing I420 on pipewiresrc
         // itself fails its output-format setup (-22); videoconvert performs
@@ -508,9 +513,7 @@ fn pipeline_downstream(settings: &VideoSettings, hardware: bool) -> String {
         width = settings.width,
         height = settings.height,
         fps = settings.fps,
-        format = if hardware { "NV12" } else { "I420" },
         colorimetry = limited_range(settings.height),
-        encoder = encoder_chain(settings, hardware),
         leaky = queue_properties(settings),
     )
 }
@@ -1149,12 +1152,12 @@ impl VideoSource {
         true
     }
 
-    /// True when the VA-API encoder is the one running.
+    /// True when the graphics card's encoder is the one running.
     fn encodes_in_hardware(&self) -> bool {
         self.pipeline
             .by_name("enc")
             .and_then(|encoder| encoder.factory())
-            .is_some_and(|factory| factory.name() == "vah264enc")
+            .is_some_and(|factory| factory.name() != encoder_element())
     }
 
     /// Changes the encoder's bitrate while it runs.
