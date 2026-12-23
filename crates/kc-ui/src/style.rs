@@ -1060,6 +1060,14 @@ textview.kc-note:focus-within {
     outline-offset: -2px;
 }
 
+/* Windows' frosted glass fills the window to its edge, and Windows draws the
+   shadow and rounds the corners (see platform/windows/glass.rs). */
+window.kc-glass.csd {
+    box-shadow: none;
+    border-radius: 0;
+    outline: none;
+}
+
 /* Notices at the top of the window. */
 .kc-notice {
     background-color: mix(@window_bg_color, @window_fg_color, 0.16);

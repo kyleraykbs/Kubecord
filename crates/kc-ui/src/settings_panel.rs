@@ -1707,13 +1707,13 @@ impl AppState {
         let see_through = adw::SwitchRow::new();
         see_through.set_title("Transparent Background");
         mark_declared(&see_through, "transparent_background");
-        see_through.set_subtitle("Let the desktop behind the window show through its background.");
+        see_through.set_subtitle(crate::platform::TRANSPARENCY_TEXT);
         see_through.set_subtitle_lines(0);
         see_through.set_active(self.capture.borrow().transparent_background);
         let opacity = adw::SpinRow::with_range(1.0, 100.0, 1.0);
         opacity.set_title("Background Opacity");
         mark_declared(&opacity, "background_opacity");
-        opacity.set_subtitle("Percent: 100 is solid, lower lets more of the desktop through.");
+        opacity.set_subtitle("Percent: 100 is solid, lower lets more of what is behind through.");
         opacity.set_subtitle_lines(0);
         opacity.set_digits(0);
         opacity.set_value(f64::from(self.capture.borrow().background_opacity.clamp(1, 100)));
