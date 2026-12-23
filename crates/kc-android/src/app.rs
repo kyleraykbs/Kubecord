@@ -30,6 +30,10 @@ use crate::notify::{self, Notice, Seen};
 use crate::view;
 
 mod calls;
+mod people;
+mod servers;
+#[cfg(test)]
+mod people_tests;
 
 /// How long changes gather before the interface hears of them, so a burst
 /// (READY, a busy channel) is drawn once.
@@ -53,8 +57,15 @@ mod changed {
     pub const TYPING: u32 = 1 << 5;
     pub const LOGIN: u32 = 1 << 6;
     pub const LISTS: u32 = SERVERS | CHANNELS | DMS;
-    pub const ALL: u32 = (1 << 7) - 1;
-    pub const NAMES: [(u32, &str); 7] = [
+    /// The member list on screen.
+    pub const MEMBERS: u32 = 1 << 7;
+    /// Friends, requests and those blocked.
+    pub const PEOPLE: u32 = 1 << 8;
+    /// The profile on screen.
+    pub const PROFILE: u32 = 1 << 9;
+    pub const INBOX: u32 = 1 << 10;
+    pub const ALL: u32 = (1 << 11) - 1;
+    pub const NAMES: [(u32, &str); 11] = [
         (SESSION, "session"),
         (SERVERS, "servers"),
         (CHANNELS, "channels"),
@@ -62,6 +73,10 @@ mod changed {
         (MESSAGES, "messages"),
         (TYPING, "typing"),
         (LOGIN, "login"),
+        (MEMBERS, "members"),
+        (PEOPLE, "people"),
+        (PROFILE, "profile"),
+        (INBOX, "inbox"),
     ];
 }
 
@@ -136,6 +151,10 @@ enum Request {
     /// The server a channel is in.
     ServerOf { channel: Snowflake },
 
+    #[serde(untagged)]
+    People(people::Request),
+    #[serde(untagged)]
+    Server(servers::Request),
     #[serde(untagged)]
     Call(calls::Request),
 }
@@ -218,6 +237,8 @@ struct Inner {
     told: VecDeque<Snowflake>,
     seen: Seen,
     calls: calls::Calls,
+    people: people::People,
+    servers: servers::Servers,
 }
 
 struct Shared {
@@ -297,6 +318,8 @@ impl App {
                 told: VecDeque::new(),
                 seen: Seen::default(),
                 calls: Default::default(),
+                people: Default::default(),
+                servers: Default::default(),
             }),
             commands,
             runtime: runtime.handle().clone(),
@@ -388,6 +411,11 @@ fn keep_nothing() -> kc_app::logger::LoggerPrefs {
     }
 }
 
+/// The account's pinned DMs, in order.
+fn pins(state: &kc_state::State) -> Vec<Snowflake> {
+    state.my_id().map(kc_app::dm_pins::pinned).unwrap_or_default()
+}
+
 fn to_json(value: impl serde::Serialize) -> Value {
     serde_json::to_value(value).unwrap_or_default()
 }
@@ -448,7 +476,7 @@ impl Shared {
             Request::Channels { server } => {
                 return self.draw(|session| to_json(session.store.read(|state| view::channels(state, server))));
             }
-            Request::Dms => return self.draw(|session| to_json(session.store.read(view::dms))),
+            Request::Dms => return self.draw(|session| to_json(session.store.read(|state| view::dms(state, &pins(state))))),
             Request::OpenServer { server } => return self.open_server(server),
             Request::OpenChannel { channel } => self.open_channel(channel),
             Request::Reading { reading, shown } => self.set_reading(reading, shown),
@@ -513,6 +541,8 @@ impl Shared {
                 });
             }
 
+            Request::People(request) => return self.people_request(request),
+            Request::Server(request) => return self.server_request(request),
             Request::Call(request) => return self.call_request(request),
         }
         Value::Null
@@ -757,6 +787,8 @@ impl Shared {
             let store = session.store.clone();
             inner.account = Some(id);
             inner.session = Some(session);
+            inner.people = Default::default();
+            inner.servers = Default::default();
             inner.acks.clear();
             inner.unsent.clear();
             inner.seen = Seen::load(self.seen_file.clone());
@@ -778,6 +810,8 @@ impl Shared {
             self.command(Command::StopAccount { account });
         }
         inner.session = None;
+        inner.people = Default::default();
+        inner.servers = Default::default();
         inner.acks.clear();
         inner.unsent.clear();
         inner.notified.clear();
@@ -803,7 +837,11 @@ impl Shared {
             "signedOut": matches!(session.connection, ConnState::SignedOut),
             "connection": session.connection.label(),
             "name": me.as_ref().map(|me| me.display_name().to_owned()).or_else(|| session.account.label.clone()),
-            "avatar": me.map(|me| kc_http::cdn::user_avatar(me.id, me.avatar.as_deref(), 128)),
+            "avatar": me.as_ref().map(|me| kc_http::cdn::user_avatar(me.id, me.avatar.as_deref(), 128)),
+            "id": me.as_ref().map(|me| me.id.to_string()),
+            "username": me.map(|me| me.username),
+            "status": session.store.read(|state| state.status.clone().unwrap_or_else(|| "online".to_owned())),
+            "line": session.store.read(|state| state.custom_status.as_ref().map(|custom| crate::people::status(&custom.line()))),
         })
     }
 
@@ -909,7 +947,8 @@ impl Shared {
                 self.mark(changed::MESSAGES);
                 self.notice(message);
             }
-            // Video and the account features have no screen here yet.
+            UiEvent::AccountChange { account, change } => self.account_change(account, change),
+            // Video has no screen here yet.
             other => self.call_event(other),
         }
     }
@@ -929,6 +968,11 @@ impl Shared {
     /// subscription comes back, and the open channel is loaded afresh (the
     /// others when they are next opened).
     fn after_ready(&self, account: AccountId) {
+        self.restore_channel(account);
+        Self::members_again(&mut self.lock());
+    }
+
+    fn restore_channel(&self, account: AccountId) {
         let mut inner = self.lock();
         let limit = pages::initial_page(inner.window_height);
         let Some(session) = &mut inner.session else { return };
@@ -972,6 +1016,10 @@ impl Shared {
 
     fn store_event(self: &Arc<Self>, event: StoreEvent) {
         self.call_store_event(&event);
+        let people = self.people_event(&event);
+        if people != 0 {
+            self.mark(people);
+        }
         let selected = self.draw_selected();
         let bits = match event {
             StoreEvent::Ready => changed::ALL & !changed::LOGIN,
@@ -1033,7 +1081,7 @@ impl Shared {
             StoreEvent::PresenceUpdated { guild_id: None, .. } | StoreEvent::RelationshipsUpdated => changed::DMS,
             StoreEvent::ReadStateUpdated(channel) => {
                 self.tell_read(channel);
-                changed::LISTS
+                changed::LISTS | changed::INBOX
             }
             StoreEvent::SettingsUpdated
             | StoreEvent::GuildAdded(_)

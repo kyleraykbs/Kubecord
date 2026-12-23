@@ -150,11 +150,18 @@ pub struct DmRow {
     pub people: Option<usize>,
     pub unread: bool,
     pub mentions: u32,
+    /// The other person; none for a group.
+    pub user: Option<String>,
+    pub pinned: bool,
+    pub muted: bool,
 }
 
-pub fn dms(state: &State) -> Vec<DmRow> {
-    state
-        .dm_channels()
+/// The DMs: those in `pins` first, in that order, then the most recent.
+pub fn dms(state: &State, pins: &[Snowflake]) -> Vec<DmRow> {
+    let mut channels = state.dm_channels();
+    // Stable: the others keep their order.
+    channels.sort_by_key(|channel| pins.iter().position(|pin| *pin == channel.id).unwrap_or(pins.len()));
+    channels
         .into_iter()
         .map(|channel| {
             let person = channel.dm_recipient();
@@ -171,6 +178,9 @@ pub fn dms(state: &State) -> Vec<DmRow> {
                     .then(|| channel.recipients.as_ref().map_or(0, Vec::len) + 1),
                 unread: state.unread(channel.id),
                 mentions: state.mention_count(channel.id),
+                user: person.map(|user| user.id.to_string()),
+                pinned: pins.contains(&channel.id),
+                muted: state.is_muted(channel.id),
             }
         })
         .collect()
@@ -264,7 +274,7 @@ impl rich::Resolver for Names<'_> {
     }
 }
 
-fn spans(pieces: &[Piece], names: &Names) -> Vec<Span> {
+pub(crate) fn spans(pieces: &[Piece], names: &Names) -> Vec<Span> {
     use rich::Resolver;
     pieces
         .iter()

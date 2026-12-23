@@ -1,0 +1,323 @@
+//! People and servers against a pretend Discord on this machine: what is
+//! asked for, and what is drawn from the answers. All made up.
+
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::TcpListener;
+
+use kc_core::account::Account;
+
+use super::*;
+
+const ME: AccountId = 1;
+
+type Said = Arc<Mutex<Vec<Value>>>;
+
+struct Phone {
+    app: App,
+    /// The events told.
+    said: Said,
+    /// The requests made, as `METHOD path body`.
+    asked: Arc<Mutex<Vec<String>>>,
+}
+
+/// Answers every request from `answers` (the first whose start fits), else
+/// with nothing.
+fn pretend(answers: Vec<(&'static str, Value)>) -> (String, Arc<Mutex<Vec<String>>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let asked: Arc<Mutex<Vec<String>>> = Arc::default();
+    let heard = asked.clone();
+    let answers = Arc::new(answers);
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let (heard, answers) = (heard.clone(), answers.clone());
+            std::thread::spawn(move || {
+                let mut reader = BufReader::new(stream);
+                loop {
+                    let mut line = String::new();
+                    if reader.read_line(&mut line).unwrap_or(0) == 0 {
+                        return;
+                    }
+                    let request = line.trim_end().trim_end_matches(" HTTP/1.1").to_owned();
+                    let mut length = 0;
+                    loop {
+                        let mut header = String::new();
+                        reader.read_line(&mut header).unwrap();
+                        if header.trim().is_empty() {
+                            break;
+                        }
+                        if let Some((name, value)) = header.split_once(':')
+                            && name.eq_ignore_ascii_case("content-length")
+                        {
+                            length = value.trim().parse().unwrap();
+                        }
+                    }
+                    let mut body = vec![0; length];
+                    reader.read_exact(&mut body).unwrap();
+                    heard.lock().unwrap().push(format!("{request} {}", String::from_utf8_lossy(&body)).trim().to_owned());
+                    let answer = answers.iter().find(|(start, _)| request.starts_with(start)).map(|(_, answer)| answer.to_string());
+                    let reply = match answer {
+                        Some(answer) => format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{answer}",
+                            answer.len()
+                        ),
+                        None => "HTTP/1.1 204 No Content\r\n\r\n".to_owned(),
+                    };
+                    if reader.get_mut().write_all(reply.as_bytes()).is_err() {
+                        return;
+                    }
+                }
+            });
+        }
+    });
+    (base, asked)
+}
+
+impl Phone {
+    /// Signed in as `me` (its own number, as some things are kept by it).
+    fn new(me: u64, answers: Vec<(&'static str, Value)>) -> Self {
+        let dir = std::env::temp_dir().join(format!("kc-android-tests-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let said: Said = Arc::default();
+        let heard = said.clone();
+        let config = json!({"offline": true, "files": dir, "cache": dir}).to_string();
+        let app = App::start(&config, move |event| heard.lock().unwrap().push(serde_json::from_str(event).unwrap()));
+        let (base, asked) = pretend(answers);
+        let mut session = Session::new(Account { user_id: None, token: Token::new("not-a-token"), label: None });
+        session.http = kc_http::HttpClient::with_base(Token::new("not-a-token"), base);
+        session.store.apply("READY", &json!({
+            "v": 9, "session_id": "s", "user": {"id": me.to_string(), "username": "robin", "global_name": "Robin"},
+            "users": [
+                {"id": "2", "username": "ann", "global_name": "Ann"}, {"id": "3", "username": "sam"},
+                {"id": "4", "username": "kim"}, {"id": "9", "username": "zed"}],
+            "relationships": [{"id": "2", "type": 1, "since": "2025-01-02T03:04:05+00:00"}, {"id": "3", "type": 1}, {"id": "4", "type": 3}],
+            "presences": [{"user": {"id": "2"}, "status": "online", "client_status": {"mobile": "online"},
+                "activities": [{"type": 4, "name": "Custom Status", "state": "repotting", "emoji": {"name": "🌱"}},
+                    {"type": 2, "name": "Spotify", "details": "A Song", "state": "A Band"}]}],
+            "private_channels": [
+                {"id": "10", "type": 1, "recipients": [{"id": "2", "username": "ann", "global_name": "Ann"}], "last_message_id": "100"},
+                {"id": "11", "type": 3, "name": "Book Club", "owner_id": me.to_string(), "last_message_id": "200",
+                    "recipients": [{"id": "2", "username": "ann", "global_name": "Ann"}, {"id": "3", "username": "sam"}]}],
+            "guilds": [{"id": "5", "name": "Garden", "owner_id": "2",
+                "roles": [{"id": "5", "name": "@everyone", "permissions": "3072", "position": 0},
+                    {"id": "50", "name": "Gardeners", "permissions": "0", "color": 0x2ecc71, "position": 1, "hoist": true}],
+                "channels": [{"id": "20", "type": 0, "name": "general", "position": 0, "last_message_id": "300"}]}],
+            "merged_members": [[{"user_id": me.to_string(), "roles": [], "joined_at": "2025-03-01T00:00:00+00:00"},
+                {"user_id": "2", "nick": "Annie", "roles": ["50"], "joined_at": "2025-03-01T00:00:00+00:00"}]],
+            "read_state": {"entries": [{"id": "10", "last_message_id": "100"}, {"id": "11", "last_message_id": "200"}, {"id": "20", "last_message_id": "290"}]},
+        }));
+        {
+            let mut inner = app.shared.lock();
+            inner.account = Some(ME);
+            inner.session = Some(session);
+        }
+        Self { app, said, asked }
+    }
+
+    fn ask(&self, request: Value) -> Value {
+        serde_json::from_str(&self.app.call(&request.to_string())).unwrap()
+    }
+
+    fn wait(what: &str, mut until: impl FnMut() -> bool) {
+        for _ in 0..500 {
+            if until() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        panic!("never happened: {what}");
+    }
+
+    /// Waits for a request that starts like this, and gives it whole.
+    fn asked(&self, start: &str) -> String {
+        let find = || self.asked.lock().unwrap().iter().find(|asked| asked.starts_with(start)).cloned();
+        Self::wait(&format!("{start} among {:?}, said {:?}", self.asked, self.said), || find().is_some());
+        find().unwrap()
+    }
+
+    fn told(&self, kind: &str) -> Value {
+        let find = || self.said.lock().unwrap().iter().find(|said| said["type"] == kind).cloned();
+        Self::wait(kind, || find().is_some());
+        find().unwrap()
+    }
+
+    fn store(&self) -> kc_state::Store {
+        self.app.shared.lock().session.as_ref().unwrap().store.clone()
+    }
+}
+
+#[test]
+fn a_profile_shows_at_once_and_then_what_discord_adds() {
+    let phone = Phone::new(1001, vec![
+        ("GET /users/2/profile", json!({
+            "user": {"id": "2", "username": "ann"},
+            "user_profile": {"bio": "I grow **roses**", "pronouns": "she/her", "theme_colors": [1, 2]},
+            "guild_member": {"nick": "Annie", "joined_at": "2025-03-01T00:00:00+00:00"},
+            "guild_member_profile": {"bio": "", "pronouns": "they/them"},
+            "mutual_friends": [{"id": "3", "username": "sam"}],
+            "mutual_guilds": [{"id": "5", "nick": null}],
+            "connected_accounts": [{"type": "github", "id": "7", "name": "annx", "verified": true}]})),
+        ("GET /users/%40me/notes/2", json!({"note": "from the market"})),
+        ("GET /users/@me/notes/2", json!({"note": "from the market"})),
+    ]);
+    phone.ask(json!({"do": "openProfile", "user": "2", "server": "5"}));
+    let first = phone.ask(json!({"do": "profile"}));
+    assert_eq!(first["server"]["name"], "Annie");
+    assert_eq!((&first["global"]["name"], &first["relation"]), (&json!("Ann"), &json!("friend")));
+    assert_eq!(first["line"], json!({"text": "repotting", "emoji": "🌱", "picture": null}));
+    assert_eq!(first["roles"][0]["name"], "Gardeners");
+    assert_eq!(first["activities"][1]["title"], "Listening to Spotify");
+    assert_eq!(first["groups"][0]["name"], "Book Club");
+    let whole = || phone.ask(json!({"do": "profile"}));
+    Phone::wait("the profile", || whole()["loading"] == false && whole()["note"].is_string());
+    let whole = whole();
+    assert_eq!(whole["note"], "from the market");
+    assert_eq!(whole["global"]["bio"][1]["text"], "roses");
+    assert_eq!((&whole["server"]["pronouns"], &whole["global"]["pronouns"]), (&json!("they/them"), &json!("she/her")));
+    assert_eq!((&whole["friends"][0]["name"], &whole["servers"][0]["name"]), (&json!("sam"), &json!("Garden")));
+    assert_eq!(whole["connections"][0]["url"], "https://github.com/annx");
+    // A popout in the server it was opened in, as the desktop asks.
+    let asked = phone.asked("GET /users/2/profile");
+    assert!(asked.contains("type=popout") && asked.contains("guild_id=5"), "{asked}");
+}
+
+#[test]
+fn the_member_list_has_its_groups_or_who_is_known() {
+    let phone = Phone::new(1002, vec![]);
+    let group = phone.ask(json!({"do": "members", "channel": "11"}));
+    assert_eq!((&group["group"], &group["owner"], &group["rows"][0]["header"]), (&json!(true), &json!(true), &json!("MEMBERS")));
+    assert_eq!(group["rows"].as_array().unwrap().len(), 4);
+    phone.store().apply("GUILD_MEMBER_LIST_UPDATE", &json!({
+        "guild_id": "5", "id": "everyone", "member_count": 40, "online_count": 7,
+        "groups": [{"id": "50", "count": 1}, {"id": "online", "count": 1}],
+        "ops": [{"op": "SYNC", "range": [0, 99], "items": [
+            {"group": {"id": "50", "count": 1}},
+            {"member": {"user": {"id": "2", "username": "ann", "global_name": "Ann"}, "nick": "Annie", "roles": ["50"],
+                "presence": {"user": {"id": "2"}, "status": "online", "client_status": {"mobile": "online"}, "activities": []}}},
+            {"group": {"id": "online", "count": 1}},
+            {"member": {"user": {"id": "9", "username": "zed", "bot": true}, "roles": [],
+                "presence": {"user": {"id": "9"}, "status": "idle", "client_status": {"web": "idle"}, "activities": []}}}]}]}));
+    let server = phone.ask(json!({"do": "members", "channel": "20"}));
+    assert_eq!((&server["total"], &server["online"]), (&json!(40), &json!(7)));
+    let rows = server["rows"].as_array().unwrap();
+    assert_eq!(rows[0]["header"], "GARDENERS — 1");
+    assert_eq!((&rows[1]["name"], &rows[1]["color"], &rows[1]["status"]), (&json!("Annie"), &json!(0x2ecc71), &json!("online-mobile")));
+    assert_eq!((&rows[3]["bot"], &rows[3]["status"]), (&json!(true), &json!("idle")));
+}
+
+#[test]
+fn a_new_dm_opens_when_it_is_made_and_an_old_one_at_once() {
+    let phone = Phone::new(1003, vec![(
+        "POST /users/@me/channels",
+        json!({"id": "77", "type": 1, "recipients": [{"id": "9", "username": "zed"}]}),
+    )]);
+    assert_eq!(phone.ask(json!({"do": "message", "user": "2"})), json!({"channel": "10"}));
+    assert_eq!(phone.ask(json!({"do": "message", "user": "9"})), Value::Null);
+    assert_eq!(phone.told("openChannel")["channel"], "77");
+    assert!(phone.store().read(|state| state.channels.contains_key(&Snowflake(77))));
+}
+
+#[test]
+fn the_safety_limits_ask_before_the_third_request() {
+    let phone = Phone::new(1004, vec![]);
+    for name in ["one", "two"] {
+        assert_eq!(phone.ask(json!({"do": "addFriend", "name": name})), Value::Null);
+    }
+    let third = phone.ask(json!({"do": "addFriend", "name": "three"}));
+    assert_eq!(third["ask"]["title"], "Send Another Friend Request?");
+    assert_eq!(phone.ask(json!({"do": "addFriend", "name": "three", "anyway": true})), Value::Null);
+    Phone::wait("three requests", || phone.asked.lock().unwrap().iter().filter(|asked| asked.starts_with("POST")).count() == 3);
+    // Accepting is not sending.
+    assert_eq!(phone.ask(json!({"do": "befriend", "user": "4", "place": "friends"})), Value::Null);
+    phone.asked("PUT /users/@me/relationships/4");
+}
+
+#[test]
+fn friends_and_pins() {
+    let phone = Phone::new(1005, vec![]);
+    let friends = phone.ask(json!({"do": "friends"}));
+    assert_eq!((&friends["friends"][0]["name"], &friends["friends"][0]["status"]), (&json!("Ann"), &json!("online-mobile")));
+    assert_eq!(friends["incoming"][0]["username"], "kim");
+    let names = || -> Vec<String> {
+        let dms = phone.ask(json!({"do": "dms"}));
+        dms.as_array().unwrap().iter().map(|dm| dm["name"].as_str().unwrap().to_owned()).collect()
+    };
+    assert_eq!(names(), ["Book Club", "Ann"]);
+    phone.ask(json!({"do": "pinDm", "channel": "10"}));
+    assert_eq!(names(), ["Ann", "Book Club"]);
+    phone.ask(json!({"do": "pinDm", "channel": "10"}));
+    assert_eq!(names(), ["Book Club", "Ann"]);
+    let pick = phone.ask(json!({"do": "pickFriends", "group": "11"}));
+    assert_eq!((&pick["members"], pick["friends"].as_array().unwrap().len()), (&json!(3), 0));
+}
+
+#[test]
+fn own_status_and_profile_send_only_what_changed() {
+    let phone = Phone::new(1006, vec![]);
+    phone.ask(json!({"do": "setStatus", "status": "dnd"}));
+    phone.asked("PATCH /users/@me/settings-proto/1");
+    phone.ask(json!({"do": "setCustomStatus", "text": "in the shed", "emoji": "bee:55"}));
+    let session = phone.ask(json!({"do": "session"}));
+    assert_eq!((&session["status"], &session["line"]["text"]), (&json!("dnd"), &json!("in the shed")));
+    assert!(session["line"]["picture"].as_str().unwrap().contains("/emojis/55."));
+    phone.ask(json!({"do": "saveProfile", "server": null, "name": null, "bio": null, "pronouns": "they/them", "avatar": null}));
+    let asked = phone.asked("PATCH /users/%40me/profile");
+    assert!(asked.ends_with(r#"{"pronouns":"they/them"}"#), "{asked}");
+}
+
+#[test]
+fn a_server_is_muted_read_and_its_invite_made() {
+    let phone = Phone::new(1007, vec![
+        ("PATCH /users/@me/guilds/settings", json!([{"guild_id": "5", "muted": true, "mute_config": null, "channel_overrides": []}])),
+        ("POST /channels/20/invites", json!({"code": "roses"})),
+        ("GET /invites/roses", json!({"code": "roses", "guild": {"id": "6", "name": "Rose Club"}, "approximate_member_count": 12})),
+    ]);
+    let menu = phone.ask(json!({"do": "serverMenu", "server": "5"}));
+    assert_eq!((&menu["muted"], &menu["owner"], &menu["unread"]), (&json!(false), &json!(false), &json!(true)));
+    phone.ask(json!({"do": "setServer", "server": "5", "setting": "muted", "on": true}));
+    let asked = phone.asked("PATCH /users/@me/guilds/settings");
+    assert!(asked.contains(r#""selected_time_window":-1"#), "{asked}");
+    Phone::wait("muted", || phone.ask(json!({"do": "serverMenu", "server": "5"}))["muted"] == true);
+
+    // A server's mute leaves its channels in Unreads, as on the desktop.
+    assert_eq!(phone.ask(json!({"do": "unreads"}))[0]["place"], "#general · Garden");
+    phone.ask(json!({"do": "readServers", "servers": ["5"]}));
+    assert_eq!(phone.ask(json!({"do": "unreads"})), json!([]));
+    assert!(phone.asked("POST /read-states/ack-bulk").contains(r#""message_id":"300""#));
+
+    phone.ask(json!({"do": "createInvite", "channel": "20", "age": 5, "uses": 0}));
+    assert_eq!(phone.told("invite")["link"], "https://discord.gg/roses");
+    phone.ask(json!({"do": "lookUpInvite", "text": "https://discord.gg/roses?x=1"}));
+    let invited = phone.told("invited");
+    assert_eq!((&invited["name"], &invited["members"], &invited["joined"]), (&json!("Rose Club"), &json!(12), &json!(false)));
+}
+
+#[test]
+fn mentions_come_filtered() {
+    let mention = |id: u64, guild: Option<&str>| json!({"id": id.to_string(), "channel_id": if guild.is_some() { "20" } else { "10" },
+        "guild_id": guild, "author": {"id": "2", "username": "ann", "global_name": "Ann"}, "content": "hey <@1008>",
+        "mentions": [{"id": "1008", "username": "robin", "global_name": "Robin"}]});
+    let phone = Phone::new(1008, vec![("GET /users/@me/mentions", json!([mention(9, Some("5")), mention(8, None)]))]);
+    phone.ask(json!({"do": "mentions"}));
+    let now = || phone.ask(json!({"do": "mentions"}));
+    Phone::wait("mentions", || now()["mentions"].as_array().unwrap().len() == 2);
+    let list = now();
+    assert_eq!((&list["mentions"][0]["place"], &list["mentions"][1]["place"]), (&json!("#general · Garden"), &json!("Ann")));
+    assert_eq!(list["mentions"][0]["message"]["text"][1]["text"], "@Robin");
+    assert_eq!((&list["more"], &list["loading"]), (&json!(false), &json!(false)));
+    phone.ask(json!({"do": "removeMention", "message": "9"}));
+    phone.asked("DELETE /users/@me/mentions/9");
+    assert_eq!(now()["mentions"].as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn being_removed_is_told_unless_it_was_ones_own_doing() {
+    use kc_app::account_watch::{AccountChange, Removal, RemovalKind};
+    let phone = Phone::new(1009, vec![]);
+    let removal = Removal { kind: RemovalKind::Friend, id: "2".into(), name: "Ann".into(), icon: None, at: 5, while_closed: false };
+    phone.app.shared.event(UiEvent::AccountChange { account: ME, change: AccountChange::Removed(removal) });
+    assert_eq!(phone.told("removal")["title"], "Ann removed you as a friend");
+    assert_eq!(phone.ask(json!({"do": "removals"}))[0]["what"], "Removed you as a friend");
+    phone.ask(json!({"do": "clearRemovals"}));
+    assert_eq!(phone.ask(json!({"do": "removals"})), json!([]));
+}
