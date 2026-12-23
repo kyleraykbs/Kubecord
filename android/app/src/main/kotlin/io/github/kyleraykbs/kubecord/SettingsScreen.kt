@@ -75,7 +75,7 @@ enum class SettingsPage(val title: String, val about: String, val body: @Composa
     LOOK("Appearance", "Theme, colors, text size", { LookPage() }),
     CHAT("Chat", "GIFs, typing, time", { ChatPage() }),
     NOTIFICATIONS("Notifications", "What makes a sound, running in the background", { NotificationsPage() }),
-    VOICE("Voice", "Microphone and output", { VoicePage(it) }),
+    VOICE("Voice and Video", "Microphone, output, camera and screen share quality", { VoicePage(it) }),
     STORAGE("Storage", "Pictures kept on this phone", { StoragePage() }),
 }
 
@@ -218,6 +218,7 @@ private fun VoicePage(model: AppModel) {
     DeviceChoices(model.calls.sound, { choice.choose(true, it) }, { choice.choose(false, it) }) {
         allow.launch(Manifest.permission.RECORD_AUDIO)
     }
+    VideoQualitySettings(Modifier.padding(start = 20.dp, end = 20.dp, bottom = 16.dp))
     lockScreenSettings(context)?.let { SettingsRow("Show Calls over the Lock Screen", "Not allowed yet", { context.startActivity(it) }) { Chevron() } }
 }
 
