@@ -1117,6 +1117,22 @@ impl AppState {
                     _ => {}
                 });
             }
+            "history-failed" => {
+                // A DM whose messages did not come.
+                self.open_channel(general.clone());
+                let (app, channel) = (self.clone(), Snowflake::new(77_500));
+                store.apply("CHANNEL_CREATE", &json!({"id": channel.to_string(), "type": 1,
+                    "recipients": [{"id": "77501", "username": "grace"}]}));
+                self.with_session_mut(|session| session.fetched.insert(channel));
+                if let Some(dm) = store.read(|state| state.channels.get(&channel).cloned()) {
+                    self.open_channel(dm);
+                }
+                if let Some((account, ..)) = app.active() {
+                    app.history_failed(account, channel);
+                    // Redrawn later, it still says so.
+                    glib::timeout_add_local_once(std::time::Duration::from_millis(500), move || app.redraw_times());
+                }
+            }
             "embed" => {
                 // Your own message with a link preview (hover it for the ×).
                 let mut posted = message(id_at(30_000, 31), ME, "https://example.com/kubecord");

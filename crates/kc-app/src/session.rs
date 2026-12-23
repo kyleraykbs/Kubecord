@@ -158,6 +158,8 @@ pub struct History {
     pub loading: bool,
     /// The first message of the channel has been loaded.
     pub reached_top: bool,
+    /// The first page could not be fetched.
+    pub failed: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -526,6 +528,11 @@ pub enum UiEvent {
     LoginFailed {
         message: String,
     },
+    /// A channel's first messages could not be fetched.
+    HistoryFailed {
+        account: AccountId,
+        channel: Snowflake,
+    },
     Connected {
         account: AccountId,
     },
@@ -724,7 +731,7 @@ async fn run_command(command: Command, ui: async_channel::Sender<UiEvent>) {
             store,
             channel,
             limit,
-        } => match http.messages(channel, limit, None).await {
+        } => match crate::pages::messages(&http, channel, limit, None).await {
             Ok(messages) => {
                 let unknown = unknown_authors(account, &store, channel, &messages);
                 store.load_history(channel, messages);
@@ -738,7 +745,10 @@ async fn run_command(command: Command, ui: async_channel::Sender<UiEvent>) {
                     }
                 }
             }
-            Err(error) => send_http_error(&ui, Some(account), &error).await,
+            Err(error) => {
+                let _ = ui.send(UiEvent::HistoryFailed { account, channel }).await;
+                send_http_error(&ui, Some(account), &error).await;
+            }
         },
         Command::SendTyping {
             account,
@@ -1558,9 +1568,10 @@ struct StreamConnection {
     frames: FrameTap,
 }
 
-/// How soon after a Go Live is ready its first preview is taken; the web
-/// client sends one two or three seconds in.
-const PREVIEW_FIRST: Duration = Duration::from_secs(3);
+/// How soon after a Go Live is ready its first preview is taken. The web
+/// client sends one two or three seconds in; until then others see
+/// Discord's placeholder, so ours goes as soon as there is a picture.
+const PREVIEW_FIRST: Duration = Duration::from_millis(300);
 /// How often the preview is replaced while the stream runs.
 const PREVIEW_EVERY: Duration = Duration::from_secs(300);
 /// The next try after a still could not be had (no capture yet, say).

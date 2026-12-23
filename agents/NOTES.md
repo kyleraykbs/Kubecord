@@ -1793,3 +1793,11 @@ Demos: `KUBECORD_DEMO=places-…` (list at the top of `demo.rs`).
   - theirs with a channel while we are in a call → `taken_over`: the call, stream and watching end here and nothing is sent (a leave or stream delete could end what the other device just started), and the status line says why;
   - theirs with no channel (it left), or while we join or rejoin → ignored.
 - Covered by the `another_device…` tests. Not seen against Discord yet.
+
+## Channels of embeds, stuck history, picture memory (2026-12-22)
+
+- From the first real Windows PC (4K). A channel of large embeds froze for seconds: `AdwClamp` passes on "how wide at this height?", which a wrapping label answers by laying its text out at one width after another. `max_width.rs` answers from the width alone. Don't put wrapping text in an `AdwClamp` in the chat. `KUBECORD_DEMO=dm-open KUBECORD_AUDIT_EMBEDS=1` measures it: many frames per opening is good, 1 is the freeze.
+- An opened channel builds rows for `OPEN_BUDGET`, newest first, then a few a frame.
+- API requests have no timeout. Message pages go through `kc_app::pages::messages` (12 s a try, 4 tries). When it gives up, `UiEvent::HistoryFailed` shows "Messages Did Not Load" with Try Again; before, the spinner stayed for ever and the channel was never asked for again. `KUBECORD_DEMO=history-failed`.
+- At the top a scroll up changes no value, so the wheel itself asks for older messages there.
+- `ImageCache` keeps 96 MB of decoded pictures (was 1500 pictures of any size).

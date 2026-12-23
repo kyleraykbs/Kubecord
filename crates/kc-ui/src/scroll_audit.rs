@@ -93,6 +93,31 @@ fn make_pictures(dir: &std::path::Path, count: usize) -> Vec<(String, u32, u32)>
         .collect()
 }
 
+/// Makes `value` a post as in a busy announcements channel: several large
+/// embeds, each with fields, an author, a footer and pictures.
+fn announcement(value: &mut Value, n: u64, id: u64, pictures: &[(String, u32, u32)]) {
+    let embeds: Vec<Value> = (0..3 + n % 6)
+        .map(|k| {
+            let (path, width, height) = &pictures[((n + k) as usize) % pictures.len()];
+            let picture = |what: &str| json!({"url": format!("file://{path}?{what}-{id}-{k}"), "proxy_url": "", "width": width, "height": height});
+            let fields: Vec<Value> = (0..9)
+                .map(|field| json!({"name": format!("Change {field}"), "inline": field % 3 != 0,
+                    "value": format!("**Fixed** a thing in [part {field}](https://example.com/{field}) \n- `one`\n- *two*")}))
+                .collect();
+            json!({
+                "type": "rich", "title": format!("Release {n}.{k}"), "url": format!("https://example.com/{n}/{k}"), "color": 5_793_266,
+                "description": "A long description with **bold**, *italic*, a [link](https://example.com) and `code`, over several lines.\n".repeat(5),
+                "author": {"name": "Release bot", "icon_url": picture("author")["url"]},
+                "footer": {"text": "Sent by the release bot", "icon_url": picture("footer")["url"]},
+                "thumbnail": picture("thumbnail"), "image": picture("image"), "fields": fields
+            })
+        })
+        .collect();
+    value["content"] = json!(format!("@everyone release {n} 🎉"));
+    value["attachments"] = json!([]);
+    value["embeds"] = json!(embeds);
+}
+
 /// A message of one of many kinds (`n` picks it), with id `id`.
 fn varied(n: u64, id: u64, pictures: &[(String, u32, u32)], previous: Option<&Value>) -> Value {
     let names = ["", "demo", "ada", "grace", "linus"];
@@ -373,6 +398,9 @@ impl AppState {
             for index in (0..60).rev() {
                 let id = now - (index + 1) * (60_000u64 << 22) - dm;
                 let mut value = varied(index, id, &pictures, previous.as_ref());
+                if std::env::var_os("KUBECORD_AUDIT_EMBEDS").is_some() {
+                    announcement(&mut value, index, id, &pictures);
+                }
                 value["channel_id"] = json!(channel.to_string());
                 messages.extend(parse(&value));
                 previous = Some(value);
@@ -383,14 +411,16 @@ impl AppState {
         self.open_home();
         let last_frame = Rc::new(Cell::new(None::<Instant>));
         let longest = Rc::new(Cell::new(Duration::ZERO));
+        let frames = Rc::new(Cell::new(0u32));
         {
-            let (last_frame, longest) = (last_frame.clone(), longest.clone());
+            let (last_frame, longest, frames) = (last_frame.clone(), longest.clone(), frames.clone());
             self.messages_scroll.root().inspect(|root| {
                 root.add_tick_callback(move |_, _| {
                     let at = Instant::now();
                     if let Some(before) = last_frame.replace(Some(at)) {
                         longest.set(longest.get().max(at - before));
                     }
+                    frames.set(frames.get() + 1);
                     glib::ControlFlow::Continue
                 });
             });
@@ -422,9 +452,11 @@ impl AppState {
                 }
                 let below = view.upper() - view.page_size() - view.value();
                 eprintln!(
-                    "dm-open: click {:6.1} ms, longest frame gap {:6.1} ms, {rows} rows, {below:.0} px from the bottom",
+                    "dm-open: click {:6.1} ms, longest frame gap {:6.1} ms, {} frames, the last {:.0} ms ago, {rows} rows, {below:.0} px from the bottom",
                     click.as_secs_f64() * 1000.0,
-                    longest.get().as_secs_f64() * 1000.0
+                    longest.get().as_secs_f64() * 1000.0,
+                    frames.take(),
+                    last_frame.get().map_or(0.0, |at| at.elapsed().as_secs_f64() * 1000.0)
                 );
             }
             // Twice round: the second time each is met again.

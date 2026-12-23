@@ -1343,8 +1343,7 @@ impl AppState {
                     picture.set_size_request(width, height);
                     // Narrow the frame to the picture so the GIF tag sits on it.
                     if let Some(frame) = frame.upgrade() {
-                        frame.set_maximum_size(width);
-                        frame.set_tightening_threshold(width);
+                        frame.set_most(width);
                     }
                 }
             }

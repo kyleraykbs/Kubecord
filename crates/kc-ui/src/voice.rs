@@ -863,7 +863,7 @@ impl AppState {
                 still.set_can_shrink(true);
                 still.add_css_class("kc-stream-still");
                 let key = crate::session::stream_key(guild, channel, user_id);
-                self.fill_stream_preview(&key, &still, || {});
+                self.follow_stream_preview(key, &still, 0);
                 let layered = gtk::Overlay::new();
                 layered.set_child(Some(&still));
                 layered.add_overlay(&content);

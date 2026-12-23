@@ -2285,6 +2285,7 @@ impl AppState {
                     self.render_voice_panel();
                 }
             }
+            UiEvent::HistoryFailed { account, channel } => self.history_failed(account, channel),
             UiEvent::Error { account, message } => {
                 let active = self.model.borrow().active;
                 if account.is_none() || account == active {
@@ -2535,6 +2536,7 @@ fn event_label(event: &UiEvent) -> &'static str {
         UiEvent::CameraFailed { .. } => "camera-failed",
         UiEvent::CameraStarted { .. } => "camera-started",
         UiEvent::CameraStopped { .. } => "camera-stopped",
+        UiEvent::HistoryFailed { .. } => "history-failed",
         UiEvent::Error { .. } => "error",
     }
 }
