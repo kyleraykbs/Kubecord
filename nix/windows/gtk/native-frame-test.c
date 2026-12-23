@@ -235,6 +235,14 @@ main (void)
   CHECK ((style & (WS_CAPTION | WS_THICKFRAME | WS_MAXIMIZEBOX)) == (WS_CAPTION | WS_THICKFRAME | WS_MAXIMIZEBOX));
   CHECK (same (outer (), client ()), "%s", text (outer ()));
 
+  /* Dragging it as it was opened: going fullscreen once made this work */
+  before = outer ();
+  drag_by (place_of (gtk_window_get_titlebar (GTK_WINDOW (window))), 60, 40);
+  now = outer ();
+  CHECK (abs ((int) (now.left - before.left) - 60) <= 16 * scale && abs ((int) (now.top - before.top) - 40) <= 16 * scale,
+         "%s, was %s", text (now), text (before));
+  CHECK (now.right - now.left == before.right - before.left && now.bottom - now.top == before.bottom - before.top);
+
   /* Maximizing and restoring, asked for by GTK and by Windows */
   before = outer ();
   gtk_window_maximize (GTK_WINDOW (window));
