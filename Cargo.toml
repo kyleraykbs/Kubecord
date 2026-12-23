@@ -7,6 +7,7 @@ members = [
   "crates/kc-gateway",
   "crates/kc-voice",
   "crates/kc-media",
+  "crates/kc-app",
   "crates/kc-ui",
   "crates/kc-probe",
   "crates/kubecord",
@@ -26,6 +27,7 @@ kc-http = { path = "crates/kc-http" }
 kc-gateway = { path = "crates/kc-gateway" }
 kc-voice = { path = "crates/kc-voice" }
 kc-media = { path = "crates/kc-media" }
+kc-app = { path = "crates/kc-app", default-features = false }
 kc-ui = { path = "crates/kc-ui" }
 
 aes-gcm = "0.10"

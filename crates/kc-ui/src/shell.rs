@@ -1217,9 +1217,7 @@ impl AppState {
         let ui = self.ui_tx.clone();
         self.runtime.spawn(async move {
             let result = future.await;
-            let _ = ui
-                .send(UiEvent::Run(Box::new(move |app| done(app, result))))
-                .await;
+            let _ = ui.send(crate::session::ui_task(move |app| done(app, result))).await;
         });
     }
 

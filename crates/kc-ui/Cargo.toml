@@ -20,6 +20,8 @@ gstreamer.workspace = true
 gtk = { workspace = true, features = ["v4_14"] }
 # WebP has no GdkPixbuf loader on most systems; decode it in-process.
 image-webp = "0.2"
+# What every platform shares: the account sessions, the message log.
+kc-app = { workspace = true, features = ["gstreamer"] }
 kc-core.workspace = true
 kc-gateway.workspace = true
 kc-http.workspace = true

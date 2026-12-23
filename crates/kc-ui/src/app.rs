@@ -1832,7 +1832,7 @@ impl AppState {
 
     pub(crate) fn handle_event(self: &Rc<Self>, event: UiEvent) {
         match event {
-            UiEvent::Run(work) => work(self),
+            UiEvent::Run(work) => work(self as &dyn std::any::Any),
             UiEvent::LoginSuccess { user, token, label } => {
                 let account = Account {
                     user_id: Some(user.id),

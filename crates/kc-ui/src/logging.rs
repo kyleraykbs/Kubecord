@@ -79,7 +79,7 @@ fn file_wants(metadata: &Metadata<'_>) -> bool {
         && DETAILED.load(Ordering::Relaxed)
         && (target.starts_with("kc_voice")
             || target.starts_with("kc_media")
-            || target.starts_with("kc_ui::session")
+            || target.starts_with("kc_app::session")
             // GIF playback: what was decoded, and when a player starts, stops
             // or waits (off screen, or the window unfocused).
             || target.starts_with("kc_ui::animation")

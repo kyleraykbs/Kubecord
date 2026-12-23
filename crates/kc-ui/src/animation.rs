@@ -34,15 +34,13 @@ use gtk::prelude::*;
 /// sane rate instead of spinning the timer.
 const MIN_DELAY: Duration = Duration::from_millis(20);
 
-/// Whether the window is focused. GIFs pause when it is not, to save work.
-static WINDOW_FOCUSED: AtomicBool = AtomicBool::new(true);
 /// Whether to keep animating even when the window is unfocused (a setting,
 /// off by default).
 static ANIMATE_UNFOCUSED: AtomicBool = AtomicBool::new(false);
 
 /// Whether animated GIFs should be running right now.
 fn awake() -> bool {
-    WINDOW_FOCUSED.load(Ordering::Relaxed) || ANIMATE_UNFOCUSED.load(Ordering::Relaxed)
+    window_focused() || ANIMATE_UNFOCUSED.load(Ordering::Relaxed)
 }
 
 thread_local! {
@@ -139,7 +137,7 @@ fn queue_refresh() {
 /// Called when one of the app's windows gains or loses focus; pauses or
 /// resumes GIFs unless [`set_animate_unfocused`] keeps them running.
 pub(crate) fn set_window_focused(focused: bool) {
-    if WINDOW_FOCUSED.swap(focused, Ordering::Relaxed) != focused {
+    if kc_app::focus::set_window_focused(focused) != focused {
         refresh_all();
         // Discord's heartbeats and request headers say whether the user is
         // at the app.
@@ -152,10 +150,7 @@ pub(crate) fn set_window_focused(focused: bool) {
     }
 }
 
-/// Whether one of the app's windows had the focus when last checked.
-pub(crate) fn window_focused() -> bool {
-    WINDOW_FOCUSED.load(Ordering::Relaxed)
-}
+pub(crate) use kc_app::focus::window_focused;
 
 /// Sets whether GIFs animate while the window is unfocused.
 pub(crate) fn set_animate_unfocused(on: bool) {

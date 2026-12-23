@@ -24,6 +24,9 @@ impl ScreenCast {
     }
 }
 
+/// The window a picker belongs to.
+pub type PickerParent = ashpd::WindowIdentifier;
+
 /// What the screen-share picker offers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ShareSources {
