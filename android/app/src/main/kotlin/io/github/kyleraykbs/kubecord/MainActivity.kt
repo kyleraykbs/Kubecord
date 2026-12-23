@@ -6,9 +6,12 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -77,6 +80,11 @@ private fun Root(model: AppModel) {
                     },
                     label = "signed in",
                 ) { if (it) HomeScreen(model) else LoginScreen(model) }
+                AnimatedVisibility(
+                    signedIn && model.settingsShown,
+                    enter = fadeIn() + slideInHorizontally(Motion.quick()) { it / 6 },
+                    exit = fadeOut() + slideOutHorizontally(Motion.quick()) { it / 6 },
+                ) { SettingsScreen(model) { model.showSettings(false) } }
             }
             SnackbarHost(
                 notices,

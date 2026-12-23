@@ -618,4 +618,11 @@ private fun Viewer(picture: Picture, calls: CallModel, close: () -> Unit) {
 
 private val shortTime = DateTimeFormatter.ofLocalizedTime(FormatStyle.SHORT)
 
-fun clock(millis: Long): String = shortTime.format(Instant.ofEpochMilli(millis).atZone(ZoneId.systemDefault()))
+private val hours12 = DateTimeFormatter.ofPattern("h:mm a")
+private val hours24 = DateTimeFormatter.ofPattern("HH:mm")
+
+fun clock(millis: Long): String = when (Prefs.clock) {
+    Prefs.Clock.SYSTEM -> shortTime
+    Prefs.Clock.HOURS_12 -> hours12
+    Prefs.Clock.HOURS_24 -> hours24
+}.format(Instant.ofEpochMilli(millis).atZone(ZoneId.systemDefault()))

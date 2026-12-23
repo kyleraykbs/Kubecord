@@ -1,5 +1,6 @@
 package io.github.kyleraykbs.kubecord
 
+import android.app.Activity
 import android.os.Build
 import androidx.compose.animation.core.FiniteAnimationSpec
 import androidx.compose.animation.core.animateFloatAsState
@@ -17,6 +18,8 @@ import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
@@ -25,20 +28,39 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.unit.Density
+import androidx.core.view.WindowCompat
 
 private val Accent = Color(0xFF7C8CFF)
 
 /** The phone's own colours where it has them (Android 12). */
 @Composable
 fun KubecordTheme(content: @Composable () -> Unit) {
-    val dark = isSystemInDarkTheme()
+    val dark = when (Prefs.look) {
+        Prefs.Look.SYSTEM -> isSystemInDarkTheme()
+        Prefs.Look.LIGHT -> false
+        Prefs.Look.DARK -> true
+    }
     val context = LocalContext.current
     val colors = when {
-        Build.VERSION.SDK_INT >= 31 -> if (dark) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
+        Build.VERSION.SDK_INT >= 31 && Prefs.phoneColors -> if (dark) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
         dark -> darkColorScheme(primary = Accent)
         else -> lightColorScheme(primary = Color(0xFF4B5BD6))
     }
-    MaterialTheme(colorScheme = colors, content = content)
+    // Dark symbols in the status bar over a light page, and the reverse.
+    val window = (LocalView.current.context as? Activity)?.window
+    if (window != null) SideEffect {
+        WindowCompat.getInsetsController(window, window.decorView).run {
+            isAppearanceLightStatusBars = !dark
+            isAppearanceLightNavigationBars = !dark
+        }
+    }
+    val density = LocalDensity.current
+    CompositionLocalProvider(LocalDensity provides Density(density.density, density.fontScale * Prefs.textSize)) {
+        MaterialTheme(colorScheme = colors, content = content)
+    }
 }
 
 /**

@@ -3,6 +3,7 @@ package io.github.kyleraykbs.kubecord
 import android.app.Application
 import android.graphics.Bitmap
 import android.graphics.Canvas
+import android.os.Looper
 import androidx.activity.ComponentActivity
 import androidx.compose.material3.Surface
 import androidx.compose.ui.geometry.Offset
@@ -10,8 +11,8 @@ import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasText
-import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
@@ -71,7 +72,12 @@ class ScreensTest {
 
     private fun show(model: AppModel) {
         model.onEvent("""{"type": "changed", "what": ["session", "login", "servers", "dms"]}""")
-        compose.setContent { KubecordTheme { if (signedIn) HomeScreen(model) else LoginScreen(model) } }
+        compose.setContent {
+            KubecordTheme {
+                if (signedIn) HomeScreen(model) else LoginScreen(model)
+                if (model.settingsShown) SettingsScreen(model) { model.showSettings(false) }
+            }
+        }
         compose.waitForIdle()
     }
 
@@ -285,6 +291,56 @@ class ScreensTest {
         assertTrue(file.getString("name") == "garden.png" && file.getInt("width") == 40 && file.getInt("height") == 20)
         assertTrue(File(file.getString("path")).readBytes().contentEquals(png))
         assertTrue(model.uploads["10"].isNullOrEmpty())
+    }
+
+    @Test
+    fun settingsAreKept() {
+        val app = RuntimeEnvironment.getApplication()
+        Prefs.load(app)
+        val model = model()
+        show(model)
+        compose.onNodeWithContentDescription("Settings").performClick()
+        compose.waitUntil { model.settingsShown }
+        picture("settings")
+        for ((page, inside) in listOf("Appearance" to "Dark", "Chat" to "Play GIFs", "Notifications" to "Sound and Vibration", "Storage" to "Pictures and GIFs")) {
+            compose.onNodeWithText(page).performClick()
+            compose.waitUntilAtLeastOneExists(hasText(inside))
+            compose.waitForIdle()
+            picture("settings-${page.lowercase()}")
+            if (page == "Appearance") compose.onNodeWithText("Dark").performClick()
+            if (page == "Chat") {
+                compose.onNodeWithText("Show When You're Typing").performClick()
+                compose.onNodeWithText("24-Hour").performClick()
+            }
+            compose.onNodeWithContentDescription("Back").performClick()
+            compose.waitUntilAtLeastOneExists(hasText("Log Out"))
+        }
+        picture("settings-dark")
+        // Read back as after a restart.
+        Prefs.load(app)
+        assertTrue(Prefs.look == Prefs.Look.DARK && !Prefs.showTyping && Prefs.clock == Prefs.Clock.HOURS_24)
+        assertTrue(clock(1766390000000).length == 5)
+        // Typing is not told any more.
+        compose.runOnIdle {
+            model.openChannel("10")
+            model.edited("hello")
+        }
+        compose.waitUntil { asked("openChannel").isNotEmpty() }
+        compose.waitForIdle()
+        assertTrue(asked("typing").isEmpty())
+        compose.runOnIdle {
+            Prefs.look = Prefs.Look.SYSTEM
+            Prefs.showTyping = true
+            Prefs.clock = Prefs.Clock.SYSTEM
+        }
+        // A tapped notification shows its chat, not Settings over it.
+        assertTrue(model.settingsShown)
+        compose.runOnIdle { model.openFromOutside("10") }
+        compose.waitUntil {
+            // The model goes on on the main thread, which is this one.
+            shadowOf(Looper.getMainLooper()).idle()
+            !model.settingsShown
+        }
     }
 
     private companion object {

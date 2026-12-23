@@ -33,6 +33,7 @@ open class KubecordApp : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        Prefs.load(this)
         Upload.clear(this)
         Media.cacheIn(cacheDir.resolve("media"))
         tokens = TokenStore(this)

@@ -338,7 +338,13 @@ fun SoundSheet(calls: CallModel, choice: CallSoundChoice, close: () -> Unit) {
 
 @Composable
 fun SoundChoices(sound: SoundState, setInput: (String?) -> Unit, setOutput: (String?) -> Unit, allow: () -> Unit) {
-    Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(start = 12.dp, end = 12.dp, bottom = 24.dp)) {
+    Column(Modifier.verticalScroll(rememberScrollState())) { DeviceChoices(sound, setInput, setOutput, allow) }
+}
+
+/** The lists alone, for a page that scrolls by itself. */
+@Composable
+fun DeviceChoices(sound: SoundState, setInput: (String?) -> Unit, setOutput: (String?) -> Unit, allow: () -> Unit) {
+    Column(Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, bottom = 24.dp)) {
         ChoiceList("Microphone", sound.inputs, sound.input, sound.defaultInput, setInput)
         if (!sound.microphoneAllowed) TextButton(allow) { Text("Allow the Microphone") }
         Spacer(Modifier.height(12.dp))

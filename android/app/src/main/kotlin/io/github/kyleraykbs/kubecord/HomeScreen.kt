@@ -40,14 +40,12 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -429,7 +427,6 @@ private fun Waiting(model: AppModel, empty: String) {
 /** The account, how its connection is doing, and the way out. */
 @Composable
 private fun Me(model: AppModel) {
-    var asking by remember { mutableStateOf(false) }
     val session = model.session
     Surface(color = MaterialTheme.colorScheme.surfaceContainer) {
         Row(
@@ -446,19 +443,7 @@ private fun Me(model: AppModel) {
                     )
                 }
             }
-            IconButton({ asking = true }) { Icon(painterResource(R.drawable.log_out), "Log Out") }
+            IconButton({ model.showSettings(true) }) { Icon(painterResource(R.drawable.settings), "Settings") }
         }
     }
-    if (asking) AlertDialog(
-        onDismissRequest = { asking = false },
-        title = { Text("Log out of ${session.name ?: "this account"}?") },
-        text = { Text("This removes the saved login from this phone. You will need to log in again to use it.") },
-        confirmButton = {
-            TextButton({
-                asking = false
-                model.logOut()
-            }) { Text("Log Out", color = MaterialTheme.colorScheme.error) }
-        },
-        dismissButton = { TextButton({ asking = false }) { Text("Cancel") } },
-    )
 }

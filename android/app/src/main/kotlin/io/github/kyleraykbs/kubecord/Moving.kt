@@ -27,9 +27,9 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.compose.LifecycleStartEffect
 import java.io.File
 
-/** False when the phone is set to remove animations. */
+/** False when GIFs are off, here or for the whole phone. */
 @Composable
-fun rememberMotionAllowed(): Boolean = remember { ValueAnimator.areAnimatorsEnabled() }
+fun rememberMotionAllowed(): Boolean = remember { ValueAnimator.areAnimatorsEnabled() } && Prefs.playGifs
 
 /** Draws a moving picture; Android's own decoder keeps the time. */
 private class MovingPainter(val drawable: AnimatedImageDrawable) : Painter(), Drawable.Callback {

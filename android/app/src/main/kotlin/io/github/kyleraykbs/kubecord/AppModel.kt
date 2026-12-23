@@ -64,6 +64,13 @@ class AppModel(
     var chatShown by mutableStateOf(false)
         private set
 
+    var settingsShown by mutableStateOf(false)
+        private set
+
+    fun showSettings(shown: Boolean) {
+        settingsShown = shown
+    }
+
     /** What was typed and not sent, per channel. */
     val drafts = mutableStateMapOf<String, String>()
     val replies = mutableStateMapOf<String, MessageRow>()
@@ -179,6 +186,7 @@ class AppModel(
         channel = null
         chat = null
         chatShown = false
+        settingsShown = false
         channels = emptyList()
         drafts.clear()
         replies.clear()
@@ -233,6 +241,7 @@ class AppModel(
         val inServer = read<String>("serverOf", "channel" to id)
         if (wanted != id) return
         wanted = null
+        settingsShown = false
         val found = servers.flatMap { it.servers }.firstOrNull { it.id == inServer }
         if (found == null) showDms() else showServer(found)
         openChannel(id)
@@ -277,7 +286,7 @@ class AppModel(
         }
         drafts[open] = text
         // As the web client: nothing while the text starts with a slash.
-        if (text.isNotBlank() && !text.startsWith("/")) tell("typing")
+        if (Prefs.showTyping && text.isNotBlank() && !text.startsWith("/")) tell("typing")
     }
 
     fun send() {
