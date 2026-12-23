@@ -1369,7 +1369,8 @@ impl MarkupWriter<'_> {
 }
 
 /// Display text of a mention: `@Name`, `#name`, or a fallback.
-fn mention_label(mention: &Mention, resolver: &dyn Resolver) -> String {
+/// A mention as shown: `@name` or `#channel`.
+pub fn mention_label(mention: &Mention, resolver: &dyn Resolver) -> String {
     match mention {
         Mention::User(id) => match resolver.user(*id) {
             Some(name) => format!("@{name}"),

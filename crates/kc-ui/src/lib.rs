@@ -85,7 +85,6 @@ mod rail_pill;
 mod player;
 mod profile;
 mod rail;
-mod rich;
 mod scroll_anchor;
 mod scroll_audit;
 mod server;
@@ -119,3 +118,4 @@ mod widgets;
 mod windows;
 
 pub use app::{build_app, run};
+pub(crate) use kc_app::rich;
