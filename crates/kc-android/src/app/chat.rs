@@ -20,7 +20,7 @@ use kc_state::{Message, SendState, StickerPack, StoreEvent, permissions};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::{Draft, Shared, Upload, changed, to_json, upload};
+use super::{Draft, Inner, Shared, Upload, changed, to_json, upload};
 use crate::view::{self, parts};
 
 /// A command list is looked up again after this long.
@@ -97,7 +97,14 @@ pub(super) enum Request {
     SearchHints { text: String, cursor: usize },
     AnswerRequest { channel: Snowflake, accept: bool },
     /// Joins the server of an invite under a message.
-    JoinFrom { channel: Snowflake, message: Snowflake, code: String },
+    JoinFrom {
+        channel: Snowflake,
+        message: Snowflake,
+        code: String,
+        /// The user was asked about joining many, and said yes.
+        #[serde(default)]
+        anyway: bool,
+    },
     /// Greets someone who joined.
     Wave { channel: Snowflake, message: Snowflake },
     SetLogPrefs { prefs: kc_app::logger::LoggerPrefs },
@@ -230,6 +237,11 @@ fn units(text: &str, characters: i32) -> usize {
     text.chars().take(characters.max(0) as usize).map(char::len_utf16).sum()
 }
 
+fn message_limit(inner: &Inner) -> usize {
+    let nitro = inner.session.as_ref().and_then(|session| session.user.as_ref()?.premium_type) == Some(2);
+    if nitro { MESSAGE_LIMIT_NITRO } else { MESSAGE_LIMIT }
+}
+
 impl Shared {
     pub(super) fn chat_request(self: &Arc<Self>, request: Request) -> Value {
         match request {
@@ -327,7 +339,7 @@ impl Shared {
                 });
             }
             Request::RemovePreviews { channel, message } => {
-                let flags = self.message(channel, message, |message| message.flags).unwrap_or(0);
+                let flags = self.read_message(channel, message, |message| message.flags).unwrap_or(0);
                 self.act("Could not remove the previews", move |http| async move {
                     http.suppress_embeds(channel, message, flags).await
                 });
@@ -364,7 +376,9 @@ impl Shared {
                 });
             }
 
-            Request::JoinFrom { channel, message, code } => self.join_from_card(code, channel, message),
+            Request::JoinFrom { channel, message, code, anyway } => {
+                return self.join_from_card(code, channel, message, anyway);
+            }
             Request::Wave { channel, message } => self.wave(channel, message),
             Request::SetLogPrefs { prefs } => self.set_log_prefs(&prefs),
             Request::ClearLog => {
@@ -416,12 +430,20 @@ impl Shared {
                 Ok(to_json(gifs.map_err(failed)?))
             }
             Ask::FavoriteGifs => {
-                let known = self.lock().talk.favorites.clone();
+                let (account, known) = {
+                    let inner = self.lock();
+                    (inner.account, inner.talk.favorites.clone())
+                };
                 let gifs = match known {
                     Some(gifs) => gifs,
                     None => {
                         let gifs = http.favorite_gifs().await.map_err(failed)?;
-                        self.lock().talk.favorites = Some(gifs.clone());
+                        let mut inner = self.lock();
+                        // Theirs only: another account may be in front by now.
+                        if inner.account == account {
+                            inner.talk.favorites = Some(gifs.clone());
+                        }
+                        drop(inner);
                         gifs
                     }
                 };
@@ -456,7 +478,7 @@ impl Shared {
         self.lock().session.as_ref().map(|session| session.http.clone())
     }
 
-    pub(super) fn message<T>(&self, channel: Snowflake, id: Snowflake, read: impl FnOnce(&Message) -> T) -> Option<T> {
+    pub(super) fn read_message<T>(&self, channel: Snowflake, id: Snowflake, read: impl FnOnce(&Message) -> T) -> Option<T> {
         let inner = self.lock();
         inner.session.as_ref()?.store.read(|state| state.messages.get(&channel)?.get(id).map(read))
     }
@@ -935,7 +957,7 @@ impl Shared {
         custom_id: String,
         values: Option<Vec<String>>,
     ) {
-        let owner = self.message(channel, id, |message| {
+        let owner = self.read_message(channel, id, |message| {
             let bot = (message.author.bot == Some(true)).then_some(message.author.id);
             message.application_id.or(bot).map(|app| (app, message.flags))
         });
@@ -1089,9 +1111,7 @@ impl Shared {
         draft: Draft,
         clean: bool,
     ) -> bool {
-        if self.lock().session.is_none() {
-            return false;
-        }
+        let Some(account) = self.lock().account else { return false };
         let mut content = self.outgoing(&typed, tokens);
         if draft.files.is_empty() && content.starts_with('/') {
             match self.run_command_line(channel, content, &typed) {
@@ -1145,21 +1165,22 @@ impl Shared {
         if detached == true {
             self.jump_to_present(channel);
         }
-        self.send_all(channel, drafts);
+        self.send_all(account, channel, drafts);
         if let Some(seconds) = slowmode {
-            self.start_slowmode(channel, Duration::from_secs(seconds.into()));
+            self.start_slowmode(account, channel, Duration::from_secs(seconds.into()));
         }
         true
     }
 
     /// Sends text as it is, from a notification. False when there is none.
-    pub(super) fn send_plain(self: &Arc<Self>, channel: Snowflake, text: &str) -> bool {
-        let drafts: Vec<Draft> = compose::split_message(text.trim(), self.message_limit())
+    pub(super) fn send_plain(self: &Arc<Self>, account: AccountId, channel: Snowflake, text: &str) -> bool {
+        let Some(limit) = self.lock().aside(account, |inner| message_limit(inner)) else { return false };
+        let drafts: Vec<Draft> = compose::split_message(text.trim(), limit)
             .into_iter()
             .map(|text| Draft { text, reply_to: None, mention: true, files: Vec::new() })
             .collect();
-        let any = !drafts.is_empty() && self.lock().session.is_some();
-        self.send_all(channel, drafts);
+        let any = !drafts.is_empty();
+        self.send_all(account, channel, drafts);
         any
     }
 
@@ -1187,20 +1208,27 @@ impl Shared {
     }
 
     fn message_limit(&self) -> usize {
-        let inner = self.lock();
-        let nitro = inner.session.as_ref().and_then(|session| session.user.as_ref()?.premium_type) == Some(2);
-        if nitro { MESSAGE_LIMIT_NITRO } else { MESSAGE_LIMIT }
+        message_limit(&self.lock())
     }
 
     /// Sending here waits until `wait` is over, which the interface shows.
-    pub(super) fn start_slowmode(&self, channel: Snowflake, wait: Duration) {
-        self.lock().talk.slow_until.insert(channel, Instant::now() + wait);
+    pub(super) fn start_slowmode(&self, account: AccountId, channel: Snowflake, wait: Duration) {
+        let mut inner = self.lock();
+        if inner.account != Some(account) {
+            return;
+        }
+        inner.talk.slow_until.insert(channel, Instant::now() + wait);
+        drop(inner);
         self.mark(changed::MESSAGES);
     }
 
     /// A message was refused for another reason: nothing to wait for.
-    pub(super) fn clear_slowmode(&self, channel: Snowflake) {
-        if self.lock().talk.slow_until.remove(&channel).is_some() {
+    pub(super) fn clear_slowmode(&self, account: AccountId, channel: Snowflake) {
+        let cleared = {
+            let mut inner = self.lock();
+            inner.account == Some(account) && inner.talk.slow_until.remove(&channel).is_some()
+        };
+        if cleared {
             self.mark(changed::MESSAGES);
         }
     }
@@ -1235,7 +1263,7 @@ impl Shared {
 
     fn set_favorite_gif(self: &Arc<Self>, gif: Gif, favorite: bool) {
         let is = |known: &Gif| known.url == gif.url || (!gif.src.is_empty() && known.src == gif.src);
-        let before = {
+        let (account, before) = {
             let mut inner = self.lock();
             let before = inner.talk.favorites.clone();
             if let Some(known) = &mut inner.talk.favorites {
@@ -1244,7 +1272,7 @@ impl Shared {
                     known.insert(0, gif.clone());
                 }
             }
-            before
+            (inner.account, before)
         };
         let Some(http) = self.http() else { return };
         let shared = self.clone();
@@ -1253,7 +1281,13 @@ impl Shared {
             let format =
                 if gif.video { kc_http::FAVORITE_GIF_FORMAT_VIDEO } else { kc_http::FAVORITE_GIF_FORMAT_IMAGE };
             if let Err(error) = http.set_favorite_gif(&gif.url, src, format, gif.width, gif.height, favorite).await {
-                shared.lock().talk.favorites = before;
+                {
+                    let mut inner = shared.lock();
+                    if inner.account != account {
+                        return;
+                    }
+                    inner.talk.favorites = before;
+                }
                 shared.notice(format!("Could not change the favorite: {error}"));
                 shared.say(json!({"type": "favorites"}));
             }
@@ -1611,6 +1645,8 @@ mod tests {
 
     #[test]
     fn a_day_runs_from_midnight_to_midnight() {
+        // Starting sets the timezone, for the whole process: not while this counts.
+        let _app = app();
         let (start, next) = day_bounds("2026-01-31").unwrap();
         let hours = (next.unwrap().timestamp() - start.timestamp()) / 3_600_000;
         assert!((23..=25).contains(&hours), "{hours}");
@@ -1628,7 +1664,7 @@ mod tests {
     /// An app with a made-up server and DM, and what it told the interface.
     /// Nothing is asked of Discord: no session is started.
     fn app() -> (crate::app::App, std::sync::mpsc::Receiver<Value>) {
-        let folder = std::env::temp_dir().join(format!("kubecord-chat-{}", std::process::id()));
+        let folder = crate::app::test_folder();
         let (tell, told) = std::sync::mpsc::channel();
         let config = json!({"files": folder, "cache": folder, "timezone": "Europe/Paris", "offline": true});
         let app = crate::app::App::start(&config.to_string(), move |event| {
@@ -1654,6 +1690,7 @@ mod tests {
         session.selected_guild = Some(Snowflake(5));
         session.dm_mode = false;
         session.selected_channel = Some(Snowflake(10));
+        app.shared.lock().account = Some(1);
         app.shared.lock().session = Some(session);
         (app, told)
     }
@@ -1702,7 +1739,8 @@ mod tests {
     #[test]
     fn slowmode_keeps_the_text_and_says_when() {
         let (app, told) = app();
-        app.shared.start_slowmode(Snowflake(11), Duration::from_secs(20));
+        let account = app.shared.lock().account.unwrap();
+        app.shared.start_slowmode(account, Snowflake(11), Duration::from_secs(20));
         assert_eq!(ask(&app, json!({"do": "send", "channel": "11", "text": "again", "replyTo": null})), false);
         assert_eq!(events(&told, "notice")[0]["text"], "Slowmode is on: you can send again in 20 s");
         let chat = ask(&app, json!({"do": "chat", "channel": "11", "width": 300, "scale": 2.0}));

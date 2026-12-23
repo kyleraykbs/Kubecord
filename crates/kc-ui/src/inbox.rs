@@ -22,6 +22,9 @@ use std::time::Duration;
 
 use gtk::prelude::*;
 
+use kc_app::inbox::{
+    ENOUGH, Filters, MAX_PAGES, MAX_UNREAD_MESSAGES, Notified, place, shown, unread_channels, unread_messages,
+};
 use kc_core::Snowflake;
 use kc_state::settings_proto::InboxTab;
 use kc_state::{Message, State};
@@ -30,50 +33,9 @@ use crate::shell::AppState;
 use crate::video_setup::spawn_local;
 use crate::widgets::{clear_box, empty_state, label, paragraph};
 
-/// At most this many pages are fetched to fill one view when a filter
-/// that Discord can't apply (notifications) hides most of a page.
-const MAX_PAGES: usize = 4;
-/// Enough mentions shown to stop fetching more pages.
-const ENOUGH: usize = 10;
-/// Unread channels listed at most.
-const MAX_UNREAD_CHANNELS: usize = 30;
-/// Unread messages shown at most in one channel's card.
-const MAX_UNREAD_MESSAGES: usize = 5;
 /// How long after a tab switch the tab is saved. The web client saved it
 /// about 6 s after switching (capture `07-search`).
 const SAVE_TAB_AFTER: Duration = Duration::from_secs(5);
-
-/// Which servers' mentions are shown, by whether they notify you.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) enum Notified {
-    #[default]
-    Any,
-    /// Servers that notify you: not muted, not set to Nothing.
-    On,
-    /// Muted servers, or ones set to Nothing.
-    Off,
-}
-
-/// The inbox's filters.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct Filters {
-    /// One server, or all of them (and DMs).
-    pub guild: Option<Snowflake>,
-    pub notified: Notified,
-    pub roles: bool,
-    pub everyone: bool,
-}
-
-impl Default for Filters {
-    fn default() -> Self {
-        Self {
-            guild: None,
-            notified: Notified::Any,
-            roles: true,
-            everyone: true,
-        }
-    }
-}
 
 thread_local! {
     /// The filters, kept between openings.
@@ -89,43 +51,6 @@ fn heading(text: &str) -> gtk::Label {
     let heading = label(text, &["caption-heading", "dim-label"]);
     heading.set_xalign(0.0);
     heading
-}
-
-/// Whether a server notifies you: not muted, and not set to Nothing (its
-/// own default when you haven't chosen).
-pub(crate) fn guild_notifies(state: &State, guild_id: Snowflake) -> bool {
-    if state.guild_muted(guild_id) {
-        return false;
-    }
-    let level = state
-        .guild_settings
-        .get(&Some(guild_id))
-        .map_or(3, |settings| settings.message_notifications);
-    let level = if level == 3 {
-        state
-            .guilds
-            .get(&guild_id)
-            .and_then(|guild| guild.default_message_notifications)
-            .unwrap_or(0)
-    } else {
-        level
-    };
-    level != 2
-}
-
-/// Whether a mention passes the filters Discord can't apply.
-fn shown(state: &State, filters: &Filters, message: &Message) -> bool {
-    let guild = message
-        .guild_id
-        .or_else(|| state.channels.get(&message.channel_id).and_then(|channel| channel.guild_id));
-    match (filters.notified, guild) {
-        (Notified::Any, _) => true,
-        // DMs always notify.
-        (Notified::On, None) => true,
-        (Notified::Off, None) => false,
-        (Notified::On, Some(guild)) => guild_notifies(state, guild),
-        (Notified::Off, Some(guild)) => !guild_notifies(state, guild),
-    }
 }
 
 /// The inbox while open.
@@ -301,20 +226,6 @@ impl AppState {
         PENDING_TAB_SAVE.with_borrow_mut(|pending| *pending = Some(source));
     }
 
-    /// The unread channels, newest first: those the sidebar marks unread
-    /// (unread and not muted, or with a mention), minus any marked read here.
-    fn unread_channels(&self, inbox: &Inbox, state: &State) -> Vec<Snowflake> {
-        let marked = inbox.marked_read.borrow();
-        let mut channels: Vec<(Snowflake, Snowflake)> = state
-            .channels
-            .values()
-            .filter(|channel| !marked.contains(&channel.id) && state.unread(channel.id))
-            .filter_map(|channel| Some((state.last_message_id(channel.id)?, channel.id)))
-            .collect();
-        channels.sort_unstable_by(|a, b| b.cmp(a));
-        channels.into_iter().take(MAX_UNREAD_CHANNELS).map(|(_, id)| id).collect()
-    }
-
     /// Draws the Unreads tab.
     fn render_unreads(self: &Rc<Self>, inbox: &Rc<Inbox>) {
         clear_box(&inbox.unreads);
@@ -322,7 +233,7 @@ impl AppState {
             return;
         };
         store.read(|state| {
-            let channels = self.unread_channels(inbox, state);
+            let channels = unread_channels(state, &inbox.marked_read.borrow());
             if channels.is_empty() {
                 inbox.unreads.append(&empty_state(
                     "mail-inbox-symbolic",
@@ -339,19 +250,14 @@ impl AppState {
     /// One unread channel: where it is, Jump and Mark as Read, and its
     /// unread messages (or Show Messages when Kubecord has none of them).
     fn unread_card(self: &Rc<Self>, inbox: &Rc<Inbox>, channel_id: Snowflake, state: &State) -> gtk::Widget {
-        let channel = state.channels.get(&channel_id);
-        let guild = channel.and_then(|channel| channel.guild_id);
+        let guild = state.channels.get(&channel_id).and_then(|channel| channel.guild_id);
         let card = gtk::Box::new(gtk::Orientation::Vertical, 0);
         card.add_css_class("card");
         let top = gtk::Box::new(gtk::Orientation::Horizontal, 6);
         top.set_margin_top(6);
         top.set_margin_start(10);
         top.set_margin_end(6);
-        let place = match (channel, guild.and_then(|guild| state.guilds.get(&guild))) {
-            (Some(channel), Some(guild)) => format!("#{} · {}", state.channel_title(channel), guild.name),
-            (Some(channel), None) => state.channel_title(channel),
-            _ => "Unknown channel".to_owned(),
-        };
+        let place = place(state, channel_id, guild);
         let heading = label(&place, &["caption-heading"]);
         heading.set_xalign(0.0);
         heading.set_hexpand(true);
@@ -364,12 +270,7 @@ impl AppState {
             top.append(&badge);
         }
 
-        let read_up_to = state.read_states.get(&channel_id).and_then(|read| read.last_message_id);
-        let unread: Vec<Message> = state
-            .messages(channel_id)
-            .into_iter()
-            .filter(|message| read_up_to.is_none_or(|read| message.id > read))
-            .collect();
+        let unread = unread_messages(state, channel_id);
         let first_unread = unread.first().map(|message| message.id);
 
         let jump = gtk::Button::with_label("Jump");
@@ -445,7 +346,7 @@ impl AppState {
         let inbox = inbox.clone();
         spawn_local(
             self,
-            async move { http.messages(channel_id, 10, None).await },
+            async move { http.messages(channel_id, kc_app::inbox::UNREAD_PAGE, None).await },
             move |app, result| match result {
                 Ok(messages) => {
                     store.load_history(channel_id, messages);
@@ -714,11 +615,7 @@ impl AppState {
         top.set_margin_top(6);
         top.set_margin_start(10);
         top.set_margin_end(6);
-        let place = match (state.channels.get(&message.channel_id), guild.and_then(|guild| state.guilds.get(&guild))) {
-            (Some(channel), Some(guild)) => format!("#{} · {}", state.channel_title(channel), guild.name),
-            (Some(channel), None) => state.channel_title(channel),
-            _ => "Unknown channel".to_owned(),
-        };
+        let place = place(state, message.channel_id, guild);
         let heading = label(&place, &["caption-heading"]);
         heading.set_xalign(0.0);
         heading.set_hexpand(true);
@@ -759,49 +656,6 @@ impl AppState {
             if let Err(error) = result {
                 app.set_status(&format!("Could not remove the mention: {error}"));
             }
-        });
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::json;
-
-    #[test]
-    fn the_notification_filter_follows_mutes_and_levels() {
-        let store = kc_state::Store::new();
-        store.apply("READY", &json!({"session_id": "s", "user": {"id": "1", "username": "me"}, "users": [],
-            "guilds": [
-                {"id": "10", "name": "Loud", "default_message_notifications": 0},
-                {"id": "20", "name": "Muted"},
-                {"id": "30", "name": "Nothing"},
-                {"id": "40", "name": "Quiet by default", "default_message_notifications": 1}
-            ],
-            "private_channels": [], "relationships": [], "read_state": {"entries": []},
-            "user_guild_settings": {"entries": [
-                {"guild_id": "20", "muted": true, "message_notifications": 0},
-                {"guild_id": "30", "muted": false, "message_notifications": 2}
-            ]}}));
-        store.read(|state| {
-            assert!(guild_notifies(state, Snowflake(10)));
-            assert!(!guild_notifies(state, Snowflake(20)));
-            assert!(!guild_notifies(state, Snowflake(30)));
-            // Only mentions still notifies of a mention.
-            assert!(guild_notifies(state, Snowflake(40)));
-            let mention = |guild: Option<&str>| -> Message {
-                serde_json::from_value(json!({"id": "5", "channel_id": "6", "guild_id": guild,
-                    "author": {"id": "2", "username": "a"}, "content": "hi"}))
-                .unwrap()
-            };
-            let on = Filters { notified: Notified::On, ..Filters::default() };
-            let off = Filters { notified: Notified::Off, ..Filters::default() };
-            assert!(shown(state, &on, &mention(Some("10"))));
-            assert!(!shown(state, &on, &mention(Some("20"))));
-            assert!(shown(state, &off, &mention(Some("30"))));
-            assert!(shown(state, &on, &mention(None)), "DMs notify");
-            assert!(!shown(state, &off, &mention(None)));
-            assert!(shown(state, &Filters::default(), &mention(Some("20"))));
         });
     }
 }

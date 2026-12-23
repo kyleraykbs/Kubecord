@@ -115,7 +115,7 @@ fun HomeScreen(model: AppModel) {
                     ) { (server, forum) ->
                         when {
                             server == null -> DmList(model)
-                            forum != null -> ForumList(model, forum) { ListTitle(it) }
+                            forum != null -> ForumList(model, forum) { ListTitle(model, it) }
                             else -> ChannelList(model)
                         }
                     }
@@ -142,6 +142,7 @@ fun HomeScreen(model: AppModel) {
                 }.then(sideways),
             ) { ChatScreen(model) }
         }
+        PeopleOverlays(model)
     }
 }
 
@@ -183,6 +184,11 @@ private fun Rail(model: AppModel) {
                 items(entry.servers, { it.id }) { ServerSlot(model, it, Modifier.animateItem()) }
             }
         }
+        item("add") {
+            RailSlot(false, false, 0, { model.people.show(Sheet.AddServer) }, Modifier.animateItem()) {
+                Icon(painterResource(R.drawable.add), "Add a Server")
+            }
+        }
     }
 }
 
@@ -190,6 +196,7 @@ private fun Rail(model: AppModel) {
 private fun ServerSlot(model: AppModel, server: Server, modifier: Modifier) {
     RailSlot(
         model.server?.id == server.id, server.unread, server.mentions, { model.showServer(server) }, modifier,
+        hold = { model.people.show(Sheet.OfServer(server.id)) },
     ) { Face(server.icon, server.name, Modifier.fillMaxSize()) }
 }
 
@@ -220,6 +227,7 @@ private fun RailSlot(
     mentions: Int,
     click: () -> Unit,
     modifier: Modifier = Modifier,
+    hold: (() -> Unit)? = null,
     face: @Composable () -> Unit,
 ) {
     val corner by animateDpAsState(if (selected) 15.dp else 24.dp, Motion.bouncy(), label = "corner")
@@ -231,7 +239,7 @@ private fun RailSlot(
                 .background(MaterialTheme.colorScheme.onSurface),
         )
         Box(
-            Modifier.align(Alignment.Center).size(48.dp).pressable(sink = 0.88f, onClick = click)
+            Modifier.align(Alignment.Center).size(48.dp).pressable(sink = 0.88f, onLongClick = hold, onClick = click)
                 .clip(RoundedCornerShape(corner.coerceAtLeast(0.dp)))
                 .background(MaterialTheme.colorScheme.surfaceContainerHigh),
             Alignment.Center,
@@ -271,23 +279,46 @@ fun Face(url: String?, name: String, modifier: Modifier = Modifier, letters: Int
 }
 
 @Composable
-private fun ListTitle(text: String) {
-    Text(
-        text,
-        Modifier.padding(start = 16.dp, end = 16.dp, top = bars.calculateTopPadding() + 16.dp, bottom = 10.dp),
-        style = MaterialTheme.typography.titleLarge, maxLines = 1, overflow = TextOverflow.Ellipsis,
-    )
+private fun ListTitle(model: AppModel, text: String, click: (() -> Unit)? = null, end: @Composable () -> Unit = {}) {
+    Row(
+        Modifier.fillMaxWidth().padding(start = 8.dp, end = 4.dp, top = bars.calculateTopPadding() + 6.dp, bottom = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Row(
+            Modifier.weight(1f).then(if (click == null) Modifier else Modifier.pressable(sink = 0.97f, onClick = click))
+                .clip(RoundedCornerShape(12.dp)).padding(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text, Modifier.weight(1f, fill = false), style = MaterialTheme.typography.titleLarge,
+                maxLines = 1, overflow = TextOverflow.Ellipsis,
+            )
+            if (click != null) Icon(painterResource(R.drawable.chevron), "Server Menu", Modifier.size(20.dp))
+        }
+        IconButton({ model.people.open(Page.Inbox) }) { Icon(painterResource(R.drawable.inbox), "Inbox") }
+        end()
+    }
 }
 
 @Composable
 private fun DmList(model: AppModel) {
     Column {
-        ListTitle("Direct Messages")
+        ListTitle(model, "Messages") {
+            IconButton({ model.people.open(Page.Pick()) }) { Icon(painterResource(R.drawable.add), "New Message") }
+        }
         SetupCard()
+        val friends = model.people.friends
+        Shortcut(R.drawable.people, "Friends", friends?.incoming?.size ?: 0) { model.people.open(Page.FriendList) }
+        if ((friends?.requests ?: 0) > 0) {
+            Shortcut(R.drawable.mail, "Message Requests", friends!!.requests) { model.people.open(Page.Requests) }
+        }
         if (model.dms.isEmpty()) return@Column Waiting(model, "No conversations yet")
         LazyColumn(contentPadding = PaddingValues(horizontal = 8.dp)) {
             items(model.dms, { it.id }) { dm ->
-                ListRow(dm.id == model.channel, { model.openChannel(dm.id) }, Modifier.animateItem(), 56) {
+                ListRow(
+                    dm.id == model.channel, { model.openChannel(dm.id) }, Modifier.animateItem().alpha(if (dm.muted) 0.5f else 1f), 56,
+                    hold = { model.people.show(Sheet.OfDm(dm)) },
+                ) {
                     Box {
                         Face(dm.avatar, dm.name, Modifier.size(40.dp).clip(CircleShape))
                         dm.status?.let { StatusDot(it, Modifier.align(Alignment.BottomEnd)) }
@@ -301,6 +332,9 @@ private fun DmList(model: AppModel) {
                             )
                         }
                     }
+                    if (dm.pinned) Icon(
+                        painterResource(R.drawable.pin), "Pinned", Modifier.size(16.dp), MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                     if (dm.id in model.calls.dmCalls) CallMark()
                     Badge(dm.mentions)
                 }
@@ -310,10 +344,19 @@ private fun DmList(model: AppModel) {
 }
 
 @Composable
+private fun Shortcut(icon: Int, text: String, count: Int, click: () -> Unit) {
+    ListRow(false, click, Modifier.padding(horizontal = 8.dp), 48) {
+        Icon(painterResource(icon), null, Modifier.padding(horizontal = 8.dp).size(24.dp), MaterialTheme.colorScheme.onSurfaceVariant)
+        RowName(text, count > 0, Modifier.weight(1f))
+        Badge(count)
+    }
+}
+
+@Composable
 private fun ChannelList(model: AppModel) {
     val closed = remember { mutableStateMapOf<String, Boolean>() }
     Column {
-        ListTitle(model.server?.name.orEmpty())
+        ListTitle(model, model.server?.name.orEmpty(), { model.server?.let { model.people.show(Sheet.OfServer(it.id)) } })
         if (model.channels.isEmpty()) return@Column Waiting(model, "No channels to show")
         LazyColumn(contentPadding = PaddingValues(start = 8.dp, end = 8.dp, bottom = 12.dp)) {
             for (section in model.channels) {
@@ -322,7 +365,9 @@ private fun ChannelList(model: AppModel) {
                     val turn by animateFloatAsState(if (shut) -90f else 0f, Motion.bouncy(), label = "chevron")
                     Row(
                         Modifier.animateItem().fillMaxWidth().padding(top = 12.dp).clip(RoundedCornerShape(8.dp))
-                            .pressable { section.id?.let { closed[it] = !shut } }.padding(8.dp, 6.dp),
+                            .pressable(onLongClick = { section.id?.let { model.people.show(Sheet.OfChannel(it)) } }) {
+                                section.id?.let { closed[it] = !shut }
+                            }.padding(8.dp, 6.dp),
                         Arrangement.spacedBy(4.dp), Alignment.CenterVertically,
                     ) {
                         Icon(
@@ -348,6 +393,7 @@ private fun ChannelList(model: AppModel) {
                             }
                         },
                         Modifier.animateItem().alpha(if (!(channel.opens || voice) || channel.muted) 0.5f else 1f), 44, channel.opens || voice,
+                        hold = { model.people.show(Sheet.OfChannel(channel.id)) },
                     ) {
                         if (channel.kind == "thread") Spacer(Modifier.width(12.dp))
                         Icon(
@@ -379,6 +425,7 @@ private fun ListRow(
     modifier: Modifier,
     height: Int,
     enabled: Boolean = true,
+    hold: (() -> Unit)? = null,
     content: @Composable androidx.compose.foundation.layout.RowScope.() -> Unit,
 ) {
     val fill by animateColorAsState(
@@ -386,7 +433,7 @@ private fun ListRow(
         label = "row",
     )
     Row(
-        modifier.fillMaxWidth().height(height.dp).pressable(enabled, sink = 0.97f, onClick = click)
+        modifier.fillMaxWidth().height(height.dp).pressable(enabled, hold, 0.97f, click)
             .clip(RoundedCornerShape(12.dp)).background(fill).padding(horizontal = 8.dp),
         Arrangement.spacedBy(10.dp), Alignment.CenterVertically, content,
     )
@@ -403,7 +450,7 @@ private fun RowName(name: String, unread: Boolean, modifier: Modifier = Modifier
 }
 
 @Composable
-private fun StatusDot(status: String, modifier: Modifier) {
+fun StatusDot(status: String, modifier: Modifier) {
     val color = when (status) {
         "online", "online-mobile" -> Color(0xFF3BA55D)
         "idle" -> Color(0xFFF0B232)
@@ -445,9 +492,14 @@ private fun Me(model: AppModel) {
             Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp, top = 6.dp, bottom = 6.dp + bars.calculateBottomPadding()),
             Arrangement.spacedBy(10.dp), Alignment.CenterVertically,
         ) {
-            Face(session.avatar, session.name.orEmpty(), Modifier.size(36.dp).clip(CircleShape))
-            Column(Modifier.weight(1f)) {
+            val you = { model.people.show(Sheet.You) }
+            Box(Modifier.pressable(sink = 0.9f, onClick = you)) {
+                Face(session.avatar, session.name.orEmpty(), Modifier.size(36.dp).clip(CircleShape))
+                StatusDot(session.status, Modifier.align(Alignment.BottomEnd))
+            }
+            Column(Modifier.weight(1f).pressable(sink = 0.97f, onClick = you)) {
                 Text(session.name.orEmpty(), maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.Medium)
+                if (session.ready) session.line?.takeUnless { it.empty }?.let { StatusLine(it) }
                 AnimatedVisibility(!session.ready, enter = expandVertically() + fadeIn(), exit = shrinkVertically() + fadeOut()) {
                     Text(
                         session.connection, style = MaterialTheme.typography.bodySmall,

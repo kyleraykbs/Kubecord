@@ -7,7 +7,7 @@ use kc_app::drafts::{Draft, Drafts, SAVE_DELAY};
 use kc_core::Snowflake;
 use serde_json::{Value, json};
 
-use super::{Inner, Shared, to_json};
+use super::{Inner, Shared, accounts, to_json};
 
 /// The drafts of every account on this phone, read when first needed.
 #[derive(Default)]
@@ -16,15 +16,15 @@ pub(super) struct Kept {
     saving: bool,
 }
 
+/// What the account in front is called in the file: its key, known before
+/// Discord says who it is.
 fn owner(inner: &Inner) -> Option<String> {
-    let session = inner.session.as_ref()?;
-    let id = session.user.as_ref().map(|user| user.id).or(session.account.user_id);
-    id.or_else(|| session.store.read(|state| state.me.as_ref().map(|me| me.id))).map(|id| id.to_string())
+    inner.session.as_ref()?;
+    Some(accounts::stored_key(&inner.key).to_owned())
 }
 
 impl Shared {
-    /// The account's drafts by channel; none while it is not known whose
-    /// account this is.
+    /// The account's drafts by channel; null when signed out.
     pub(super) fn drafts(&self) -> Value {
         let mut inner = self.lock();
         let Some(owner) = owner(&inner) else { return Value::Null };
@@ -52,5 +52,14 @@ impl Shared {
                 drafts.write();
             }
         });
+    }
+
+    /// An account was logged out: its drafts go with it.
+    pub(super) fn forget_drafts(&self, key: &str) {
+        let mut inner = self.lock();
+        let drafts = inner.kept.drafts.get_or_insert_with(Drafts::read);
+        if drafts.forget(accounts::stored_key(key)) {
+            drafts.write();
+        }
     }
 }

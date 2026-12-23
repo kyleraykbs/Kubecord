@@ -6,30 +6,15 @@ use gtk::prelude::*;
 use libadwaita as adw;
 use libadwaita::prelude::*;
 
+use kc_app::members::{MemberList, MemberRow};
 use kc_core::Snowflake;
 use kc_http::cdn;
-use kc_state::{ChannelType, MemberListItem, StatusEmoji};
+use kc_state::{ChannelType, StatusEmoji};
 
 use crate::session;
 use crate::shell::AppState;
 use crate::video_setup::spawn_local;
 use crate::widgets::{avatar_with_status, clear_box, hex_color, label, status_dot, status_label};
-
-/// Rows drawn before the list is cut off; the server sends 200 at a time.
-const MAX_MEMBER_ROWS: usize = 400;
-
-enum MemberRow {
-    Header(String),
-    Member {
-        id: Snowflake,
-        name: String,
-        avatar: String,
-        color: Option<u32>,
-        status: String,
-        summary: Option<kc_state::StatusLine>,
-        bot: bool,
-    },
-}
 
 impl AppState {
     /// Fills the chat header from the selected channel.
@@ -231,19 +216,7 @@ impl AppState {
         let Some((account, http, store)) = self.active() else {
             return;
         };
-        let custom = store.read(|state| state.custom_status.clone());
-        if let Some(gateway) = session::gateway(account) {
-            gateway.update_presence(status, custom.as_ref().map(presence_custom), false);
-        }
-        // The whole StatusSettings goes back with the new status, as the
-        // web client sends it; kept at once so a quick second change builds
-        // on this one.
-        let now = kc_state::time::unix_millis_now();
-        let settings = store.write(|state| {
-            state.status = Some(status.to_owned());
-            state.status_settings = state.status_settings.with_status(status, None, now);
-            state.status_settings.clone()
-        });
+        let settings = kc_app::own::set_status(&store, session::gateway(account).as_ref(), status);
         self.render_user_bar();
         self.spawn(
             async move { http.set_status_settings(&settings).await },
@@ -261,34 +234,7 @@ impl AppState {
         let Some((account, http, store)) = self.active() else {
             return;
         };
-        let text = text.trim().to_owned();
-        let (emoji_name, emoji_id) = match &emoji {
-            Some(StatusEmoji::Unicode(name)) => (Some(name.clone()), None),
-            Some(StatusEmoji::Custom { id, name, .. }) => (Some(name.clone()), Some(*id)),
-            None => (None, None),
-        };
-        let custom = (!text.is_empty() || emoji.is_some()).then(|| kc_state::CustomStatus {
-            text: (!text.is_empty()).then(|| text.clone()),
-            emoji_name: emoji_name.clone(),
-            emoji_id,
-        });
-        let status =
-            store.read(|state| state.status.clone().unwrap_or_else(|| "online".to_owned()));
-        if let Some(gateway) = session::gateway(account) {
-            gateway.update_presence(&status, custom.as_ref().map(presence_custom), false);
-        }
-        let proto = custom.as_ref().map(|custom| kc_state::settings_proto::CustomStatusProto {
-            text: custom.text.clone().unwrap_or_default(),
-            emoji_id: custom.emoji_id.map(|id| id.get()).unwrap_or(0),
-            emoji_name: custom.emoji_name.clone().unwrap_or_default(),
-            ..Default::default()
-        });
-        let now = kc_state::time::unix_millis_now();
-        let settings = store.write(|state| {
-            state.custom_status = custom.clone();
-            state.status_settings = state.status_settings.with_custom_status(proto, now);
-            state.status_settings.clone()
-        });
+        let settings = kc_app::own::set_custom_status(&store, session::gateway(account).as_ref(), &text, emoji);
         self.render_user_bar();
         self.spawn(
             async move { http.set_status_settings(&settings).await },
@@ -319,74 +265,10 @@ impl AppState {
 
         let data = self.with_session(|session| {
             let channel_id = session.selected_channel?;
-            session.store.read(|state| {
-                let channel = state.channels.get(&channel_id)?;
-                let member = |id: Snowflake, guild: Option<Snowflake>| -> Option<MemberRow> {
-                    let user = state.users.get(&id)?;
-                    Some(MemberRow::Member {
-                        id,
-                        name: state.display_name(guild, user),
-                        avatar: cdn::user_avatar(id, user.avatar.as_deref(), 64),
-                        color: guild.and_then(|guild| state.member_color(guild, id)),
-                        status: state.dot_status(id),
-                        summary: state.presence(id).and_then(|presence| presence.status_line()),
-                        bot: user.bot == Some(true),
-                    })
-                };
-
-                if channel.kind == ChannelType::GroupDm {
-                    let mut rows = vec![MemberRow::Header("MEMBERS".to_owned())];
-                    let mut ids: Vec<Snowflake> = channel
-                        .recipients
-                        .iter()
-                        .flatten()
-                        .map(|user| user.id)
-                        .collect();
-                    ids.extend(state.my_id());
-                    rows.extend(ids.into_iter().filter_map(|id| member(id, None)));
-                    return Some((rows, None));
-                }
-                let guild_id = channel.guild_id?;
-                let Some(list) = state.member_list_for(guild_id, channel.id) else {
-                    // Nothing synced yet: show the members we happen to know.
-                    let mut rows = vec![MemberRow::Header("MEMBERS".to_owned())];
-                    rows.extend(
-                        state
-                            .guild_member_users(guild_id)
-                            .into_iter()
-                            .take(MAX_MEMBER_ROWS)
-                            .filter_map(|user| member(user.id, Some(guild_id))),
-                    );
-                    return Some((rows, None));
-                };
-                let rows = list
-                    .rows()
-                    .take(MAX_MEMBER_ROWS)
-                    .filter_map(|item| match item {
-                        MemberListItem::Group { id, count } => {
-                            let count = list.group_counts.get(id).copied().unwrap_or(*count);
-                            let name = match id.as_str() {
-                                "online" => "Online".to_owned(),
-                                "offline" => "Offline".to_owned(),
-                                role => role
-                                    .parse()
-                                    .ok()
-                                    .and_then(|role| state.role(guild_id, role))
-                                    .map_or_else(|| "Members".to_owned(), |role| role.name.clone()),
-                            };
-                            Some(MemberRow::Header(format!(
-                                "{} — {count}",
-                                name.to_uppercase()
-                            )))
-                        }
-                        MemberListItem::Member { user_id } => member(*user_id, Some(guild_id)),
-                    })
-                    .collect();
-                Some((rows, Some((list.member_count, list.online_count))))
-            })
+            session.store.read(|state| kc_app::members::list(state, channel_id, 64))
         });
 
-        let Some((rows, counts)) = data.flatten() else {
+        let Some(MemberList { rows, counts }) = data.flatten() else {
             self.members_toggle.set_visible(false);
             self.show_member_side(false);
             return;
@@ -945,21 +827,14 @@ impl AppState {
         let Some((_, http, _)) = self.active() else {
             return;
         };
-        let rename = (new_name != current_name).then_some(new_name.clone());
-        let bio = (new_bio != old_bio.trim()).then_some(new_bio);
-        let pronouns = (new_pronouns != old_pronouns.trim()).then_some(new_pronouns);
+        let edit = kc_app::own::UserProfileEdit {
+            name: (new_name != current_name).then_some(new_name),
+            bio: (new_bio != old_bio.trim()).then_some(new_bio),
+            pronouns: (new_pronouns != old_pronouns.trim()).then_some(new_pronouns),
+            avatar,
+        };
         self.spawn(
-            async move {
-                if let Some(name) = rename {
-                    http.set_global_name(&name).await?;
-                }
-                http.set_profile(bio.as_deref(), pronouns.as_deref()).await?;
-                match avatar {
-                    kc_http::AvatarEdit::Keep => Ok(()),
-                    kc_http::AvatarEdit::Remove => http.set_avatar(None).await,
-                    kc_http::AvatarEdit::Set(bytes) => http.set_avatar(Some(&bytes)).await,
-                }
-            },
+            async move { kc_app::own::save_user_profile(&http, edit).await },
             |app, result| match result {
                 Ok(()) => app.set_status("Profile updated"),
                 Err(error) => app.set_status(&format!("Could not update profile: {error}")),
@@ -978,8 +853,7 @@ impl AppState {
             return;
         };
         let guild = input.guild;
-        let nick_changed = input.nick != input.old_nick;
-        let new_nick = input.nick;
+        let nick = (input.nick != input.old_nick).then_some(input.nick);
         // Only the fields that changed, as the web client sends them.
         let edit = kc_http::ServerProfileEdit {
             bio: (input.bio != input.old_bio.trim()).then_some(input.bio),
@@ -988,17 +862,7 @@ impl AppState {
             nick: None,
         };
         self.spawn(
-            async move {
-                if nick_changed {
-                    // The member route (`@me`) always lets the user set
-                    // their own nickname.
-                    http.set_nickname(guild, my_id, true, &new_nick).await?;
-                }
-                if !edit.is_empty() {
-                    http.set_server_profile(guild, &edit).await?;
-                }
-                Ok(())
-            },
+            async move { kc_app::own::save_server_profile(&http, guild, my_id, nick, edit).await },
             |app, result: kc_http::Result<()>| match result {
                 Ok(()) => app.set_status("Server profile updated"),
                 Err(error) => app.set_status(&format!("Could not update server profile: {error}")),
@@ -1181,13 +1045,4 @@ pub(crate) fn friendly_date_ms(millis: u64) -> String {
         .and_then(|date| date.format("%b %-d, %Y"))
         .map(|date| date.to_string())
         .unwrap_or_default()
-}
-
-/// A custom status as the gateway's presence update takes it.
-fn presence_custom(custom: &kc_state::CustomStatus) -> (&str, Option<&str>, Option<Snowflake>) {
-    (
-        custom.text.as_deref().unwrap_or(""),
-        custom.emoji_name.as_deref(),
-        custom.emoji_id,
-    )
 }

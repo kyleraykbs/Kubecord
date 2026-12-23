@@ -70,6 +70,11 @@ impl Drafts {
         changed
     }
 
+    /// Drops an account's drafts. Whether it had any.
+    pub fn forget(&mut self, account: &str) -> bool {
+        self.0.remove(account).is_some()
+    }
+
     pub fn load(&self, account: &str, channel: Snowflake) -> Draft {
         self.0
             .get(account)

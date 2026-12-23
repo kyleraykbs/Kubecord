@@ -168,6 +168,13 @@ private fun Header(model: AppModel, show: (Overlay) -> Unit) {
                 IconButton({ show(Overlay.Pins) }) { Icon(painterResource(R.drawable.pin), "Pinned Messages", Modifier.size(22.dp)) }
             }
             if (chat?.private == true) CallButton(model.calls, chat.id)
+            // Who is here: one person's profile, or the member list.
+            val person = model.dms.firstOrNull { it.id == chat?.id }?.user
+            if (person != null) IconButton({ model.people.openProfile(person, null) }) {
+                Icon(painterResource(R.drawable.person), "Profile")
+            } else if (chat != null) IconButton({ model.people.open(Page.MemberList(chat.id)) }) {
+                Icon(painterResource(R.drawable.people), "Members")
+            }
         }
     }
 }
@@ -242,6 +249,7 @@ private fun Messages(model: AppModel, chat: Chat, view: (Picture) -> Unit, choos
                         { if (chat.canReact || it.mine) model.react(row, it.key, !it.mine, inline = true) },
                         if (chat.canSend && row.system == null && row.sent == "sent") Modifier.swipeToReply { model.reply(row) } else Modifier,
                         lit == row.id, { row.reply?.id?.let { model.goTo(chat.id, it) } },
+                        person = { row.user?.let { model.people.openProfile(it, if (chat.private) null else model.server?.id) } },
                     ) { choose(row) }
                 }
             }
@@ -368,7 +376,8 @@ private fun Modifier.swipeToReply(reply: () -> Unit): Modifier {
 @Composable
 fun Message(
     row: MessageRow, continued: Boolean, talk: ChatModel?, busy: List<String>, view: (Picture) -> Unit, react: (ReactionChip) -> Unit,
-    modifier: Modifier = Modifier, lit: Boolean = false, toReply: () -> Unit = {}, tap: () -> Unit = {}, choose: () -> Unit,
+    modifier: Modifier = Modifier, lit: Boolean = false, toReply: () -> Unit = {}, tap: () -> Unit = {}, person: () -> Unit = {},
+    choose: () -> Unit,
 ) {
     val dim = MaterialTheme.colorScheme.onSurfaceVariant
     if (row.system != null) {
@@ -397,7 +406,11 @@ fun Message(
         if (continued) {
             Spacer(Modifier.width(AVATAR))
         } else {
-            Face(row.avatar, row.name, Modifier.padding(top = if (row.reply != null) 22.dp else 2.dp).size(AVATAR).clip(CircleShape))
+            Face(
+                row.avatar, row.name,
+                Modifier.padding(top = if (row.reply != null) 22.dp else 2.dp).size(AVATAR)
+                    .pressable(sink = 0.9f, onClick = person).clip(CircleShape),
+            )
         }
         Column(Modifier.weight(1f).animateContentSize(Motion.quick()), Arrangement.spacedBy(3.dp)) {
             row.reply?.let {
@@ -409,7 +422,7 @@ fun Message(
             }
             if (!continued) Row(Modifier, Arrangement.spacedBy(6.dp), Alignment.CenterVertically) {
                 Text(
-                    row.name, Modifier.weight(1f, fill = false), color = roleColor(row.color),
+                    row.name, Modifier.weight(1f, fill = false).pressable(onClick = person), color = roleColor(row.color),
                     fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis,
                 )
                 if (row.bot) Text(
@@ -580,7 +593,7 @@ private fun EmbedCard(card: Card, view: (Picture) -> Unit) {
 
 /** One picture over everything: pinch to zoom, tap to close. */
 @Composable
-private fun Viewer(picture: Picture, calls: CallModel, close: () -> Unit) {
+fun Viewer(picture: Picture, calls: CallModel, close: () -> Unit) {
     if (picture.play != null) return VideoScreen(picture, picture.play, calls, close)
     BackHandler(onBack = close)
     val arrive = remember { Animatable(0f) }

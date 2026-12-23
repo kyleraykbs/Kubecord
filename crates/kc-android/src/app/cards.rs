@@ -5,7 +5,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use kc_app::{greeting, message_links};
+use kc_app::{greeting, message_links, safety};
 use kc_core::Snowflake;
 use kc_http::client::{Invite, InviteFrom};
 use kc_state::{Message, User};
@@ -119,18 +119,21 @@ impl Shared {
     }
 
     /// Joins the server of an invite card under `message`.
-    pub(super) fn join_from_card(self: &Arc<Self>, code: String, channel: Snowflake, message: Snowflake) {
+    pub(super) fn join_from_card(self: &Arc<Self>, code: String, channel: Snowflake, message: Snowflake, anyway: bool) -> Value {
         let (http, attempt, session_id, place) = {
             let inner = self.lock();
-            let Some(session) = &inner.session else { return };
+            let Some(session) = &inner.session else { return Value::Null };
             let found = session.store.read(|state| {
                 let channel = state.channels.get(&channel)?;
                 Some((state.session_id.clone(), channel.guild_id, channel.kind.as_u8()))
             });
-            let Some((session_id, guild_id, channel_type)) = found else { return };
+            let Some((session_id, guild_id, channel_type)) = found else { return Value::Null };
             let place = InviteFrom::Embed { guild_id, channel_id: channel, channel_type, message_id: message };
             (session.http.clone(), inner.sign_in.attempt, session_id, place)
         };
+        if let Err(stopped) = self.guard(safety::Action::JoinServer, anyway) {
+            return stopped;
+        }
         let shared = self.clone();
         self.runtime.spawn(async move {
             let joined = shared
@@ -141,7 +144,7 @@ impl Shared {
                 .await;
             match joined {
                 // It also comes over the gateway; it opens once it is in.
-                Ok(Some(server)) => shared.say(json!({"type": "joined", "server": server.to_string()})),
+                Ok(Some(server)) => shared.say(json!({"type": "openServer", "server": server.to_string()})),
                 Ok(None) => shared.notice("Joined the server."),
                 Err(error) if error.is_captcha() => {
                     shared.notice("Not joined: Discord wants its captcha solved first");
@@ -149,12 +152,13 @@ impl Shared {
                 Err(error) => shared.notice(format!("Could not join that server: {error}")),
             }
         });
+        Value::Null
     }
 
     /// Who reacted with an emoji, asked for again once the count changed.
     pub(super) async fn reactors(&self, channel: Snowflake, message: Snowflake, emoji: String, burst: bool) -> Value {
         let count = self
-            .message(channel, message, |message| {
+            .read_message(channel, message, |message| {
                 message
                     .reactions
                     .iter()

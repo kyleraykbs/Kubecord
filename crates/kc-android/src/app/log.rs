@@ -8,9 +8,10 @@ use std::time::Duration;
 
 use kc_app::logger::{self, Keep, KeepPair, LoggerPrefs};
 use kc_core::Snowflake;
+use kc_app::session::AccountId;
 use serde_json::{Value, json};
 
-use super::{Shared, changed, to_json};
+use super::{Shared, changed, pins, to_json};
 
 /// What has expired goes at the start and then this often.
 const PRUNE_EVERY: Duration = Duration::from_secs(60 * 60);
@@ -157,7 +158,8 @@ impl Shared {
 
     pub(super) fn clear_log(&self) {
         logger::clear();
-        if let Some(store) = self.store() {
+        let stores: Vec<_> = self.lock().everyone().map(|(_, _, session)| session.store.clone()).collect();
+        for store in stores {
             store.write(|state| {
                 for buffer in state.messages.values_mut() {
                     let kept: Vec<(Snowflake, bool)> = buffer
@@ -177,5 +179,31 @@ impl Shared {
             });
         }
         self.mark(changed::MESSAGES);
+    }
+
+    pub(super) fn pins_changed(&self) {
+        let account = self.lock().account;
+        if let Some(account) = account {
+            self.note_pins(account);
+        }
+    }
+
+    /// What is pinned may be kept longer: the DMs, and the people in them.
+    /// (The phone has no pinned servers.)
+    pub(super) fn note_pins(&self, account: AccountId) {
+        let store = self.lock().aside(account, |inner| inner.session.as_ref().map(|session| session.store.clone()));
+        let Some(store) = store.flatten() else { return };
+        let pins = store.read(|state| {
+            let dms: std::collections::HashSet<Snowflake> = pins(state).into_iter().collect();
+            let me = state.my_id();
+            let people = dms
+                .iter()
+                .filter_map(|id| state.channels.get(id))
+                .flat_map(|channel| channel.recipients.iter().flatten().map(|person| person.id))
+                .filter(|id| Some(*id) != me)
+                .collect();
+            logger::Pins { dms, people, ..Default::default() }
+        });
+        logger::set_pins(account, pins);
     }
 }

@@ -126,8 +126,8 @@ pub(super) struct Calls {
     /// We hung up, and the session has not said so yet: what it still says
     /// about the old call is not news.
     left: Option<Instant>,
-    /// The channel ringing us.
-    ringing: Option<Snowflake>,
+    /// The channel ringing us, and on which account.
+    ringing: Option<(AccountId, Snowflake)>,
     /// The DM whose others we are ringing, and since when.
     calling: Option<(Snowflake, Instant)>,
     volumes: Option<HashMap<Snowflake, f32>>,
@@ -156,6 +156,11 @@ impl Calls {
         self.videos.clear();
         self.share = Share::Off;
         self.still = None;
+    }
+
+    /// What an account left behind says of its call is not about the next.
+    pub(super) fn forget_left(&mut self) {
+        self.left = None;
     }
 
     fn leaving(&self) -> bool {
@@ -366,10 +371,18 @@ impl Shared {
         match request {
             Request::JoinCall { channel } => self.join_call(channel, true),
             Request::AcceptCall { channel } => {
-                if self.lock().calls.ringing == Some(channel) {
-                    self.join_call(channel, false);
-                } else {
-                    self.notice("The call is over");
+                let ringing = self.lock().calls.ringing;
+                match ringing {
+                    Some((account, id)) if id == channel => {
+                        // On another account: that one comes to the front, in
+                        // the conversation that called.
+                        if self.lock().account != Some(account) {
+                            self.switch_for_call(account);
+                            self.say(json!({"type": "openChannel", "channel": channel.to_string()}));
+                        }
+                        self.join_call(channel, false);
+                    }
+                    _ => self.notice("The call is over"),
                 }
             }
             Request::LeaveCall => self.leave_call(),
@@ -537,7 +550,7 @@ impl Shared {
 
     /// Hangs up, also while still connecting. The call is gone from the
     /// screen at once.
-    fn leave_call(self: &Arc<Self>) {
+    pub(super) fn leave_call(self: &Arc<Self>) {
         let mut inner = self.lock();
         let inner = &mut *inner;
         let (Some(account), Some(session)) = (inner.account, &mut inner.session) else { return };
@@ -553,12 +566,18 @@ impl Shared {
     }
 
     fn decline_call(self: &Arc<Self>, id: Snowflake) {
+        let ringing = self.lock().calls.ringing.filter(|(_, ringing)| *ringing == id).map(|(account, _)| account);
         self.stop_ringing_us(id);
-        let (http, me) = {
-            let inner = self.lock();
-            let Some(session) = &inner.session else { return };
-            (session.http.clone(), session.store.read(|state| state.my_id()))
+        let asked = {
+            let mut inner = self.lock();
+            ringing.or(inner.account).and_then(|account| {
+                inner.aside(account, |inner| {
+                    let session = inner.session.as_ref()?;
+                    Some((session.http.clone(), session.store.read(|state| state.my_id())))
+                })
+            })
         };
+        let Some((http, me)) = asked.flatten() else { return };
         let shared = self.clone();
         self.runtime.spawn(async move {
             let me: Vec<Snowflake> = me.into_iter().collect();
@@ -854,8 +873,8 @@ impl Shared {
                 channel_id,
                 ringing,
                 anyone,
-            } if current == Some(account) => {
-                {
+            } => {
+                if current == Some(account) {
                     let mut inner = self.lock();
                     let calls = &mut inner.calls;
                     if !anyone
@@ -866,7 +885,7 @@ impl Shared {
                         calls.calling = None;
                     }
                 }
-                if ringing { self.ring_us(channel_id) } else { self.stop_ringing_us(channel_id) }
+                if ringing { self.ring_us(account, channel_id) } else { self.stop_ringing_us(channel_id) }
             }
             _ => return,
         }
@@ -899,7 +918,7 @@ impl Shared {
     /// The account is gone or another: no call, and nothing rings.
     pub(super) fn forget_calls(self: &Arc<Self>) {
         let ringing = self.lock().calls.ringing;
-        if let Some(channel) = ringing {
+        if let Some((_, channel)) = ringing {
             self.stop_ringing_us(channel);
         }
         self.lock().calls = Calls::default();
@@ -919,35 +938,44 @@ impl Shared {
         }
     }
 
+    pub(super) fn in_or_joining_call(&self) -> bool {
+        self.in_call() || self.lock().calls.joining.is_some()
+    }
+
     fn in_call(&self) -> bool {
         self.lock().session.as_ref().is_some_and(|session| session.voice.is_some())
     }
 
     /// Someone calls: Kotlin rings, and shows who.
-    fn ring_us(self: &Arc<Self>, id: Snowflake) {
+    fn ring_us(self: &Arc<Self>, account: AccountId, id: Snowflake) {
         let ring = {
             let mut inner = self.lock();
-            let inner = &mut *inner;
-            let Some(session) = &inner.session else { return };
-            let here = session.voice.as_ref().is_some_and(|voice| voice.channel_id == id);
-            if here || inner.calls.joining == Some(id) || inner.calls.ringing == Some(id) {
+            let front = inner.account == Some(account);
+            if inner.calls.ringing == Some((account, id)) || front && inner.calls.joining == Some(id) {
                 return;
             }
-            let ring = session.store.read(|state| {
-                let channel = state.channels.get(&id)?;
-                let person = channel.dm_recipient();
-                Some(json!({
-                    "type": "ring",
-                    "channel": id.to_string(),
-                    "name": state.channel_title(channel),
-                    "avatar": icon(channel, person.map(|user| (user.id, user.avatar.as_deref()))),
-                    "group": person.is_none(),
-                    // Do Not Disturb shows calls without a sound.
-                    "silent": state.status.as_deref() == Some("dnd"),
-                }))
+            let ring = inner.aside(account, |inner| {
+                let session = inner.session.as_ref()?;
+                if session.voice.as_ref().is_some_and(|voice| voice.channel_id == id) {
+                    return None;
+                }
+                session.store.read(|state| {
+                    let channel = state.channels.get(&id)?;
+                    let person = channel.dm_recipient();
+                    Some(json!({
+                        "type": "ring",
+                        "account": inner.key,
+                        "channel": id.to_string(),
+                        "name": state.channel_title(channel),
+                        "avatar": icon(channel, person.map(|user| (user.id, user.avatar.as_deref()))),
+                        "group": person.is_none(),
+                        // Do Not Disturb shows calls without a sound.
+                        "silent": state.status.as_deref() == Some("dnd"),
+                    }))
+                })
             });
-            let Some(ring) = ring else { return };
-            inner.calls.ringing = Some(id);
+            let Some(ring) = ring.flatten() else { return };
+            inner.calls.ringing = Some((account, id));
             ring
         };
         self.say(ring);
@@ -961,7 +989,7 @@ impl Shared {
     fn stop_ringing_us(&self, id: Snowflake) {
         {
             let mut inner = self.lock();
-            if inner.calls.ringing != Some(id) {
+            if inner.calls.ringing.is_none_or(|(_, ringing)| ringing != id) {
                 return;
             }
             inner.calls.ringing = None;
@@ -1010,7 +1038,7 @@ mod tests {
         /// Signed in without a connection: Ann (2) has a DM with me (1), and
         /// the server has two voice channels.
         fn new() -> Self {
-            let dir = std::env::temp_dir().join(format!("kc-android-calls-{}", std::process::id()));
+            let dir = crate::app::test_folder();
             let said = Arc::new(Mutex::new(Vec::new()));
             let heard = said.clone();
             let config = json!({"offline": true, "files": dir, "cache": dir}).to_string();
