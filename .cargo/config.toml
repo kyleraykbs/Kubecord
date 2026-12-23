@@ -1,0 +1,3 @@
+# Tests open their windows on a hidden display (see the script).
+[target.x86_64-unknown-linux-gnu]
+runner = ["scripts/headless", "--cargo"]

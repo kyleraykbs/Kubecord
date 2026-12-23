@@ -1,0 +1,34 @@
+#!/usr/bin/env bash
+# Runs a command on a hidden display (headless Weston), so nothing it opens
+# shows on, or takes the focus of, the desktop:
+#   scripts/headless ./target/debug/kubecord
+# Cargo runs every program through it (.cargo/config.toml): tests go on the
+# hidden display, `cargo run` stays on the desktop. Without Weston (the
+# sandboxed Nix build) tests get no display at all.
+# KC_ON_DESKTOP=1 shows them after all.
+as_runner=
+if [ "$1" = --cargo ]; then
+    as_runner=1
+    shift
+fi
+if [ -n "$KC_ON_DESKTOP" ] || { [ -n "$as_runner" ] && [[ "$1" != */deps/* ]]; }; then
+    exec "$@"
+fi
+unset DISPLAY WAYLAND_DISPLAY
+if [ -z "$XDG_RUNTIME_DIR" ] || ! command -v weston > /dev/null; then
+    [ -n "$as_runner" ] && exec "$@"
+    echo "headless: needs weston (nix develop) and XDG_RUNTIME_DIR" >&2
+    exit 1
+fi
+socket="kc-headless-$$"
+weston --backend=headless --renderer=pixman --socket="$socket" \
+    --width="${KC_WIDTH:-1920}" --height="${KC_HEIGHT:-1200}" --refresh-rate=60000 --idle-time=0 \
+    > /dev/null 2>&1 &
+weston=$!
+trap 'kill $weston 2> /dev/null; wait $weston 2> /dev/null' EXIT
+trap 'exit 130' INT TERM
+for _ in $(seq 100); do
+    [ -S "$XDG_RUNTIME_DIR/$socket" ] && break
+    sleep 0.05
+done
+WAYLAND_DISPLAY="$socket" GDK_BACKEND=wayland "$@"

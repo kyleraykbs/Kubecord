@@ -56,6 +56,9 @@
             filter =
               path: type:
               (builtins.match ".*/assets/.*" path != null)
+              # .cargo/config.toml runs the tests through it.
+              || lib.hasSuffix "/scripts" path
+              || lib.hasSuffix "/scripts/headless" path
               || (builtins.match ".*/data(/.*)?" path != null)
               || (craneLib.filterCargoSources path type);
           };
