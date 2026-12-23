@@ -377,6 +377,10 @@ pub struct CapturePreferences {
     /// Each sound's own volume, 0.0 to 1.0, by key; applied on top of
     /// `sound_volume`. A sound not listed plays at 1.0 (100 %).
     pub sound_volumes: std::collections::BTreeMap<String, f32>,
+    /// Which of Discord's sound packs plays.
+    pub sound_pack: kc_app::sound_packs::SoundPack,
+    /// Use the current season's sounds in place of the pack's.
+    pub seasonal_sounds: bool,
 }
 
 impl CapturePreferences {
@@ -533,6 +537,8 @@ impl Default for CapturePreferences {
             sound_volume: 0.6,
             sounds_off: Vec::new(),
             sound_volumes: std::collections::BTreeMap::new(),
+            sound_pack: Default::default(),
+            seasonal_sounds: true,
         }
     }
 }
@@ -966,6 +972,18 @@ mod tests {
         let set: CapturePreferences =
             serde_json::from_str(r#"{"use_24_hour_time": true}"#).unwrap();
         assert!(set.use_24_hour);
+    }
+
+    #[test]
+    fn old_settings_get_the_default_pack_and_seasonal_sounds() {
+        use kc_app::sound_packs::SoundPack;
+        let old: CapturePreferences = serde_json::from_str(r#"{"sound_volume": 0.3}"#).unwrap();
+        assert!(old.seasonal_sounds);
+        assert_eq!(old.sound_pack, SoundPack::Classic);
+        let set: CapturePreferences =
+            serde_json::from_str(r#"{"sound_pack": "ducky", "seasonal_sounds": false}"#).unwrap();
+        assert!(!set.seasonal_sounds);
+        assert_eq!(set.sound_pack, SoundPack::Ducky);
     }
 
     #[test]

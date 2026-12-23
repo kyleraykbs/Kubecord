@@ -1787,3 +1787,11 @@ Demos: `KUBECORD_DEMO=places-…` (list at the top of `demo.rs`).
 - API requests have no timeout. Message pages go through `kc_app::pages::messages` (12 s a try, 4 tries). When it gives up, `UiEvent::HistoryFailed` shows "Messages Did Not Load" with Try Again; before, the spinner stayed for ever and the channel was never asked for again. `KUBECORD_DEMO=history-failed`.
 - At the top a scroll up changes no value, so the wheel itself asks for older messages there.
 - `ImageCache` keeps 96 MB of decoded pictures (was 1500 pictures of any size).
+
+## Sound packs and seasonal sounds (2026-12-22)
+
+- `kc_app::sound_packs` decides which of Discord's files plays (season, then chosen pack, then default); `sounds.rs` downloads and plays. The table is the web app's own (module 458640 in `web.*.js`, search `halloween_call_calling`): Retro, Bubble (`bop_`), Ducky, Lofi, ASMR and Discodo replace only the message sound; Halloween has ten sounds; Winter has nine and no message sound. The bundle's sound map also has misspelt `halloween_defean`/`undefean`, which nothing uses.
+- Winter's dates are in the bundle (`startTimeMs`/`endTimeMs` beside `2026-11-holiday-ringtone`: 14 December 2026 to 4 January 2027), taken as every year's. Halloween's were not, so all of October. Look again next autumn.
+- The chosen pack's and the season's files are fetched at start, a season's a week ahead. Failed downloads are tried again after 1 min, doubling up to a day. Names Discord drops from the bundle stay in `manifest.json`.
+- Only this program's settings change (`sound_pack`, `seasonal_sounds`); nothing is sent with the account.
+- The settings page cuts subtitles over 110 characters to their first sentence (`condense`).
