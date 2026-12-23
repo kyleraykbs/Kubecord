@@ -142,10 +142,10 @@ mod tests {
         (f64::from(bounds.x() + bounds.width() / 2.0), f64::from(bounds.y() + bounds.height() / 2.0))
     }
 
-    #[test]
+    #[gtk::test]
     fn only_the_title_bar_moves_the_window() {
         // No display (the sandboxed build): nothing to lay out.
-        if adw::init().is_err() {
+        if !gtk::is_initialized() || adw::init().is_err() {
             return;
         }
         let page = adw::ToolbarView::new();
