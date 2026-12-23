@@ -3024,7 +3024,7 @@ impl AppState {
                     let long = format!("{}\n\n{}", "first paragraph ".repeat(150), "second paragraph ".repeat(150));
                     app.set_composer_text(&long);
                     eprintln!("demo: over the limit: {:?} ({} characters)", app.length_label.text(), long.chars().count());
-                    eprintln!("demo: parts: {:?}", crate::composer::split_message(long.trim(), 2000).iter().map(|part| part.chars().count()).collect::<Vec<_>>());
+                    eprintln!("demo: parts: {:?}", kc_app::compose::split_message(long.trim(), 2000).iter().map(|part| part.chars().count()).collect::<Vec<_>>());
                     if std::env::var_os("KUBECORD_LONG_SEND").is_some() {
                         app.send_current();
                         let app = app.clone();
