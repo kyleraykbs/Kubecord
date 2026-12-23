@@ -120,6 +120,9 @@ pub fn run() -> glib::ExitCode {
         std::thread::spawn(crate::spelling::warm);
         // And the code block languages, ahead of the first code block.
         std::thread::spawn(crate::code::warm);
+        // Before the first window.
+        crate::platform::set_font();
+        crate::interface_size::install();
         // Before any button picks its icon.
         crate::widgets::keep_icons_drawable();
         crate::widgets::install_own_icons();
@@ -165,6 +168,7 @@ pub fn run() -> glib::ExitCode {
         state.install_server_sort();
         // GTK is up now: the Animations setting can take effect.
         crate::motion::apply(&state.capture.borrow());
+        crate::interface_size::apply(state.capture.borrow().interface_size);
         crate::smooth_scroll::set(state.capture.borrow().smooth_scrolling);
         state.install_notification_actions(app);
         crate::platform::install(&state);
