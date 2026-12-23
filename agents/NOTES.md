@@ -1963,3 +1963,10 @@ Demos: `KUBECORD_DEMO=places-…` (list at the top of `demo.rs`).
 - The log's `memory` line says what it is made of: `heap_*` is ours, GLib's and GTK's; `private_mb` less that is mostly drivers, `files_mb` programs and libraries; `videos` how many play. `KUBECORD_MEMORY_EVERY=<seconds>` logs it that often. Under Wine `own_mb` is 0.
 - To find who holds memory: `heaptrack` on the Linux debug build (names are there without debug info), flame graph by `peak`, grouped by the first `kc_` function.
 - Not done, not measurable here: every decoder and capture makes its own Direct3D 11 device, which NVIDIA's driver may charge much for. Sharing one makes streams wait for each other's lock.
+
+## The border behind a transparent window (2026-12-23)
+
+- niri and Tethum paint their border as a solid backdrop behind windows that decorate themselves, so a transparent Kubecord came out in the border's colour until `kde_transparency_workaround` was switched on by hand. `border_fix` (`BorderFix::wanted`, the same rule as Grid's) now does that by itself there while the window is transparent; the old switch, when on, is read as "on".
+- Kept as a new setting: a value of the wrong type makes the whole settings file unreadable, so the old one's type must not change.
+- niri offers the protocol only with `prefer-no-csd` in its config; without it the log says "no border fix", and only a window rule (`draw-border-with-background false`) helps.
+- Seen in a niri of its own inside the headless weston (`niri -c <config> -- kubecord`, own `XDG_RUNTIME_DIR` holding a link to weston's socket, `niri msg action screenshot-screen`).

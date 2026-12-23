@@ -657,9 +657,9 @@ impl AppState {
         }
         let emoji = self.capture.borrow().discord_emoji;
         self.apply_discord_emoji(emoji);
-        // The KDE transparency workaround, if chosen.
+        // The compositor's border, where it would show through the window.
         crate::platform::watch(&self.window);
-        crate::platform::set_server_side(&self.window, self.capture.borrow().kde_transparency_workaround);
+        self.apply_border_fix();
         // The message log drops what has expired, now and every hour.
         std::thread::spawn(crate::logger::prune);
         glib::timeout_add_seconds_local(60 * 60, || {
