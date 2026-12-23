@@ -6,6 +6,7 @@
 //! with `{"type": …}` events, and Kotlin then asks for what it shows.
 
 pub mod app;
+pub mod notify;
 pub mod view;
 
 #[cfg(target_os = "android")]

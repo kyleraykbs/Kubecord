@@ -232,11 +232,11 @@ fn style_bits(from: &rich::Style) -> u32 {
 }
 
 /// Names for the ids in a message, as seen in `guild` (or a DM).
-struct Names<'a> {
-    state: &'a State,
-    guild: Option<Snowflake>,
+pub(crate) struct Names<'a> {
+    pub state: &'a State,
+    pub guild: Option<Snowflake>,
     /// People the message mentions, who may not be in the store.
-    mentions: &'a [kc_state::User],
+    pub mentions: &'a [kc_state::User],
 }
 
 impl rich::Resolver for Names<'_> {

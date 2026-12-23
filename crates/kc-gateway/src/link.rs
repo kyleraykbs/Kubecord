@@ -121,6 +121,10 @@ impl Link {
         let mut until = wait;
         let mut changed = false;
         tell(Pulse::Due(wait));
+        // A short wait is not worth going to sleep for.
+        if wait > Duration::from_secs(5) {
+            tell(Pulse::Quiet);
+        }
         loop {
             let left = until.saturating_sub(start.elapsed());
             if left.is_zero() {

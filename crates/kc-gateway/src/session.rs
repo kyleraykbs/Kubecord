@@ -870,6 +870,7 @@ impl Gateway {
                                     if name == "RESUMED" {
                                         *established = true;
                                         link::tell(Pulse::Up);
+                                        link::tell(Pulse::Quiet);
                                         info!(seq = ?session.seq, "gateway resumed");
                                         let _ = events.send(GatewayEvent::Resumed);
                                     }
