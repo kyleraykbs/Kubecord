@@ -85,7 +85,24 @@ fn apply() {
     SHOWN.set(Some((key, behind)));
     fill(&window, behind != Behind::Clear);
     if before != Some(behind) {
-        tracing::info!(?behind, "window glass on");
+        tracing::info!(?behind, alpha_bits = alpha_bits(handle), "window glass on");
+    }
+}
+
+/// How finely OpenGL can say how clear the window is: with none it shows
+/// black. `None` where the processor draws, which always can.
+fn alpha_bits(handle: HWND) -> Option<u8> {
+    use windows::Win32::Graphics::Gdi::{GetDC, ReleaseDC};
+    use windows::Win32::Graphics::OpenGL::{DescribePixelFormat, GetPixelFormat, PIXELFORMATDESCRIPTOR};
+    let mut format = PIXELFORMATDESCRIPTOR::default();
+    // SAFETY: the window is there, and the size is that of `format`.
+    unsafe {
+        let context = GetDC(Some(handle));
+        let number = GetPixelFormat(context);
+        let known = number > 0
+            && DescribePixelFormat(context, number, size_of_val(&format) as u32, Some(&mut format)) > 0;
+        ReleaseDC(Some(handle), context);
+        known.then_some(format.cAlphaBits)
     }
 }
 
@@ -278,7 +295,8 @@ mod tests {
         run(500);
         assert!(window.has_css_class(CLASS), "{:?}", SHOWN.get());
         assert!(margin(&window).abs() < 1.0, "a clear margin of {}", margin(&window));
-        assert_eq!((window.width(), window.height()), (width, height));
+        // The window stays where it is; its content takes the shadow's place.
+        assert_eq!(f64::from(window.width() - width), shadow);
 
         // Losing the focus reaches GTK, but not the frame.
         let handle = super::super::handle_of(&window).unwrap();
@@ -295,5 +313,19 @@ mod tests {
         assert_eq!(margin(&window), shadow);
         assert_eq!((window.width(), window.height()), (width, height));
         window.destroy();
+
+        // On from the start, as with a saved setting.
+        set_glass(true);
+        let window = adw::ApplicationWindow::builder().default_width(400).default_height(300).build();
+        watch(&window);
+        window.present();
+        run(500);
+        assert_eq!((window.width(), window.height()), (400, 300));
+        assert!(margin(window.upcast_ref()).abs() < 1.0);
+        let alpha = alpha_bits(super::super::handle_of(&window).unwrap());
+        println!("{} with {:?}, alpha {alpha:?}", window.renderer().unwrap().type_().name(), SHOWN.get());
+        assert_ne!(alpha, Some(0));
+        window.destroy();
+        set_glass(false);
     }
 }

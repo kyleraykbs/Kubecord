@@ -1060,10 +1060,11 @@ textview.kc-note:focus-within {
     outline-offset: -2px;
 }
 
-/* Windows' frosted glass fills the window to its edge, and Windows draws the
-   shadow and rounds the corners (see platform/windows/glass.rs). */
+/* Windows' frosted glass fills the window to its edge, and Windows rounds
+   the corners (see platform/windows/glass.rs). The shadow stays in the style:
+   it falls outside the window, and GTK would work out the size with the old
+   one when the glass goes. */
 window.kc-glass.csd {
-    box-shadow: none;
     border-radius: 0;
     outline: none;
 }
