@@ -5,10 +5,12 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gtk::prelude::*;
+use libadwaita as adw;
+use libadwaita::prelude::*;
 
 use kc_core::Snowflake;
 use kc_http::cdn;
-use kc_state::Channel;
+use kc_state::{Channel, RingAction, StartCall};
 
 use crate::session::{AccountId, Command};
 use crate::shell::AppState;
@@ -16,32 +18,20 @@ use crate::tile_grid::{self, TileGrid};
 use crate::widgets::{clear_box, empty_state, label};
 
 const TILE_AVATAR: i32 = 80;
-/// Room the name takes along a tile's bottom (the pill and its margin).
-const NAME_ROOM: i32 = 34;
-/// Space kept between the avatar and the tile's top, and the name.
-const AVATAR_GAP: i32 = 6;
 /// The biggest a tile's avatar gets.
 const TILE_AVATAR_MOST: i32 = 160;
 
-/// How big a tile's avatar is in a `width` × `height` tile, and how far it
-/// is lifted from the tile's centre: about 60% of the height (it was a
-/// fixed 80, small in a big tile), never wider than 45% of the tile,
-/// 48..=160, and as big as fits above the name along the bottom. It stays
-/// centred unless that would put it over the name; then it moves up just
-/// enough (a short tile, as with the Join Call button below it).
-pub(crate) fn tile_avatar(width: i32, height: i32) -> (i32, i32) {
+/// How big a tile's avatar is in a `width` × `height` tile: two thirds of
+/// the height (it was a fixed 80, small in a big tile), never wider than
+/// 45% of the tile, 48..=160. It sits in the tile's middle; the name lies
+/// over it where they meet.
+pub(crate) fn tile_avatar(width: i32, height: i32) -> i32 {
     if width <= 0 || height <= 0 {
-        return (TILE_AVATAR, 0);
+        return TILE_AVATAR;
     }
-    let by_height = (f64::from(height) * 0.6) as i32;
-    let above_name = height - NAME_ROOM - 2 * AVATAR_GAP;
+    let by_height = (f64::from(height) * 0.66) as i32;
     let by_width = (f64::from(width) * 0.45) as i32;
-    let size = by_height.min(above_name).min(by_width).clamp(48, TILE_AVATAR_MOST);
-    // Centred, its bottom is at height/2 + size/2; it must end a gap above
-    // the name.
-    let bottom_most = height - NAME_ROOM - AVATAR_GAP;
-    let lift = (height / 2 + (size + 1) / 2 - bottom_most).max(0);
-    (size, lift)
+    by_height.min(by_width).clamp(48, TILE_AVATAR_MOST)
 }
 
 /// Keeps `avatar` sized to its tile as the tile is laid out. An overlay
@@ -57,18 +47,9 @@ fn grow_with_tile(tile: &gtk::Overlay, avatar: &libadwaita::Avatar) {
         if child == probe.upcast_ref::<gtk::Widget>()
             && let Some(avatar) = avatar.upgrade()
         {
-            let (wanted, lift) = tile_avatar(tile.width(), tile.height());
-            // Lifted by a bottom margin on its centred column (twice the
-            // lift: centring halves it).
-            let column = avatar.parent();
-            let margin = 2 * lift;
-            if avatar.size() != wanted || column.as_ref().is_some_and(|column| column.margin_bottom() != margin) {
-                glib::idle_add_local_once(move || {
-                    avatar.set_size(wanted);
-                    if let Some(column) = column {
-                        column.set_margin_bottom(margin);
-                    }
-                });
+            let wanted = tile_avatar(tile.width(), tile.height());
+            if avatar.size() != wanted {
+                glib::idle_add_local_once(move || avatar.set_size(wanted));
             }
         }
         None
@@ -103,7 +84,7 @@ pub(crate) struct DemoCall {
 
 /// A video shown in a window of its own.
 pub(crate) struct Popout {
-    window: gtk::Window,
+    pub(crate) window: gtk::Window,
     picture: gtk::Picture,
     /// For a stream: its key, and the corner that shows who is watching.
     viewers: Option<(String, gtk::Box)>,
@@ -229,6 +210,7 @@ impl AppState {
             account,
             guild_id: channel.guild_id,
             channel_id: channel.id,
+            ring: false,
         });
     }
 
@@ -253,15 +235,7 @@ impl AppState {
         let Some(channel) = channel else {
             return;
         };
-        let in_call = self
-            .with_session(|session| {
-                session
-                    .voice
-                    .as_ref()
-                    .is_some_and(|voice| voice.channel_id == channel.id)
-            })
-            .unwrap_or(false);
-        if in_call {
+        if self.in_call_of(channel.id) {
             self.leave_voice();
         } else {
             self.join_call(&channel);
@@ -273,6 +247,10 @@ impl AppState {
     /// Redraws the call for the open channel, or takes it away when no one
     /// is in one any more.
     pub(crate) fn refresh_voice_view(self: &Rc<Self>) {
+        crate::stalls::step("call view", || self.refresh_voice_view_now());
+    }
+
+    fn refresh_voice_view_now(self: &Rc<Self>) {
         let demo = self
             .voice_demo
             .borrow()
@@ -381,51 +359,168 @@ impl AppState {
         );
     }
 
-    /// Joins the call in a DM or group DM and rings its other members. In a
-    /// guild voice channel, prefer [`join_voice_channel`].
+    fn in_call_of(&self, channel_id: Snowflake) -> bool {
+        self.with_session(|session| {
+            session
+                .voice
+                .as_ref()
+                .is_some_and(|voice| voice.channel_id == channel_id)
+        })
+        .unwrap_or(false)
+    }
+
+    /// Joins the call in a DM or group DM. Starting one rings the other
+    /// person, or asks first in a group. In a guild voice channel, prefer
+    /// [`join_voice_channel`].
     pub(crate) fn join_call(self: &Rc<Self>, channel: &Channel) {
-        let Some((account, http, _)) = self.active() else {
+        let Some((account, _, store)) = self.active() else {
+            return;
+        };
+        let start = store.read(|state| state.start_call(channel.id));
+        if start == StartCall::Ask && !self.in_call_of(channel.id) {
+            self.ask_how_to_call(account, &store, channel);
+        } else {
+            self.enter_call(channel, start == StartCall::Ring);
+        }
+    }
+
+    /// Asks whether starting a group's call rings everyone. Cancel has the
+    /// keyboard, so an Enter or Space meant for a message starts nothing.
+    fn ask_how_to_call(self: &Rc<Self>, account: AccountId, store: &kc_state::Store, channel: &Channel) {
+        if self.call_question.borrow().is_some() {
+            return;
+        }
+        let title = store.read(|state| state.channel_title(channel));
+        let dialog = adw::AlertDialog::new(
+            Some("Start a Call?"),
+            Some(&format!("You can ring everyone in {title}, or join without ringing anyone.")),
+        );
+        dialog.add_responses(&[
+            ("cancel", "Cancel"),
+            ("silent", "Join Silently"),
+            ("ring", "Call and Ring Everyone"),
+        ]);
+        dialog.set_response_appearance("ring", adw::ResponseAppearance::Suggested);
+        dialog.set_default_response(Some("cancel"));
+        dialog.set_close_response("cancel");
+        let channel_id = channel.id;
+        *self.call_question.borrow_mut() = Some((account, channel_id, dialog.clone()));
+        let app = self.clone();
+        let channel = channel.clone();
+        dialog.connect_response(None, move |dialog, response| {
+            app.call_question.borrow_mut().take_if(|(_, _, open)| open == dialog);
+            if response == "cancel" || !app.is_open(account, channel_id) {
+                return;
+            }
+            // Someone else may have started it this very moment.
+            let starting = app
+                .with_session(|session| session.store.read(|state| state.start_call(channel_id)))
+                .is_some_and(|start| start != StartCall::Join);
+            app.enter_call(&channel, starting && response == "ring");
+        });
+        dialog.present(Some(&self.window));
+    }
+
+    /// Whether that account and channel are what the window shows.
+    pub(crate) fn is_open(&self, account: AccountId, channel_id: Snowflake) -> bool {
+        self.model.borrow().active == Some(account)
+            && self.with_session(|session| session.selected_channel).flatten() == Some(channel_id)
+    }
+
+    /// Takes the question of [`Self::ask_how_to_call`] away once it no longer
+    /// is one: the call was started by someone else (the page then offers to
+    /// join it), or another channel or account is open.
+    pub(crate) fn review_call_question(&self) {
+        let Some((account, channel_id, dialog)) = self.call_question.borrow().clone() else {
+            return;
+        };
+        let stands = self.is_open(account, channel_id)
+            && !self.in_call_of(channel_id)
+            && self
+                .with_session(|session| session.store.read(|state| state.start_call(channel_id)))
+                == Some(StartCall::Ask);
+        if !stands {
+            self.call_question.borrow_mut().take();
+            dialog.force_close();
+        }
+    }
+
+    /// Connects to the call in a DM or group DM, ringing everyone or nobody.
+    fn enter_call(self: &Rc<Self>, channel: &Channel, ring: bool) {
+        let Some((account, _, _)) = self.active() else {
             return;
         };
         let channel_id = channel.id;
-        let already = self
-            .with_session(|session| {
-                session
-                    .voice
-                    .as_ref()
-                    .is_some_and(|voice| voice.channel_id == channel_id)
-            })
-            .unwrap_or(false);
-        if !already {
+        if !self.in_call_of(channel_id) {
             let _ = self.cmd_tx.try_send(Command::JoinVoice {
                 account,
                 guild_id: None,
                 channel_id,
+                ring,
             });
-            // Starting a call rings the others; answering or joining one
-            // already going does not.
-            let others_in_call = self
-                .with_session(|session| {
-                    let me = session.user.as_ref().map(|user| user.id);
-                    session.store.read(|state| {
-                        state.voice_states.values().any(|voice| {
-                            voice.guild_id.is_none()
-                                && voice.channel_id == Some(channel_id)
-                                && Some(voice.user_id) != me
-                        })
-                    })
-                })
-                .unwrap_or(false);
-            if !others_in_call {
-                self.spawn(async move { http.ring_call(channel_id).await }, |_, _| {});
+            if ring {
                 self.start_ring(channel_id, true);
             }
         }
         self.render_voice_view(channel_id);
     }
 
+    /// Rings one person in a conversation's call, or stops ringing them,
+    /// from their menu.
+    pub(crate) fn ring_person(self: &Rc<Self>, channel_id: Snowflake, user_id: Snowflake, action: RingAction) {
+        let Some((_, http, store)) = self.active() else {
+            return;
+        };
+        // They may have answered while the menu was open.
+        if store.read(|state| state.ring_action(channel_id, user_id)) != Some(action) {
+            return;
+        }
+        let (alone, others_rung) = store.read(|state| {
+            (
+                state.start_call(channel_id) != StartCall::Join,
+                state.ringing(channel_id).iter().any(|user| *user != user_id),
+            )
+        });
+        match action {
+            RingAction::Ring => {
+                // As in the web client, the ring is heard until someone is there.
+                if alone && self.in_call_of(channel_id) {
+                    self.start_ring(channel_id, true);
+                }
+                self.spawn(
+                    async move { http.ring_person(channel_id, user_id).await },
+                    move |app, result| {
+                        if let Err(error) = result {
+                            if !others_rung && app.calling_channel() == Some(channel_id) {
+                                app.stop_ring(true);
+                                app.refresh_voice_view();
+                            }
+                            app.set_status(&format!("Could not ring them: {error}"));
+                        }
+                    },
+                );
+            }
+            RingAction::StopRinging => self.spawn(
+                async move { http.stop_ringing(channel_id, Some(&[user_id])).await },
+                move |app, result| match result {
+                    Ok(()) => {
+                        if !others_rung && app.calling_channel() == Some(channel_id) {
+                            app.stop_ring(true);
+                            app.refresh_voice_view();
+                        }
+                    }
+                    Err(error) => app.set_status(&format!("Could not stop ringing them: {error}")),
+                },
+            ),
+        }
+    }
+
     /// Shows the call in a channel: a tile for each person and each stream.
     pub(crate) fn render_voice_view(self: &Rc<Self>, channel_id: Snowflake) {
+        crate::stalls::step("call view", || self.render_voice_view_now(channel_id));
+    }
+
+    fn render_voice_view_now(self: &Rc<Self>, channel_id: Snowflake) {
         let layout = match self.call_layout(channel_id) {
             CallLayout::Only => CallLayout::Only,
             CallLayout::Beside => CallLayout::Beside,
@@ -498,19 +593,23 @@ impl AppState {
     /// Lays the call out. With nothing enlarged, every tile sits in a grid
     /// that fills the room; with one enlarged, it takes the room and the
     /// rest line up small beneath it.
-    /// A "Ringing …" banner naming the people we are calling who have not
-    /// answered yet, or `None` when we are not ringing anyone in this channel.
+    /// A "Ringing …" banner naming the people being rung who have not
+    /// answered yet, or `None` when nobody is.
     fn ringing_banner(
         self: &Rc<Self>,
         channel_id: Option<Snowflake>,
         people: &[Participant],
     ) -> Option<gtk::Widget> {
-        let channel_id = channel_id.filter(|id| self.calling_channel() == Some(*id))?;
+        let channel_id = channel_id?;
+        // Everyone, until Discord says who is rung in a call just started.
+        let calling = self.calling_channel() == Some(channel_id);
         let names: Vec<String> = self.with_session(|session| {
             session.store.read(|state| {
+                let ringing = state.ringing(channel_id);
                 let recipients = state.channels.get(&channel_id)?.recipients.clone()?;
                 let names = recipients
                     .iter()
+                    .filter(|user| ringing.contains(&user.id) || (calling && ringing.is_empty()))
                     .filter(|user| !people.iter().any(|person| person.id == user.id))
                     .map(|user| state.display_name(None, user))
                     .collect::<Vec<_>>();
@@ -863,7 +962,7 @@ impl AppState {
                 still.set_can_shrink(true);
                 still.add_css_class("kc-stream-still");
                 let key = crate::session::stream_key(guild, channel, user_id);
-                self.fill_stream_preview(&key, &still, || {});
+                self.follow_stream_preview(key, &still, 0);
                 let layered = gtk::Overlay::new();
                 layered.set_child(Some(&still));
                 layered.add_overlay(&content);
@@ -1188,6 +1287,10 @@ impl AppState {
     /// Moves a camera or stream into a window of its own. Closing that
     /// window puts it back in the call.
     pub(crate) fn pop_out_video(self: &Rc<Self>, key: VideoKey, title: &str) {
+        crate::stalls::step("video popout", || self.pop_out_video_now(key, title));
+    }
+
+    fn pop_out_video_now(self: &Rc<Self>, key: VideoKey, title: &str) {
         if let Some(popout) = self.popouts.borrow().get(&key) {
             popout.window.present();
             return;
@@ -1658,7 +1761,8 @@ impl AppState {
                 .flatten();
             if let Some(channel) = channel {
                 app.open_channel(channel.clone());
-                app.join_call(&channel);
+                // Answering never rings, even if the caller just hung up.
+                app.enter_call(&channel, false);
             }
         });
         popover.popup();
@@ -1700,48 +1804,30 @@ fn take_down(card: &gtk::Popover) {
 mod tile_avatar_tests {
     use super::*;
 
-    /// Where the avatar's top and bottom are in a tile, lifted as said.
-    fn span(width: i32, height: i32) -> (i32, i32, i32) {
-        let (size, lift) = tile_avatar(width, height);
-        let top = (height - size) / 2 - lift;
-        (size, top, top + size)
-    }
-
     /// The tiles from the reports: big ones (fixed 80 before), and a short
     /// one above the Join Call button (about 48 before).
     #[test]
     fn avatars_fill_more_of_their_tile() {
-        assert!(tile_avatar(340, 190).0 >= 100, "{:?}", tile_avatar(340, 190));
-        assert!(tile_avatar(290, 160).0 >= 90, "{:?}", tile_avatar(290, 160));
-        assert!(tile_avatar(210, 115).0 >= 65, "{:?}", tile_avatar(210, 115));
+        assert!(tile_avatar(340, 190) >= 120, "{:?}", tile_avatar(340, 190));
+        assert!(tile_avatar(290, 160) >= 100, "{:?}", tile_avatar(290, 160));
+        assert!(tile_avatar(210, 115) >= 70, "{:?}", tile_avatar(210, 115));
     }
 
     #[test]
-    fn it_never_reaches_the_name_or_leaves_the_tile() {
+    fn it_stays_well_inside_the_tile() {
         for (width, height) in [(340, 190), (290, 160), (210, 115), (200, 140), (600, 340), (900, 500), (180, 300)] {
-            let (size, top, bottom) = span(width, height);
-            if size > 48 {
-                assert!(bottom <= height - NAME_ROOM - AVATAR_GAP, "{width}x{height}: over the name ({size}, {top}..{bottom})");
-                assert!(top >= AVATAR_GAP - 1, "{width}x{height}: off the top ({size}, {top}..{bottom})");
-                assert!(f64::from(size) <= f64::from(width) * 0.45, "{width}x{height}: {size}");
-            }
+            let size = tile_avatar(width, height);
+            assert!((height - size) / 2 >= 15, "{width}x{height}: {size}");
+            assert!(f64::from(size) <= f64::from(width) * 0.45, "{width}x{height}: {size}");
         }
     }
 
     #[test]
-    fn a_big_tile_keeps_its_avatar_centred() {
-        assert_eq!(tile_avatar(600, 340).1, 0);
-        assert_eq!(tile_avatar(900, 500).1, 0);
-        // A short one moves up, only as far as needed.
-        assert!(tile_avatar(210, 115).1 > 0);
-    }
-
-    #[test]
     fn it_grows_with_the_tile_and_has_bounds() {
-        let sizes: Vec<i32> = (100..=600).step_by(20).map(|height| tile_avatar(height * 16 / 9, height).0).collect();
+        let sizes: Vec<i32> = (100..=600).step_by(20).map(|height| tile_avatar(height * 16 / 9, height)).collect();
         assert!(sizes.windows(2).all(|pair| pair[1] >= pair[0]), "{sizes:?}");
-        assert_eq!(tile_avatar(2000, 1200).0, TILE_AVATAR_MOST);
-        assert_eq!(tile_avatar(60, 40).0, 48);
-        assert_eq!(tile_avatar(0, 0), (TILE_AVATAR, 0));
+        assert_eq!(tile_avatar(2000, 1200), TILE_AVATAR_MOST);
+        assert_eq!(tile_avatar(60, 40), 48);
+        assert_eq!(tile_avatar(0, 0), TILE_AVATAR);
     }
 }

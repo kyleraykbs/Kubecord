@@ -14,7 +14,11 @@ use crate::delay::DelayedSender;
 use crate::error::{Error, Result};
 use crate::processing::{CAPTURE_CAPS, GateAction, VoiceGate};
 use crate::receive::{ReceiveStats, RemoteAudio};
-use crate::share_audio::{AudioShare, Linker, VirtualOutput};
+use crate::share_audio::AudioShare;
+#[cfg(target_os = "linux")]
+use crate::share_audio::{Linker, VirtualOutput};
+#[cfg(windows)]
+pub use crate::share_audio::SharedSound;
 
 pub use kc_audio::send::{Sending, set_channel_bitrate, set_sending};
 use kc_audio::send::{Microphone, StreamEncoder, StreamGain};
@@ -42,10 +46,7 @@ pub struct Capture {
 /// (see [`crate::processing`]) unless `processed` is false.
 fn microphone_line(processed: bool) -> String {
     // The chosen microphone, or the system default.
-    let source = match crate::devices::input_device() {
-        Some(device) => format!("pulsesrc device=\"{device}\""),
-        None => "autoaudiosrc".to_owned(),
-    };
+    let source = crate::elements::microphone(crate::devices::input_device().as_deref());
     let chain = if processed {
         crate::processing::chain(
             &crate::processing::current(),
@@ -55,6 +56,13 @@ fn microphone_line(processed: bool) -> String {
     } else {
         String::new()
     };
+    // Which suppression really runs: what is installed decides too.
+    tracing::info!(
+        source = source.split_whitespace().next().unwrap_or_default(),
+        chosen = ?crate::processing::current().noise_suppression,
+        webrtcdsp = chain.contains("webrtcdsp"),
+        "microphone"
+    );
     format!(
         "{source} ! audioconvert ! audioresample ! {CAPTURE_CAPS}{chain} \
          ! appsink name=sink sync=false max-buffers=8 drop=true"
@@ -66,10 +74,13 @@ impl Capture {
     /// chosen device while it runs, rebuilding its pipeline when they
     /// change.
     pub fn start(mut on_frame: impl FnMut(Vec<i16>) + Send + 'static) -> Result<Self> {
-        Self::start_rebuilding(Box::new(microphone_line), move |frame: Vec<i16>| {
+        let mut denoise = crate::denoise::Denoise::default();
+        Self::start_rebuilding(Box::new(microphone_line), move |mut frame: Vec<i16>| {
             // Echo, noise and gain, when Kubecord does them itself.
             #[cfg(feature = "webrtc-apm")]
             crate::apm::capture(&mut frame);
+            // What Strong adds, after the echo is gone.
+            denoise.capture(&mut frame);
             on_frame(frame)
         })
     }
@@ -114,10 +125,14 @@ impl Capture {
     /// sharing desktop audio. It intentionally uses the PulseAudio/PipeWire
     /// monitor device rather than the default input.
     pub fn start_monitor(on_frame: impl FnMut(Vec<i16>) + Send + 'static) -> Result<Self> {
-        let device =
-            std::env::var("KUBECORD_MONITOR_DEVICE").unwrap_or_else(|_| "@DEFAULT_MONITOR@".into());
+        let source = if cfg!(windows) {
+            "wasapi2src loopback=true".to_owned()
+        } else {
+            let device = std::env::var("KUBECORD_MONITOR_DEVICE").unwrap_or_else(|_| "@DEFAULT_MONITOR@".into());
+            format!("pulsesrc device=\"{device}\"")
+        };
         let pipeline = format!(
-            "pulsesrc device=\"{device}\" ! audioconvert ! audioresample \
+            "{source} ! audioconvert ! audioresample \
              ! audio/x-raw,format=S16LE,rate=48000,channels=2,layout=interleaved \
              ! appsink name=sink sync=false max-buffers=8 drop=true"
         );
@@ -139,7 +154,7 @@ impl Capture {
         Self::start_with_source(&pipeline, on_frame)
     }
 
-    fn start_with_source(
+    pub(crate) fn start_with_source(
         source: &str,
         on_frame: impl FnMut(Vec<i16>) + Send + 'static,
     ) -> Result<Self> {
@@ -213,13 +228,16 @@ impl Capture {
 
 /// A playing capture pipeline and its sink.
 struct Running {
+    /// Keeps a microphone on a device that is there.
+    #[cfg(windows)]
+    _watch: Option<crate::windows::endpoints::Watch>,
     pipeline: gst::Pipeline,
     appsink: gstreamer_app::AppSink,
 }
 
 /// Parses `line`, lets `configure` adjust it, and starts it.
 fn launch(line: &str, configure: impl FnOnce(&gst::Pipeline)) -> Result<Running> {
-    gst::init().map_err(|error| Error::Message(format!("gstreamer init: {error}")))?;
+    crate::init()?;
     let element = gst::parse::launch(line)
         .map_err(|error| Error::Message(format!("capture pipeline: {error}")))?;
     let pipeline = element
@@ -236,7 +254,16 @@ fn launch(line: &str, configure: impl FnOnce(&gst::Pipeline)) -> Result<Running>
         let _ = pipeline.set_state(gst::State::Null);
         return Err(Error::Message(format!("capture state: {error}")));
     }
-    Ok(Running { pipeline, appsink })
+    Ok(Running {
+        #[cfg(windows)]
+        _watch: crate::windows::endpoints::watch(
+            &pipeline,
+            crate::windows::endpoints::Direction::Microphone,
+            crate::devices::input_device,
+        ),
+        pipeline,
+        appsink,
+    })
 }
 
 /// How a microphone capture remakes itself when its settings change.
@@ -306,6 +333,7 @@ impl Drop for Capture {
 /// Sound captured for a stream. Everything goes through a virtual output
 /// of kubecord's own (`kubecord Go Live`), recorded from its monitor:
 /// kubecord connects other programs into it, or a patchbay does.
+#[cfg(target_os = "linux")]
 pub struct SharedSound {
     // Dropped in this order: stop connecting, stop recording, then remove
     // the output.
@@ -314,6 +342,7 @@ pub struct SharedSound {
     _output: Option<VirtualOutput>,
 }
 
+#[cfg(target_os = "linux")]
 impl SharedSound {
     /// Starts capturing `share` in 20 ms stereo frames.
     pub fn start(
@@ -367,6 +396,7 @@ impl SharedSound {
 }
 
 /// Numbers each stream sound capture, for unique node names.
+#[cfg(target_os = "linux")]
 static CAPTURE_COUNT: AtomicU32 = AtomicU32::new(0);
 
 /// System-audio capture for a Go Live stream connection. The stream's audio
@@ -699,7 +729,7 @@ mod tests {
     fn microphone_processing_passes_audio_and_follows_changes() {
         use crate::processing::{NoiseSuppression, VoiceProcessing};
         gst::init().unwrap();
-        for element in ["webrtcdsp", "webrtcechoprobe", "audiornnoise"] {
+        for element in ["webrtcdsp", "webrtcechoprobe"] {
             assert!(
                 crate::processing::element_available(element),
                 "{element} is missing from the GStreamer plugin path"

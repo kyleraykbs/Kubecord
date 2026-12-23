@@ -234,16 +234,18 @@ pub(crate) fn carry(source: &gtk::DragSource, drag: &gdk::Drag, card: &impl IsA<
     let strength = crate::motion::drag_wobble();
     let window = source.widget().and_then(|widget| widget.root());
     let (Some(strength), Some(window)) = (strength, window) else {
-        icon.set_child(Some(card));
-        let (width, height) = natural_size(card.upcast_ref());
+        let card = crate::interface_size::scaled(card);
+        icon.set_child(Some(&card));
+        let (width, height) = natural_size(&card);
         drag.set_hotspot(width / 2, height / 2);
         return;
     };
     let hanging = Hanging::new(card.upcast_ref(), strength);
-    icon.set_child(Some(&hanging));
+    icon.set_child(Some(&crate::interface_size::scaled(&hanging)));
     let (width, height) = hanging.card_size();
     let (across, down) = room(width, height);
-    drag.set_hotspot(across + width / 2, down + height / 2);
+    let place = |side: i32| (f64::from(side) * crate::interface_size::scale()).round() as i32;
+    drag.set_hotspot(place(across + width / 2), place(down + height / 2));
 
     // During a drag the window hears of the pointer only as a drop that
     // may come: listened to for as long as this drag lasts.

@@ -145,6 +145,9 @@ pub(crate) struct AppState {
     pub video_info: RefCell<crate::video_info::VideoInfo>,
     /// The ringing card for an incoming call, and its channel.
     pub incoming_call: RefCell<Option<(Snowflake, gtk::Popover)>>,
+    /// The open question whether a group's call rings everyone, and the
+    /// account and channel it is about.
+    pub call_question: RefCell<Option<(AccountId, Snowflake, adw::AlertDialog)>>,
     /// Desktop notifications shown, by account and channel, so opening the
     /// channel takes them away; and how many arrived while the window was
     /// not looked at (for the window title).
@@ -199,6 +202,7 @@ pub(crate) struct AppState {
     // Friends page and member list.
     pub friends_box: gtk::Box,
     pub members_box: gtk::Box,
+    pub members_shown: RefCell<crate::members::MembersShown>,
     pub members_count_label: gtk::Label,
 
     pub model: RefCell<Model>,
@@ -209,7 +213,7 @@ pub(crate) struct AppState {
     pub capture: RefCell<CapturePreferences>,
     /// The Go Live that is running, as it was started and changed since.
     pub live_stream: RefCell<Option<crate::share_menu::LiveStream>>,
-    pub window_identifier: RefCell<Option<Arc<ashpd::WindowIdentifier>>>,
+    pub window_identifier: RefCell<Option<Arc<kc_media::portal::PickerParent>>>,
     pub chat: RefCell<ChatView>,
     pub show_members: Cell<bool>,
     /// Voice channels show their text chat beside the call.
@@ -222,6 +226,8 @@ pub(crate) struct AppState {
     pub sidebar_redraw_queued: Cell<bool>,
     /// A full redraw is waiting for the main loop (see `queue_render_all`).
     pub render_all_queued: Cell<bool>,
+    /// The part of an opened channel that waits for its first frame.
+    pub render_rest_queued: Cell<bool>,
     /// A Friends page redraw is waiting (see `queue_friends`).
     pub friends_redraw_queued: Cell<bool>,
     /// Which list the channel sidebar last showed: `(dm_mode, guild)`.
@@ -624,6 +630,7 @@ impl AppState {
         let chat_placeholder = gtk::Box::new(gtk::Orientation::Vertical, 0);
         chat_placeholder.set_vexpand(true);
         let placeholder_scroll = gtk::ScrolledWindow::new();
+        crate::smooth_scroll::attach(&placeholder_scroll);
         placeholder_scroll.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
         placeholder_scroll.set_child(Some(&chat_placeholder));
 
@@ -984,7 +991,7 @@ impl AppState {
         page.add_overlay(&notices);
         window.set_content(Some(&page));
         window.add_css_class("kc-main-window");
-        window.set_size_request(720, 420);
+        crate::interface_size::watch(&window);
 
         let images = ImageCache::new(runtime.clone());
         let saved_volumes = crate::volumes::Volumes::load();
@@ -1063,6 +1070,7 @@ impl AppState {
             voice_demo: RefCell::new(None),
             video_info: RefCell::default(),
             incoming_call: RefCell::new(None),
+            call_question: RefCell::new(None),
             notifications: RefCell::new(Default::default()),
             sounds: Default::default(),
             user_volumes: RefCell::new(saved_volumes.users()),
@@ -1094,6 +1102,7 @@ impl AppState {
             completion_list,
             friends_box,
             members_box,
+            members_shown: RefCell::default(),
             members_count_label,
             model: RefCell::new(Model {
                 accounts,
@@ -1115,6 +1124,7 @@ impl AppState {
             voice_rows: RefCell::new(HashMap::new()),
             sidebar_redraw_queued: Cell::new(false),
             render_all_queued: Cell::new(false),
+            render_rest_queued: Cell::new(false),
             friends_redraw_queued: Cell::new(false),
             sidebar_shown: Cell::new(None),
             rail_fingerprint: Cell::new(None),
@@ -1215,9 +1225,11 @@ impl AppState {
         done: impl FnOnce(&Rc<AppState>, T) + Send + 'static,
     ) {
         let ui = self.ui_tx.clone();
+        let what = std::any::type_name_of_val(&done);
         self.runtime.spawn(async move {
             let result = future.await;
-            let _ = ui.send(crate::session::ui_task(move |app| done(app, result))).await;
+            let done = move |app: &Rc<AppState>| crate::stalls::step(what, || done(app, result));
+            let _ = ui.send(crate::session::ui_task(done)).await;
         });
     }
 

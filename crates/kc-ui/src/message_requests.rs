@@ -79,6 +79,7 @@ impl AppState {
             page.set_margin_start(12);
             page.set_margin_end(12);
             let scroll = gtk::ScrolledWindow::new();
+            crate::smooth_scroll::attach(&scroll);
             scroll.set_hscrollbar_policy(gtk::PolicyType::Never);
             scroll.set_child(Some(page));
             stack.add_titled_with_icon(&scroll, Some(name), title, icon);

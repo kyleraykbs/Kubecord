@@ -115,17 +115,14 @@ fn kind_name(kind: ChannelType) -> &'static str {
 /// Whether the phone can show a channel: text channels, forums, threads and
 /// DMs.
 pub fn opens(kind: ChannelType) -> bool {
-    matches!(
-        kind,
-        ChannelType::GuildText | ChannelType::GuildAnnouncement | ChannelType::Dm | ChannelType::GroupDm
-    ) || kind.is_thread()
-        || parts::is_forum(kind)
+    kind.holds_messages() && !kind.is_voice() || parts::is_forum(kind)
 }
 
-/// With `hidden`, also those the account may not view.
-pub fn channels(state: &State, guild: Snowflake, hidden: bool) -> Vec<Section> {
-    state
-        .channel_tree_with_hidden(guild, hidden)
+/// The channels the account lists; `open`, those it has open, always. With
+/// `hidden`, also those it did not pick in Browse Channels or may not view.
+pub fn channels(state: &State, guild: Snowflake, hidden: bool, open: &[Snowflake]) -> Vec<Section> {
+    let sections = if hidden { state.channel_tree_with_hidden(guild, true) } else { state.channel_list(guild, open) };
+    sections
         .into_iter()
         .map(|section| Section {
             id: section.category.as_ref().map(|category| category.id.to_string()),

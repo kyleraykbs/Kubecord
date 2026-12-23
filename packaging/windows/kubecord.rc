@@ -1,0 +1,25 @@
+1 ICON "kubecord.ico"
+
+// 24 is RT_MANIFEST
+1 24 "kubecord.manifest"
+
+1 VERSIONINFO
+FILEVERSION VERSION_NUMBERS
+PRODUCTVERSION VERSION_NUMBERS
+BEGIN
+  BLOCK "StringFileInfo"
+  BEGIN
+    BLOCK "040904B0"
+    BEGIN
+      VALUE "FileDescription", "Kubecord"
+      VALUE "ProductName", "Kubecord"
+      VALUE "OriginalFilename", "kubecord.exe"
+      VALUE "FileVersion", VERSION_TEXT
+      VALUE "ProductVersion", VERSION_TEXT
+    END
+  END
+  BLOCK "VarFileInfo"
+  BEGIN
+    VALUE "Translation", 0x409, 1200
+  END
+END

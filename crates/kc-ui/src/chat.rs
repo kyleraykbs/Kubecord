@@ -9,7 +9,7 @@ use libadwaita::prelude::*;
 
 use kc_core::Snowflake;
 use kc_http::cdn;
-use kc_state::{Message, Reaction, SendState, State, permissions};
+use kc_state::{ChannelType, Message, Reaction, SendState, State, permissions};
 
 use crate::content::{day_key, format_time, gutter_time, long_date};
 use crate::rich;
@@ -20,6 +20,10 @@ use crate::widgets::{clear_box, clear_list, empty_state, hex_color, icon_button,
 const GROUP_WINDOW_MS: u64 = 7 * 60 * 1000;
 /// Rows built when a channel is opened; older ones load on scroll.
 const INITIAL_ROWS: usize = 60;
+/// How long a channel being opened may build rows before it is shown: with
+/// large embeds, enough rows to fill the window took a fifth of a second.
+/// Laying them out takes about four times as long again.
+const OPEN_BUDGET: std::time::Duration = std::time::Duration::from_millis(8);
 /// Rows built at a time from messages already loaded; also the page for a
 /// jump to a message (the messages around it).
 const PAGE: u8 = 50;
@@ -72,6 +76,8 @@ pub(crate) struct ChatView {
     older_queued: bool,
     /// Rows of older messages are being built, a few each frame.
     building_older: bool,
+    /// The view was scrolled up near the top while they were built.
+    older_wanted: bool,
     /// Messages of the open channel are on their way (the spinner).
     history_loading: bool,
     /// Bumped whenever the list is rebuilt: a build of older rows under
@@ -107,6 +113,12 @@ pub(crate) struct ChatView {
 fn slice_budget(interval_us: i64) -> std::time::Duration {
     let interval = if interval_us > 0 { interval_us } else { 16_667 };
     std::time::Duration::from_micros((interval / 5).clamp(1_000, 4_000) as u64)
+}
+
+/// Whether a row more, after `count` that took `took`, would go over
+/// `budget`: one with embeds takes longer than all a frame has.
+fn another_is_too_much(took: std::time::Duration, count: usize, budget: std::time::Duration) -> bool {
+    took + took / count.max(1) as u32 > budget
 }
 
 /// A list for message rows: the chat's own, and each page of older ones.
@@ -161,6 +173,25 @@ fn show_flash(body: &gtk::Box, started: std::time::Instant) {
         // Rebuilt during the fade: shown as already faded.
         body.add_css_class("kc-flash-out");
         clear_after(body, FLASH_HOLD + FLASH_FADE - elapsed);
+    }
+}
+
+/// What an open channel without messages to show says.
+fn empty_channel(state: &State, channel_id: Snowflake) -> (&'static str, &'static str) {
+    let channel = state.channels.get(&channel_id);
+    match channel.map(|channel| channel.kind) {
+        Some(ChannelType::GuildForum | ChannelType::GuildMedia) => (
+            "Posts Are Not Listed Here Yet",
+            "The posts you follow are under this channel in the channel list.",
+        ),
+        Some(kind) if !kind.holds_messages() => ("Nothing to Show Here", "Kubecord does not know this kind of channel."),
+        // Discord answers with no messages at all.
+        Some(_) if state.permissions_in(channel_id) & permissions::READ_MESSAGE_HISTORY == 0 => (
+            "No Message History",
+            "You are not allowed to see what was written here before.",
+        ),
+        Some(_) if !state.can_send(channel_id) => ("No Messages Yet", "Nothing was written here so far."),
+        _ => ("No Messages Yet", "Say something to start the conversation."),
     }
 }
 
@@ -335,13 +366,17 @@ impl AppState {
                 // How long a frame's update and layout (styling, text, the
                 // tick callbacks) and its paint take, for the hitch record
                 // when one is long.
-                const NOTED: std::time::Duration = std::time::Duration::from_millis(8);
+                const NOTED: std::time::Duration = std::time::Duration::from_millis(4);
                 let phase = Rc::new(std::cell::Cell::new(None::<std::time::Instant>));
                 let started = phase.clone();
-                clock.connect_before_paint(move |_| started.set(Some(std::time::Instant::now())));
+                clock.connect_before_paint(move |_| {
+                    crate::stalls::phase(Some("update, style and layout"));
+                    started.set(Some(std::time::Instant::now()));
+                });
                 let take_anchor = take_anchor.clone();
                 let painted = phase.clone();
                 clock.connect_after_paint(move |_| {
+                    crate::stalls::phase(None);
                     if let Some(since) = painted.take()
                         && since.elapsed() >= NOTED
                     {
@@ -359,6 +394,7 @@ impl AppState {
                     }
                     laid_out.set(Some(std::time::Instant::now()));
                     settle();
+                    crate::stalls::phase(Some("paint"));
                 });
             }
         };
@@ -449,8 +485,25 @@ impl AppState {
         let wheel = gtk::EventControllerScroll::new(gtk::EventControllerScrollFlags::BOTH_AXES);
         wheel.set_propagation_phase(gtk::PropagationPhase::Capture);
         let let_go = release.clone();
-        wheel.connect_scroll(move |_, _, _| {
+        let app = Rc::downgrade(self);
+        let scrolled = Rc::new(move |up: bool| {
             let_go();
+            // At the very top a scroll up moves nothing, so nothing else
+            // would ask again after a page that did not come.
+            if up
+                && let Some(app) = app.upgrade()
+            {
+                let adjustment = app.messages_scroll.vadjustment();
+                if adjustment.value() < prefetch_distance(adjustment.page_size()) {
+                    let building = app.chat.borrow().building_older;
+                    app.chat.borrow_mut().older_wanted = building;
+                    app.queue_load_older();
+                }
+            }
+        });
+        crate::autoscroll::connect_scrolled(&self.messages_scroll, scrolled.clone());
+        wheel.connect_scroll(move |_, _, down| {
+            scrolled(down < 0.0);
             glib::Propagation::Proceed
         });
         self.messages_scroll.add_controller(wheel);
@@ -512,6 +565,7 @@ impl AppState {
     fn gliding_up(&self) -> bool {
         crate::smooth_scroll::glide_state(&self.messages_scroll)
             .is_some_and(|(target, _)| target < self.messages_scroll.vadjustment().value() - 1.0)
+            || crate::autoscroll::going_up(&self.messages_scroll)
     }
 
     /// Keeps what is on screen in place while the chat's width changes (a
@@ -647,6 +701,8 @@ impl AppState {
 
     fn rebuild_messages(self: &Rc<Self>, channel_id: Snowflake) {
         self.share_channel_changed(channel_id);
+        crate::autoscroll::stop();
+        crate::smooth_scroll::stop(&self.messages_scroll);
         if let Some((account, ..)) = self.active() {
             crate::logger::set_viewed(account, Some(channel_id));
             // Off the main thread: the log is big, and a click must not wait
@@ -654,13 +710,20 @@ impl AppState {
             self.merge_logged_later(account, channel_id);
         }
         self.hide_toolbar();
-        clear_list(&self.messages_list);
-        self.messages_history.clear();
+        crate::stalls::step("old rows", || {
+            // A page of older rows leaves whole; its rows are let go of one
+            // by one, and it after them.
+            let pages = self.messages_history.clear();
+            let rows = std::mem::take(&mut self.chat.borrow_mut().rows);
+            clear_list(&self.messages_list);
+            let rows = rows.into_iter().map(|entry| entry.row.upcast());
+            crate::widgets::drop_later(pages.into_iter().chain(rows).collect());
+        });
         {
             let mut chat = self.chat.borrow_mut();
             chat.channel = Some(channel_id);
-            chat.rows.clear();
             chat.building_older = false;
+            chat.older_wanted = false;
             chat.list_epoch += 1;
             chat.keeper.borrow_mut().clear();
             chat.at_bottom = true;
@@ -668,14 +731,14 @@ impl AppState {
         let Some((_, _, store)) = self.active() else {
             return;
         };
-        let loading = self
+        let (loading, failed) = self
             .with_session(|session| {
                 session
                     .history
                     .get(&channel_id)
-                    .is_some_and(|history| history.loading)
+                    .map_or((false, false), |history| (history.loading, history.failed))
             })
-            .unwrap_or(false);
+            .unwrap_or_default();
 
         // What fills the window now; the rest a few each frame after it.
         let first = first_rows(self.window.height());
@@ -686,21 +749,30 @@ impl AppState {
                 .get(&channel_id)
                 .map(|buffer| buffer.messages())
                 .unwrap_or(&[]);
-            let start = messages.len().saturating_sub(first);
-            unbuilt = start > 0;
-            let mut entries = Vec::with_capacity(messages.len() - start);
-            for index in start..messages.len() {
+            let started = std::time::Instant::now();
+            let mut entries = Vec::with_capacity(first.min(messages.len()));
+            // The newest first: those are at the bottom, where it opens.
+            for index in (messages.len().saturating_sub(first)..messages.len()).rev() {
                 let previous = (index > 0).then(|| &messages[index - 1]);
                 entries.push(self.build_entry(&messages[index], previous, state));
+                if another_is_too_much(started.elapsed(), entries.len(), OPEN_BUDGET) {
+                    break;
+                }
             }
+            crate::stalls::mark(format!("{} rows", entries.len()), Some(started.elapsed()));
+            unbuilt = entries.len() < messages.len();
+            entries.reverse();
             entries
         });
 
-        if entries.is_empty() && !loading {
+        if entries.is_empty() && failed {
+            self.show_history_failed(channel_id);
+        } else if entries.is_empty() && !loading {
+            let (title, description) = store.read(|state| empty_channel(state, channel_id));
             self.show_placeholder(
                 crate::widgets::first_icon(&["chat-bubbles-empty-symbolic", "user-available-symbolic"]),
-                "No Messages Yet",
-                "Say something to start the conversation.",
+                title,
+                description,
             );
         } else {
             self.show_message_list();
@@ -708,12 +780,13 @@ impl AppState {
         for entry in &entries {
             self.messages_list.append(&entry.row);
         }
+        let built = entries.len();
         self.chat.borrow_mut().rows = entries;
         self.set_history_loading(loading);
         self.scroll_to_bottom();
         self.update_present();
         if unbuilt {
-            self.build_older(channel_id, INITIAL_ROWS.saturating_sub(first), false);
+            self.build_older(channel_id, INITIAL_ROWS.saturating_sub(built), false);
         }
     }
 
@@ -1007,7 +1080,12 @@ impl AppState {
         // conversation held the window for as long as a page loading did.
         let content = entry.row.child();
         entry.row.set_child(gtk::Widget::NONE);
+        // A website's video playing in it carries on in the new content.
+        let video = crate::web_video::leave(row.upcast_ref());
         row.set_child(content.as_ref());
+        if let Some(video) = video {
+            crate::web_video::enter(video, row.upcast_ref());
+        }
         self.chat.borrow_mut().rows[position].body = entry.body;
     }
 
@@ -1070,10 +1148,66 @@ impl AppState {
             .ensure(chat.rows.len(), &|index| chat.rows[index].row.clone(), &self.messages_scroll);
     }
 
+    /// The first messages of `channel_id` could not be fetched, after
+    /// several tries. It counts as not opened yet, so opening it again asks
+    /// again; if it is open, it says so and offers to.
+    pub(crate) fn history_failed(self: &Rc<Self>, account: crate::session::AccountId, channel_id: Snowflake, refused: bool) {
+        self.with_account_session_mut(account, |session| {
+            session.fetched.remove(&channel_id);
+            let history = session.history.entry(channel_id).or_default();
+            history.loading = false;
+            history.failed = true;
+            history.refused = refused;
+        });
+        let open = self.active().is_some_and(|(active, ..)| active == account)
+            && self.chat.borrow().channel == Some(channel_id);
+        if !open {
+            return;
+        }
+        self.set_history_loading(false);
+        if self.chat.borrow().rows.is_empty() {
+            self.show_history_failed(channel_id);
+        }
+    }
+
+    fn show_history_failed(self: &Rc<Self>, channel_id: Snowflake) {
+        let refused = self.with_session(|session| session.history.get(&channel_id).is_some_and(|history| history.refused));
+        if refused.unwrap_or(false) {
+            self.show_placeholder(
+                crate::widgets::first_icon(&["channel-secure-symbolic", "dialog-warning-symbolic"]),
+                "You Can't Read This Channel",
+                "Discord did not allow its messages to be read.",
+            );
+            return;
+        }
+        self.show_placeholder(
+            crate::widgets::first_icon(&["network-error-symbolic", "dialog-warning-symbolic"]),
+            "Messages Did Not Load",
+            "Discord did not answer.",
+        );
+        let again = gtk::Button::with_label("Try Again");
+        again.add_css_class("pill");
+        again.set_halign(gtk::Align::Center);
+        let app = Rc::downgrade(self);
+        again.connect_clicked(move |_| {
+            let Some(app) = app.upgrade() else { return };
+            let channel = app
+                .with_session(|session| session.store.read(|state| state.channels.get(&channel_id).cloned()))
+                .flatten();
+            if let Some(channel) = channel {
+                app.chat.borrow_mut().channel = None;
+                app.open_channel(channel);
+            }
+        });
+        self.chat_placeholder.append(&again);
+    }
+
     /// History for the open channel arrived: build what is not shown yet.
     pub(crate) fn history_loaded(self: &Rc<Self>, channel_id: Snowflake) {
         self.with_session_mut(|session| {
-            session.history.entry(channel_id).or_default().loading = false;
+            let history = session.history.entry(channel_id).or_default();
+            history.loading = false;
+            history.failed = false;
         });
         if self.chat.borrow().channel != Some(channel_id) {
             return;
@@ -1110,11 +1244,19 @@ impl AppState {
         };
         let left = std::cell::Cell::new(most);
         let first = std::cell::Cell::new(true);
+        // Whether any rows went in: the last slice is nearly always empty,
+        // as a page is smaller than `most`.
+        let any = std::cell::Cell::new(false);
         let app = Rc::downgrade(self);
+        // The frame that shows a channel just opened has enough to lay out.
+        let opening = std::cell::Cell::new(!go_on);
         self.messages_scroll.add_tick_callback(move |_, clock| {
             let Some(app) = app.upgrade() else {
                 return glib::ControlFlow::Break;
             };
+            if opening.replace(false) {
+                return glib::ControlFlow::Continue;
+            }
             // Another list is shown now (it cleared the flag itself).
             if app.chat.borrow().list_epoch != epoch {
                 return glib::ControlFlow::Break;
@@ -1122,11 +1264,12 @@ impl AppState {
             let budget = slice_budget(clock.refresh_info(clock.frame_time()).0);
             let timing = std::time::Instant::now();
             let built = app.build_older_slice(channel_id, left.get(), budget, first.replace(false));
-            crate::stalls::mark(format!("built {built} older rows"), Some(timing.elapsed()));
+            crate::stalls::mark(format!("{built} older rows"), Some(timing.elapsed()));
             if std::env::var_os("KC_TIMING").is_some() {
                 eprintln!("timing: slice of {built} rows {:.1} ms", timing.elapsed().as_secs_f64() * 1000.0);
             }
             left.set(left.get().saturating_sub(built));
+            any.set(any.get() || built > 0);
             if built > 0 && left.get() > 0 {
                 return glib::ControlFlow::Continue;
             }
@@ -1136,7 +1279,8 @@ impl AppState {
             // else would ask (only when rows did go in: an empty page asks
             // for nothing more).
             let adjustment = app.messages_scroll.vadjustment();
-            if go_on && built > 0 && adjustment.value() < prefetch_distance(adjustment.page_size()) {
+            let wanted = std::mem::take(&mut app.chat.borrow_mut().older_wanted);
+            if (wanted || (go_on && any.get())) && adjustment.value() < prefetch_distance(adjustment.page_size()) {
                 app.queue_load_older();
             }
             glib::ControlFlow::Break
@@ -1171,7 +1315,7 @@ impl AppState {
             for index in (end.saturating_sub(most)..end).rev() {
                 let previous = (index > 0).then(|| &messages[index - 1]);
                 built.push(self.build_entry(&messages[index], previous, state));
-                if started.elapsed() >= budget {
+                if another_is_too_much(started.elapsed(), built.len(), budget) {
                     break;
                 }
             }
@@ -1313,7 +1457,8 @@ impl AppState {
         let start = self
             .with_session_mut(|session| {
                 let history = session.history.entry(channel_id).or_default();
-                if history.loading || history.reached_top {
+                let at_top = history.reached_top && history.top.is_none_or(|top| oldest_shown <= top);
+                if history.loading || at_top {
                     return false;
                 }
                 history.loading = true;
@@ -1332,20 +1477,26 @@ impl AppState {
             glib::timeout_add_local_once(std::time::Duration::from_millis(delay), move || {
                 let Some(app) = app.upgrade() else { return };
                 let reached_top = messages.len() < page as usize;
+                let top = messages.iter().map(|message| message.id).min().unwrap_or(oldest_shown);
                 app.with_session_mut(|session| {
-                    session.history.entry(channel_id).or_default().reached_top = reached_top;
+                    let history = session.history.entry(channel_id).or_default();
+                    history.reached_top = reached_top;
+                    history.top = Some(top);
                 });
                 store.load_history(channel_id, messages);
             });
             return;
         }
         self.spawn(
-            async move { http.messages(channel_id, page, Some(oldest_shown)).await },
+            async move { kc_app::pages::messages(&http, channel_id, page, Some(oldest_shown)).await },
             move |app, result| match result {
                 Ok(messages) => {
                     let reached_top = messages.len() < page as usize;
+                    let top = messages.iter().map(|message| message.id).min().unwrap_or(oldest_shown);
                     app.with_session_mut(|session| {
-                        session.history.entry(channel_id).or_default().reached_top = reached_top;
+                        let history = session.history.entry(channel_id).or_default();
+                        history.reached_top = reached_top;
+                        history.top = Some(top);
                     });
                     // Emits HistoryLoaded, which prepends the rows.
                     store.load_history(channel_id, messages);
@@ -1874,7 +2025,7 @@ impl AppState {
                 forwarded.append(&widget);
             }
             for embed in &snapshot.message.embeds {
-                if let Some(widget) = self.embed_widget(embed, guild, state) {
+                if let Some(widget) = self.embed_widget(embed, &snapshot.message.content, guild, state) {
                     forwarded.append(&widget);
                 }
             }
@@ -1892,7 +2043,7 @@ impl AppState {
                 && (state.my_id() == Some(message.author.id)
                     || state.permissions_in(message.channel_id) & permissions::MANAGE_MESSAGES != 0);
             for embed in &message.embeds {
-                if let Some(widget) = self.embed_widget(embed, guild, state) {
+                if let Some(widget) = self.embed_widget(embed, &message.content, guild, state) {
                     widget.set_margin_top(2);
                     if removable {
                         column.append(&self.with_remove_embeds(&widget, message));
@@ -2802,11 +2953,14 @@ impl AppState {
             return;
         }
         let app = Rc::downgrade(self);
-        glib::idle_add_local_once(move || {
+        // Before the next frame: an ordinary idle may wait as long as
+        // frames keep the window busy (a stream, a GIF, the scroll itself).
+        glib::idle_add_local_full(glib::Priority::HIGH_IDLE, move || {
             if let Some(app) = app.upgrade() {
                 app.chat.borrow_mut().older_queued = false;
                 app.load_older();
             }
+            glib::ControlFlow::Break
         });
     }
 
@@ -2928,6 +3082,7 @@ impl AppState {
         }
 
         let scroll = gtk::ScrolledWindow::new();
+        crate::smooth_scroll::attach(&scroll);
         scroll.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
         scroll.set_child(Some(&list));
         let view = adw::ToolbarView::new();
@@ -3089,6 +3244,32 @@ fn typing_text(names: &[String]) -> String {
 #[cfg(test)]
 mod typing_tests {
     use super::*;
+
+    #[test]
+    fn an_empty_channel_asks_for_a_message_only_where_one_can_be_sent() {
+        let mut state = State::default();
+        let says = |state: &mut State, kind: u8, everyone: u64| {
+            state.apply(
+                "READY",
+                &serde_json::json!({
+                    "user": {"id": "1", "username": "me"},
+                    "guilds": [{"id": "5", "name": "g", "owner_id": "2",
+                        "roles": [{"id": "5", "name": "@everyone", "permissions": everyone.to_string()}],
+                        "channels": [{"id": "10", "type": kind, "name": "c"}]}]
+                }),
+            );
+            empty_channel(state, Snowflake(10)).0
+        };
+        let (view, send, history) = (permissions::VIEW_CHANNEL, permissions::SEND_MESSAGES, permissions::READ_MESSAGE_HISTORY);
+        assert_eq!(says(&mut state, 0, view | send | history), "No Messages Yet");
+        assert!(empty_channel(&state, Snowflake(10)).1.starts_with("Say something"));
+        assert_eq!(says(&mut state, 0, view | history), "No Messages Yet");
+        assert!(!empty_channel(&state, Snowflake(10)).1.starts_with("Say something"));
+        assert_eq!(says(&mut state, 0, view | send), "No Message History");
+        // A server's space, and a forum.
+        assert_eq!(says(&mut state, 20, view | send | history), "Nothing to Show Here");
+        assert_eq!(says(&mut state, 15, view | send | history), "Posts Are Not Listed Here Yet");
+    }
 
     fn names(list: &[&str]) -> Vec<String> {
         list.iter().map(|name| (*name).to_owned()).collect()

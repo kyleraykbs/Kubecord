@@ -154,7 +154,7 @@ fn keyframe_distance(settings: &VideoSettings) -> u32 {
 }
 
 fn hardware_available() -> bool {
-    gst::init().is_ok() && gst::ElementFactory::find("vah264enc").is_some()
+    crate::init().is_ok() && gst::ElementFactory::find("vah264enc").is_some()
 }
 
 /// The most frames `vah264enc` takes between keyframes. Asked for more, it
@@ -206,6 +206,11 @@ fn queue_properties(settings: &VideoSettings) -> &'static str {
 }
 
 fn pipeline_downstream(settings: &VideoSettings, hardware: bool) -> String {
+    let format = if hardware { "NV12" } else { "I420" };
+    pipeline_downstream_with(settings, format, &encoder_chain(settings, hardware))
+}
+
+fn pipeline_downstream_with(settings: &VideoSettings, format: &str, encoder: &str) -> String {
     format!(
         // Leave the source format unconstrained. Forcing I420 on pipewiresrc
         // itself fails its output-format setup (-22); videoconvert performs
@@ -220,9 +225,7 @@ fn pipeline_downstream(settings: &VideoSettings, hardware: bool) -> String {
         width = settings.width,
         height = settings.height,
         fps = settings.fps,
-        format = if hardware { "NV12" } else { "I420" },
         colorimetry = limited_range(settings.height),
-        encoder = encoder_chain(settings, hardware),
         leaky = queue_properties(settings),
     )
 }
@@ -333,9 +336,19 @@ fn pipeline_description(source: &str, settings: &VideoSettings, hardware: bool) 
     format!("{source} ! {}", pipeline_downstream(settings, hardware))
 }
 
+#[cfg(any(target_os = "linux", test))]
 fn screen_description(settings: &VideoSettings, hardware: bool) -> String {
+    screen_description_from(
+        "pipewiresrc name=src do-timestamp=true keepalive-time=1000 resend-last=true",
+        settings,
+        hardware,
+    )
+}
+
+/// A screen's pipeline; `source` captures it.
+fn screen_description_from(source: &str, settings: &VideoSettings, hardware: bool) -> String {
     format!(
-        "pipewiresrc name=src do-timestamp=true keepalive-time=1000 resend-last=true \
+        "{source} \
          ! videorate name=pace skip-to-first=true \
          ! capsfilter name=rate caps=video/x-raw,framerate={fps}/1 \
          ! queue max-size-buffers=8{leaky} \
@@ -404,6 +417,7 @@ enum StartFailure {
     Silent,
 }
 
+#[cfg(target_os = "linux")]
 #[derive(Clone, Copy, Debug)]
 enum PipeWireProperty {
     Path,
@@ -415,10 +429,11 @@ enum PipeWireProperty {
 /// the plugin registry was loading; camera pipelines use v4l2 and were not
 /// affected.
 pub fn preload_pipewire() -> Result<()> {
-    gst::init().map_err(|error| Error::Message(format!("gstreamer init: {error}")))?;
-    gst::ElementFactory::make("pipewiresrc")
+    crate::init()?;
+    let source = if cfg!(windows) { "d3d11screencapturesrc" } else { "pipewiresrc" };
+    gst::ElementFactory::make(source)
         .build()
-        .map_err(|error| Error::Message(format!("pipewiresrc plugin: {error}")))?;
+        .map_err(|error| Error::Message(format!("{source} plugin: {error}")))?;
     Ok(())
 }
 
@@ -438,7 +453,7 @@ impl VideoSource {
         mut on_frame: impl FnMut(EncodedFrame) + Send + 'static,
         configure: impl Fn(&gst::Pipeline) -> Result<()>,
     ) -> Result<Self> {
-        gst::init().map_err(|error| Error::Message(format!("gstreamer init: {error}")))?;
+        crate::init()?;
         let element = gst::parse::launch(description)
             .map_err(|error| Error::Message(format!("video pipeline: {error}")))?;
         let pipeline = element
@@ -785,12 +800,12 @@ impl VideoSource {
         true
     }
 
-    /// True when the VA-API encoder is the one running.
+    /// True when the graphics card's encoder is the one running.
     fn encodes_in_hardware(&self) -> bool {
         self.pipeline
             .by_name("enc")
             .and_then(|encoder| encoder.factory())
-            .is_some_and(|factory| factory.name() == "vah264enc")
+            .is_some_and(|factory| factory.name() != encoder_element())
     }
 
     /// Changes the encoder's bitrate while it runs.
@@ -843,6 +858,7 @@ impl VideoSource {
     }
 
     /// Captures the desktop stream selected through the XDG portal.
+    #[cfg(target_os = "linux")]
     pub fn screen(
         portal: crate::portal::ScreenCast,
         settings: VideoSettings,
@@ -852,6 +868,7 @@ impl VideoSource {
     }
 
     /// Captures a camera selected through the XDG camera portal.
+    #[cfg(target_os = "linux")]
     pub fn camera_portal(
         camera: crate::portal::CameraCast,
         settings: VideoSettings,
@@ -881,12 +898,13 @@ impl VideoSource {
         Ok(source)
     }
 
+    #[cfg(target_os = "linux")]
     fn from_screen_portal(
         portal: crate::portal::ScreenCast,
         settings: VideoSettings,
         on_frame: impl FnMut(EncodedFrame) + Send + 'static,
     ) -> Result<Self> {
-        gst::init().map_err(|error| Error::Message(format!("gstreamer init: {error}")))?;
+        crate::init()?;
         tracing::debug!(
             node_id = portal.node_id,
             fd = portal.fd(),
@@ -925,6 +943,7 @@ impl VideoSource {
         Ok(source)
     }
 
+    #[cfg(target_os = "linux")]
     fn from_pipewire(
         node_id: u32,
         fd: std::os::fd::RawFd,
@@ -1033,6 +1052,12 @@ impl VideoSource {
     }
 }
 
+#[cfg(windows)]
+#[path = "windows/video.rs"]
+mod windows;
+#[cfg(windows)]
+pub(crate) use windows::{HARDWARE_ENCODERS, there, try_encoder};
+
 impl Drop for VideoSource {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
@@ -1059,7 +1084,7 @@ pub struct DecodedFrame {
 
 impl VideoDecoder {
     pub fn start(mut on_frame: impl FnMut(DecodedFrame) + Send + 'static) -> Result<Self> {
-        gst::init().map_err(|error| Error::Message(format!("gstreamer init: {error}")))?;
+        crate::init()?;
         let element = gst::parse::launch(
             "appsrc name=src is-live=true format=time do-timestamp=true \
              ! h264parse ! avdec_h264 ! videoconvert \
@@ -1307,8 +1332,16 @@ mod tests {
         let source =
             VideoSource::start_pipeline_with(&description, 33, |_: EncodedFrame| {}, |_| Ok(()))
                 .unwrap();
-        std::thread::sleep(Duration::from_millis(500));
-        let (captured, encoded) = capture_formats(&source.pipeline);
+        // Known once pictures flow, which takes a while on a busy computer.
+        let mut formats = capture_formats(&source.pipeline);
+        for _ in 0..100 {
+            if formats.0 != "unknown" && formats.1 != "unknown" {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+            formats = capture_formats(&source.pipeline);
+        }
+        let (captured, encoded) = formats;
         drop(source);
         assert!(captured.starts_with("BGRx"), "{captured}");
         // A screen is sent in limited range, which is what decoders assume.
@@ -1687,10 +1720,15 @@ mod tests {
             VideoSource::start_pipeline_with(&description, 33, |_: EncodedFrame| {}, |_| Ok(()))
                 .unwrap();
         assert_eq!(source.quiet_for(), None);
-        std::thread::sleep(Duration::from_millis(600));
+        // Starting takes longer on a busy computer.
+        let until = Instant::now() + Duration::from_secs(10);
+        while source.quiet_for().is_none() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(20));
+        }
         let running = source.quiet_for().expect("frames by now");
         assert!(running < Duration::from_millis(300), "{running:?}");
-        std::thread::sleep(Duration::from_millis(2000));
+        // The thirty frames take a second.
+        std::thread::sleep(Duration::from_millis(2600));
         let stopped = source.quiet_for().expect("frames by now");
         assert!(stopped > Duration::from_millis(1200), "{stopped:?}");
     }

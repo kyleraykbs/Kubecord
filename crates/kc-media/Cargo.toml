@@ -8,7 +8,6 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
-ashpd.workspace = true
 glib.workspace = true
 gstreamer.workspace = true
 gstreamer-app.workspace = true
@@ -17,7 +16,9 @@ kc-audio.workspace = true
 kc-core.workspace = true
 kc-video.workspace = true
 kc-voice.workspace = true
-libc = "0.2"
+# RNNoise in Rust, for Strong noise suppression (without its command line
+# tool).
+nnnoiseless = { version = "0.5.2", default-features = false }
 opus2.workspace = true
 parking_lot.workspace = true
 serde_json.workspace = true
@@ -27,6 +28,35 @@ tracing.workspace = true
 # WebRTC's audio processing (echo cancellation, noise suppression, gain),
 # linked from the system library (webrtc-audio-processing-2).
 webrtc-audio-processing = { version = "2.1", optional = true }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+ashpd.workspace = true
+libc.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows = { workspace = true, features = [
+  "Wdk_System_SystemServices",
+  "Win32_Graphics_Dwm",
+  "Win32_Graphics_Dxgi",
+  "Win32_Graphics_Dxgi_Common",
+  "Win32_Graphics_Gdi",
+  "Win32_Devices_FunctionDiscovery",
+  "Win32_Foundation",
+  "Win32_Media",
+  "Win32_Media_Audio",
+  "Win32_Security",
+  "Win32_Storage_Xps",
+  "Win32_System_Com",
+  "Win32_System_Com_StructuredStorage",
+  "Win32_System_Diagnostics_ToolHelp",
+  "Win32_System_JobObjects",
+  "Win32_System_LibraryLoader",
+  "Win32_System_SystemInformation",
+  "Win32_System_Threading",
+  "Win32_System_Variant",
+  "Win32_UI_Shell_PropertiesSystem",
+  "Win32_UI_WindowsAndMessaging",
+] }
 
 [features]
 webrtc-apm = ["dep:webrtc-audio-processing"]

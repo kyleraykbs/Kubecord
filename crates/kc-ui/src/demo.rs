@@ -64,6 +64,8 @@
 //!   `gif-video` a bare Klipy MP4 link (a `video` embed with only the video).
 //! - `file`: a message with a non-image file attachment, so the file card
 //!   (left-aligned name and size, Download button on the right) can be seen.
+//! - `web-video`: videos of websites in the site's own player (needs the
+//!   network); see KUBECORD_WEB_VIDEOS and KUBECORD_WEB_STEPS there.
 //! - `wobble`: drag cards swinging back and forth over the window.
 //! - `mosaic`: messages of several pictures (`KUBECORD_MOSAIC`, e.g.
 //!   `ww,twv`: wide, tall, video, `s` spoiler; files as for `media`).
@@ -92,7 +94,10 @@
 //!   `group-full` (nine ticked), `group-add` (adding to the group DM),
 //!   `group-menu` (its right-click menu, saved like the user menu),
 //!   `group-members` (the open group with its member list), `group-rename`,
-//!   `group-leave`.
+//!   `group-leave`, `group-call` (the question before a group's call),
+//!   `group-call-checks` (when that question goes away, and what has the
+//!   keyboard; prints FAULT), `group-ring` and `group-ring-stop` (Ada's menu
+//!   in the group's call, before and while she is rung).
 //! - `dm-hover` (both DM rows drawn as hovered, showing their ×),
 //!   `dm-leave` (the group's × clicked: the confirmation), `dm-deleted`
 //!   (the open DM is closed elsewhere: CHANNEL_DELETE arrives).
@@ -513,6 +518,14 @@ pub(crate) fn fake_audit_log() -> Option<Value> {
     })
 }
 
+/// A call in a DM or group DM with one person in it, as Discord tells of it.
+fn demo_call(channel: Snowflake, person: u64, rings: Value) -> Value {
+    json!({
+        "channel_id": channel.to_string(), "ongoing_rings": rings,
+        "voice_states": [{"channel_id": channel.to_string(), "user_id": person.to_string()}]
+    })
+}
+
 fn message(id: u64, author: u64, content: &str) -> Value {
     let names = ["", "demo", "ada", "grace", "linus"];
     json!({
@@ -646,7 +659,7 @@ impl AppState {
             label: Some("Demo".to_owned()),
         });
         // `logging-in`: connected, but Discord has not sent the account yet.
-        session.connection = if matches!(mode, "logging-in" | "big-login") {
+        session.connection = if matches!(mode, "logging-in" | "big-login" | "heavy") {
             ConnState::Connected
         } else {
             ConnState::Ready
@@ -880,6 +893,131 @@ impl AppState {
                             });
                         });
                     }
+                }
+            }
+            "web-video" => {
+                // Links whose sites have a player of their own
+                // (KUBECORD_WEB_VIDEOS, `link|player` with spaces between).
+                // KUBECORD_WEB_STEPS says what happens when (`2:play:0`,
+                // seconds first): `play:<n>` clicks the n-th, `react:<n>`
+                // draws its message anew, `press:<tooltip>` clicks a button,
+                // `hover` shows the player's buttons, `run:<script>` runs in the
+                // player's page, `state` prints where
+                // it is, `channel` opens another, `shot:<file>` saves every
+                // window.
+                let links = std::env::var("KUBECORD_WEB_VIDEOS").unwrap_or_else(|_| {
+                    "https://www.youtube.com/watch?v=aqz-KE-bpKQ|https://www.youtube.com/embed/aqz-KE-bpKQ".to_owned()
+                });
+                let mut ids = Vec::new();
+                for (index, pair) in links.split_whitespace().enumerate() {
+                    let (link, player) = pair.split_once('|').unwrap_or((pair, ""));
+                    let mut linked = message(id_at(60_000 - 1000 * index as u64, 40 + index as u64), 2 + (index as u64 % 2), link);
+                    linked["embeds"] = json!([{
+                        "type": "video", "url": link, "title": "A video", "provider": {"name": "The site"},
+                        "thumbnail": {"url": "https://i.ytimg.com/vi/aqz-KE-bpKQ/maxresdefault.jpg", "width": 1280, "height": 720},
+                        "video": {"url": player, "width": 1280, "height": 720}
+                    }]);
+                    store.apply("MESSAGE_CREATE", &linked);
+                    ids.push(linked["id"].as_str().and_then(|id| id.parse::<Snowflake>().ok()));
+                }
+                self.open_channel(general.clone());
+                let steps = std::env::var("KUBECORD_WEB_STEPS").unwrap_or_else(|_| "2:play:0".to_owned());
+                for step in steps.split(',') {
+                    let Some((after, what)) = step.split_once(':') else { continue };
+                    let (Ok(after), what) = (after.trim().parse::<f64>(), what.to_owned()) else { continue };
+                    let (app, ids, store, general) = (self.clone(), ids.clone(), store.clone(), general.clone());
+                    glib::timeout_add_local_once(Duration::from_secs_f64(after), move || {
+                        eprintln!("demo: {after}s {what}");
+                        let (what, with) = what.split_once(':').unwrap_or((&what, ""));
+                        let number = with.parse::<usize>().unwrap_or(0);
+                        let window = app.window.clone().upcast::<gtk::Widget>();
+                        match what {
+                            "play" => {
+                                let frames: Vec<gtk::Overlay> = descendants::<gtk::Overlay>(&window)
+                                    .into_iter()
+                                    .filter(|frame| frame.has_css_class("kc-video-frame"))
+                                    .collect();
+                                let picture = frames.get(number).and_then(|frame| frame.child());
+                                let Some(picture) = picture else { return eprintln!("demo: no such video") };
+                                let controllers = picture.observe_controllers();
+                                for click in (0..controllers.n_items())
+                                    .filter_map(|index| controllers.item(index).and_downcast::<gtk::GestureClick>())
+                                    .filter(|click| click.button() == 1)
+                                {
+                                    click.emit_by_name::<()>("released", &[&1i32, &10.0f64, &10.0f64]);
+                                }
+                            }
+                            "react" => {
+                                let Some(message) = ids.get(number).copied().flatten() else { return };
+                                store.apply("MESSAGE_REACTION_ADD", &json!({
+                                    "channel_id": general.id, "message_id": message, "user_id": "3",
+                                    "emoji": {"id": null, "name": "\u{1f44d}"}
+                                }));
+                                app.message_updated(general.id, message);
+                            }
+                            "press" => {
+                                let button = gtk::Window::list_toplevels()
+                                    .iter()
+                                    .flat_map(descendants::<gtk::Button>)
+                                    .find(|button| button.tooltip_text().as_deref() == Some(with));
+                                match button {
+                                    Some(button) => button.emit_clicked(),
+                                    None => eprintln!("demo: no such button"),
+                                }
+                            }
+                            "hover" => {
+                                // As with the pointer over the video.
+                                let stop = descendants::<gtk::Button>(&window)
+                                    .into_iter()
+                                    .find(|button| button.tooltip_text().as_deref() == Some("Stop"));
+                                if let Some(buttons) = stop.and_then(|button| button.parent()) {
+                                    buttons.set_visible(true);
+                                }
+                            }
+                            #[cfg(any(windows, feature = "activities"))]
+                            "run" => crate::web_video::demo_run(with),
+                            "channel" => {
+                                let other = store.read(|state| {
+                                    state
+                                        .channels
+                                        .values()
+                                        .find(|channel| {
+                                            channel.guild_id == general.guild_id && channel.id != general.id && channel.kind == general.kind
+                                        })
+                                        .cloned()
+                                });
+                                match other {
+                                    Some(other) => app.open_channel(other),
+                                    None => eprintln!("demo: no other channel"),
+                                }
+                            }
+                            "state" => {
+                                let playing = descendants::<gtk::Overlay>(&window)
+                                    .iter()
+                                    .filter(|frame| frame.has_css_class("kc-inline-playing"))
+                                    .count();
+                                eprintln!(
+                                    "demo: playing in the chat: {playing}, windows: {}, web processes: {}",
+                                    gtk::Window::list_toplevels().len(),
+                                    web_processes()
+                                );
+                            }
+                            "shot" => {
+                                for (index, window) in gtk::Window::list_toplevels()
+                                    .into_iter()
+                                    .filter_map(|window| window.downcast::<gtk::Window>().ok())
+                                    .filter(|window| window.is_visible())
+                                    .enumerate()
+                                {
+                                    let path = format!("{with}-{index}.png");
+                                    if let Err(error) = crate::app::save_window_png(&window, std::path::Path::new(&path)) {
+                                        eprintln!("demo: {path}: {error}");
+                                    }
+                                }
+                            }
+                            _ => eprintln!("demo: no such step"),
+                        }
+                    });
                 }
             }
             "voice-messages" => {
@@ -1116,6 +1254,32 @@ impl AppState {
                     }
                     _ => {}
                 });
+            }
+            // A server's space is not a channel: not listed; opened by a
+            // link to it, it says so and offers nothing to write in.
+            "server-space" => {
+                let space = Snowflake::new(77_600);
+                store.apply("CHANNEL_CREATE", &json!({"id": space.to_string(), "type": 20, "name": "space",
+                    "guild_id": general.guild_id, "position": -1}));
+                if let Some(channel) = store.read(|state| state.channels.get(&space).cloned()) {
+                    self.open_channel(channel);
+                }
+            }
+            "history-failed" | "history-refused" => {
+                // A DM whose messages did not come.
+                self.open_channel(general.clone());
+                let (app, channel) = (self.clone(), Snowflake::new(77_500));
+                store.apply("CHANNEL_CREATE", &json!({"id": channel.to_string(), "type": 1,
+                    "recipients": [{"id": "77501", "username": "grace"}]}));
+                self.with_session_mut(|session| session.fetched.insert(channel));
+                if let Some(dm) = store.read(|state| state.channels.get(&channel).cloned()) {
+                    self.open_channel(dm);
+                }
+                if let Some((account, ..)) = app.active() {
+                    app.history_failed(account, channel, mode == "history-refused");
+                    // Redrawn later, it still says so.
+                    glib::timeout_add_local_once(std::time::Duration::from_millis(500), move || app.redraw_times());
+                }
             }
             "embed" => {
                 // Your own message with a link preview (hover it for the ×).
@@ -1837,6 +2001,54 @@ impl AppState {
                 }
                 self.open_channel(general);
             }
+            "picture-sizes" => {
+                // One picture, GIF or video a message, from
+                // KUBECORD_DEMO_MEDIA: square.png 1024x1024, big.gif
+                // 900x900, short.mp4 640x360, small.png 60x40, and the
+                // square one again with its size left out or wrong.
+                let dir = std::env::var("KUBECORD_DEMO_MEDIA").unwrap_or_else(|_| "/tmp".to_owned());
+                let sizes = [
+                    ("square.png", "image/png", json!(1024), json!(1024)),
+                    ("big.gif", "image/gif", json!(900), json!(900)),
+                    ("short.mp4", "video/mp4", json!(640), json!(360)),
+                    ("small.png", "image/png", json!(60), json!(40)),
+                    ("square.png", "image/png", json!(null), json!(null)),
+                    ("square.png", "image/png", json!(400), json!(40)),
+                ];
+                let only = std::env::var("KUBECORD_PICTURE").ok().and_then(|at| at.parse::<usize>().ok());
+                for (at, (name, kind, width, height)) in sizes.into_iter().enumerate() {
+                    if only.is_some_and(|only| only != at) {
+                        continue;
+                    }
+                    let mut posted = message(id_at(60_000 - 5000 * at as u64, 30 + at as u64), if at % 2 == 0 { ADA } else { GRACE }, "general");
+                    posted["attachments"] = json!([{
+                        "id": (930 + at).to_string(), "filename": name, "size": 100000,
+                        "url": format!("file://{dir}/{name}"), "proxy_url": "",
+                        "content_type": kind, "width": width, "height": height,
+                    }]);
+                    store.apply("MESSAGE_CREATE", &posted);
+                }
+                self.open_channel(general);
+                let app = self.clone();
+                glib::timeout_add_local_once(Duration::from_millis(2500), move || {
+                    let mut told = std::collections::BTreeSet::new();
+                    for text in descendants::<gtk::Label>(&app.window.clone().upcast()) {
+                        let font = text.pango_context().font_description().unwrap_or_default();
+                        let points = f64::from(font.size()) / f64::from(gtk::pango::SCALE);
+                        let pixels = if font.is_size_absolute() { points } else { points * 96.0 / 72.0 };
+                        let words = text.text();
+                        if ["general", "grace", "ada", "Kubecord", "MEMBERS"].contains(&words.as_str()) && told.insert(format!("{words}{pixels}")) {
+                            let family = font.family().unwrap_or_default();
+                            eprintln!("demo: size {words:?} {family} {pixels:.2} px");
+                        }
+                    }
+                    for picture in descendants::<gtk::Picture>(&app.window.clone().upcast()) {
+                        if let Some(bounds) = picture.compute_bounds(&app.window).filter(|bounds| bounds.width() > 50.0) {
+                            eprintln!("demo: picture {}x{} drawn {:.0}x{:.0}", picture.width(), picture.height(), bounds.width(), bounds.height());
+                        }
+                    }
+                });
+            }
             "media" | "media-reveal" | "media-viewer" => {
                 // Local media from KUBECORD_DEMO_MEDIA (a folder holding
                 // wide.png 1600x900, tall.png 600x900, spoiler.png 800x400
@@ -2372,6 +2584,13 @@ impl AppState {
             }
             // `scroll-audit`: see `scroll_audit`.
             "scroll-audit" => self.scroll_audit(&store),
+            // `windows`, `heavy`: see `heavy`.
+            "windows" => self.demo_windows(),
+            "heavy" => self.demo_heavy(account, &store),
+            // `row-heights`: no blank space left in messages (see there too).
+            "row-heights" => self.row_heights(&store),
+            // `memory`: see `memory`.
+            "memory" => self.demo_memory(&store),
             // `person-settings`: Ada's settings dialog (from the cog on her
             // profile), with her messages kept forever.
             "person-settings" => {
@@ -2463,6 +2682,61 @@ impl AppState {
                             }
                         })));
                     }
+                });
+            }
+            // `smears`: a long DM, scrolled up and down again to its end by
+            // wheel; "demo: rest" once still, then the window fades and
+            // comes back, which draws every pixel anew ("demo: redrawn"). A
+            // picture of the screen taken at each must be the same: a
+            // difference is what the scroll left behind.
+            "smears" => {
+                for index in 0..600u64 {
+                    let id = id_at(36_000_000 - index * 60_000, index);
+                    let mut value = message(id, 1 + index % 2, "there's more food but alot of it i can't eat");
+                    value["channel_id"] = json!(DM.to_string());
+                    value.as_object_mut().map(|object| object.remove("guild_id"));
+                    store.apply("MESSAGE_CREATE", &value);
+                }
+                if let Some(dm) = channel(DM) {
+                    self.open_channel(dm);
+                }
+                for (at, steps) in [(2500, -2.0), (3200, -2.0), (3900, 2.0), (4600, 3.0)] {
+                    let app = self.clone();
+                    glib::timeout_add_local_once(Duration::from_millis(at), move || {
+                        crate::smooth_scroll::glide_by(&app.messages_scroll, steps);
+                    });
+                }
+                // Then slowly, a pixel at a time, with something else moving:
+                // the end of a glide on a fast monitor.
+                let app = self.clone();
+                glib::timeout_add_local_once(Duration::from_millis(5300), move || {
+                    let spinner = gtk::Spinner::builder().spinning(true).halign(gtk::Align::End).valign(gtk::Align::Start).build();
+                    if let Some(over) = app.messages_scroll.ancestor(gtk::Overlay::static_type()).and_downcast::<gtk::Overlay>() {
+                        over.add_overlay(&spinner);
+                    }
+                    let adjustment = app.messages_scroll.vadjustment();
+                    adjustment.set_value(adjustment.value() - 8.0);
+                    let left = std::cell::Cell::new(8);
+                    glib::timeout_add_local(Duration::from_millis(100), move || {
+                        adjustment.set_value(adjustment.value() + 1.0);
+                        left.set(left.get() - 1);
+                        if left.get() > 0 {
+                            return glib::ControlFlow::Continue;
+                        }
+                        spinner.set_visible(false);
+                        glib::ControlFlow::Break
+                    });
+                });
+                let app = self.clone();
+                glib::timeout_add_local_once(Duration::from_millis(6500), move || {
+                    eprintln!("demo: rest");
+                    glib::timeout_add_local_once(Duration::from_millis(2500), move || {
+                        app.window.set_opacity(0.5);
+                        glib::timeout_add_local_once(Duration::from_millis(500), move || {
+                            app.window.set_opacity(1.0);
+                            glib::timeout_add_local_once(Duration::from_millis(1000), || eprintln!("demo: redrawn"));
+                        });
+                    });
                 });
             }
             "font-toggle" => {
@@ -3026,10 +3300,26 @@ impl AppState {
                     eprintln!("demo: over the limit: {:?} ({} characters)", app.length_label.text(), long.chars().count());
                     eprintln!("demo: parts: {:?}", kc_app::compose::split_message(long.trim(), 2000).iter().map(|part| part.chars().count()).collect::<Vec<_>>());
                     if std::env::var_os("KUBECORD_LONG_SEND").is_some() {
+                        // `ask` leaves the question open; `file` and
+                        // `messages` answer it.
+                        let answer = std::env::var("KUBECORD_LONG_SEND").unwrap_or_default();
                         app.send_current();
                         let app = app.clone();
-                        glib::timeout_add_local_once(Duration::from_millis(2500), move || {
-                            eprintln!("demo: after sending, the box holds {} characters", app.composer_text().chars().count());
+                        glib::timeout_add_local_once(Duration::from_millis(700), move || {
+                            use adw::prelude::*;
+                            let question = app.window.visible_dialog().and_downcast::<adw::AlertDialog>();
+                            eprintln!("demo: asked: {:?}, box still holds {} characters", question.as_ref().and_then(|dialog| dialog.body().split('.').next().map(str::to_owned)), app.composer_text().chars().count());
+                            let Some(question) = question.filter(|_| answer != "ask") else { return };
+                            let wanted = if answer == "file" { "Send as a File" } else { "Send as 3 Messages" };
+                            if let Some(button) = descendants::<gtk::Button>(question.upcast_ref()).into_iter().find(|button| descendants::<gtk::Label>(button.upcast_ref()).iter().any(|label| label.text() == wanted)) {
+                                button.emit_clicked();
+                            }
+                            let sent = || app.chat.borrow().pending_sends.values().map(|draft| (draft.content.chars().count(), draft.uploads.iter().map(|file| (file.name.clone(), file.bytes.len())).collect::<Vec<_>>())).collect::<Vec<_>>();
+                            eprintln!("demo: on its way: {:?}", sent());
+                            let app = app.clone();
+                            glib::timeout_add_local_once(Duration::from_millis(1500), move || {
+                                eprintln!("demo: after sending, the box holds {} characters", app.composer_text().chars().count());
+                            });
                         });
                     }
                 });
@@ -3117,6 +3407,15 @@ impl AppState {
                     video: false,
                 }]);
                 self.open_channel(general);
+                // KUBECORD_AUDIT_BUSY: something always moves and every frame
+                // takes this many ms, as on a computer that paints slowly.
+                if let Some(busy) = std::env::var("KUBECORD_AUDIT_BUSY").ok().and_then(|ms| ms.parse().ok()) {
+                    self.window.add_tick_callback(move |window, _| {
+                        window.queue_draw();
+                        std::thread::sleep(std::time::Duration::from_millis(busy));
+                        glib::ControlFlow::Continue
+                    });
+                }
                 if mode == "gif-viewer" {
                     // Open the GIF in the viewer (it animates there when
                     // online); the still/first frame is what a screenshot
@@ -3833,6 +4132,31 @@ impl AppState {
             "group-add" => self.group_dm_dialog(Some(group)),
             "group-rename" => self.rename_group_dialog(group),
             "group-leave" => self.confirm_leave_group(group),
+            "group-call" => self.toggle_dm_call(),
+            "group-call-checks" => self.demo_call_question(group),
+            "group-ring" | "group-ring-stop" => {
+                let Some((_, _, store)) = self.active() else { return };
+                let rings = if mode == "group-ring" { json!({}) } else { json!({ADA.to_string(): {}}) };
+                store.apply("CALL_CREATE", &demo_call(group, ME, rings));
+                self.show_members.set(true);
+                self.render_members();
+                self.refresh_voice_view();
+                let anchor: gtk::Widget = self.window.clone().upcast();
+                let text = if mode == "group-ring" { "Ring" } else { "Stop Ringing" };
+                for (user, expected) in [(GRACE, false), (ME, false), (ADA, true)] {
+                    let Some(menu) = self.show_user_menu(Snowflake::new(user), &anchor, 420.0, 120.0) else {
+                        continue;
+                    };
+                    let offered = descendants::<gtk::Label>(menu.upcast_ref()).iter().any(|label| label.text() == text);
+                    let fault = if offered == expected { "" } else { "FAULT " };
+                    eprintln!("demo: {fault}{text} offered for {user}: {offered}");
+                    if user == ADA {
+                        save_menu(menu);
+                    } else {
+                        menu.popdown();
+                    }
+                }
+            }
             "group-members" => {
                 self.show_members.set(true);
                 self.render_members();
@@ -3852,6 +4176,53 @@ impl AppState {
             }
             _ => {}
         }
+    }
+
+    /// See `group-call-checks`.
+    fn demo_call_question(self: &Rc<Self>, group: Snowflake) {
+        use adw::prelude::AdwApplicationWindowExt;
+        let Some((account, _, store)) = self.active() else { return };
+        let app = self.clone();
+        glib::spawn_future_local(async move {
+            let wait = |ms| glib::timeout_future(Duration::from_millis(ms));
+            let say = |what: &str, right: bool| {
+                eprintln!("demo: {}{what}", if right { "" } else { "FAULT " });
+            };
+            let shown = || app.window.visible_dialog().is_some_and(|dialog| dialog.is::<adw::AlertDialog>());
+            app.composer.grab_focus();
+            app.toggle_dm_call();
+            wait(1000).await;
+            let focus = gtk::prelude::GtkWindowExt::focus(&app.window);
+            let text = focus.as_ref().map(|widget| descendants::<gtk::Label>(widget));
+            let text = text.and_then(|labels| labels.first().map(|label| label.text().to_string()));
+            say(&format!("the question opens, keyboard on {text:?}"), shown() && text.as_deref() == Some("Cancel"));
+            // What Enter and Space do there.
+            if let Some(focus) = focus {
+                focus.activate();
+            }
+            wait(1000).await;
+            say("Enter cancels it", !shown() && app.call_question.borrow().is_none());
+
+            app.toggle_dm_call();
+            wait(600).await;
+            store.apply("CALL_CREATE", &demo_call(group, GRACE, json!({})));
+            app.handle_store_event(account, kc_state::StoreEvent::VoiceStateUpdated { guild_id: None, user_id: Snowflake::new(GRACE) });
+            wait(1000).await;
+            say("someone else's call takes it away", !shown());
+            store.apply("CALL_DELETE", &json!({"channel_id": group.to_string()}));
+            app.refresh_voice_view();
+
+            app.toggle_dm_call();
+            wait(600).await;
+            if let Some(dm) = store.read(|state| state.channels.get(&Snowflake::new(DM)).cloned()) {
+                app.open_channel(dm.clone());
+                wait(1000).await;
+                say("another channel takes it away", !shown());
+                app.join_call(&dm);
+                wait(600).await;
+                say("a one-to-one call does not ask", !shown());
+            }
+        });
     }
 
     fn demo_moderation(self: &Rc<Self>, mode: &str) {
@@ -4040,7 +4411,7 @@ impl AppState {
     /// `big-login`: a busy account's READY a second after the window shows,
     /// applied on another thread as the gateway task does, then the Ready
     /// the session sends the interface.
-    fn demo_big_login(self: &Rc<Self>, account: session::AccountId, store: kc_state::Store) {
+    pub(crate) fn demo_big_login(self: &Rc<Self>, account: session::AccountId, store: kc_state::Store) {
         crate::logging::set_diagnostics(true);
         let scale = std::env::var("KUBECORD_DEMO_SCALE")
             .ok()
@@ -4404,6 +4775,30 @@ impl AppState {
 }
 
 /// Every widget of type `T` under `root`, depth first.
+/// How many page processes of WebKit there are under this one (Linux).
+fn web_processes() -> usize {
+    let Ok(all) = std::fs::read_dir("/proc") else { return 0 };
+    let parents: std::collections::HashMap<u32, (u32, bool)> = all
+        .flatten()
+        .filter_map(|entry| std::fs::read_to_string(entry.path().join("stat")).ok())
+        .filter_map(|stat| {
+            let (id, rest) = stat.split_once(' ')?;
+            let parent = rest.rsplit(')').next()?.split_whitespace().nth(1)?;
+            Some((id.parse().ok()?, (parent.parse().ok()?, rest.starts_with("(WebKitWebProces"))))
+        })
+        .collect();
+    let mine = |mut id: u32| {
+        while let Some((parent, _)) = parents.get(&id) {
+            if *parent == std::process::id() {
+                return true;
+            }
+            id = *parent;
+        }
+        false
+    };
+    parents.iter().filter(|(id, (_, web))| *web && mine(**id)).count()
+}
+
 fn descendants<T: IsA<gtk::Widget>>(root: &gtk::Widget) -> Vec<T> {
     let mut found = Vec::new();
     let mut child = root.first_child();

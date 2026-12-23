@@ -1,7 +1,7 @@
 //! What happens to the microphone before it is sent: noise suppression,
-//! echo cancellation and automatic gain (GStreamer's `webrtcdsp` and
-//! `audiornnoise`), and the input sensitivity gate that decides which
-//! frames are sent at all.
+//! echo cancellation and automatic gain (GStreamer's `webrtcdsp`, or `apm`;
+//! then `denoise` for Strong), and the input sensitivity gate that decides
+//! which frames are sent at all.
 //!
 //! Like the devices, the settings are process-global: the UI sets them and
 //! the microphone capture follows them while it runs. A change to the
@@ -22,8 +22,9 @@ pub enum NoiseSuppression {
     Off,
     /// WebRTC's suppressor (`webrtcdsp`): light, keeps the voice natural.
     Standard,
-    /// RNNoise (`audiornnoise`): a small neural network; removes more,
-    /// keyboard and fans included.
+    /// WebRTC's suppressor at its strongest useful level, then RNNoise,
+    /// a small neural network, and a gate that fades out what is not speech:
+    /// keyboard and mouse clicks included (`denoise`).
     Strong,
 }
 
@@ -140,7 +141,7 @@ impl Drop for EchoProbeGuard {
 /// Whether the echo probe element can be made (gst-plugins-bad's webrtc
 /// DSP plugin is installed).
 pub(crate) fn echo_probe_available() -> bool {
-    gst::init().is_ok() && gst::ElementFactory::find("webrtcechoprobe").is_some()
+    crate::init().is_ok() && gst::ElementFactory::find("webrtcechoprobe").is_some()
 }
 
 // -- pipeline -------------------------------------------------------------
@@ -159,36 +160,28 @@ pub(crate) fn chain(
     probe: bool,
     available: &dyn Fn(&str) -> bool,
 ) -> String {
-    let mut chain = String::new();
+    // Built with WebRTC's processing called directly, Kubecord does all of
+    // it itself (`apm`).
+    if cfg!(feature = "webrtc-apm") {
+        return String::new();
+    }
     let echo = processing.echo_cancellation && probe;
-    // Strong suppression is RNNoise; where it is not installed (the Flatpak
-    // runtime has no audiornnoise) WebRTC's own suppression stands in, rather
-    // than none at all.
-    let rnnoise = processing.noise_suppression == NoiseSuppression::Strong && available("audiornnoise");
-    let webrtc_noise = processing.noise_suppression == NoiseSuppression::Standard
-        || (processing.noise_suppression == NoiseSuppression::Strong && !rnnoise);
-    // Built with WebRTC's processing called directly, Kubecord does echo,
-    // the standard suppression and gain itself (`apm`): only RNNoise stays.
-    let direct = cfg!(feature = "webrtc-apm");
-    if direct {
-    } else if (echo || webrtc_noise || processing.auto_gain) && available("webrtcdsp") {
-        chain.push_str(&format!(
-            " ! webrtcdsp name=dsp probe={ECHO_PROBE} echo-cancel={echo} \
-             noise-suppression={webrtc_noise} gain-control={} high-pass-filter=true \
-             ! audioconvert ! {CAPTURE_CAPS}",
-            processing.auto_gain
-        ));
-    } else if echo || webrtc_noise || processing.auto_gain {
+    let noise = processing.noise_suppression != NoiseSuppression::Off;
+    if !(echo || noise || processing.auto_gain) {
+        return String::new();
+    }
+    if !available("webrtcdsp") {
         tracing::warn!("webrtcdsp is not installed; microphone processing is off");
+        return String::new();
     }
-    if rnnoise {
-        chain.push_str(&format!(
-            " ! audioconvert ! audiornnoise ! audioconvert ! {CAPTURE_CAPS}"
-        ));
-    } else if processing.noise_suppression == NoiseSuppression::Strong {
-        tracing::warn!("audiornnoise is not installed; using WebRTC noise suppression instead");
-    }
-    chain
+    let level = if processing.noise_suppression == NoiseSuppression::Strong { "high" } else { "moderate" };
+    format!(
+        " ! webrtcdsp name=dsp probe={ECHO_PROBE} echo-cancel={echo} \
+         noise-suppression={noise} noise-suppression-level={level} gain-control={} \
+         high-pass-filter=true \
+         ! audioconvert ! {CAPTURE_CAPS}",
+        processing.auto_gain
+    )
 }
 
 pub(crate) fn element_available(name: &str) -> bool {
@@ -275,6 +268,78 @@ mod tests {
         level_db(&samples[samples.len().saturating_sub(last_second)..])
     }
 
+    /// The peak level after `chain` of each of 13 mouse clicks (bursts of
+    /// noise a few ms long) in a quiet room, the quietest first.
+    fn clicks_after(chain: &str, strong: bool) -> Vec<f32> {
+        use gstreamer::prelude::*;
+        gst::init().unwrap();
+        let line = format!(
+            "appsrc name=source format=time caps=\"audio/x-raw,format=S16LE,rate=48000,channels=1,layout=interleaved\" \
+             ! audioconvert ! audioresample ! {CAPTURE_CAPS}{chain} ! appsink name=sink sync=false"
+        );
+        let pipeline = gst::parse::launch(&line).unwrap().downcast::<gst::Pipeline>().unwrap();
+        let source = pipeline.by_name("source").unwrap().downcast::<gstreamer_app::AppSrc>().unwrap();
+        let sink = pipeline.by_name("sink").unwrap().downcast::<gstreamer_app::AppSink>().unwrap();
+        pipeline.set_state(gst::State::Playing).unwrap();
+        let mut seed = 1u32;
+        let mut noise = move || {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (seed >> 16) as f32 / 32_768.0 - 1.0
+        };
+        // 6 s; from 2 s on, a click each 0.3 s.
+        for frame in 0..600u64 {
+            let bytes: Vec<u8> = (0..480)
+                .flat_map(|at| {
+                    let click = if frame >= 200 && frame % 30 == 0 { 0.3 * (-(at as f32) / 100.0).exp() } else { 0.0 };
+                    ((noise() * (0.002 + click) * 32_767.0) as i16).to_le_bytes()
+                })
+                .collect();
+            let mut buffer = gst::Buffer::from_slice(bytes);
+            buffer.get_mut().unwrap().set_pts(gst::ClockTime::from_mseconds(frame * 10));
+            buffer.get_mut().unwrap().set_duration(gst::ClockTime::from_mseconds(10));
+            source.push_buffer(buffer).unwrap();
+        }
+        source.end_of_stream().unwrap();
+        let mut samples: Vec<i16> = Vec::new();
+        while let Some(sample) = sink.try_pull_sample(gst::ClockTime::from_seconds(5)) {
+            let map = sample.buffer().unwrap().map_readable().unwrap();
+            samples.extend(map.as_slice().as_chunks::<2>().0.iter().map(|b| i16::from_le_bytes(*b)));
+        }
+        pipeline.set_state(gst::State::Null).unwrap();
+        assert!(samples.len() > 48_000 * 2 * 5, "only {} samples came out", samples.len());
+        if strong {
+            crate::denoise::Strong::new().process(&mut samples);
+        }
+        // Two channels; each click with what follows it until the next.
+        let mut peaks: Vec<f32> = samples[48_000 * 2 * 2..]
+            .chunks(14_400 * 2)
+            .take(13)
+            .map(|click| click.iter().map(|sample| sample.unsigned_abs()).max().unwrap_or(0))
+            .map(|peak| (20.0 * (f32::from(peak) / 32_768.0).max(1e-5).log10()).max(FLOOR_DB))
+            .collect();
+        peaks.sort_by(f32::total_cmp);
+        peaks
+    }
+
+    /// Mouse clicks between words: Strong let some through nearly as loud
+    /// as they came, louder than Standard did.
+    #[test]
+    fn strong_suppression_silences_clicks() {
+        gst::init().unwrap();
+        // As `webrtcdsp` does it; the library called directly is the same.
+        let line = format!(
+            " ! webrtcdsp echo-cancel=false noise-suppression=true noise-suppression-level=high \
+             gain-control=false high-pass-filter=true ! audioconvert ! {CAPTURE_CAPS}"
+        );
+        let (plain, after) = (clicks_after("", false), clicks_after(&line, true));
+        println!("clicks: {plain:.0?} dB -> {after:.0?} dB");
+        assert!(plain[0] > -20.0, "the clicks are there: {plain:?}");
+        // One may slip through, but quieter.
+        let silenced = after.iter().filter(|peak| **peak < -60.0).count();
+        assert!(silenced + 2 >= after.len(), "only {silenced} silenced: {after:?} ({line})");
+        assert!(after.iter().all(|peak| *peak < -18.0), "too loud: {after:?} ({line})");
+    }
+
     /// Measures what each suppression does to steady noise. Run by hand
     /// (`cargo test -p kc-media noise_is_suppressed -- --ignored --nocapture`).
     #[test]
@@ -341,21 +406,11 @@ mod tests {
 
     #[test]
     #[cfg(feature = "webrtc-apm")]
-    fn with_direct_processing_only_rnnoise_stays_in_gstreamer() {
-        let everything = |_: &str| true;
-        for processing in [
-            VoiceProcessing { echo_cancellation: true, ..VoiceProcessing::default() },
-            VoiceProcessing { noise_suppression: NoiseSuppression::Standard, ..VoiceProcessing::default() },
-            VoiceProcessing { auto_gain: true, ..VoiceProcessing::default() },
-        ] {
-            assert_eq!(chain(&processing, true, &everything), "", "{processing:?}");
+    fn with_direct_processing_gstreamer_has_none_of_it() {
+        for noise_suppression in [NoiseSuppression::Standard, NoiseSuppression::Strong] {
+            let processing = VoiceProcessing { noise_suppression, echo_cancellation: true, auto_gain: true, ..VoiceProcessing::default() };
+            assert_eq!(chain(&processing, true, &|_: &str| true), "", "{processing:?}");
         }
-        let strong = VoiceProcessing {
-            noise_suppression: NoiseSuppression::Strong,
-            ..VoiceProcessing::default()
-        };
-        let line = chain(&strong, true, &everything);
-        assert!(line.contains("audiornnoise") && !line.contains("webrtcdsp"), "{line}");
     }
 
     #[test]
@@ -373,7 +428,6 @@ mod tests {
         assert!(line.contains("webrtcdsp"));
         assert!(line.contains("noise-suppression=true"));
         assert!(line.contains("echo-cancel=false"));
-        assert!(!line.contains("audiornnoise"));
 
         // Echo cancellation needs a playback probe to listen to.
         let echo = VoiceProcessing {
@@ -389,24 +443,11 @@ mod tests {
             ..off
         };
         let line = chain(&strong, false, &everything);
-        assert!(line.contains("audiornnoise"));
         assert!(line.contains("gain-control=true"));
-        assert!(line.contains("noise-suppression=false"));
+        assert!(line.contains("noise-suppression=true") && line.contains("level=high"));
 
         // Missing plugins are left out rather than failing the capture.
         assert_eq!(chain(&strong, false, &|_: &str| false), "");
-    }
-
-    #[test]
-    #[cfg(not(feature = "webrtc-apm"))]
-    fn strong_suppression_falls_back_to_webrtc_without_rnnoise() {
-        let strong = VoiceProcessing {
-            noise_suppression: NoiseSuppression::Strong,
-            ..VoiceProcessing::default()
-        };
-        let line = chain(&strong, false, &|name: &str| name != "audiornnoise");
-        assert!(line.contains("noise-suppression=true"));
-        assert!(!line.contains("audiornnoise"));
     }
 
     #[test]

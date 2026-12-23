@@ -46,6 +46,22 @@ pub fn path() -> Option<PathBuf> {
     Some(kc_core::paths::cache_dir().ok()?.join("kubecord.log"))
 }
 
+/// Puts this run's log and the one before into one file, to be sent to
+/// somebody; the file. It lies in the cache folder: the clipboard only
+/// names it, so it has to stay.
+pub(crate) fn copy_to_share() -> std::io::Result<PathBuf> {
+    let log = path().ok_or_else(|| std::io::Error::from(std::io::ErrorKind::NotFound))?;
+    let end = if cfg!(windows) { "\r\n" } else { "\n" };
+    let mut text = format!("--- the run before ---{end}").into_bytes();
+    text.extend(std::fs::read(log.with_file_name("kubecord.log.1")).unwrap_or_default());
+    text.extend(format!("{end}--- this run ---{end}").bytes());
+    text.extend(std::fs::read(&log)?);
+    let copy = log.with_file_name("Kubecord log.txt");
+    std::fs::write(&copy, text)?;
+    let _ = kc_core::paths::restrict(&copy);
+    Ok(copy)
+}
+
 /// Bytes written to the log file since launch.
 pub fn written() -> u64 {
     WRITTEN.load(Ordering::Relaxed)
@@ -86,6 +102,57 @@ fn file_wants(metadata: &Metadata<'_>) -> bool {
             || target.starts_with("kc_ui::images"))
 }
 
+/// A line without what only its owner should see, since the log is there to
+/// be sent to somebody: their Windows user name (it is in the path of
+/// every file of theirs), account name and email address, the query of web
+/// addresses, and anything that could be a token.
+#[cfg(any(windows, test))]
+fn cleaned(line: &[u8]) -> Vec<u8> {
+    use regex::{Captures, Regex};
+    use std::sync::LazyLock;
+    static HOME: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r#"(?i)([\\/]users[\\/]+)[^\\/"'\r\n]+"#).expect("a pattern"));
+    static ACCOUNT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"\buser="[^"]*""#).expect("a pattern"));
+    static EMAIL: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"[\w.+-]+@[\w-]+(\.[\w-]+)+").expect("a pattern"));
+    static QUERY: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r#"(?i)(\b[a-z]+://[^\s?"')]+)\?[^\s"')]+"#).expect("a pattern"));
+    static LONG: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[A-Za-z0-9_.+=-]{32,}").expect("a pattern"));
+    static USER: LazyLock<Option<Regex>> = LazyLock::new(|| {
+        let name = std::env::var("USERNAME").ok().filter(|name| name.chars().count() >= 3)?;
+        Regex::new(&format!(r"(?i)\b{}\b", regex::escape(&name))).ok()
+    });
+    let text = String::from_utf8_lossy(line);
+    let text = HOME.replace_all(&text, "$1(user)");
+    let text = ACCOUNT.replace_all(&text, r#"user="(account)""#);
+    let text = EMAIL.replace_all(&text, "(email)");
+    let text = QUERY.replace_all(&text, "$1?(left out)");
+    // Tokens mix capitals, small letters and digits; names of things do not.
+    let text = LONG.replace_all(&text, |found: &Captures| {
+        let found = &found[0];
+        let has = |kind: fn(&char) -> bool| found.chars().any(|letter| kind(&letter));
+        if has(char::is_ascii_uppercase) && has(char::is_ascii_lowercase) && has(char::is_ascii_digit) {
+            "(left out)".to_owned()
+        } else {
+            found.to_owned()
+        }
+    });
+    match USER.as_ref() {
+        Some(name) => name.replace_all(&text, "(user)").into_owned().into_bytes(),
+        None => text.into_owned().into_bytes(),
+    }
+}
+
+/// The same file on the desktop.
+#[cfg(windows)]
+pub(crate) fn copy_to_desktop() -> std::io::Result<PathBuf> {
+    let desktop = gtk::glib::user_special_dir(gtk::glib::UserDirectory::Desktop)
+        .ok_or_else(|| std::io::Error::from(std::io::ErrorKind::NotFound))?;
+    let copy = desktop.join("Kubecord log.txt");
+    std::fs::copy(copy_to_share()?, &copy)?;
+    Ok(copy)
+}
+
 /// Writes to the log file, up to its size limit.
 struct FileWriter;
 
@@ -96,6 +163,8 @@ impl Write for FileWriter {
             && let Ok(mut file) = FILE.lock()
             && let Some(file) = file.as_mut()
         {
+            #[cfg(windows)]
+            let bytes = &cleaned(bytes)[..];
             let _ = file.write_all(bytes);
             let total =
                 WRITTEN.fetch_add(bytes.len() as u64, Ordering::Relaxed) + bytes.len() as u64;
@@ -160,5 +229,51 @@ pub fn init() {
                 file_wants(metadata)
             })))
             .init(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_log_can_be_sent_to_somebody() {
+        let clean = |line: &str| String::from_utf8(cleaned(line.as_bytes())).unwrap();
+        for path in [
+            r"C:\Users\Jane Doe\AppData\x.log",
+            r"c:\\Users\\Jane Doe\\AppData\\x.log",
+            "file:///C:/Users/Jane%20Doe/x.log",
+        ] {
+            let said = clean(&format!("could not open {path}: denied"));
+            assert!(!said.contains("Jane") && said.contains("x.log: denied"), "{said}");
+        }
+        // Made up, in the shape of the real ones.
+        let token = ["MTIzNDU2Nzg5MDEyMzQ1Njc4", "GabcDe", "abcdefghijklmnopqrstuvwxyz0123456789AB"].join(".");
+        assert!(!clean(&format!("token={token} end")).contains("abcdef"));
+        assert_eq!(
+            clean("GET https://a.example/b.png?ex=1&hm=2 failed"),
+            "GET https://a.example/b.png?(left out) failed"
+        );
+        assert_eq!(clean(r#"gateway ready user="jane.d""#), r#"gateway ready user="(account)""#);
+        assert_eq!(clean("mail jane.d@mail.example now"), "mail (email) now");
+        // What helps stays.
+        let useful = "INFO kc_media::windows::startup: a media plugin hung and was stopped plugin=\"amfcodec\" after=10s";
+        assert_eq!(clean(useful), useful);
+        let device = r"\\?\SWD#MMDEVAPI#{0.0.1.00000000}.{e6327cad-dcec-4949-ae8a-991e976a79d2}";
+        assert_eq!(clean(device), device);
+    }
+}
+
+#[cfg(all(test, not(windows)))]
+mod share_tests {
+    use gtk::prelude::*;
+
+    #[gtk::test]
+    fn a_copied_file_is_offered_as_a_file() {
+        let files = gtk::gdk::FileList::from_array(&[gtk::gio::File::for_path("/tmp/a log.txt")]);
+        let offered = gtk::gdk::ContentProvider::for_value(&files.to_value())
+            .formats()
+            .union_serialize_mime_types();
+        assert!(offered.contain_mime_type("text/uri-list"), "{offered}");
     }
 }

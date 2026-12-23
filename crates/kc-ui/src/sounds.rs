@@ -10,7 +10,8 @@
 //! its hashed file name (`n.p+"3ed22d14f3c30bc4.mp3"`). The result is kept
 //! in `manifest.json`. Until the files are there, or if Discord changes
 //! its bundles so the names cannot be found, a short tone made here plays
-//! instead. A file dropped in `~/.config/kubecord/sounds/<event>.mp3`
+//! instead. Which pack's sound plays (the chosen one's, or the season's) is
+//! decided by [`kc_app::sound_packs`]. A file dropped in `~/.config/kubecord/sounds/<event>.mp3`
 //! (or `.ogg`, `.wav`, `.flac`, `.opus`) replaces any sound.
 
 use std::cell::{Cell, RefCell};
@@ -20,10 +21,13 @@ use std::rc::Rc;
 use std::sync::LazyLock;
 
 use gtk::glib;
+use kc_app::sound_packs::{self, MonthDay, SoundPack};
 use kc_core::Snowflake;
 use kc_media::sound::Sound;
+use kc_state::{ChannelType, State};
 use serde::{Deserialize, Serialize};
 
+use crate::session::AccountId;
 use crate::shell::AppState;
 
 /// Every sound kubecord plays.
@@ -114,7 +118,7 @@ impl SoundEvent {
         }
     }
 
-    /// The sound's name in Discord's web app.
+    /// The default sound's name in Discord's web app.
     pub(crate) fn discord_name(self) -> &'static str {
         match self {
             Self::Message | Self::Mention => "message1",
@@ -168,8 +172,8 @@ impl SoundEvent {
 pub(crate) enum Source {
     /// A file the user put in the config folder.
     Override(PathBuf),
-    /// Discord's own, downloaded.
-    Discord(PathBuf),
+    /// Discord's own, downloaded, from this pack.
+    Discord(PathBuf, SoundPack),
     /// A tone made here.
     Builtin(PathBuf),
 }
@@ -177,15 +181,16 @@ pub(crate) enum Source {
 impl Source {
     pub(crate) fn path(&self) -> &Path {
         match self {
-            Self::Override(path) | Self::Discord(path) | Self::Builtin(path) => path,
+            Self::Override(path) | Self::Discord(path, _) | Self::Builtin(path) => path,
         }
     }
 
-    pub(crate) fn describe(&self) -> &'static str {
+    pub(crate) fn describe(&self) -> String {
         match self {
-            Self::Override(_) => "Your own file",
-            Self::Discord(_) => "Discord's sound",
-            Self::Builtin(_) => "Built-in tone",
+            Self::Override(_) => "Your own file".to_owned(),
+            Self::Discord(_, SoundPack::Classic) => "Discord's sound".to_owned(),
+            Self::Discord(_, pack) => format!("Discord's {} sound", pack.title()),
+            Self::Builtin(_) => "Built-in tone".to_owned(),
         }
     }
 }
@@ -230,13 +235,20 @@ impl Manifest {
     }
 }
 
-/// Picks the file for `event`: an override, else Discord's (when
-/// downloaded), else the built-in tone.
+/// Where Discord's sound `name` is kept, when it has been downloaded.
+fn downloaded(cache: &Path, manifest: Option<&Manifest>, name: &str) -> Option<PathBuf> {
+    let path = cache.join("discord").join(manifest?.files.get(name)?);
+    path.is_file().then_some(path)
+}
+
+/// Picks the file for `event`: an override, else the first of Discord's
+/// `choices` that is downloaded, else the built-in tone.
 pub(crate) fn resolve(
     event: SoundEvent,
     overrides: Option<&Path>,
     cache: &Path,
     manifest: Option<&Manifest>,
+    choices: &[(SoundPack, &'static str)],
 ) -> Source {
     if let Some(dir) = overrides {
         for extension in OVERRIDE_EXTENSIONS {
@@ -246,10 +258,9 @@ pub(crate) fn resolve(
             }
         }
     }
-    if let Some(file) = manifest.and_then(|manifest| manifest.files.get(event.discord_name())) {
-        let path = cache.join("discord").join(file);
-        if path.is_file() {
-            return Source::Discord(path);
+    for (pack, name) in choices {
+        if let Some(path) = downloaded(cache, manifest, name) {
+            return Source::Discord(path, *pack);
         }
     }
     Source::Builtin(cache.join("builtin").join(format!("{}.wav", event.key())))
@@ -325,19 +336,32 @@ impl Clues {
     }
 }
 
-/// The sound names kubecord uses.
-fn wanted() -> Vec<&'static str> {
-    let mut names: Vec<&str> = SoundEvent::ALL
-        .iter()
-        .map(|event| event.discord_name())
-        .collect();
-    names.sort_unstable();
-    names.dedup();
-    names
+/// The default sounds kubecord uses.
+fn defaults() -> Vec<&'static str> {
+    wanted(SoundPack::Classic, false, &[(1, 1)])
+}
+
+/// The files kubecord needs with these settings on these days.
+fn wanted(pack: SoundPack, seasonal: bool, days: &[MonthDay]) -> Vec<&'static str> {
+    let names = SoundEvent::ALL.iter().map(|event| event.discord_name());
+    sound_packs::needed(names, pack, seasonal, days)
+}
+
+/// The local date `ahead` days from now.
+fn day(ahead: i32) -> MonthDay {
+    glib::DateTime::now_local()
+        .and_then(|now| now.add_days(ahead))
+        .map_or((1, 5), |date| (date.month() as u32, date.day_of_month() as u32))
+}
+
+fn unix_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs())
 }
 
 /// Reads Discord's web app for the sound files' names.
-async fn discover() -> Result<Manifest, String> {
+async fn discover(wanted: &[&'static str]) -> Result<Manifest, String> {
     let html = kc_http::cdn::fetch(WEB_APP)
         .await
         .map_err(|error| format!("could not load Discord's web app: {error}"))?;
@@ -346,14 +370,13 @@ async fn discover() -> Result<Manifest, String> {
     if scripts.is_empty() {
         return Err("Discord's web app lists no scripts".to_owned());
     }
-    let wanted = wanted();
     let mut clues = Clues::default();
     for url in scripts.iter().take(MAX_SCRIPTS) {
         match kc_http::cdn::fetch(url).await {
             Ok(script) => clues.read(&String::from_utf8_lossy(&script)),
             Err(error) => tracing::debug!(%error, url, "web app script"),
         }
-        if clues.has_all(&wanted) {
+        if clues.has_all(wanted) {
             break;
         }
     }
@@ -362,9 +385,7 @@ async fn discover() -> Result<Manifest, String> {
         return Err("no sounds found in Discord's web app".to_owned());
     }
     Ok(Manifest {
-        discovered: std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |since| since.as_secs()),
+        discovered: unix_now(),
         files,
     })
 }
@@ -376,13 +397,12 @@ fn looks_like_mp3(bytes: &[u8]) -> bool {
 
 /// Downloads every wanted sound the manifest names and the cache lacks.
 /// Returns how many of the wanted sounds are present afterwards.
-async fn download(dir: &Path, manifest: &Manifest) -> (usize, Vec<String>) {
-    let wanted = wanted();
+async fn download(dir: &Path, manifest: &Manifest, wanted: &[&'static str]) -> (usize, Vec<String>) {
     let folder = dir.join("discord");
     let _ = tokio::fs::create_dir_all(&folder).await;
     let mut present = 0;
     let mut problems = Vec::new();
-    for name in &wanted {
+    for name in wanted {
         let Some(file) = manifest.files.get(*name) else {
             problems.push(format!("{name}: not found in the web app"));
             continue;
@@ -411,22 +431,39 @@ async fn download(dir: &Path, manifest: &Manifest) -> (usize, Vec<String>) {
 /// Makes sure Discord's sounds are in the cache: reads the manifest (or,
 /// with `rediscover` or none saved, finds it again) and downloads what is
 /// missing. A download that fails with a saved manifest triggers one
-/// fresh discovery, since Discord may have renamed the files.
-async fn ensure(dir: PathBuf, rediscover: bool) -> Result<(Manifest, usize, Vec<String>), String> {
-    let saved = if rediscover {
-        None
-    } else {
-        Manifest::load(&dir)
+/// fresh discovery, since Discord may have renamed the files; for a pack's
+/// or season's sounds, which it may have dropped, at most once a day.
+async fn ensure(dir: PathBuf, wanted: Vec<&'static str>, rediscover: bool) -> Result<(Manifest, usize, Vec<String>), String> {
+    let known = Manifest::load(&dir);
+    let find = async || {
+        let mut names = defaults();
+        names.extend(&wanted);
+        let mut found = discover(&names).await?;
+        // A sound no longer named may still be here, or be there to download.
+        for (name, file) in known.iter().flat_map(|known| &known.files) {
+            found.files.entry(name.clone()).or_insert_with(|| file.clone());
+        }
+        Ok::<_, String>(found)
     };
-    let fresh = saved.is_none();
-    let mut manifest = match saved {
-        Some(manifest) => manifest,
-        None => discover().await?,
+    let (mut manifest, fresh) = match &known {
+        Some(known) if !rediscover => (known.clone(), false),
+        _ => (find().await?, true),
     };
-    let (mut present, mut problems) = download(&dir, &manifest).await;
-    if !fresh && present < wanted().len() {
-        manifest = discover().await?;
-        (present, problems) = download(&dir, &manifest).await;
+    let (mut present, mut problems) = download(&dir, &manifest, &wanted).await;
+    if !fresh && present < wanted.len() {
+        let complete = defaults()
+            .iter()
+            .all(|name| downloaded(&dir, Some(&manifest), name).is_some());
+        if !complete || unix_now().saturating_sub(manifest.discovered) > 24 * 60 * 60 {
+            match find().await {
+                Ok(found) => {
+                    manifest = found;
+                    (present, problems) = download(&dir, &manifest, &wanted).await;
+                }
+                Err(error) if complete => problems.push(error),
+                Err(error) => return Err(error),
+            }
+        }
     }
     manifest
         .save(&dir)
@@ -444,22 +481,21 @@ pub(crate) enum Download {
     NotYet,
     Working,
     /// This many of the wanted sounds are present.
-    Ready(usize),
+    Ready { present: usize, wanted: usize },
     Failed(String),
 }
 
 impl Download {
     /// What the Sounds page says about Discord's sounds.
     pub(crate) fn describe(&self) -> String {
-        let wanted = wanted().len();
         match self {
-            Self::NotYet => "Fetched from discord.com the first time a sound plays.".to_owned(),
+            Self::NotYet => "Fetched from discord.com when needed.".to_owned(),
             Self::Working => "Getting the sounds from discord.com…".to_owned(),
-            Self::Ready(present) if *present == wanted => {
-                format!("All {wanted} of Discord's sounds are here.")
+            Self::Ready { present, wanted } if present == wanted => {
+                format!("All {wanted} of the sounds you use are here.")
             }
-            Self::Ready(present) => {
-                format!("{present} of {wanted} found; the others play a built-in tone.")
+            Self::Ready { present, wanted } => {
+                format!("{present} of {wanted} found; the others play the default sound or a built-in tone.")
             }
             Self::Failed(why) => format!("Using built-in tones: {why}."),
         }
@@ -474,6 +510,10 @@ pub(crate) type DownloadListener = Box<dyn Fn(&Download) -> bool>;
 pub(crate) struct Sounds {
     manifest: RefCell<Option<Manifest>>,
     pub(crate) download: RefCell<Download>,
+    /// The files asked for so far this run.
+    asked: RefCell<HashSet<&'static str>>,
+    /// When to try again what could not be had, and the wait after that.
+    retry: Cell<Option<(std::time::Instant, std::time::Duration)>>,
     /// Called when the download state changes (the Sounds page); a
     /// listener returns false once it is no longer needed.
     pub(crate) on_change: RefCell<Vec<DownloadListener>>,
@@ -487,11 +527,20 @@ pub(crate) struct Sounds {
     ring_serial: [Cell<u64>; 2],
     /// When our outgoing ring started.
     calling_since: Cell<Option<std::time::Instant>>,
-    /// The call you are in and the others in it.
-    peers: RefCell<Option<(Snowflake, HashSet<Snowflake>)>>,
+    /// The call each account is in and the others in it.
+    calls: RefCell<HashMap<AccountId, CallPeople>>,
     /// Who watches each of your streams.
-    viewers: RefCell<HashMap<String, HashSet<Snowflake>>>,
+    viewers: RefCell<HashMap<(AccountId, String), Watched>>,
 }
+
+/// The first wait before trying a failed download again; it doubles up to
+/// [`RETRY_LONGEST`].
+const RETRY_FIRST: std::time::Duration = std::time::Duration::from_secs(60);
+const RETRY_LONGEST: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
+/// How often to look whether other sounds are needed (a season nears).
+const READY_CHECK_SECS: u32 = 10 * 60;
+/// How many days before a season its sounds are fetched.
+const SEASON_AHEAD_DAYS: i32 = 7;
 
 /// The longest a ring plays if nobody answers or hangs up.
 const RING_LIMIT_SECS: u32 = 60;
@@ -506,12 +555,17 @@ impl AppState {
         if self.sounds.manifest.borrow().is_none() {
             *self.sounds.manifest.borrow_mut() = Manifest::load(&cache);
         }
+        let choices = {
+            let prefs = self.capture.borrow();
+            sound_packs::choices(event.discord_name(), prefs.sound_pack, prefs.seasonal_sounds, day(0))
+        };
         let manifest = self.sounds.manifest.borrow();
         Some(resolve(
             event,
             override_dir().as_deref(),
             &cache,
             manifest.as_ref(),
+            &choices,
         ))
     }
 
@@ -563,11 +617,48 @@ impl AppState {
         }
     }
 
-    /// Fetches Discord's sounds in the background, once per run (or again
-    /// with `again`, the Refresh button).
-    pub(crate) fn fetch_sounds(self: &Rc<Self>, again: bool) {
+    /// Fetches the sounds in use now, and from time to time looks whether
+    /// others are needed, so a season's are here before it starts.
+    pub(crate) fn keep_sounds_ready(self: &Rc<Self>) {
+        let check = |app: &Rc<Self>| {
+            if app.capture.borrow().sounds_enabled {
+                app.fetch_sounds(false);
+            }
+        };
+        check(self);
+        let app = Rc::downgrade(self);
+        glib::timeout_add_seconds_local(READY_CHECK_SECS, move || {
+            let Some(app) = app.upgrade() else {
+                return glib::ControlFlow::Break;
+            };
+            check(&app);
+            glib::ControlFlow::Continue
+        });
+    }
+
+    /// The pack or the seasonal switch changed: fetches what is missing and
+    /// has the Sounds page show it.
+    pub(crate) fn sound_choice_changed(self: &Rc<Self>) {
+        self.fetch_sounds(false);
         let state = self.sounds.download.borrow().clone();
-        if state == Download::Working || (!again && state != Download::NotYet) {
+        self.set_download(state);
+    }
+
+    /// Fetches the sounds the settings need in the background, each once per
+    /// run (or again with `again`, the Refresh button); what failed is tried
+    /// again later.
+    pub(crate) fn fetch_sounds(self: &Rc<Self>, again: bool) {
+        if *self.sounds.download.borrow() == Download::Working {
+            return;
+        }
+        let wanted = {
+            let prefs = self.capture.borrow();
+            wanted(prefs.sound_pack, prefs.seasonal_sounds, &[day(0), day(SEASON_AHEAD_DAYS)])
+        };
+        let retry = self.sounds.retry.get();
+        let due = retry.is_some_and(|(at, _)| at <= std::time::Instant::now());
+        let new = wanted.iter().any(|name| !self.sounds.asked.borrow().contains(name));
+        if !again && !due && !new {
             return;
         }
         let Some(dir) = cache_dir() else {
@@ -577,21 +668,66 @@ impl AppState {
             self.set_download(Download::Failed("downloads are switched off".to_owned()));
             return;
         }
+        self.sounds.asked.borrow_mut().extend(&wanted);
         self.set_download(Download::Working);
-        self.spawn(ensure(dir, again), |app, result| match result {
-            Ok((manifest, present, problems)) => {
-                if !problems.is_empty() {
-                    tracing::warn!(?problems, "some of Discord's sounds are missing");
+        let count = wanted.len();
+        self.spawn(ensure(dir, wanted, again), move |app, result| {
+            let failed = !matches!(&result, Ok((_, present, _)) if *present == count);
+            app.sounds.retry.set(failed.then(|| {
+                let wait = retry.map_or(RETRY_FIRST, |(_, wait)| (wait * 2).min(RETRY_LONGEST));
+                (std::time::Instant::now() + wait, wait)
+            }));
+            match result {
+                Ok((manifest, present, problems)) => {
+                    if !problems.is_empty() {
+                        tracing::warn!(?problems, "some of Discord's sounds are missing");
+                    }
+                    tracing::info!(present, "Discord's sounds ready");
+                    *app.sounds.manifest.borrow_mut() = Some(manifest);
+                    app.set_download(Download::Ready { present, wanted: count });
                 }
-                tracing::info!(present, "Discord's sounds ready");
-                *app.sounds.manifest.borrow_mut() = Some(manifest);
-                app.set_download(Download::Ready(present));
+                Err(error) => {
+                    tracing::warn!(%error, "could not get Discord's sounds; using built-in tones");
+                    app.set_download(Download::Failed(error));
+                }
             }
-            Err(error) => {
-                tracing::warn!(%error, "could not get Discord's sounds; using built-in tones");
-                app.set_download(Download::Failed(error));
-            }
+            // The settings may have changed meanwhile.
+            app.fetch_sounds(false);
         });
+    }
+
+    /// Plays a pack's sample, downloading it first if need be. `done` hears
+    /// whether it could be had.
+    pub(crate) fn play_pack_sample(self: &Rc<Self>, pack: SoundPack, done: impl FnOnce(bool) + 'static) {
+        let Some(dir) = cache_dir() else {
+            return done(false);
+        };
+        let name = pack.sample();
+        if dry_run() {
+            eprintln!("demo: sample {name}");
+            return done(true);
+        }
+        let have = downloaded(&dir, self.sounds.manifest.borrow().as_ref(), name);
+        if let Some(path) = have {
+            return done(self.play_sample(&path));
+        }
+        // `done` holds widgets, so it waits here and not in the task.
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        self.runtime.spawn(async move {
+            let found = ensure(dir.clone(), vec![name], false).await;
+            let path = found.ok().and_then(|(manifest, ..)| downloaded(&dir, Some(&manifest), name));
+            let _ = tx.send(path);
+        });
+        let app = self.clone();
+        glib::spawn_future_local(async move {
+            let path = rx.await.ok().flatten();
+            done(path.is_some_and(|path| app.play_sample(&path)));
+        });
+    }
+
+    fn play_sample(&self, path: &Path) -> bool {
+        let volume = f64::from(self.capture.borrow().sound_volume);
+        kc_media::sound::play(path, volume, false).is_ok()
     }
 
     fn set_download(&self, state: Download) {
@@ -684,6 +820,15 @@ impl AppState {
     }
 }
 
+/// What the Seasonal Sounds switch says: which season is on now, and when
+/// they are. Under 110 characters, or the page cuts it short.
+pub(crate) fn season_text() -> String {
+    let now = sound_packs::Season::on(day(0)).map_or("none", |season| season.pack().title());
+    format!(
+        "On now: {now}. Used instead of the pack's: Halloween in October, Winter from December 14 to January 4."
+    )
+}
+
 /// Demo runs print the sounds instead of playing them, and download
 /// nothing.
 fn dry_run() -> bool {
@@ -698,37 +843,109 @@ pub(crate) fn arrivals(before: &HashSet<Snowflake>, after: &HashSet<Snowflake>) 
     )
 }
 
-impl AppState {
-    /// The people (other than you) in the call you are in, from the store.
-    fn call_peers(&self, channel_id: Snowflake) -> HashSet<Snowflake> {
-        self.with_session(|session| {
-            let me = session.user.as_ref().map(|user| user.id);
-            session.store.read(|state| {
-                state
-                    .voice_states
-                    .values()
-                    .filter(|voice| voice.channel_id == Some(channel_id))
-                    .map(|voice| voice.user_id)
-                    .filter(|user| Some(*user) != me)
-                    .collect()
-            })
-        })
-        .unwrap_or_default()
+/// In a bigger crowd than this, people coming and going make no sound (as
+/// on Discord).
+const CROWD: usize = 25;
+
+/// Whether somebody came (`true`) or went (`false`) audibly.
+fn came_or_went(before: &HashSet<Snowflake>, after: &HashSet<Snowflake>) -> Option<bool> {
+    let (joined, left) = arrivals(before, after);
+    (before.len() <= CROWD && joined + left > 0).then_some(joined > 0)
+}
+
+/// The people (other than you) in a call, and which of Discord's tellings
+/// of it they are from.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct CallPeople {
+    guild_id: Option<Snowflake>,
+    channel_id: Snowflake,
+    snapshot: (u64, u64),
+    people: HashSet<Snowflake>,
+}
+
+impl CallPeople {
+    fn look(state: &State, guild_id: Option<Snowflake>, channel_id: Snowflake) -> Self {
+        let me = state.my_id();
+        Self {
+            guild_id,
+            channel_id,
+            snapshot: state.voice_snapshot(guild_id, channel_id),
+            people: state
+                .voice_states
+                .values()
+                .filter(|voice| voice.channel_id == Some(channel_id))
+                .map(|voice| voice.user_id)
+                .filter(|user| Some(*user) != me)
+                .collect(),
+        }
     }
 
+    /// Looks again: the sound for who came or went since. None when Discord
+    /// told the whole list anew (a new gateway session, a server back from
+    /// an outage): who is missing then left some time ago, or not at all.
+    fn update(&mut self, state: &State) -> Option<SoundEvent> {
+        let now = Self::look(state, self.guild_id, self.channel_id);
+        let before = std::mem::replace(self, now);
+        let stage = state.channels.get(&self.channel_id).is_some_and(|channel| channel.kind == ChannelType::GuildStageVoice);
+        if before.snapshot != self.snapshot || stage {
+            return None;
+        }
+        came_or_went(&before.people, &self.people)
+            .map(|came| if came { SoundEvent::UserJoin } else { SoundEvent::UserLeave })
+    }
+}
+
+/// Who watches one of your streams.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Watched {
+    /// Which stream of this key: one made again starts with nobody.
+    opened: u64,
+    viewers: HashSet<Snowflake>,
+}
+
+/// The sound for a change of who watches a stream of yours.
+fn watching_changed(before: Option<&Watched>, now: &Watched) -> Option<SoundEvent> {
+    let before = before.filter(|before| before.opened == now.opened)?;
+    came_or_went(&before.viewers, &now.viewers)
+        .map(|came| if came { SoundEvent::ViewerJoin } else { SoundEvent::ViewerLeave })
+}
+
+/// The account's stream `key` as it is now, if it is its own and goes on.
+fn own_stream(state: &State, key: &str) -> Option<Watched> {
+    let me = state.my_id()?;
+    let stream = state.streams.get(key).filter(|_| key.rsplit(':').next() == Some(me.to_string().as_str()))?;
+    Some(Watched {
+        opened: stream.opened,
+        viewers: stream.viewer_ids.iter().copied().filter(|user| *user != me).collect(),
+    })
+}
+
+impl AppState {
     /// You joined `channel_id` (or were moved there): its people are
     /// known from now on, without a sound each.
-    pub(crate) fn sounds_call_joined(self: &Rc<Self>, channel_id: Snowflake, fresh: bool) {
+    pub(crate) fn sounds_call_joined(
+        self: &Rc<Self>,
+        account: AccountId,
+        guild_id: Option<Snowflake>,
+        channel_id: Snowflake,
+        fresh: bool,
+    ) {
         if fresh {
             self.play_sound(SoundEvent::VoiceJoin);
         }
-        let peers = self.call_peers(channel_id);
-        *self.sounds.peers.borrow_mut() = Some((channel_id, peers));
+        if let Some(store) = self.store_of(account) {
+            let call = store.read(|state| CallPeople::look(state, guild_id, channel_id));
+            self.sounds.calls.borrow_mut().insert(account, call);
+        }
     }
 
-    pub(crate) fn sounds_call_left(self: &Rc<Self>, lost: bool) {
-        self.sounds.peers.borrow_mut().take();
-        self.stop_ring(true);
+    pub(crate) fn sounds_call_left(self: &Rc<Self>, account: AccountId, lost: bool) {
+        let call = self.sounds.calls.borrow_mut().remove(&account);
+        // Another account's call may be the one that rings.
+        let ringing = self.calling_channel();
+        if call.is_none_or(|call| ringing == Some(call.channel_id)) {
+            self.stop_ring(true);
+        }
         self.play_sound(if lost {
             SoundEvent::Disconnected
         } else {
@@ -737,77 +954,47 @@ impl AppState {
     }
 
     /// Voice states changed: someone may have joined or left your call.
-    pub(crate) fn sounds_voice_changed(self: &Rc<Self>) {
-        let Some(channel_id) = self
-            .sounds
-            .peers
-            .borrow()
-            .as_ref()
-            .map(|(channel, _)| *channel)
-        else {
+    pub(crate) fn sounds_voice_changed(self: &Rc<Self>, account: AccountId) {
+        let Some(store) = self.store_of(account) else {
             return;
         };
-        let now = self.call_peers(channel_id);
-        let (joined, left) = {
-            let mut peers = self.sounds.peers.borrow_mut();
-            let Some((_, before)) = peers.as_mut() else {
+        let (sound, answered) = {
+            let mut calls = self.sounds.calls.borrow_mut();
+            let Some(call) = calls.get_mut(&account) else {
                 return;
             };
-            let change = arrivals(before, &now);
-            *before = now.clone();
-            change
+            let sound = store.read(|state| call.update(state));
+            (sound, (!call.people.is_empty()).then_some(call.channel_id))
         };
-        if joined > 0 {
-            // Someone answered: stop ringing them.
-            if self.calling_channel() == Some(channel_id) {
-                self.stop_ring(true);
-            }
-            self.play_sound(SoundEvent::UserJoin);
-        } else if left > 0 {
-            self.play_sound(SoundEvent::UserLeave);
+        // Someone answered: stop ringing them.
+        if answered.is_some() && self.calling_channel() == answered {
+            self.stop_ring(true);
+        }
+        if let Some(sound) = sound {
+            self.play_sound(sound);
         }
     }
 
     /// A stream's state changed: for your own, someone may have started or
     /// stopped watching.
-    pub(crate) fn sounds_stream_changed(self: &Rc<Self>, key: &str) {
-        let me = self
-            .with_session(|session| session.user.as_ref().map(|user| user.id))
-            .flatten();
-        let Some(me) = me else {
+    pub(crate) fn sounds_stream_changed(self: &Rc<Self>, account: AccountId, key: &str) {
+        let Some(store) = self.store_of(account) else {
             return;
         };
-        if key.rsplit(':').next() != Some(me.to_string().as_str()) {
-            return;
-        }
-        let viewers: Option<HashSet<Snowflake>> = self
-            .with_session(|session| {
-                session.store.read(|state| {
-                    state
-                        .streams
-                        .get(key)
-                        .map(|stream| stream.viewer_ids.iter().copied().collect())
-                })
+        let now = store.read(|state| own_stream(state, key));
+        let slot = (account, key.to_owned());
+        let sound = {
+            let mut viewers = self.sounds.viewers.borrow_mut();
+            let before = viewers.remove(&slot);
+            // None: not yours, or it ended.
+            now.and_then(|now| {
+                let sound = watching_changed(before.as_ref(), &now);
+                viewers.insert(slot, now);
+                sound
             })
-            .flatten();
-        let Some(viewers) = viewers else {
-            // The stream ended.
-            self.sounds.viewers.borrow_mut().remove(key);
-            return;
         };
-        let before = self
-            .sounds
-            .viewers
-            .borrow_mut()
-            .insert(key.to_owned(), viewers.clone());
-        let Some(before) = before else {
-            return;
-        };
-        let (joined, left) = arrivals(&before, &viewers);
-        if joined > 0 {
-            self.play_sound(SoundEvent::ViewerJoin);
-        } else if left > 0 {
-            self.play_sound(SoundEvent::ViewerLeave);
+        if let Some(sound) = sound {
+            self.play_sound(sound);
         }
     }
 
@@ -825,6 +1012,7 @@ impl AppState {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::{Value, json};
 
     /// Against the real discord.com (public files, no account): run with
     /// `cargo test -p kc-ui discord_sounds -- --ignored`.
@@ -834,34 +1022,171 @@ mod tests {
         let dir =
             std::env::temp_dir().join(format!("kubecord-discord-sounds-{}", std::process::id()));
         let runtime = tokio::runtime::Runtime::new().unwrap();
-        let (manifest, present, problems) = runtime.block_on(ensure(dir.clone(), true)).unwrap();
+        // Every pack's sounds.
+        let mut all: Vec<&str> = SoundPack::ALL.iter().flat_map(|pack| wanted(*pack, false, &[(1, 1)])).collect();
+        all.sort_unstable();
+        all.dedup();
+        let (manifest, present, problems) = runtime.block_on(ensure(dir.clone(), all.clone(), true)).unwrap();
         eprintln!(
             "found {} names; {present} wanted present; problems {problems:?}",
             manifest.files.len()
         );
-        assert_eq!(present, wanted().len(), "{problems:?}");
-        for name in wanted() {
-            let file = &manifest.files[name];
-            let bytes = std::fs::read(dir.join("discord").join(file)).unwrap();
-            assert!(looks_like_mp3(&bytes), "{name}");
-        }
+        assert_eq!(present, all.len(), "{problems:?}");
         // They decode and play (into a fakesink, not the speakers).
         gstreamer::init().unwrap();
-        let sink = gstreamer::ElementFactory::make("fakesink")
-            .property("sync", false)
-            .build()
-            .unwrap();
-        let path = dir.join("discord").join(&manifest.files["message1"]);
-        let sound = kc_media::sound::play_on(&path, 0.5, false, sink).unwrap();
-        let started = std::time::Instant::now();
-        while !sound.finished() && started.elapsed() < std::time::Duration::from_secs(5) {
-            std::thread::sleep(std::time::Duration::from_millis(20));
+        for name in &all {
+            let file = &manifest.files[*name];
+            let bytes = std::fs::read(dir.join("discord").join(file)).unwrap();
+            assert!(looks_like_mp3(&bytes), "{name}");
+            let sink = gstreamer::ElementFactory::make("fakesink")
+                .property("sync", false)
+                .build()
+                .unwrap();
+            let sound = kc_media::sound::play_on(&dir.join("discord").join(file), 0.5, false, sink).unwrap();
+            let started = std::time::Instant::now();
+            while !sound.finished() && started.elapsed() < std::time::Duration::from_secs(10) {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            assert!(sound.played(), "{name}");
         }
-        assert!(sound.played());
         // A second run downloads nothing new and keeps the manifest.
-        let again = runtime.block_on(ensure(dir.clone(), false)).unwrap();
+        let again = runtime.block_on(ensure(dir.clone(), all, false)).unwrap();
         assert_eq!(again.0.files, manifest.files);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    fn voice(user: u64, channel: Option<u64>) -> Value {
+        json!({
+            "guild_id": "5", "user_id": user.to_string(), "session_id": format!("s{user}"),
+            "channel_id": channel.map(|id| id.to_string()),
+        })
+    }
+
+    /// READY and its supplement, with these people (1 is us) in channel 10.
+    fn new_session(state: &mut State, people: &[u64]) {
+        state.apply(
+            "READY",
+            &json!({
+                "user": {"id": "1", "username": "me"}, "session_id": "x",
+                "guilds": [{"id": "5", "name": "g", "channels": [
+                    {"id": "10", "type": 2, "name": "v"}, {"id": "11", "type": 2, "name": "w"}
+                ]}],
+            }),
+        );
+        let states: Vec<Value> = people.iter().map(|user| voice(*user, Some(10))).collect();
+        state.apply("READY_SUPPLEMENTAL", &json!({"guilds": [{"id": "5", "voice_states": states}]}));
+    }
+
+    fn in_a_call(people: &[u64]) -> (State, CallPeople) {
+        let mut state = State::default();
+        new_session(&mut state, people);
+        let call = CallPeople::look(&state, Some(Snowflake(5)), Snowflake(10));
+        (state, call)
+    }
+
+    #[test]
+    fn only_people_of_this_call_coming_and_going_are_heard() {
+        let (mut state, mut call) = in_a_call(&[1, 2]);
+        let mut hear = |state: &mut State, name: &str, data: Value| {
+            state.apply(name, &data);
+            call.update(state)
+        };
+        assert_eq!(hear(&mut state, "VOICE_STATE_UPDATE", voice(3, Some(10))), Some(SoundEvent::UserJoin));
+        // Muting, or the same state told again.
+        assert_eq!(hear(&mut state, "VOICE_STATE_UPDATE", voice(3, Some(10))), None);
+        // Someone in another channel comes and goes.
+        assert_eq!(hear(&mut state, "VOICE_STATE_UPDATE", voice(4, Some(11))), None);
+        assert_eq!(hear(&mut state, "VOICE_STATE_UPDATE", voice(4, None)), None);
+        // Our own state goes with the old session.
+        assert_eq!(hear(&mut state, "VOICE_STATE_UPDATE", voice(1, None)), None);
+        assert_eq!(hear(&mut state, "VOICE_STATE_UPDATE", voice(1, Some(10))), None);
+        assert_eq!(hear(&mut state, "VOICE_STATE_UPDATE", voice(3, None)), Some(SoundEvent::UserLeave));
+        assert_eq!(hear(&mut state, "VOICE_STATE_UPDATE", voice(3, None)), None);
+        assert_eq!(hear(&mut state, "VOICE_STATE_UPDATE", voice(2, Some(11))), Some(SoundEvent::UserLeave));
+    }
+
+    #[test]
+    fn a_new_gateway_session_is_nobody_leaving_then_or_later() {
+        let (mut state, mut call) = in_a_call(&[1, 2, 3]);
+        // 3 left while the connection was away; so did our own state.
+        new_session(&mut state, &[2]);
+        assert_eq!(call.update(&state), None);
+        assert_eq!(call.people, HashSet::from([Snowflake(2)]));
+        state.apply("VOICE_STATE_UPDATE", &voice(1, Some(10)));
+        assert_eq!(call.update(&state), None);
+        // 3 goes on to join another channel: gone from this one long ago.
+        state.apply("VOICE_STATE_UPDATE", &voice(3, Some(11)));
+        assert_eq!(call.update(&state), None);
+        // From here on, who really leaves is heard again.
+        state.apply("VOICE_STATE_UPDATE", &voice(2, None));
+        assert_eq!(call.update(&state), Some(SoundEvent::UserLeave));
+    }
+
+    #[test]
+    fn a_server_going_away_or_told_again_is_nobody_leaving() {
+        let (mut state, mut call) = in_a_call(&[1, 2, 3]);
+        state.apply("GUILD_DELETE", &json!({"id": "5", "unavailable": true}));
+        assert_eq!(call.update(&state), None);
+        assert!(call.people.is_empty());
+        state.apply("GUILD_CREATE", &json!({"id": "5", "name": "g", "voice_states": [voice(2, Some(10))]}));
+        assert_eq!(call.update(&state), None);
+        assert_eq!(call.people, HashSet::from([Snowflake(2)]));
+    }
+
+    #[test]
+    fn a_dm_call_told_again_is_silent_and_its_end_is_heard() {
+        let (mut state, _) = in_a_call(&[]);
+        let in_dm = |user: u64| json!({"user_id": user.to_string(), "channel_id": "20"});
+        let listing = |people: &[u64]| {
+            json!({"channel_id": "20", "voice_states": people.iter().map(|user| in_dm(*user)).collect::<Vec<_>>()})
+        };
+        state.apply("CALL_CREATE", &listing(&[1, 2, 3]));
+        let mut call = CallPeople::look(&state, None, Snowflake(20));
+        state.apply("CALL_CREATE", &listing(&[1, 2]));
+        assert_eq!(call.update(&state), None);
+        assert_eq!(call.people, HashSet::from([Snowflake(2)]));
+        state.apply("CALL_DELETE", &json!({"channel_id": "20", "unavailable": true}));
+        assert_eq!(call.update(&state), None);
+        state.apply("CALL_CREATE", &listing(&[1, 2]));
+        assert_eq!(call.update(&state), None);
+        state.apply("CALL_DELETE", &json!({"channel_id": "20"}));
+        assert_eq!(call.update(&state), Some(SoundEvent::UserLeave));
+    }
+
+    #[test]
+    fn a_crowd_is_not_heard() {
+        let crowd: HashSet<Snowflake> = (0..26).map(Snowflake).collect();
+        let fewer: HashSet<Snowflake> = (0..25).map(Snowflake).collect();
+        assert_eq!(came_or_went(&crowd, &fewer), None);
+        assert_eq!(came_or_went(&fewer, &crowd), Some(true));
+    }
+
+    #[test]
+    fn a_stream_paused_moved_or_made_again_loses_no_viewers_aloud() {
+        let (mut state, _) = in_a_call(&[1, 2]);
+        let key = "guild:5:10:1";
+        let mut last: Option<Watched> = None;
+        let mut hear = |state: &mut State, name: &str, mut data: Value| {
+            data["stream_key"] = json!(key);
+            state.apply(name, &data);
+            let now = own_stream(state, key)?;
+            let sound = watching_changed(last.as_ref(), &now);
+            last = Some(now);
+            sound
+        };
+        assert_eq!(hear(&mut state, "STREAM_CREATE", json!({"viewer_ids": [], "rtc_server_id": "9"})), None);
+        // We count as a viewer of our own to Discord.
+        assert_eq!(hear(&mut state, "STREAM_UPDATE", json!({"viewer_ids": ["1"]})), None);
+        assert_eq!(hear(&mut state, "STREAM_UPDATE", json!({"viewer_ids": ["1", "2"]})), Some(SoundEvent::ViewerJoin));
+        assert_eq!(hear(&mut state, "STREAM_UPDATE", json!({"paused": true})), None);
+        assert_eq!(hear(&mut state, "STREAM_UPDATE", json!({"region": "x"})), None);
+        // Lost with the gateway session and made again.
+        assert_eq!(hear(&mut state, "STREAM_CREATE", json!({"viewer_ids": []})), None);
+        assert_eq!(hear(&mut state, "STREAM_UPDATE", json!({"viewer_ids": ["2"]})), Some(SoundEvent::ViewerJoin));
+        assert_eq!(hear(&mut state, "STREAM_UPDATE", json!({"viewer_ids": []})), Some(SoundEvent::ViewerLeave));
+        // Someone else's stream is not ours to hear.
+        state.apply("STREAM_CREATE", &json!({"stream_key": "guild:5:10:2", "viewer_ids": ["1"]}));
+        assert_eq!(own_stream(&state, "guild:5:10:2"), None);
     }
 
     #[test]
@@ -945,21 +1270,28 @@ mod tests {
         std::fs::create_dir_all(&overrides).unwrap();
         let manifest = Manifest {
             discovered: 1,
-            files: BTreeMap::from([("mute".to_owned(), "abc.mp3".to_owned())]),
+            files: BTreeMap::from([("mute".to_owned(), "abc.mp3".to_owned()), ("winter_mute".to_owned(), "def.mp3".to_owned())]),
         };
+        let mute = sound_packs::choices("mute", SoundPack::Classic, true, (12, 25));
         // Named but not downloaded: the tone.
         assert_eq!(
-            resolve(SoundEvent::Mute, Some(&overrides), &cache, Some(&manifest)),
+            resolve(SoundEvent::Mute, Some(&overrides), &cache, Some(&manifest), &mute),
             Source::Builtin(cache.join("builtin/mute.wav"))
         );
         std::fs::write(cache.join("discord/abc.mp3"), b"ID3").unwrap();
         assert_eq!(
-            resolve(SoundEvent::Mute, Some(&overrides), &cache, Some(&manifest)),
-            Source::Discord(cache.join("discord/abc.mp3"))
+            resolve(SoundEvent::Mute, Some(&overrides), &cache, Some(&manifest), &mute),
+            // The season's is not here, so the default plays.
+            Source::Discord(cache.join("discord/abc.mp3"), SoundPack::Classic)
+        );
+        std::fs::write(cache.join("discord/def.mp3"), b"ID3").unwrap();
+        assert_eq!(
+            resolve(SoundEvent::Mute, Some(&overrides), &cache, Some(&manifest), &mute),
+            Source::Discord(cache.join("discord/def.mp3"), SoundPack::Winter)
         );
         std::fs::write(overrides.join("mute.ogg"), b"x").unwrap();
         assert_eq!(
-            resolve(SoundEvent::Mute, Some(&overrides), &cache, Some(&manifest)),
+            resolve(SoundEvent::Mute, Some(&overrides), &cache, Some(&manifest), &mute),
             Source::Override(overrides.join("mute.ogg"))
         );
         // Another event is untouched by that override.
@@ -968,7 +1300,8 @@ mod tests {
                 SoundEvent::Unmute,
                 Some(&overrides),
                 &cache,
-                Some(&manifest)
+                Some(&manifest),
+                &[(SoundPack::Classic, "unmute")]
             ),
             Source::Builtin(_)
         ));

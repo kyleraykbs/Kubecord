@@ -30,12 +30,13 @@ pub fn build_app() -> adw::Application {
     // of) an instance that is already open.
     let flags = if std::env::var_os("KUBECORD_SCREENSHOT").is_some()
         || std::env::var_os("KUBECORD_DEMO").is_some()
+        || std::env::var_os("KUBECORD_VIDEO_DEMO").is_some()
         || std::env::var_os("KUBECORD_ACTIVITY").is_some()
         || std::env::var_os("KUBECORD_ACTIVITY_JOIN").is_some()
     {
         gtk::gio::ApplicationFlags::NON_UNIQUE
     } else {
-        gtk::gio::ApplicationFlags::empty()
+        crate::platform::UNIQUE
     };
     adw::Application::builder()
         .application_id("io.github.kyleraykbs.Kubecord")
@@ -45,32 +46,26 @@ pub fn build_app() -> adw::Application {
 
 /// Runs the GTK main loop with a background Tokio runtime.
 pub fn run() -> glib::ExitCode {
-    match kc_media::video::preload_pipewire() {
-        Ok(()) => tracing::info!("gstreamer pipewire plugin preloaded"),
-        Err(error) => tracing::warn!(%error, "could not preload pipewire plugin"),
+    // A demo or screenshot runs beside an open Kubecord.
+    let beside = ["KUBECORD_SCREENSHOT", "KUBECORD_DEMO", "KUBECORD_VIDEO_DEMO", "KUBECORD_ACTIVITY", "KUBECORD_ACTIVITY_JOIN"]
+        .iter()
+        .any(|name| std::env::var_os(name).is_some());
+    if !beside && crate::platform::another_is_running() {
+        return glib::ExitCode::SUCCESS;
     }
-    // A watchdog on a plain OS thread, to compare against the main-loop one.
-    // If both stall together the whole process was starved of CPU (heavy
-    // encode/decode); if only the main-loop watchdog stalls, the main thread
-    // itself was busy (rendering) or blocked (a lock), not the machine.
-    std::thread::Builder::new()
-        .name("kc-watchdog".to_owned())
-        .spawn(|| {
-            let mut last = std::time::Instant::now();
-            loop {
-                std::thread::sleep(Duration::from_millis(100));
-                let now = std::time::Instant::now();
-                let gap = now.duration_since(last);
-                last = now;
-                if gap >= Duration::from_millis(250) && crate::logging::diagnostics() {
-                    tracing::warn!(
-                        millis = gap.as_millis() as u64,
-                        "off-thread watchdog stalled"
-                    );
-                }
-            }
-        })
-        .expect("watchdog thread");
+    #[cfg(windows)]
+    {
+        crate::platform::choose_renderer();
+        kc_media::startup::start();
+    }
+    #[cfg(not(windows))]
+    match kc_media::video::preload_pipewire() {
+        Ok(()) => tracing::info!("gstreamer screen capture plugin preloaded"),
+        Err(error) => tracing::warn!(%error, "could not preload the screen capture plugin"),
+    }
+    #[cfg(target_os = "linux")]
+    kc_media::decoders::try_later();
+    crate::stalls::watch();
     let app = build_app();
 
     let runtime = std::sync::Arc::new(
@@ -110,6 +105,10 @@ pub fn run() -> glib::ExitCode {
         std::thread::spawn(crate::spelling::warm);
         // And the code block languages, ahead of the first code block.
         std::thread::spawn(crate::code::warm);
+        // Before the first window.
+        crate::platform::set_font();
+        crate::interface_size::install();
+        crate::text_edges::install();
         // Before any button picks its icon.
         crate::widgets::keep_icons_drawable();
         crate::widgets::install_own_icons();
@@ -151,12 +150,17 @@ pub fn run() -> glib::ExitCode {
             runtime_for_ui.clone(),
             ui_tx_for_ui.clone(),
         );
+        crate::stalls::watch_windows(&state.window);
         state.connect_signals();
         state.install_server_sort();
         // GTK is up now: the Animations setting can take effect.
         crate::motion::apply(&state.capture.borrow());
+        crate::interface_size::apply(state.capture.borrow().interface_size);
         crate::smooth_scroll::set(state.capture.borrow().smooth_scrolling);
         state.install_notification_actions(app);
+        crate::platform::install(&state);
+        state.watch_memory();
+        crate::dialog_drag::install();
 
         let receiver = ui_rx_slot
             .borrow_mut()
@@ -164,41 +168,25 @@ pub fn run() -> glib::ExitCode {
             .expect("activation happens once");
         let ui_state = state.clone();
         glib::MainContext::default().spawn_local(async move {
-            while let Ok(event) = receiver.recv().await {
-                // Time each event's handling: anything that blocks the main
-                // thread this long freezes the whole UI (and a screencast's
-                // preview) and shows up as a hitch. The label is the event
-                // kind only, never its contents.
+            // Many come at once at the start, or with a busy server: after a
+            // few milliseconds of them a frame gets its turn.
+            const AT_ONCE: Duration = Duration::from_millis(8);
+            let mut began = std::time::Instant::now();
+            loop {
+                let event = if let Ok(event) = receiver.try_recv() {
+                    if began.elapsed() >= AT_ONCE {
+                        crate::stalls::after_a_frame().await;
+                        began = std::time::Instant::now();
+                    }
+                    event
+                } else {
+                    let Ok(event) = receiver.recv().await else { break };
+                    began = std::time::Instant::now();
+                    event
+                };
                 let label = event_label(&event);
-                let started = std::time::Instant::now();
-                ui_state.handle_event(event);
-                let elapsed = started.elapsed();
-                // Anything over a millisecond, for the hitch record.
-                if elapsed >= Duration::from_millis(1) {
-                    crate::stalls::mark(label, Some(elapsed));
-                }
-                if elapsed >= Duration::from_millis(16) && crate::logging::diagnostics() {
-                    tracing::warn!(
-                        event = label,
-                        millis = elapsed.as_millis() as u64,
-                        "a UI event blocked the main thread"
-                    );
-                }
+                crate::stalls::step(label, || ui_state.handle_event(event));
             }
-        });
-        // A watchdog: if the main loop cannot service a 50 ms tick on time,
-        // something blocked it. Reports the stall length, so a hitch with no
-        // single slow event (many piling up) is still visible, and so is a
-        // click that builds too much at once (a 120 ms gap: a ~70 ms stall).
-        let mut last_tick = std::time::Instant::now();
-        glib::timeout_add_local(Duration::from_millis(50), move || {
-            let now = std::time::Instant::now();
-            let gap = now.duration_since(last_tick);
-            last_tick = now;
-            if gap >= Duration::from_millis(120) && crate::logging::diagnostics() {
-                tracing::warn!(millis = gap.as_millis() as u64, "main thread stalled");
-            }
-            glib::ControlFlow::Continue
         });
 
         // An offline demo (`KUBECORD_DEMO`/`KUBECORD_VIDEO_DEMO`) brings its
@@ -210,11 +198,12 @@ pub fn run() -> glib::ExitCode {
         if !demo {
             state.start_existing();
         }
+        state.keep_sounds_ready();
         state.window.present();
 
         let identifier_state = state.clone();
         glib::MainContext::default().spawn_local(async move {
-            let identifier = ashpd::WindowIdentifier::from_native(&identifier_state.window).await;
+            let identifier = crate::platform::picker_parent(&identifier_state.window).await;
             tracing::info!(
                 available = identifier.is_some(),
                 "portal parent window identifier"
@@ -285,7 +274,7 @@ pub fn run() -> glib::ExitCode {
         if let Ok(mode) = std::env::var("KUBECORD_VIDEO_DEMO") {
             let app_state = state.clone();
             glib::timeout_add_local_once(Duration::from_millis(4000), move || {
-                app_state.show_video_demo(&mode);
+                crate::stalls::step("the video demo", || app_state.show_video_demo(&mode));
             });
         }
         if let Ok(mode) = std::env::var("KUBECORD_DEMO") {
@@ -596,16 +585,30 @@ pub fn run() -> glib::ExitCode {
                 .and_then(|secs| secs.parse::<u64>().ok())
                 .unwrap_or(7);
             glib::timeout_add_local_once(Duration::from_secs(delay), move || {
-                if let Err(error) = save_window_png(&window, std::path::Path::new(&path)) {
-                    eprintln!("could not save screenshot: {error}");
-                }
-                app.quit();
+                // A window that is just being laid out has nothing to show
+                // for a moment.
+                let mut tries = 0;
+                glib::timeout_add_local(Duration::from_millis(150), move || {
+                    tries += 1;
+                    match save_window_png(&window, std::path::Path::new(&path)) {
+                        Err(_) if tries < 10 => return glib::ControlFlow::Continue,
+                        Err(error) => eprintln!("could not save screenshot: {error}"),
+                        Ok(()) => {}
+                    }
+                    app.quit();
+                    glib::ControlFlow::Break
+                });
             });
         }
 
         *state_slot.borrow_mut() = Some(state);
     });
 
+    // Windows adds an argument when it starts Kubecord for a click on an old
+    // notification; GTK would stop at it.
+    #[cfg(windows)]
+    let code = app.run_with_args::<&str>(&[]);
+    #[cfg(not(windows))]
     let code = app.run();
     if let Ok(runtime) = std::sync::Arc::try_unwrap(runtime) {
         runtime.shutdown_timeout(Duration::from_millis(250));
@@ -655,8 +658,8 @@ impl AppState {
         let emoji = self.capture.borrow().discord_emoji;
         self.apply_discord_emoji(emoji);
         // The KDE transparency workaround, if chosen.
-        crate::decorations::watch(&self.window);
-        crate::decorations::set_server_side(&self.window, self.capture.borrow().kde_transparency_workaround);
+        crate::platform::watch(&self.window);
+        crate::platform::set_server_side(&self.window, self.capture.borrow().kde_transparency_workaround);
         // The message log drops what has expired, now and every hour.
         std::thread::spawn(crate::logger::prune);
         glib::timeout_add_seconds_local(60 * 60, || {
@@ -1586,22 +1589,37 @@ impl AppState {
         });
     }
 
+    /// Renders what opening a channel changes: what was clicked for at once,
+    /// the rest after the frame that shows it.
+    pub(crate) fn render_opened(self: &Rc<Self>) {
+        let step = |name: &'static str, part: &dyn Fn()| crate::stalls::step(name, part);
+        step("channels", &|| self.render_channels());
+        step("channel-header", &|| self.render_channel_header());
+        step("messages", &|| self.render_messages());
+        step("composer", &|| self.render_composer());
+        step("typing", &|| self.render_typing());
+        if self.render_rest_queued.replace(true) {
+            return;
+        }
+        let app = Rc::downgrade(self);
+        glib::spawn_future_local(async move {
+            crate::stalls::after_a_frame().await;
+            let Some(app) = app.upgrade() else { return };
+            app.render_rest_queued.set(false);
+            step("account-controls", &|| app.render_account_controls());
+            step("user-bar", &|| app.render_user_bar());
+            step("guilds", &|| app.render_guilds());
+            step("members", &|| app.render_members());
+            step("voice-panel", &|| app.render_voice_panel());
+            step("connection", &|| app.update_connection());
+            app.review_call_question();
+        });
+    }
+
     pub(crate) fn render_all(self: &Rc<Self>) {
         // A redraw now makes a queued one needless.
         self.render_all_queued.set(false);
-        // With the diagnostics on, each part's time goes to the log.
-        let step = |name: &str, part: &dyn Fn()| {
-            if crate::logging::diagnostics() {
-                let started = std::time::Instant::now();
-                part();
-                let millis = started.elapsed().as_millis() as u64;
-                if millis >= 5 {
-                    tracing::warn!(part = name, millis, "render_all step");
-                }
-            } else {
-                part();
-            }
-        };
+        let step = |name: &'static str, part: &dyn Fn()| crate::stalls::step(name, part);
         step("account-controls", &|| self.render_account_controls());
         step("user-bar", &|| self.render_user_bar());
         step("guilds", &|| self.render_guilds());
@@ -1613,6 +1631,7 @@ impl AppState {
         step("voice-panel", &|| self.render_voice_panel());
         step("typing", &|| self.render_typing());
         step("connection", &|| self.update_connection());
+        self.review_call_question();
     }
 
     /// Records an account's connection coming back, and shows it if active.
@@ -2020,17 +2039,16 @@ impl AppState {
                         });
                     }
                 }
+                let guild_id = self.model.borrow().sessions.get(&account).and_then(|session| session.voice.as_ref()?.guild_id);
+                self.sounds_call_joined(account, guild_id, channel_id, fresh);
                 if self.model.borrow().active == Some(account) {
-                    self.sounds_call_joined(channel_id, fresh);
                     self.render_voice_panel();
                     self.queue_sidebar();
                     self.refresh_voice_view();
                 }
             }
             UiEvent::VoiceLeft { account, lost } => {
-                if self.model.borrow().active == Some(account) {
-                    self.sounds_call_left(lost);
-                }
+                self.sounds_call_left(account, lost);
                 {
                     let mut model = self.model.borrow_mut();
                     if let Some(session) = model.sessions.get_mut(&account) {
@@ -2082,6 +2100,9 @@ impl AppState {
                 // banner.
                 if !anyone && self.calling_channel() == Some(channel_id) {
                     self.call_stopped_ringing();
+                }
+                // The banner names who is rung.
+                if self.is_open(account, channel_id) {
                     self.refresh_voice_view();
                 }
                 if ringing {
@@ -2265,6 +2286,7 @@ impl AppState {
                     self.render_voice_panel();
                 }
             }
+            UiEvent::HistoryFailed { account, channel, refused } => self.history_failed(account, channel, refused),
             UiEvent::Error { account, message } => {
                 let active = self.model.borrow().active;
                 if account.is_none() || account == active {
@@ -2314,6 +2336,12 @@ impl AppState {
         // Every account's command lists, so switching to one is not stale.
         if let StoreEvent::CommandsChanged(guild) = &event {
             self.forget_commands(account, *guild);
+        }
+        // A call goes on, and is heard, while another account shows.
+        match &event {
+            StoreEvent::VoiceStateUpdated { .. } | StoreEvent::VoiceStatesReplaced => self.sounds_voice_changed(account),
+            StoreEvent::StreamUpdated(key) => self.sounds_stream_changed(account, key),
+            _ => {}
         }
         if self.model.borrow().active != Some(account) {
             return;
@@ -2429,7 +2457,7 @@ impl AppState {
             StoreEvent::GuildMembersUpdated(_) => {}
             StoreEvent::MemberListUpdated(guild) => {
                 if selected_guild == Some(guild) {
-                    self.render_members();
+                    self.queue_members();
                 }
             }
             StoreEvent::Typing {
@@ -2447,12 +2475,12 @@ impl AppState {
             StoreEvent::SoundboardPlayed { channel_id, user_id, sound_id, volume, emoji } => {
                 self.soundboard_played(channel_id, user_id, sound_id, volume, emoji);
             }
-            StoreEvent::VoiceStateUpdated { .. } => {
+            StoreEvent::VoiceStateUpdated { .. } | StoreEvent::VoiceStatesReplaced => {
                 self.sync_stage_suppression();
-                self.sounds_voice_changed();
                 self.queue_sidebar();
                 self.render_voice_panel();
                 self.refresh_voice_view();
+                self.review_call_question();
             }
             StoreEvent::ReadStateUpdated(_) => self.queue_sidebar(),
             StoreEvent::SettingsUpdated => {
@@ -2460,7 +2488,6 @@ impl AppState {
                 self.render_user_bar();
             }
             StoreEvent::StreamUpdated(key) => {
-                self.sounds_stream_changed(&key);
                 self.stream_viewers_changed(&key);
             }
             StoreEvent::VoiceServerUpdated { .. }
@@ -2515,6 +2542,7 @@ fn event_label(event: &UiEvent) -> &'static str {
         UiEvent::CameraFailed { .. } => "camera-failed",
         UiEvent::CameraStarted { .. } => "camera-started",
         UiEvent::CameraStopped { .. } => "camera-stopped",
+        UiEvent::HistoryFailed { .. } => "history-failed",
         UiEvent::Error { .. } => "error",
     }
 }
@@ -2536,7 +2564,7 @@ fn store_event_label(event: &StoreEvent) -> &'static str {
         StoreEvent::Typing { .. } => "store:typing",
         StoreEvent::PresenceUpdated { .. } => "store:presence",
         StoreEvent::SoundboardPlayed { .. } => "store:soundboard",
-        StoreEvent::VoiceStateUpdated { .. } => "store:voice-state",
+        StoreEvent::VoiceStateUpdated { .. } | StoreEvent::VoiceStatesReplaced => "store:voice-state",
         StoreEvent::VoiceServerUpdated { .. } => "store:voice-server",
         StoreEvent::StreamUpdated(_) => "store:stream",
         StoreEvent::RelationshipsUpdated => "store:relationships",

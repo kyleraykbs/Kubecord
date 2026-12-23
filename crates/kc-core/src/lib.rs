@@ -5,6 +5,7 @@ pub mod error;
 pub mod id;
 pub mod page;
 pub mod paths;
+mod secret;
 pub mod super_properties;
 pub mod token;
 

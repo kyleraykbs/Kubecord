@@ -158,6 +158,14 @@ pub struct History {
     pub loading: bool,
     /// The first message of the channel has been loaded.
     pub reached_top: bool,
+    /// The oldest message shown when that was found. With a newer one
+    /// oldest again (the window dropped its far end, or was loaded anew)
+    /// there is more to load after all.
+    pub top: Option<Snowflake>,
+    /// The first page could not be fetched.
+    pub failed: bool,
+    /// ...because the account may not read them.
+    pub refused: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -215,6 +223,7 @@ pub enum VoiceCommand {
     Join {
         guild_id: Option<Snowflake>,
         channel_id: Snowflake,
+        ring: bool,
     },
     Leave,
     SetMute(bool),
@@ -420,6 +429,8 @@ pub enum Command {
         account: AccountId,
         guild_id: Option<Snowflake>,
         channel_id: Snowflake,
+        /// Ring everyone in the DM or group DM, once the call exists.
+        ring: bool,
     },
     LeaveVoice {
         account: AccountId,
@@ -525,6 +536,13 @@ pub enum UiEvent {
     },
     LoginFailed {
         message: String,
+    },
+    /// A channel's first messages could not be fetched.
+    HistoryFailed {
+        account: AccountId,
+        channel: Snowflake,
+        /// Discord said the account may not read them.
+        refused: bool,
     },
     Connected {
         account: AccountId,
@@ -724,7 +742,7 @@ async fn run_command(command: Command, ui: async_channel::Sender<UiEvent>) {
             store,
             channel,
             limit,
-        } => match http.messages(channel, limit, None).await {
+        } => match crate::pages::messages(&http, channel, limit, None).await {
             Ok(messages) => {
                 let unknown = unknown_authors(account, &store, channel, &messages);
                 store.load_history(channel, messages);
@@ -738,7 +756,10 @@ async fn run_command(command: Command, ui: async_channel::Sender<UiEvent>) {
                     }
                 }
             }
-            Err(error) => send_http_error(&ui, Some(account), &error).await,
+            Err(error) => {
+                let _ = ui.send(UiEvent::HistoryFailed { account, channel, refused: crate::pages::refused(&error) }).await;
+                send_http_error(&ui, Some(account), &error).await;
+            }
         },
         Command::SendTyping {
             account,
@@ -766,12 +787,14 @@ async fn run_command(command: Command, ui: async_channel::Sender<UiEvent>) {
             account,
             guild_id,
             channel_id,
+            ring,
         } => {
             forward_voice(
                 account,
                 VoiceCommand::Join {
                     guild_id,
                     channel_id,
+                    ring,
                 },
                 ui,
             )
@@ -978,6 +1001,7 @@ fn spawn_account(
         }
         // The calls the web client makes on every start, once READY is in.
         let startup_http = kc_http::HttpClient::new(token.clone());
+        let rest = startup_http.clone();
         let mut startup_sent = false;
         let (handle, mut gateway_rx, gateway_task) = Gateway::new(token).start();
         handle.set_focused(crate::focus::window_focused());
@@ -992,6 +1016,7 @@ fn spawn_account(
             self_user_id: None,
             gateway_session: None,
             pending_join: None,
+            pending_ring: None,
             session_id: None,
             server_token: None,
             endpoint: None,
@@ -1020,6 +1045,8 @@ fn spawn_account(
             stream_generation: 0,
             stream_attempt: 0,
             watch: None,
+            dropped_watch: None,
+            rewatch: None,
             watch_generation: 0,
             // The volumes set for people last time, applied once a call
             // connects.
@@ -1191,14 +1218,10 @@ fn spawn_account(
                                 "CALL_CREATE" | "CALL_UPDATE" => {
                                     let channel_id: Option<Snowflake> =
                                         serde_json::from_value(data["channel_id"].clone()).ok();
-                                    let ringing: Vec<Snowflake> = data["ringing"]
-                                        .as_array()
-                                        .map(|list| {
-                                            list.iter()
-                                                .filter_map(|v| serde_json::from_value(v.clone()).ok())
-                                                .collect()
-                                        })
-                                        .unwrap_or_default();
+                                    let ringing = kc_state::calls::ringing_in(&data);
+                                    if name == "CALL_CREATE" {
+                                        ring_if_due(&mut voice, &store, &rest);
+                                    }
                                     if let (Some(channel_id), Some(me)) =
                                         (channel_id, voice.self_user_id)
                                     {
@@ -1297,6 +1320,8 @@ fn spawn_account(
                 command = voice_rx.recv() => {
                     let Some(command) = command else { break };
                     apply_voice_command(&mut voice, command, account, &ui, &control_tx).await;
+                    // Into a call that exists already: no CALL_CREATE comes.
+                    ring_if_due(&mut voice, &store, &rest);
                 }
                 control = control_rx.recv() => {
                     let Some(control) = control else { break };
@@ -1319,6 +1344,24 @@ fn spawn_account(
     });
 }
 
+/// Takes the ring that waited for its call, once Discord has told of it.
+fn due_ring(voice: &mut VoiceRuntime, store: &Store) -> Option<Snowflake> {
+    voice
+        .pending_ring
+        .take_if(|channel| store.read(|state| state.calls.contains_key(channel)))
+}
+
+fn ring_if_due(voice: &mut VoiceRuntime, store: &Store, http: &HttpClient) {
+    if let Some(channel_id) = due_ring(voice, store) {
+        let http = http.clone();
+        tokio::spawn(async move {
+            if let Err(error) = http.ring_call(channel_id).await {
+                tracing::warn!(%error, "could not ring the call");
+            }
+        });
+    }
+}
+
 /// Live voice state for one account, owned by its account loop.
 struct VoiceRuntime {
     /// The call is ending because it could not be kept (for the "call
@@ -1330,6 +1373,9 @@ struct VoiceRuntime {
     /// another one is a call on another device.
     gateway_session: Option<String>,
     pending_join: Option<(Option<Snowflake>, Snowflake)>,
+    /// The DM or group DM to ring everyone in once Discord says its call
+    /// exists (the web client's order: join, `CALL_CREATE`, then the ring).
+    pending_ring: Option<Snowflake>,
     session_id: Option<String>,
     server_token: Option<String>,
     endpoint: Option<String>,
@@ -1367,6 +1413,11 @@ struct VoiceRuntime {
     /// Someone else's stream being watched.
     watch: Option<Watch>,
     watch_generation: u64,
+    /// Whose stream was being watched when its server dropped us, and when:
+    /// if that was the gateway session dying, it is watched again.
+    dropped_watch: Option<(Snowflake, Instant)>,
+    /// Whose stream to watch again once the call is back.
+    rewatch: Option<Snowflake>,
     /// Local per-user voice playback volumes, re-applied after each
     /// (re)connect.
     user_volumes: HashMap<Snowflake, f32>,
@@ -1558,9 +1609,10 @@ struct StreamConnection {
     frames: FrameTap,
 }
 
-/// How soon after a Go Live is ready its first preview is taken; the web
-/// client sends one two or three seconds in.
-const PREVIEW_FIRST: Duration = Duration::from_secs(3);
+/// How soon after a Go Live is ready its first preview is taken. The web
+/// client sends one two or three seconds in; until then others see
+/// Discord's placeholder, so ours goes as soon as there is a picture.
+const PREVIEW_FIRST: Duration = Duration::from_millis(300);
 /// How often the preview is replaced while the stream runs.
 const PREVIEW_EVERY: Duration = Duration::from_secs(300);
 /// The next try after a still could not be had (no capture yet, say).
@@ -1716,6 +1768,12 @@ enum VoiceControl {
     WatchClosed {
         generation: u64,
     },
+    /// The Go Live's server let it go `RELOCATE_WAIT` ago; if nothing has
+    /// taken its place, it is over.
+    StreamLost {
+        generation: u64,
+        message: String,
+    },
 }
 
 /// Acts on a signal from one of the account's voice connections (see
@@ -1803,6 +1861,9 @@ async fn handle_voice_control(
                     .await;
             }
             restart_carried_stream(voice, control_tx);
+            if let Some(owner) = voice.rewatch.take() {
+                watch_stream(voice, account, ui, owner).await;
+            }
         }
         VoiceControl::RetryVoice { generation } => {
             if generation == voice.generation && voice.connection.is_some() && !voice.relocating {
@@ -1922,7 +1983,18 @@ async fn handle_voice_control(
                 .as_ref()
                 .is_some_and(|watch| watch.generation == generation)
             {
+                let owner = voice.watch.as_ref().map(|watch| watch.owner);
                 stop_watching(voice, account, ui, true).await;
+                voice.dropped_watch = owner.map(|owner| (owner, Instant::now()));
+            }
+        }
+        VoiceControl::StreamLost {
+            generation,
+            message,
+        } => {
+            if generation == voice.stream_generation && voice.stream_connection.is_some() {
+                let _ = ui.send(UiEvent::StreamError { account, message }).await;
+                stop_stream(voice, account, ui, true).await;
             }
         }
         VoiceControl::StreamClosed {
@@ -1962,6 +2034,21 @@ async fn handle_voice_control(
             } else {
                 format!("The stream's connection closed: {reason}")
             };
+            if action == CloseAction::AwaitServer && capturing {
+                // Discord also drops the stream when our gateway session
+                // dies, moments before the gateway says so. The capture is
+                // kept for the new session; if the stream really ended,
+                // the gateway says that too, or the wait runs out.
+                let control = control_tx.clone();
+                tokio::spawn(async move {
+                    tokio::time::sleep(RELOCATE_WAIT).await;
+                    let _ = control.send(VoiceControl::StreamLost {
+                        generation,
+                        message,
+                    });
+                });
+                return;
+            }
             let _ = ui.send(UiEvent::StreamError { account, message }).await;
             // Deleted on Discord too (harmless if it is gone already), so
             // the next Go Live is answered.
@@ -2419,6 +2506,13 @@ async fn handle_stream_delete(
     let Some(key) = data["stream_key"].as_str() else {
         return;
     };
+    // Ended for good, rather than lost with the gateway session.
+    if voice
+        .dropped_watch
+        .is_some_and(|(owner, _)| key.ends_with(&format!(":{owner}")))
+    {
+        voice.dropped_watch = None;
+    }
     if voice.watch.as_ref().is_some_and(|watch| watch.key == key) {
         let reason = data["reason"].as_str().unwrap_or("");
         tracing::info!(key, reason, "watched stream ended");
@@ -3024,6 +3118,10 @@ const VOICE_RETRIES: u32 = 5;
 /// after the old one let it go, or after the gateway session was replaced.
 const RELOCATE_WAIT: Duration = Duration::from_secs(15);
 
+/// A watched stream dropped at most this long before a new gateway session
+/// was lost with the old one, and is watched again.
+const REWATCH_WITHIN: Duration = Duration::from_secs(60);
+
 /// Schedules the next attempt to reconnect the call to the same server,
 /// with a growing pause (1, 2, 4, 8, 16 s). Returns false once the
 /// attempts are used up.
@@ -3190,7 +3288,17 @@ async fn rejoin_after_new_session(
     };
     tracing::warn!(%channel_id, "the gateway started a new session during a call; joining it again");
     voice.session_id = None;
+    let watched = voice.watch.as_ref().map(|watch| watch.owner).or_else(|| {
+        voice
+            .dropped_watch
+            .filter(|(_, when)| when.elapsed() < REWATCH_WITHIN)
+            .map(|(owner, _)| owner)
+    });
     stop_watching(voice, account, ui, false).await;
+    voice.dropped_watch = None;
+    if watched.is_some() {
+        voice.rewatch = watched;
+    }
     match voice.stream_connection.take() {
         Some(stream) if stream.source.is_some() => {
             voice.stream_carry = Some(stream);
@@ -3207,8 +3315,16 @@ async fn rejoin_after_new_session(
         }
     }
     announce_voice_state(voice);
+    // Who is in a DM's call comes only when asked for, unlike a server's.
+    if voice.connection.as_ref().is_some_and(|connection| connection.guild_id.is_none()) {
+        voice.handle.call_connect(channel_id);
+    }
+    // Said already when the voice server closed the call first.
+    let told = voice.relocating;
     await_relocation(voice, control_tx);
-    tell_reconnecting(account, ui).await;
+    if !told {
+        tell_reconnecting(account, ui).await;
+    }
 }
 
 async fn start_camera(
@@ -3262,10 +3378,12 @@ async fn apply_voice_command(
         VoiceCommand::Join {
             guild_id,
             channel_id,
+            ring,
         } => {
             if voice.connection.is_some() || voice.pending_join.is_some() {
                 teardown_voice(voice, account, ui, true, "joining another channel").await;
             }
+            voice.pending_ring = ring.then_some(channel_id);
             voice.pending_join = Some((guild_id, channel_id));
             voice.session_id = None;
             voice.server_token = None;
@@ -3288,6 +3406,7 @@ async fn apply_voice_command(
             voice
                 .handle
                 .update_voice_state(guild_id, None, voice.muted, voice.deafened, false);
+            voice.pending_ring = None;
             if voice.connection.is_some() || voice.pending_join.is_some() {
                 teardown_voice(voice, account, ui, true, "left").await;
             }
@@ -3610,34 +3729,11 @@ async fn apply_voice_command(
             }
         }
         VoiceCommand::WatchStream { user_id } => {
-            let Some(connection) = &voice.connection else {
-                return;
-            };
-            let key = stream_key(connection.guild_id, connection.channel_id, user_id);
-            if voice.watch.as_ref().is_some_and(|watch| watch.key == key) {
-                return;
-            }
-            stop_watching(voice, account, ui, true).await;
-            voice.watch_generation = voice.watch_generation.wrapping_add(1);
-            tracing::info!(%key, "asking to watch stream");
-            voice.handle.stream_watch(&key);
-            voice.watch = Some(Watch {
-                key,
-                owner: user_id,
-                rtc_id: None,
-                token: None,
-                endpoint: None,
-                handle: None,
-                generation: voice.watch_generation,
-            });
-            let _ = ui
-                .send(UiEvent::StreamWatch {
-                    account,
-                    user_id: Some(user_id),
-                })
-                .await;
+            watch_stream(voice, account, ui, user_id).await;
         }
         VoiceCommand::StopWatching => {
+            voice.dropped_watch = None;
+            voice.rewatch = None;
             stop_watching(voice, account, ui, true).await;
         }
     }
@@ -3789,6 +3885,43 @@ async fn maybe_start_watch(
 }
 
 /// Stops watching. `tell_server` is false when the server ended it.
+/// Asks to watch someone's stream in the call we are in.
+async fn watch_stream(
+    voice: &mut VoiceRuntime,
+    account: AccountId,
+    ui: &async_channel::Sender<UiEvent>,
+    user_id: Snowflake,
+) {
+    voice.dropped_watch = None;
+    voice.rewatch = None;
+    let Some(connection) = &voice.connection else {
+        return;
+    };
+    let key = stream_key(connection.guild_id, connection.channel_id, user_id);
+    if voice.watch.as_ref().is_some_and(|watch| watch.key == key) {
+        return;
+    }
+    stop_watching(voice, account, ui, true).await;
+    voice.watch_generation = voice.watch_generation.wrapping_add(1);
+    tracing::info!(%key, "asking to watch stream");
+    voice.handle.stream_watch(&key);
+    voice.watch = Some(Watch {
+        key,
+        owner: user_id,
+        rtc_id: None,
+        token: None,
+        endpoint: None,
+        handle: None,
+        generation: voice.watch_generation,
+    });
+    let _ = ui
+        .send(UiEvent::StreamWatch {
+            account,
+            user_id: Some(user_id),
+        })
+        .await;
+}
+
 async fn stop_watching(
     voice: &mut VoiceRuntime,
     account: AccountId,
@@ -3918,6 +4051,8 @@ async fn teardown_voice(
     }
     voice.relocating = false;
     voice.voice_retries = 0;
+    voice.dropped_watch = None;
+    voice.rewatch = None;
     stop_watching(voice, account, ui, true).await;
     stop_stream(voice, account, ui, notify).await;
     if let Some(connection) = voice.connection.take() {
@@ -3926,6 +4061,7 @@ async fn teardown_voice(
         drop(connection.audio);
     }
     voice.pending_join = None;
+    voice.pending_ring = None;
     voice.session_id = None;
     voice.server_token = None;
     voice.endpoint = None;
@@ -4068,6 +4204,7 @@ mod tests {
             self_user_id: Some(Snowflake(1)),
             gateway_session: None,
             pending_join: Some((Some(Snowflake(5)), Snowflake(12))),
+            pending_ring: None,
             session_id: None,
             server_token: None,
             endpoint: None,
@@ -4096,6 +4233,8 @@ mod tests {
             stream_generation: 0,
             stream_attempt: 0,
             watch: None,
+            dropped_watch: None,
+            rewatch: None,
             watch_generation: 0,
             user_volumes: HashMap::new(),
             stream_volumes: HashMap::new(),
@@ -4266,6 +4405,7 @@ mod tests {
             VoiceCommand::Join {
                 guild_id: Some(Snowflake(5)),
                 channel_id: Snowflake(12),
+                ring: false,
             },
             0,
             &ui_tx,
@@ -4602,6 +4742,60 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_watched_stream_lost_with_the_gateway_session_is_watched_again() {
+        // The stream's server may drop us before the new session or not.
+        for dropped_first in [true, false] {
+            let (ui_tx, _ui_rx) = async_channel::unbounded();
+            let (control_tx, _control_rx) = mpsc::unbounded_channel();
+            let (mut voice, _sent) = in_a_call().await;
+            watch_stream(&mut voice, 0, &ui_tx, Snowflake(9)).await;
+            if dropped_first {
+                let generation = voice.watch_generation;
+                let closed = VoiceControl::WatchClosed { generation };
+                handle_voice_control(&mut voice, closed, 0, &ui_tx, &control_tx).await;
+            }
+            rejoin_after_new_session(&mut voice, 0, &ui_tx, &control_tx).await;
+            assert!(voice.watch.is_none(), "not before the call is back");
+            let generation = voice.generation;
+            let ready = VoiceControl::VoiceReady { generation };
+            handle_voice_control(&mut voice, ready, 0, &ui_tx, &control_tx).await;
+            let owner = voice.watch.as_ref().map(|watch| watch.owner);
+            assert_eq!(owner, Some(Snowflake(9)), "dropped first: {dropped_first}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_watched_stream_that_ended_is_not_watched_again() {
+        let (ui_tx, _ui_rx) = async_channel::unbounded();
+        let (control_tx, _control_rx) = mpsc::unbounded_channel();
+        let (mut voice, _sent) = in_a_call().await;
+        watch_stream(&mut voice, 0, &ui_tx, Snowflake(9)).await;
+        let key = voice.watch.as_ref().unwrap().key.clone();
+        let generation = voice.watch_generation;
+        let closed = VoiceControl::WatchClosed { generation };
+        handle_voice_control(&mut voice, closed, 0, &ui_tx, &control_tx).await;
+        handle_stream_delete(&mut voice, &json!({"stream_key": key}), 0, &ui_tx).await;
+        rejoin_after_new_session(&mut voice, 0, &ui_tx, &control_tx).await;
+        assert!(voice.rewatch.is_none());
+    }
+
+    #[tokio::test]
+    async fn reconnecting_is_said_once() {
+        let (ui_tx, ui_rx) = async_channel::unbounded();
+        let (control_tx, _control_rx) = mpsc::unbounded_channel();
+        let (mut voice, _sent) = in_a_call().await;
+        let closed = VoiceControl::Closed {
+            generation: voice.generation,
+            code: Some(4014),
+            reason: "Disconnected.".to_owned(),
+        };
+        handle_voice_control(&mut voice, closed, 0, &ui_tx, &control_tx).await;
+        rejoin_after_new_session(&mut voice, 0, &ui_tx, &control_tx).await;
+        let said = told(&ui_rx);
+        assert_eq!(said.iter().filter(|kind| **kind == "voice-error").count(), 1);
+    }
+
+    #[tokio::test]
     async fn being_removed_from_the_channel_ends_the_call() {
         let (ui_tx, ui_rx) = async_channel::unbounded();
         let (control_tx, _control_rx) = mpsc::unbounded_channel();
@@ -4716,5 +4910,39 @@ mod tests {
         assert!(voice.connection.is_some());
         own_state(&mut voice, &ui_tx, Some("12"), "fresh").await;
         assert_eq!(voice.session_id.as_deref(), Some("fresh"));
+    }
+
+    #[tokio::test]
+    async fn everyone_is_rung_once_the_call_exists() {
+        let (ui_tx, _ui_rx) = async_channel::unbounded();
+        let (control_tx, _control_rx) = mpsc::unbounded_channel();
+        let (handle, mut sent) = GatewayHandle::detached();
+        let mut voice = runtime(handle);
+        voice.pending_join = None;
+        let store = Store::new();
+        let join = |ring| VoiceCommand::Join { guild_id: None, channel_id: Snowflake(40), ring };
+        let created = serde_json::json!({"channel_id": "40", "ongoing_rings": {}, "voice_states": []});
+        let ended = serde_json::json!({"channel_id": "40"});
+
+        apply_voice_command(&mut voice, join(true), 1, &ui_tx, &control_tx).await;
+        let joined = std::iter::from_fn(|| sent.try_recv().ok()).find(|sent| sent["op"] == 4).unwrap();
+        assert_eq!(joined["d"]["channel_id"], "40");
+        assert_eq!(due_ring(&mut voice, &store), None, "no call to ring in yet");
+        store.apply("CALL_CREATE", &created);
+        assert_eq!(due_ring(&mut voice, &store), Some(Snowflake(40)));
+        assert_eq!(due_ring(&mut voice, &store), None, "only once");
+
+        // Joining silently rings nobody.
+        store.apply("CALL_DELETE", &ended);
+        apply_voice_command(&mut voice, join(false), 1, &ui_tx, &control_tx).await;
+        store.apply("CALL_CREATE", &created);
+        assert_eq!(due_ring(&mut voice, &store), None);
+
+        // Nor does a call given up before it was there.
+        store.apply("CALL_DELETE", &ended);
+        apply_voice_command(&mut voice, join(true), 1, &ui_tx, &control_tx).await;
+        apply_voice_command(&mut voice, VoiceCommand::Leave, 1, &ui_tx, &control_tx).await;
+        store.apply("CALL_CREATE", &created);
+        assert_eq!(due_ring(&mut voice, &store), None);
     }
 }

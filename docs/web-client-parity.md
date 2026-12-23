@@ -179,7 +179,7 @@ All from captures unless marked. "Context" is the decoded
 
 | Action | Requests |
 | --- | --- |
-| Ring / stop ringing | `POST /channels/{id}/call/ring` `{"recipients": null}`; `stop-ringing` with the recipients. |
+| Ring / stop ringing | Starting a call: gateway op 4, then on `CALL_CREATE` `POST /channels/{id}/call/ring` `{"recipients": null}` (nothing when joining silently). One person, from their menu: `{"recipients": ["<id>"], "analytics_location": "user_context_menu"}`; `stop-ringing` with the recipients. |
 | Join voice | Gateway op 4 (`self_mute`, `self_deaf`, `self_video`, `flags: 2`), then the voice gateway as above. |
 | Soundboard | Default sounds from `GET /soundboard-sounds/catalog`; playing one as the website does. |
 | Launch or join an activity | The proxy ticket (`{"use_stateless_ticket": true, "channel_id"}`) and the app's prewarm first, then the launch; the activity frame's URL parameters in the website's order and values. |

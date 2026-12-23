@@ -42,4 +42,5 @@ pub mod server_settings;
 pub mod session;
 pub mod share;
 pub mod slash;
+pub mod sound_packs;
 pub mod volumes;

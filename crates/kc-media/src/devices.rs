@@ -63,6 +63,10 @@ pub fn known() -> (Vec<AudioDevice>, Vec<AudioDevice>) {
     let lists = match cached {
         Some(lists) => lists,
         None => {
+            // Not remembered: they are there a moment later.
+            if crate::init().is_err() {
+                return Default::default();
+            }
             let lists = (inputs(), outputs());
             if let Ok(mut known) = KNOWN.write() {
                 *known = Some(lists.clone());
@@ -96,13 +100,13 @@ pub fn outputs() -> Vec<AudioDevice> {
 }
 
 fn enumerate(classes: &str) -> Vec<AudioDevice> {
-    if gst::init().is_err() {
+    if crate::init().is_err() {
         return Vec::new();
     }
     // The PulseAudio provider lists exactly what pulsesrc and pulsesink can
     // open. A general device monitor also probes cameras, and some camera
     // drivers report caps GStreamer warns about.
-    let devices: Vec<gst::Device> = match gst::DeviceProviderFactory::by_name("pulsedeviceprovider")
+    let devices: Vec<gst::Device> = match gst::DeviceProviderFactory::by_name(crate::elements::DEVICE_PROVIDER)
     {
         Some(provider) => provider
             .devices()
@@ -129,7 +133,12 @@ fn enumerate(classes: &str) -> Vec<AudioDevice> {
             .and_then(|p| p.get::<String>("device.class").ok())
             .map(|class| class == "monitor")
             .unwrap_or(false);
-        if is_monitor {
+        // On Windows outputs are listed as recordable too, and there is an
+        // entry that follows the default device: "Default" is our own.
+        let skipped = cfg!(windows)
+            && (props.as_ref().is_some_and(|p| p.get::<bool>("wasapi2.device.loopback") == Ok(true))
+                || device.display_name().starts_with("Default Audio "));
+        if is_monitor || skipped {
             continue;
         }
         if let Some(name) = device_name(&device) {
@@ -158,4 +167,6 @@ fn device_name(device: &gst::Device) -> Option<String> {
         .get::<String>("device.name")
         .ok()
         .or_else(|| props.get::<String>("node.name").ok())
+        // WASAPI's; the name of its device is only for people.
+        .or_else(|| props.get::<String>("device.id").ok())
 }

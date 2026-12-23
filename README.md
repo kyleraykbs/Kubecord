@@ -308,6 +308,8 @@ The smaller differences are listed in
 - **Voice calls**: send and receive audio, and see who's talking.
 - **Per-user volume**: turn anyone up or down, boosted up to 5×.
 - **Call sounds**: Discord's own join, leave, mute and deafen sounds with individual volume adjustment.
+- **Sound packs**: Discord's Retro, Bubble, Ducky, Lofi, ASMR, Discodo, Halloween
+  and Winter sounds, with the current season's used by themselves.
 
   <img src="https://github.com/user-attachments/assets/e46c6fed-7ef3-4d15-b2d2-158508b4c13e" width="653" alt="A voice call">
 
@@ -358,9 +360,11 @@ The smaller differences are listed in
   sent as several messages automatically.
 - **Media**: images, videos and GIFs with a zooming viewer; right-click any of
   them to copy the link, open it in a browser or save it. Videos play right in
-  the chat, with a pop-out button for a window of their own; YouTube and other
-  website videos play there too when [yt-dlp](https://github.com/yt-dlp/yt-dlp)
-  is installed (the Nix package brings it).
+  the chat, with a pop-out button for a window of their own. YouTube, Vimeo and
+  Twitch links play in the site's own player: in the chat on Linux, in a
+  window on Windows. Other websites' videos play in the chat when
+  [yt-dlp](https://github.com/yt-dlp/yt-dlp) is installed (the Nix package
+  brings it).
 - **Attachments**: embeds and files (with download), and previews of files
   before you send them. Drop or paste files to upload them; a picture that's
   too large can be compressed to fit. Remove the link previews from your own
@@ -456,6 +460,19 @@ Packaging lives in `flatpak/` (the Flatpak manifest; run
 Flatpak repository's files). Pushing a `v*` tag runs
 `.github/workflows/release.yml`, which builds the .deb, AppImage and Flatpak,
 publishes the Flatpak repository on GitHub Pages and makes a release.
+
+### For Windows
+
+From Linux, with Nix. This makes `target/windows/Kubecord-windows-x86_64.zip`;
+unpack it anywhere and start `bin\kubecord.exe`:
+
+```sh
+nix develop .#windows -c cargo build --release -p kubecord --no-default-features
+nix develop .#windows -c python3 packaging/windows/bundle.py \
+    target/x86_64-pc-windows-gnullvm/release/kubecord.exe target/windows --zip
+```
+
+This is new and has only been run under Wine so far.
 
 ## Files
 

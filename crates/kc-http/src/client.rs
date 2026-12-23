@@ -667,6 +667,14 @@ impl HttpClient {
         Ok(())
     }
 
+    /// Rings one person in a call already going on, as the web client's user
+    /// menu does.
+    pub async fn ring_person(&self, channel_id: Snowflake, user_id: Snowflake) -> Result<()> {
+        self.post(&format!("/channels/{channel_id}/call/ring"), ring_person_body(user_id))
+            .await?;
+        Ok(())
+    }
+
     /// Stops a DM call ringing: for `recipients` (declining is stopping it
     /// for yourself), or for everyone when `None`.
     pub async fn stop_ringing(
@@ -1587,7 +1595,7 @@ impl HttpClient {
         before: Option<Snowflake>,
     ) -> Result<Vec<Message>> {
         let value = self.get(&history_path(channel_id, limit, before)).await?;
-        Self::parse(value, StatusCode::OK)
+        parse_page(value)
     }
 
     /// Messages after an id, oldest first as Discord returns newest first.
@@ -1603,7 +1611,7 @@ impl HttpClient {
                 "/channels/{channel_id}/messages?limit={limit}&after={after}"
             ))
             .await?;
-        Self::parse(value, StatusCode::OK)
+        parse_page(value)
     }
 
     /// A window of messages centred on an id (used to jump to a message).
@@ -1619,7 +1627,7 @@ impl HttpClient {
                 "/channels/{channel_id}/messages?limit={limit}&around={around}"
             ))
             .await?;
-        Self::parse(value, StatusCode::OK)
+        parse_page(value)
     }
 
     /// The commands apps offer in `scope`.
@@ -3525,6 +3533,10 @@ fn recipients_body(recipients: &[Snowflake]) -> Value {
     json!({ "recipients": ids })
 }
 
+fn ring_person_body(user_id: Snowflake) -> Value {
+    json!({ "recipients": [user_id.to_string()], "analytics_location": "user_context_menu" })
+}
+
 fn group_name_body(name: &str) -> Value {
     let name = name.trim();
     json!({ "name": (!name.is_empty()).then_some(name) })
@@ -3691,6 +3703,34 @@ fn guild_profile_body(profile: &Value, name: &str, description: &str) -> Value {
     body["traits"] = or(&profile["traits"], json!([]));
     body["game_application_ids"] = or(&profile["game_application_ids"], json!([]));
     body
+}
+
+/// A page of messages. One this client cannot read keeps its place, with
+/// its text and author only: failing the whole page would end the scroll
+/// there, and leaving it out would make the page look like the last.
+fn parse_page(value: Value) -> Result<Vec<Message>> {
+    let entries: Vec<Value> = HttpClient::parse(value, StatusCode::OK)?;
+    entries
+        .into_iter()
+        .map(|entry| match serde_json::from_value(entry.clone()) {
+            Ok(message) => Ok(message),
+            Err(error) => {
+                tracing::warn!(id = %entry["id"], kind = %entry["type"], %error, "a message is not as expected");
+                let plain = serde_json::json!({
+                    "id": entry["id"],
+                    "channel_id": entry["channel_id"],
+                    "type": entry["type"].as_u64().unwrap_or(0).min(255),
+                    "content": entry["content"].as_str().unwrap_or(""),
+                    "timestamp": entry["timestamp"].as_str().unwrap_or(""),
+                    "author": {
+                        "id": entry["author"]["id"],
+                        "username": entry["author"]["username"].as_str().unwrap_or("Unknown"),
+                    },
+                });
+                HttpClient::parse(plain, StatusCode::OK)
+            }
+        })
+        .collect()
 }
 
 /// A page of a channel's history: `?limit=N` for the newest, and
@@ -4244,6 +4284,19 @@ mod tests {
     }
 
     #[test]
+    fn a_message_that_cannot_be_read_does_not_fail_its_page() {
+        let page = serde_json::json!([
+            {"id": "3", "channel_id": "9", "content": "c", "author": {"id": "1", "username": "ada"}},
+            {"id": "2", "channel_id": "9", "content": "b", "author": {"id": "1", "username": "ada"}, "embeds": "?"},
+            {"id": "1", "channel_id": "9", "content": "a", "author": {"id": "1", "username": "ada"}},
+        ]);
+        let read = parse_page(page).unwrap();
+        let text: Vec<&str> = read.iter().map(|message| message.content.as_str()).collect();
+        assert_eq!(text, ["c", "b", "a"]);
+        assert!(parse_page(serde_json::json!({"message": "no"})).is_err());
+    }
+
+    #[test]
     fn history_and_kick_paths_match_the_web_client() {
         let channel = Snowflake::new(10);
         assert_eq!(history_path(channel, 10, None), "/channels/10/messages?limit=10");
@@ -4505,6 +4558,10 @@ mod tests {
             json!({"name": "Night Crew"})
         );
         assert_eq!(group_name_body("  "), json!({"name": null}));
+        assert_eq!(
+            ring_person_body(Snowflake::new(5)).to_string(),
+            r#"{"recipients":["5"],"analytics_location":"user_context_menu"}"#
+        );
     }
 
     #[test]

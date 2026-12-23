@@ -121,8 +121,10 @@ fn glide_of(scroll: &gtk::ScrolledWindow) -> Rc<RefCell<Glide>> {
     })
 }
 
-/// Makes `scroll`'s vertical wheel scrolling glide.
+/// Makes `scroll`'s vertical wheel scrolling glide, and a middle click
+/// scroll it ([`crate::autoscroll`]).
 pub(crate) fn attach(scroll: &gtk::ScrolledWindow) {
+    crate::autoscroll::attach(scroll);
     let controller = gtk::EventControllerScroll::new(gtk::EventControllerScrollFlags::VERTICAL);
     // Ahead of the scrolled window's own handling of the wheel.
     controller.set_propagation_phase(gtk::PropagationPhase::Capture);
@@ -206,6 +208,19 @@ pub(crate) fn glide_by(scroll: &gtk::ScrolledWindow, steps: f64) -> bool {
         }));
     }
     true
+}
+
+/// Ends the glide under way where the view is now.
+pub(crate) fn stop(scroll: &gtk::ScrolledWindow) {
+    let tick = {
+        let glide = glide_of(scroll);
+        let mut state = glide.borrow_mut();
+        state.wait_until = None;
+        state.tick.take()
+    };
+    if let Some(tick) = tick {
+        tick.remove();
+    }
 }
 
 /// `scroll` loads more above its top (the chat): wheel steps past the top

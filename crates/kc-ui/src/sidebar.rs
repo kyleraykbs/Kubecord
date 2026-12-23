@@ -234,6 +234,10 @@ impl AppState {
 
         if dm_mode || guild_id.is_none() {
             self.render_dm_list(selected, batched);
+            let list = self.dm_rows.borrow();
+            if list.limit < list.total {
+                crate::widgets::has_more_rows(&self.channel_box);
+            }
         } else if let Some(guild_id) = guild_id {
             self.render_guild_channels(guild_id, selected);
         }
@@ -630,14 +634,21 @@ impl AppState {
         let Some((name, sections, collapsed)) = self.with_session(|session| {
             let me = session.user.as_ref().map(|user| user.id);
             let own_flags = session.voice.as_ref();
+            let open: Vec<Snowflake> = selected.into_iter().chain(own_flags.map(|voice| voice.channel_id)).collect();
             session.store.read(|state| {
                 let name = state
                     .guilds
                     .get(&guild_id)
                     .map(|guild| guild.name.clone())
                     .unwrap_or_default();
-                let sections: Vec<(Option<Channel>, Vec<ChannelRow>)> = state
-                    .channel_tree_with_hidden(guild_id, show_hidden)
+                // With Show Hidden Channels, those the account left out of its
+                // list (Browse Channels) too.
+                let sections = if show_hidden {
+                    state.channel_tree_with_hidden(guild_id, true)
+                } else {
+                    state.channel_list(guild_id, &open)
+                };
+                let sections: Vec<(Option<Channel>, Vec<ChannelRow>)> = sections
                     .into_iter()
                     .map(|section| {
                         let rows = section
@@ -1262,6 +1273,7 @@ impl AppState {
     }
 
     pub(crate) fn select_guild(self: &Rc<Self>, guild_id: Snowflake) {
+        crate::autoscroll::stop();
         self.note_server_opened(guild_id);
         // The web client asks for the server's voice channel statuses as it
         // opens one.
@@ -1278,10 +1290,11 @@ impl AppState {
             session.store.read(|state| {
                 remembered
                     .and_then(|id| state.channels.get(&id).cloned())
+                    .filter(|channel| channel.kind.is_listed())
                     .or_else(|| {
                         // Otherwise the first text channel the account can read.
                         state
-                            .channel_tree(guild_id)
+                            .channel_list(guild_id, &[])
                             .into_iter()
                             .flat_map(|section| section.channels)
                             .find(|channel| {
@@ -1312,6 +1325,8 @@ impl AppState {
         let Some((active, http, store)) = self.active() else {
             return;
         };
+        let filled = crate::paint_watch::channel_opens(&self.window);
+        crate::autoscroll::stop();
         self.withdraw_channel_notification(active, channel.id);
         kc_core::page::show_channel(channel.guild_id, channel.id);
         // Opening a DM, the web client asks whether a call is going on in it.
@@ -1331,6 +1346,7 @@ impl AppState {
         // call.
         let is_voice_only =
             channel.kind.is_voice() && !channel.kind.is_text() && !self.side_chat.get();
+        let no_messages = is_voice_only || !channel.kind.holds_messages();
         let (fetch, subscribe_guild, subscribe_members) = self
             .with_session_mut(|session| {
                 let already_selected = session.selected_channel == Some(channel.id);
@@ -1350,7 +1366,7 @@ impl AppState {
                         session.last_channel.insert(guild_id, channel.id);
                     }
                 }
-                let fetch = !is_voice_only && session.fetched.insert(channel.id);
+                let fetch = !no_messages && session.fetched.insert(channel.id);
                 // A server's typing, activities and threads once per session,
                 // not again for each of its channels; a member list only
                 // while it shows.
@@ -1367,7 +1383,9 @@ impl AppState {
 
         if fetch {
             self.with_session_mut(|session| {
-                session.history.entry(channel.id).or_default().loading = true;
+                let history = session.history.entry(channel.id).or_default();
+                history.loading = true;
+                history.failed = false;
             });
             let _ = self.cmd_tx.try_send(Command::FetchHistory {
                 account: active,
@@ -1388,11 +1406,12 @@ impl AppState {
                 gateway.subscribe_member_list(guild_id, channel.id);
             }
         }
-        self.render_all();
-        if !is_voice_only {
+        self.render_opened();
+        if !no_messages {
             self.ack_channel(channel.id);
             self.composer.grab_focus();
         }
+        filled();
     }
 
     /// Subscribes to the open server channel's member list, once the list
@@ -1555,12 +1574,18 @@ impl AppState {
 
     /// Ids of the channels currently listed in the sidebar, in order.
     pub(crate) fn visible_channel_ids(&self) -> Vec<Snowflake> {
+        let show_hidden = self.show_hidden_channels();
         self.with_session(|session| {
             session.store.read(|state| match session.selected_guild {
                 Some(guild_id) if !session.dm_mode => {
                     let collapsed: &HashSet<Snowflake> = &session.collapsed;
-                    state
-                        .channel_tree(guild_id)
+                    let open: Vec<Snowflake> = session.selected_channel.into_iter().collect();
+                    let sections = if show_hidden {
+                        state.channel_tree(guild_id)
+                    } else {
+                        state.channel_list(guild_id, &open)
+                    };
+                    sections
                         .into_iter()
                         .filter(|section| {
                             section

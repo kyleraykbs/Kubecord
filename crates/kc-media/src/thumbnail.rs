@@ -18,7 +18,7 @@ const TIMEOUT: gst::ClockTime = gst::ClockTime::from_seconds(5);
 /// PPS) into a [`PREVIEW_WIDTH`]×[`PREVIEW_HEIGHT`] JPEG, letterboxed when
 /// the picture is not 16:9. Blocks; run it off the async runtime.
 pub fn keyframe_jpeg(keyframe: &[u8]) -> Result<Vec<u8>> {
-    gst::init().map_err(|error| Error::Message(format!("gstreamer init: {error}")))?;
+    crate::init()?;
     let pipeline = gst::parse::launch(&format!(
         "appsrc name=src format=time caps=video/x-h264,stream-format=byte-stream,alignment=au \
          ! h264parse ! avdec_h264 ! videoconvert ! videoscale add-borders=true \

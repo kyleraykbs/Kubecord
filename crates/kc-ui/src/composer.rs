@@ -186,7 +186,51 @@ thread_local! {
     /// The next send was confirmed despite repeating a message across
     /// channels.
     static REPEAT_CONFIRMED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// How the next send goes out if it is too long for one message, as
+    /// chosen in [`AppState::ask_how_to_send`].
+    static LONG_SEND: std::cell::Cell<Option<LongSend>> = const { std::cell::Cell::new(None) };
 }
+
+/// How a text too long for one message is sent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LongSend {
+    Messages,
+    File,
+}
+
+/// Why a long text cannot go as a file or as several messages, if so.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct LongSendLimits {
+    /// The second part would be refused.
+    slowmode: bool,
+    may_attach: bool,
+    /// Ten files are attached already.
+    files_full: bool,
+}
+
+impl LongSendLimits {
+    fn allows(self, how: LongSend) -> bool {
+        match how {
+            LongSend::Messages => !self.slowmode,
+            LongSend::File => self.may_attach && !self.files_full,
+        }
+    }
+
+    /// Said in the question when only one way (or none) is left.
+    fn reason(self) -> &'static str {
+        match (self.slowmode, self.may_attach, self.files_full) {
+            (true, true, false) => " Slowmode is on here, so it can't be split.",
+            (true, false, _) => " Slowmode is on here, so it can't be split, and you can't attach files here.",
+            (true, true, true) => " Slowmode is on here, so it can't be split, and there is no room for another file.",
+            (false, false, _) => " You can't attach files here.",
+            (false, true, true) => " There is no room for another file.",
+            (false, true, false) => "",
+        }
+    }
+}
+
+/// The name Discord gives a long message sent as a file.
+const LONG_MESSAGE_FILE: &str = "message.txt";
 
 thread_local! {
     /// The composer's undo history.
@@ -300,10 +344,18 @@ impl AppState {
             }
         });
 
+        paste_what_is_not_text(&self.composer);
+
         // Pasting files copied in a file manager attaches them (rather
         // than their paths), and pasting an image attaches it.
         let app = self.clone();
         self.composer.connect_paste_clipboard(move |view| {
+            let copied = crate::platform::copied_files();
+            if !copied.is_empty() {
+                view.stop_signal_emission_by_name("paste-clipboard");
+                app.attach_files(copied.iter().map(gtk::gio::File::for_path).collect());
+                return;
+            }
             let clipboard = view.clipboard();
             let formats = clipboard.formats();
             if formats.contains_type(gtk::gdk::FileList::static_type()) {
@@ -737,6 +789,11 @@ impl AppState {
             let channel_id = session.selected_channel?;
             session.store.read(|state| {
                 let channel = state.channels.get(&channel_id)?;
+                // Nothing can be written in a forum itself, or a kind of
+                // channel that is not known.
+                if !channel.kind.holds_messages() {
+                    return None;
+                }
                 // A voice channel's chat has a box only while it shows.
                 if channel.kind.is_voice() && !channel.kind.is_text() && !self.side_chat.get() {
                     return None;
@@ -972,7 +1029,7 @@ impl AppState {
         let parts = split_message(&self.outgoing_content(typed), limit).len();
         label.set_text(&format!("{count}/{limit} ×{parts}"));
         label.set_tooltip_text(Some(&format!(
-            "{count} characters is over the {limit} limit: it will be sent as {parts} messages, one after another."
+            "{count} characters is over the {limit} limit: sending asks whether it goes as {parts} messages or as a file."
         )));
     }
 
@@ -989,11 +1046,55 @@ impl AppState {
         TOKENS.with_borrow(|tokens| kc_app::compose::outgoing(typed, tokens, &server_emoji))
     }
 
+    /// Asks how to send a text too long for one message; sends it again once
+    /// answered. Cancel (also what Enter does, so holding it sends nothing)
+    /// leaves the text in the message box.
+    fn ask_how_to_send(self: &Rc<Self>, channel: Snowflake, length: usize, parts: usize, limits: LongSendLimits) {
+        use libadwaita as adw;
+        use adw::prelude::*;
+        let Some((account, _, _)) = self.active() else {
+            return;
+        };
+        let limit = self.message_limit();
+        let dialog = adw::AlertDialog::new(
+            Some("This Message Is Too Long"),
+            Some(&format!(
+                "It has {length} characters and one message holds {limit}.{}",
+                limits.reason()
+            )),
+        );
+        dialog.add_responses(&[
+            ("cancel", "Cancel"),
+            ("messages", &format!("Send as {parts} Messages")),
+            ("file", "Send as a File"),
+        ]);
+        dialog.set_response_enabled("messages", limits.allows(LongSend::Messages));
+        dialog.set_response_enabled("file", limits.allows(LongSend::File));
+        dialog.set_response_appearance("file", adw::ResponseAppearance::Suggested);
+        dialog.set_default_response(Some("cancel"));
+        dialog.set_close_response("cancel");
+        let app = self.clone();
+        dialog.connect_response(None, move |_, response| {
+            let how = match response {
+                "messages" => LongSend::Messages,
+                "file" => LongSend::File,
+                _ => return,
+            };
+            // A notification may have opened another channel meanwhile.
+            if app.is_open(account, channel) {
+                LONG_SEND.set(Some(how));
+                app.send_current();
+            }
+        });
+        dialog.present(Some(&self.window));
+    }
+
     pub(crate) fn send_current(self: &Rc<Self>) {
+        let long_send = LONG_SEND.take();
         let typed = self.composer_text();
         let mut content = self.outgoing_content(&typed);
 
-        let Some((channel, editing, reply_to, uploads)) = self
+        let Some((channel, editing, reply_to, mut uploads)) = self
             .with_session(|session| {
                 Some((
                     session.selected_channel?,
@@ -1009,6 +1110,8 @@ impl AppState {
         let Some((_, http, _)) = self.active() else {
             return;
         };
+        // What a file would hold: names rather than mention codes.
+        let mut readable = typed.trim().to_owned();
         // A slash command runs instead of being sent (a built-in one turns
         // into the text to send).
         if editing.is_none() && uploads.is_empty() && content.starts_with('/') {
@@ -1019,7 +1122,10 @@ impl AppState {
                     }
                     return;
                 }
-                crate::slash::Sent::Text(text) => content = text,
+                crate::slash::Sent::Text(text) => {
+                    readable = text.clone();
+                    content = text;
+                }
                 crate::slash::Sent::NotCommand => {}
             }
         }
@@ -1027,13 +1133,13 @@ impl AppState {
         // editing alike.
         if self.capture.borrow().strip_tracking {
             content = crate::link_tracking::strip_tracking(&content);
+            readable = crate::link_tracking::strip_tracking(&readable);
         }
         if content.is_empty() && uploads.is_empty() {
             return;
         }
-        // Too long for one message: an edit cannot be split, and in
-        // slowmode the second part would be refused; otherwise it goes as
-        // several messages.
+        // Too long for one message: an edit cannot be split; otherwise it
+        // goes as several messages or as a file, as chosen below.
         let limit = self.message_limit();
         // No text (files only) is still one message, carrying the files.
         let mut parts = split_message(&content, limit);
@@ -1042,18 +1148,6 @@ impl AppState {
         }
         if parts.len() > 1 && editing.is_some() {
             self.set_status(&format!("Edits are limited to {limit} characters"));
-            return;
-        }
-        if parts.len() > 1
-            && self
-                .with_session(|session| session.store.read(|state| state.slowmode(channel)))
-                .flatten()
-                .is_some_and(|seconds| seconds > 0)
-        {
-            self.set_status(&format!(
-                "Slowmode is on here, so this can't be split into {} messages: shorten it to {limit} characters",
-                parts.len()
-            ));
             return;
         }
         // Slowmode: keep the text and say how long, rather than sending a
@@ -1068,11 +1162,39 @@ impl AppState {
             return;
         }
 
+        if parts.len() > 1 {
+            let limits = self
+                .with_session(|session| {
+                    session.store.read(|state| LongSendLimits {
+                        slowmode: state.slowmode(channel).is_some_and(|seconds| seconds > 0),
+                        may_attach: state.channels.get(&channel).is_some_and(|open| open.is_private())
+                            || state.permissions_in(channel) & kc_state::permissions::ATTACH_FILES != 0,
+                        files_full: uploads.len() >= 10,
+                    })
+                })
+                .unwrap_or(LongSendLimits { slowmode: false, may_attach: false, files_full: false });
+            match long_send.filter(|how| limits.allows(*how)) {
+                Some(LongSend::Messages) => {}
+                Some(LongSend::File) => {
+                    uploads.push(Upload {
+                        name: LONG_MESSAGE_FILE.to_owned(),
+                        bytes: Arc::new(readable.into_bytes()),
+                    });
+                    parts = vec![String::new()];
+                }
+                None => {
+                    self.ask_how_to_send(channel, content.chars().count(), parts.len(), limits);
+                    return;
+                }
+            }
+        }
+
         // The same text into a third channel within minutes looks like
         // spam: ask first (sending again once confirmed).
         if editing.is_none() && !REPEAT_CONFIRMED.replace(false) && self.would_repeat(channel, &content) {
-            self.ask_repeat(|app| {
+            self.ask_repeat(move |app| {
                 REPEAT_CONFIRMED.set(true);
+                LONG_SEND.set(long_send);
                 app.send_current();
             });
             return;
@@ -2145,6 +2267,7 @@ impl AppState {
 
         let flow = GifGrid::new();
         let scroll = gtk::ScrolledWindow::new();
+        crate::smooth_scroll::attach(&scroll);
         scroll.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
         scroll.set_min_content_height(360);
         scroll.set_min_content_width(380);
@@ -3059,6 +3182,7 @@ impl AppState {
 /// The scrolled area under a picker's search entry.
 fn picker_scroll(child: &gtk::Box) -> gtk::ScrolledWindow {
     let scroll = gtk::ScrolledWindow::new();
+    crate::smooth_scroll::attach(&scroll);
     scroll.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
     scroll.set_min_content_height(280);
     scroll.set_min_content_width(336);
@@ -3249,6 +3373,49 @@ pub(crate) fn is_picture(name: &str, bytes: &[u8]) -> bool {
     upload_kind(name, bytes) == UploadKind::Picture
 }
 
+/// Whether the clipboard holds something the message box attaches.
+fn pastes_as_upload(formats: &gtk::gdk::ContentFormats) -> bool {
+    formats.contains_type(gtk::gdk::FileList::static_type())
+        || formats.contains_type(gtk::gdk::Texture::static_type())
+        || crate::platform::has_copied_files()
+}
+
+/// Makes Paste in `view`'s right-click menu work for pictures and files.
+/// GTK turns the action off whenever it opens the menu (by mouse or
+/// keyboard) with no text on the clipboard; Ctrl+V does not go by it. The
+/// menu is made the first time it opens and shown after that check, so
+/// once it shows is when to turn it back on.
+fn paste_what_is_not_text(view: &gtk::TextView) {
+    let children = view.observe_children();
+    let weak = view.downgrade();
+    let known: RefCell<Vec<glib::WeakRef<gtk::PopoverMenu>>> = RefCell::default();
+    let watch = move |children: &gtk::gio::ListModel| {
+        let mut known = known.borrow_mut();
+        known.retain(|menu| menu.upgrade().is_some());
+        for menu in children.iter::<glib::Object>().flatten().filter_map(|child| child.downcast::<gtk::PopoverMenu>().ok()) {
+            if known.iter().any(|one| one.upgrade().as_ref() == Some(&menu)) {
+                continue;
+            }
+            known.push(menu.downgrade());
+            let weak = weak.clone();
+            menu.connect_map(move |_| {
+                if let Some(view) = weak.upgrade()
+                    && view.is_editable()
+                    && pastes_as_upload(&view.clipboard().formats())
+                {
+                    view.action_set_enabled("clipboard.paste", true);
+                }
+            });
+        }
+    };
+    children.connect_items_changed(move |children, _, _, _| watch(children));
+    // The list of children only tells while someone holds it.
+    let children = RefCell::new(Some(children));
+    view.connect_destroy(move |_| {
+        children.take();
+    });
+}
+
 /// Pastes the clipboard's text into `view` at the cursor, over any
 /// selection, as GTK's own paste would.
 fn paste_text(view: &gtk::TextView) {
@@ -3347,6 +3514,22 @@ const LIMIT_WARNING: usize = 200;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_long_message_is_offered_only_the_ways_it_can_go() {
+        let free = LongSendLimits { slowmode: false, may_attach: true, files_full: false };
+        assert!(free.allows(LongSend::Messages) && free.allows(LongSend::File));
+        assert!(free.reason().is_empty());
+        let slow = LongSendLimits { slowmode: true, ..free };
+        assert!(!slow.allows(LongSend::Messages) && slow.allows(LongSend::File));
+        for no_file in [
+            LongSendLimits { may_attach: false, ..free },
+            LongSendLimits { files_full: true, ..free },
+        ] {
+            assert!(no_file.allows(LongSend::Messages) && !no_file.allows(LongSend::File));
+            assert!(!no_file.reason().is_empty());
+        }
+    }
 
     #[test]
     fn gifs_keep_their_shape_at_the_column_width() {
@@ -3470,4 +3653,79 @@ pub(crate) fn search_members_soon(account: crate::session::AccountId, guild: Sno
             }
         }));
     });
+}
+
+#[cfg(test)]
+mod paste_tests {
+    use super::*;
+
+    /// The message box's own menu, opened as the keyboard does, with only a
+    /// picture on the clipboard: Paste can be clicked, and pastes.
+    #[gtk::test]
+    fn the_menu_pastes_a_picture() {
+        if !gtk::is_initialized() {
+            return;
+        }
+        fn paste_item(widget: &gtk::Widget) -> Option<gtk::Widget> {
+            if widget.type_().name() == "GtkModelButton" && widget.property::<Option<String>>("text").is_some_and(|text| text.contains("Paste")) {
+                return Some(widget.clone());
+            }
+            let mut child = widget.first_child();
+            while let Some(one) = child {
+                if let Some(found) = paste_item(&one) {
+                    return Some(found);
+                }
+                child = one.next_sibling();
+            }
+            None
+        }
+        let run = || {
+            let until = std::time::Instant::now() + std::time::Duration::from_millis(250);
+            while std::time::Instant::now() < until {
+                while glib::MainContext::default().iteration(false) {}
+                std::thread::sleep(std::time::Duration::from_millis(4));
+            }
+        };
+        let view = gtk::TextView::new();
+        paste_what_is_not_text(&view);
+        let pasted = Rc::new(std::cell::Cell::new(0));
+        let count = pasted.clone();
+        view.connect_paste_clipboard(move |view| {
+            view.stop_signal_emission_by_name("paste-clipboard");
+            count.set(count.get() + 1);
+        });
+        let window = gtk::Window::new();
+        window.set_default_size(300, 300);
+        window.set_child(Some(&view));
+        window.present();
+        run();
+        let bytes = glib::Bytes::from_static(&[200; 4 * 4 * 4]);
+        let picture = gtk::gdk::MemoryTexture::new(4, 4, gtk::gdk::MemoryFormat::R8g8b8a8, &bytes, 16);
+        view.clipboard().set_texture(&picture);
+        // Twice: the menu is made once and kept.
+        for time in 1..=2 {
+            view.activate_action("menu.popup", None).expect("the text view has a menu");
+            run();
+            let item = paste_item(view.upcast_ref()).expect("a Paste item");
+            assert!(item.is_sensitive(), "Paste is greyed out");
+            item.emit_by_name::<()>("clicked", &[]);
+            run();
+            assert_eq!(pasted.get(), time);
+        }
+        // A file copied in a file manager, likewise.
+        view.clipboard().set(&gtk::gdk::FileList::from_array(&[gtk::gio::File::for_path("/tmp/a-file")]));
+        view.activate_action("menu.popup", None).expect("the text view has a menu");
+        run();
+        let item = paste_item(view.upcast_ref()).expect("a Paste item");
+        assert!(item.is_sensitive(), "Paste is greyed out for a file");
+        item.emit_by_name::<()>("clicked", &[]);
+        run();
+        assert_eq!(pasted.get(), 3);
+        // Nothing to paste: greyed out, as GTK has it.
+        view.clipboard().set_content(None::<&gtk::gdk::ContentProvider>).expect("cleared");
+        view.activate_action("menu.popup", None).expect("the text view has a menu");
+        run();
+        assert!(!paste_item(view.upcast_ref()).expect("a Paste item").is_sensitive());
+        window.close();
+    }
 }

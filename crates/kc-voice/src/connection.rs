@@ -917,6 +917,14 @@ async fn run(
     let socket = UdpSocket::bind(bind)
         .await
         .map_err(|error| Error::Message(format!("voice udp bind: {error}")))?;
+    // Windows keeps only 64 KB for us, less than a stream's keyframe, which
+    // comes in one burst: whatever is over is lost. (Linux keeps 208 KB.)
+    #[cfg(windows)]
+    {
+        let ours = socket2::SockRef::from(&socket);
+        let asked = ours.set_recv_buffer_size(2 << 20);
+        tracing::info!(asked = asked.is_ok(), bytes = ours.recv_buffer_size().unwrap_or(0), "voice receive buffer");
+    }
     let local = discover_ip(&socket, remote, audio_ssrc).await?;
 
     let mode = modes

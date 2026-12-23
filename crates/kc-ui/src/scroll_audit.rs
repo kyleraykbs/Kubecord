@@ -13,6 +13,10 @@
 //! - the message list never moves within the scrolled content (nothing
 //!   above it, like a loading spinner, pushes it).
 //!
+//! With `KUBECORD_AUDIT_MIDDLE` set it scrolls by middle click
+//! ([`crate::autoscroll`]) instead of the wheel, and the message being
+//! followed must be exactly as far down as the view was scrolled up.
+//!
 //! It prints each fault and a summary, and exits 0 when the audit passed,
 //! 1 when it did not (the `scroll_audit` test runs it).
 
@@ -91,6 +95,31 @@ fn make_pictures(dir: &std::path::Path, count: usize) -> Vec<(String, u32, u32)>
             Some((path.to_string_lossy().into_owned(), width, height))
         })
         .collect()
+}
+
+/// Makes `value` a post as in a busy announcements channel: several large
+/// embeds, each with fields, an author, a footer and pictures.
+fn announcement(value: &mut Value, n: u64, id: u64, pictures: &[(String, u32, u32)]) {
+    let embeds: Vec<Value> = (0..3 + n % 6)
+        .map(|k| {
+            let (path, width, height) = &pictures[((n + k) as usize) % pictures.len()];
+            let picture = |what: &str| json!({"url": format!("file://{path}?{what}-{id}-{k}"), "proxy_url": "", "width": width, "height": height});
+            let fields: Vec<Value> = (0..9)
+                .map(|field| json!({"name": format!("Change {field}"), "inline": field % 3 != 0,
+                    "value": format!("**Fixed** a thing in [part {field}](https://example.com/{field}) \n- `one`\n- *two*")}))
+                .collect();
+            json!({
+                "type": "rich", "title": format!("Release {n}.{k}"), "url": format!("https://example.com/{n}/{k}"), "color": 5_793_266,
+                "description": "A long description with **bold**, *italic*, a [link](https://example.com) and `code`, over several lines.\n".repeat(5),
+                "author": {"name": "Release bot", "icon_url": picture("author")["url"]},
+                "footer": {"text": "Sent by the release bot", "icon_url": picture("footer")["url"]},
+                "thumbnail": picture("thumbnail"), "image": picture("image"), "fields": fields
+            })
+        })
+        .collect();
+    value["content"] = json!(format!("@everyone release {n} 🎉"));
+    value["attachments"] = json!([]);
+    value["embeds"] = json!(embeds);
 }
 
 /// A message of one of many kinds (`n` picks it), with id `id`.
@@ -250,6 +279,158 @@ fn cold_samples(pictures: &[(String, u32, u32)]) -> Vec<(&'static str, Value)> {
     samples
 }
 
+/// The rows of `widget` and below that are higher than what is in them
+/// needs: `(what, px too high)`. Blank space under a part of a message.
+fn too_high(widget: &gtk::Widget, found: &mut Vec<(String, i32)>) {
+    if !widget.is_visible() || !widget.is_child_visible() || widget.height() <= 0 {
+        return;
+    }
+    let stacked = widget
+        .parent()
+        .and_then(|parent| parent.dynamic_cast::<gtk::Orientable>().ok())
+        .is_some_and(|parent| parent.orientation() == gtk::Orientation::Vertical);
+    if (stacked || widget.is::<gtk::ListBoxRow>()) && !widget.vexpands() {
+        // With what the style puts around it, as it is measured.
+        #[allow(deprecated)]
+        let (width, height) = (widget.allocated_width(), widget.allocated_height());
+        let around = (widget.margin_start() + widget.margin_end(), widget.margin_top() + widget.margin_bottom());
+        let (needed, ..) = widget.measure(gtk::Orientation::Vertical, width + around.0);
+        let spare = height + around.1 - needed;
+        if spare.abs() > 2 {
+            found.push((format!("{} {:?}", widget.type_().name(), widget.css_classes()), spare));
+        }
+    }
+    // A text view answers with the height it has worked out so far: its
+    // last line says how high the text really is.
+    if let Some(view) = widget.downcast_ref::<gtk::TextView>() {
+        let end = view.iter_location(&view.buffer().end_iter());
+        let spare = view.height() - (end.y() + end.height() + view.top_margin() + view.bottom_margin());
+        if spare.abs() > 6 {
+            found.push(("the text".to_owned(), spare));
+        }
+        return;
+    }
+    let mut next = widget.first_child();
+    while let Some(child) = next {
+        too_high(&child, found);
+        next = child.next_sibling();
+    }
+}
+
+impl AppState {
+    /// `KUBECORD_DEMO=row-heights`: messages of every kind with reactions
+    /// arrive, change, get previews and reactions and lose them, while
+    /// pictures come late and the window changes width. After each of these
+    /// has had a moment, no part of a message may be higher than what is in
+    /// it. With `KUBECORD_AUDIT_BUSY` every frame takes that many ms.
+    pub(crate) fn row_heights(self: &Rc<Self>, store: &kc_state::Store) {
+        PROFILE.store(2, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("kubecord-audit-{}", std::process::id()));
+        let pictures = make_pictures(&dir, 12);
+        crate::images::set_delivery_delay(Some(image_delay));
+        store.apply(
+            "CHANNEL_CREATE",
+            &json!({"id": CHANNEL.to_string(), "type": 1, "recipients": [{"id": "2", "username": "ada"}]}),
+        );
+        self.with_session_mut(|session| session.fetched.insert(Snowflake::new(CHANNEL)));
+        let now = ((std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |elapsed| elapsed.as_millis() as u64))
+            - 1_420_070_400_000)
+            << 22;
+        let id_of = |index: u64| now - (index + 1) * (60_000u64 << 22);
+        const BLOB: &str = "<:blob:123456789012345678>";
+        let make = |n: u64, id: u64| {
+            let mut value = varied(n, id, &pictures, None);
+            let words = "some words that go on for a while and wrap over several lines ";
+            match n % 7 {
+                0 => value["content"] = json!(format!("{} {BLOB} {}", words.repeat(3), words.repeat(4))),
+                1 => value["content"] = json!(format!("{BLOB} {}\nand a line\nand 🎉 another {}", words, words.repeat(3))),
+                2 => value["content"] = json!(format!("{BLOB}{BLOB}")),
+                3 => announcement(&mut value, 0, id, &pictures),
+                _ => {}
+            }
+            value["reactions"] = json!([{"emoji": {"name": "✨"}, "count": 2, "me": false}, {"emoji": {"name": "👍"}, "count": 5, "me": true}]);
+            value
+        };
+        let first: Vec<kc_state::Message> = (0..24).rev().filter_map(|n| parse(&make(n, id_of(n)))).collect();
+        store.load_history(Snowflake::new(CHANNEL), first);
+        if let Some(channel) = store.read(|state| state.channels.get(&Snowflake::new(CHANNEL)).cloned()) {
+            self.open_channel(channel);
+        }
+        if let Some(busy) = std::env::var("KUBECORD_AUDIT_BUSY").ok().and_then(|ms| ms.parse().ok()) {
+            self.window.add_tick_callback(move |window, _| {
+                window.queue_draw();
+                std::thread::sleep(Duration::from_millis(busy));
+                glib::ControlFlow::Continue
+            });
+        }
+        // KUBECORD_AUDIT_STARVED: nothing that waits for a free moment gets
+        // one, as where frames follow each other without a pause.
+        if std::env::var_os("KUBECORD_AUDIT_STARVED").is_some_and(|on| !on.is_empty()) {
+            glib::idle_add_local_full(glib::Priority::from(gtk::gdk::PRIORITY_REDRAW as i32 + 1), || {
+                std::thread::sleep(Duration::from_millis(1));
+                glib::ControlFlow::Continue
+            });
+        }
+        let live: Vec<(u64, Value)> = (30..37).map(|n| (n, make(n, now + ((n - 29) << 22)))).collect();
+        let (app, store) = (self.clone(), store.clone());
+        glib::spawn_future_local(async move {
+            let faults = Cell::new(0);
+            let settle = |what: String| {
+                let (app, faults) = (app.clone(), &faults);
+                async move {
+                    glib::timeout_future(Duration::from_millis(900)).await;
+                    let rows: Vec<(Snowflake, gtk::ListBoxRow)> = app.chat.borrow().rows.iter().map(|entry| (entry.id, entry.row.clone())).collect();
+                    for (id, row) in rows {
+                        let mut found = Vec::new();
+                        too_high(row.upcast_ref(), &mut found);
+                        for (part, spare) in found {
+                            faults.set(faults.get() + 1);
+                            eprintln!("row-heights: FAULT {what}: message {id}, {part}: {spare} px too high");
+                        }
+                    }
+                }
+            };
+            settle("opened".to_owned()).await;
+            for (n, value) in &live {
+                let id = value["id"].clone();
+                let channel = CHANNEL.to_string();
+                let react = |name: &str, user: &str| json!({"channel_id": channel, "message_id": id, "user_id": user, "emoji": {"name": name}});
+                let mut bare = value.clone();
+                bare["embeds"] = json!([]);
+                bare["reactions"] = json!([]);
+                store.apply("MESSAGE_CREATE", &bare);
+                store.apply("MESSAGE_REACTION_ADD", &react("🎉", "2"));
+                settle(format!("{n} arrived, reacted to")).await;
+                store.apply("MESSAGE_UPDATE", &json!({"id": id, "channel_id": channel, "embeds": value["embeds"]}));
+                glib::timeout_future(Duration::from_millis(60)).await;
+                store.apply("MESSAGE_REACTION_ADD", &react("👍", "3"));
+                settle(format!("{n} got its previews")).await;
+                store.apply("MESSAGE_UPDATE", &json!({"id": id, "channel_id": channel, "embeds": []}));
+                store.apply("MESSAGE_REACTION_REMOVE", &react("🎉", "2"));
+                settle(format!("{n} lost its previews and a reaction")).await;
+            }
+            for width in [700, 1100, 820, 1300] {
+                app.window.set_default_size(width, 800);
+                settle(format!("{width} px wide")).await;
+            }
+            // The chat alone changes width: another panel opens and closes, or
+            // the window is maximized (its own size then stays as it was).
+            for less in [420, 0, 250, 500, 0] {
+                app.messages_scroll.set_margin_end(less);
+                settle(format!("{less} px taken from the chat")).await;
+            }
+            for wide in [true, false] {
+                if wide { app.window.maximize() } else { app.window.unmaximize() };
+                settle(format!("maximized {wide}")).await;
+            }
+            eprintln!("row-heights: {}", if faults.get() == 0 { "PASS" } else { "FAIL" });
+            std::process::exit(i32::from(faults.get() != 0));
+        });
+    }
+}
+
 impl AppState {
     /// Times building a row of each kind of message, cold then warm, and
     /// prints them (`KUBECORD_AUDIT_COLD`): what a first one of a kind
@@ -373,6 +554,9 @@ impl AppState {
             for index in (0..60).rev() {
                 let id = now - (index + 1) * (60_000u64 << 22) - dm;
                 let mut value = varied(index, id, &pictures, previous.as_ref());
+                if std::env::var_os("KUBECORD_AUDIT_EMBEDS").is_some() {
+                    announcement(&mut value, index, id, &pictures);
+                }
                 value["channel_id"] = json!(channel.to_string());
                 messages.extend(parse(&value));
                 previous = Some(value);
@@ -383,14 +567,16 @@ impl AppState {
         self.open_home();
         let last_frame = Rc::new(Cell::new(None::<Instant>));
         let longest = Rc::new(Cell::new(Duration::ZERO));
+        let frames = Rc::new(Cell::new(0u32));
         {
-            let (last_frame, longest) = (last_frame.clone(), longest.clone());
+            let (last_frame, longest, frames) = (last_frame.clone(), longest.clone(), frames.clone());
             self.messages_scroll.root().inspect(|root| {
                 root.add_tick_callback(move |_, _| {
                     let at = Instant::now();
                     if let Some(before) = last_frame.replace(Some(at)) {
                         longest.set(longest.get().max(at - before));
                     }
+                    frames.set(frames.get() + 1);
                     glib::ControlFlow::Continue
                 });
             });
@@ -422,9 +608,11 @@ impl AppState {
                 }
                 let below = view.upper() - view.page_size() - view.value();
                 eprintln!(
-                    "dm-open: click {:6.1} ms, longest frame gap {:6.1} ms, {rows} rows, {below:.0} px from the bottom",
+                    "dm-open: click {:6.1} ms, longest frame gap {:6.1} ms, {} frames, the last {:.0} ms ago, {rows} rows, {below:.0} px from the bottom",
                     click.as_secs_f64() * 1000.0,
-                    longest.get().as_secs_f64() * 1000.0
+                    longest.get().as_secs_f64() * 1000.0,
+                    frames.take(),
+                    last_frame.get().map_or(0.0, |at| at.elapsed().as_secs_f64() * 1000.0)
                 );
             }
             // Twice round: the second time each is met again.
@@ -504,9 +692,11 @@ impl AppState {
         let served = Rc::new(Cell::new(0u32));
         {
             let (pictures, served) = (pictures.clone(), served.clone());
+            let began = Instant::now();
             crate::chat::set_history_source(Some(Rc::new(move |_channel, before: Snowflake, limit: u32| {
                 let page = served.get();
                 served.set(page + 1);
+                eprintln!("scroll-audit: page {} asked for at {:.1} s", page + 1, began.elapsed().as_secs_f32());
                 let count = if page + 1 >= PAGES { limit / 3 } else { limit };
                 let mut values: Vec<Value> = Vec::new();
                 let mut previous: Option<Value> = None;
@@ -528,6 +718,15 @@ impl AppState {
 
         let findings = Rc::new(RefCell::new(Findings::default()));
         let started = Instant::now();
+        // KUBECORD_AUDIT_BUSY: something always moves and every frame takes
+        // this many ms, as on a computer that paints slowly.
+        if let Some(busy) = std::env::var("KUBECORD_AUDIT_BUSY").ok().and_then(|ms| ms.parse().ok()) {
+            self.window.add_tick_callback(move |window, _| {
+                window.queue_draw();
+                std::thread::sleep(Duration::from_millis(busy));
+                glib::ControlFlow::Continue
+            });
+        }
         // Measure after every painted frame.
         let watch = {
             let (app, findings) = (self.clone(), findings.clone());
@@ -568,6 +767,10 @@ impl AppState {
                 }
                 clock.connect_after_paint(move |_| watch());
             }
+            let middle = std::env::var_os("KUBECORD_AUDIT_MIDDLE").is_some();
+            if middle && !crate::autoscroll::drive(&app.messages_scroll, -330.0) {
+                findings.borrow_mut().faults.push("the middle click started nothing".to_owned());
+            }
             // Spin the wheel up: steps 45 ms apart in bursts, pausing now
             // and then, as a person does.
             let tick = Rc::new(Cell::new(0u64));
@@ -590,7 +793,7 @@ impl AppState {
                     return glib::ControlFlow::Break;
                 }
                 // 14 steps on, 4 off.
-                if n % 18 < 14 {
+                if !middle && n % 18 < 14 {
                     crate::smooth_scroll::glide_by(&app.messages_scroll, -1.5);
                 }
                 glib::ControlFlow::Continue
@@ -609,7 +812,12 @@ impl AppState {
         }
         let adjustment = self.messages_scroll.vadjustment();
         let value = adjustment.value();
-        let glide = crate::smooth_scroll::glide_state(&self.messages_scroll);
+        // By middle click there is always more to go: far above, less what
+        // was scrolled so far. Another message is followed every so often.
+        let glide = crate::smooth_scroll::glide_state(&self.messages_scroll).or_else(|| {
+            let travelled = crate::autoscroll::travelled(&self.messages_scroll)?;
+            Some((value - 1_000_000.0 - travelled, u64::from(seen.frames / 100)))
+        });
         let left = glide.map_or(0.0, |(target, _)| target - value);
         let generation = glide.map_or(0, |(_, generation)| generation);
         if glide.is_some() {

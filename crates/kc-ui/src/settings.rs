@@ -134,8 +134,12 @@ pub struct CapturePreferences {
     pub stream_delay_ms: u64,
     /// Send every video packet a second time, 20 ms later.
     pub send_twice: bool,
-    /// Force the software x264 encoder instead of trying VA-API first.
+    /// Force the software x264 encoder instead of trying the graphics card first.
     pub cpu_encoder: bool,
+    /// Windows builds before the card's encoders were tried saved
+    /// `cpu_encoder` as on, which nobody had chosen; it was switched off once.
+    #[serde(default)]
+    pub cpu_encoder_was_reset: bool,
     /// Microphone device node name; empty for the system default.
     pub input_device: String,
     /// Output (speaker/headphone) device node name; empty for the default.
@@ -196,6 +200,8 @@ pub struct CapturePreferences {
     /// Show Discord's captchas in kubecord instead of sending the user to
     /// the browser.
     pub captcha_in_app: bool,
+    /// Windows: the graphics card draws the window, from the next start on.
+    pub draw_on_card: bool,
     /// Ask before, and stop, the actions Discord's spam filter watches
     /// (new DMs, friend requests, server joins) past a safe pace. On by
     /// default; see `safety.rs`.
@@ -300,6 +306,9 @@ pub struct CapturePreferences {
     pub discord_font: bool,
     /// Draw emoji with Twemoji, as Discord does. On by default.
     pub discord_emoji: bool,
+    /// The size of everything in Kubecord's windows, in percent of the
+    /// system's ([`crate::interface_size::CHOICES`]); 0 follows the system.
+    pub interface_size: u16,
     /// See through the main window's background to the desktop behind it.
     /// Off by default.
     pub transparent_background: bool,
@@ -377,6 +386,10 @@ pub struct CapturePreferences {
     /// Each sound's own volume, 0.0 to 1.0, by key; applied on top of
     /// `sound_volume`. A sound not listed plays at 1.0 (100 %).
     pub sound_volumes: std::collections::BTreeMap<String, f32>,
+    /// Which of Discord's sound packs plays.
+    pub sound_pack: kc_app::sound_packs::SoundPack,
+    /// Use the current season's sounds in place of the pack's.
+    pub seasonal_sounds: bool,
 }
 
 impl CapturePreferences {
@@ -430,7 +443,9 @@ impl Default for CapturePreferences {
             retransmit_ms: 2000,
             stream_delay_ms: 0,
             send_twice: false,
-            cpu_encoder: true,
+            // On Windows each encoder is tried before a call uses it.
+            cpu_encoder: cfg!(not(windows)),
+            cpu_encoder_was_reset: true,
             input_device: String::new(),
             output_device: String::new(),
             input_volume: 1.0,
@@ -455,6 +470,7 @@ impl Default for CapturePreferences {
             arrival_motion: true,
             smooth_scrolling: true,
             captcha_in_app: true,
+            draw_on_card: true,
             safety_limits: true,
             send_typing: true,
             auto_idle: false,
@@ -503,6 +519,7 @@ impl Default for CapturePreferences {
             classic_discord_colors: false,
             discord_font: false,
             discord_emoji: true,
+            interface_size: 0,
             transparent_background: false,
             background_opacity: 80,
             kde_transparency_workaround: false,
@@ -533,6 +550,8 @@ impl Default for CapturePreferences {
             sound_volume: 0.6,
             sounds_off: Vec::new(),
             sound_volumes: std::collections::BTreeMap::new(),
+            sound_pack: Default::default(),
+            seasonal_sounds: true,
         }
     }
 }
@@ -610,11 +629,14 @@ impl CapturePreferences {
         // The app's settings in full (defaults filled in), so a declared
         // value deep inside one (logger.viewed.media) has the rest around
         // it, and putting a declared value back on save leaves it complete.
-        let own: Self = config_dir()
+        let mut own: Self = config_dir()
             .ok()
             .and_then(|dir| std::fs::read(dir.join("settings.json")).ok())
             .and_then(|bytes| serde_json::from_slice(&bytes).ok())
             .unwrap_or_default();
+        if cfg!(windows) {
+            own.reset_encoder_once();
+        }
         let imperative = serde_json::to_value(&own).unwrap_or_else(|_| serde_json::Value::Object(Default::default()));
         let system = declared::read(&declared::system_path());
         let user = declared::user_path()
@@ -695,6 +717,7 @@ impl CapturePreferences {
     /// Pushes the chosen devices and volumes into the media pipelines.
     pub fn apply_devices(&self) {
         crate::motion::apply(self);
+        crate::interface_size::apply(self.interface_size);
         crate::smooth_scroll::set(self.smooth_scrolling);
         kc_media::processing::set(self.voice_processing());
         kc_media::audio::set_sending(kc_media::audio::Sending {
@@ -767,6 +790,12 @@ impl CapturePreferences {
         std::fs::write(&path, bytes).map_err(|error| error.to_string())?;
         let _ = kc_core::paths::restrict(&path);
         Ok(())
+    }
+
+    fn reset_encoder_once(&mut self) {
+        if !std::mem::replace(&mut self.cpu_encoder_was_reset, true) {
+            self.cpu_encoder = false;
+        }
     }
 
     fn normalize(&mut self) {
@@ -942,6 +971,19 @@ mod tests {
     }
 
     #[test]
+    fn an_old_encoder_default_is_left_once() {
+        let mut old: CapturePreferences = serde_json::from_str(r#"{"cpu_encoder":true}"#).unwrap();
+        old.reset_encoder_once();
+        assert!(!old.cpu_encoder);
+        // Switched on after that, it stays.
+        old.cpu_encoder = true;
+        let saved = serde_json::to_string(&old).unwrap();
+        let mut again: CapturePreferences = serde_json::from_str(&saved).unwrap();
+        again.reset_encoder_once();
+        assert!(again.cpu_encoder);
+    }
+
+    #[test]
     fn defaults_are_the_recommended_settings() {
         let prefs = CapturePreferences::default();
         assert_eq!((prefs.width, prefs.height, prefs.fps), (1280, 720, 30));
@@ -950,7 +992,8 @@ mod tests {
         assert!(!prefs.send_twice);
         assert_eq!(prefs.keyframe_secs, 0);
         // The processor encodes: every viewer can play what x264 makes.
-        assert!(prefs.cpu_encoder);
+        // On Windows the graphics card does, once it passed its trial.
+        assert_eq!(prefs.cpu_encoder, cfg!(not(windows)));
         assert!(prefs.log_to_file && !prefs.log_detailed);
         assert!(!prefs.use_24_hour);
         // Automatic bitrate stays within what Discord carries for a stream.
@@ -966,6 +1009,18 @@ mod tests {
         let set: CapturePreferences =
             serde_json::from_str(r#"{"use_24_hour_time": true}"#).unwrap();
         assert!(set.use_24_hour);
+    }
+
+    #[test]
+    fn old_settings_get_the_default_pack_and_seasonal_sounds() {
+        use kc_app::sound_packs::SoundPack;
+        let old: CapturePreferences = serde_json::from_str(r#"{"sound_volume": 0.3}"#).unwrap();
+        assert!(old.seasonal_sounds);
+        assert_eq!(old.sound_pack, SoundPack::Classic);
+        let set: CapturePreferences =
+            serde_json::from_str(r#"{"sound_pack": "ducky", "seasonal_sounds": false}"#).unwrap();
+        assert!(!set.seasonal_sounds);
+        assert_eq!(set.sound_pack, SoundPack::Ducky);
     }
 
     #[test]

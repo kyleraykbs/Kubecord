@@ -23,7 +23,7 @@
 //! `"end"`. A mod runs only once switched on in Settings → Activity Mods.
 
 // Without a web view, mods are listed in Settings but never run.
-#![cfg_attr(not(feature = "activities"), allow(dead_code))]
+#![cfg_attr(not(any(windows, feature = "activities")), allow(dead_code))]
 
 use std::path::{Component, Path, PathBuf};
 

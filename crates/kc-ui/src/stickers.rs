@@ -14,6 +14,7 @@ use kc_state::{Message, Sticker, StickerItem, StickerPack};
 
 use kc_app::greeting::{LOTTIE, greet_sticker};
 
+use crate::fitted::Fitted;
 use crate::shell::AppState;
 use crate::video_setup::spawn_local;
 use crate::widgets::label;
@@ -66,14 +67,17 @@ impl AppState {
     pub(crate) fn sticker_picture(self: &Rc<Self>, id: Snowflake, format_type: u8, size: i32, always: bool) -> gtk::Widget {
         let picture = gtk::Picture::new();
         picture.set_can_shrink(true);
-        picture.set_size_request(size, size);
         picture.set_content_fit(gtk::ContentFit::Contain);
         if format_type == LOTTIE {
             self.play_lottie(&picture, &lottie_url(id), size, always);
         } else if let Some(url) = cdn::sticker(id, format_type) {
             self.images.set_picture(&picture, &url);
         }
-        picture.upcast()
+        // Centred, where its place is wider than it.
+        let place = Fitted::new(&picture, (size, size));
+        place.set_halign(gtk::Align::Center);
+        place.set_valign(gtk::Align::Center);
+        place.upcast()
     }
 
     /// Draws a Lottie animation into `picture`, a frame at a time.
@@ -94,7 +98,7 @@ impl AppState {
             let rate = animation.framerate().max(1.0);
             let animation = RefCell::new(animation);
             // Drawn at the screen's scale, so it stays sharp.
-            let pixels = (size * picture.scale_factor().max(1)) as usize;
+            let pixels = size as usize * crate::interface_size::picture_scale(&picture) as usize;
             let draw = move |picture: &gtk::Picture, frame: usize| {
                 let pixels_now = animation.borrow_mut().render(frame, pixels, pixels);
                 picture.set_paintable(Some(&frame_texture(pixels_now, pixels)));
@@ -265,6 +269,7 @@ impl AppState {
         content.append(&search);
         let list = gtk::Box::new(gtk::Orientation::Vertical, 8);
         let scroll = gtk::ScrolledWindow::new();
+        crate::smooth_scroll::attach(&scroll);
         scroll.set_hscrollbar_policy(gtk::PolicyType::Never);
         scroll.set_vexpand(true);
         scroll.set_child(Some(&list));

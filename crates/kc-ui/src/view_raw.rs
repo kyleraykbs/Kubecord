@@ -160,6 +160,7 @@ fn source_view(text: &str) -> gtk::ScrolledWindow {
     view.set_right_margin(12);
     view.buffer().set_text(text);
     let scroll = gtk::ScrolledWindow::new();
+    crate::smooth_scroll::attach(&scroll);
     scroll.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
     scroll.set_child(Some(&view));
     scroll

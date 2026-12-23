@@ -15,6 +15,7 @@ use kc_state::message::{Embed, EmbedMedia};
 use kc_state::{Attachment, State};
 
 use crate::discord_emoji::Segment;
+use crate::fitted::Fitted;
 use crate::markdown::format_size;
 use crate::player::LoopingVideo;
 use crate::rich::{self, Piece};
@@ -44,8 +45,12 @@ pub(crate) enum MediaKind {
     Image,
     /// A video with a poster frame. `file_url` is the directly-playable file
     /// (an uploaded attachment): clicking plays it in an in-app player. `None`
-    /// for a webpage-backed video embed (e.g. YouTube), which opens externally.
-    Video { file_url: Option<String> },
+    /// for a webpage-backed video embed, which plays in the site's own player
+    /// if `web` knows it, else by yt-dlp.
+    Video {
+        file_url: Option<String>,
+        web: Option<crate::web_video::WebVideo>,
+    },
     /// A GIF delivered as a short video (a `gifv` embed, Tenor/Giphy MP4),
     /// played inline, muted and looping, through GStreamer.
     Gif { video_url: String },
@@ -61,6 +66,8 @@ pub(crate) struct Media<'a> {
     pub target: &'a str,
     pub width: u32,
     pub height: u32,
+    /// In an embed's card, where media is smaller.
+    pub in_card: bool,
     pub kind: MediaKind,
     pub spoiler: bool,
     pub description: Option<&'a str>,
@@ -84,9 +91,10 @@ const EMBED_MAX_WIDTH: i32 = 520;
 /// The invite card's maximum width, so it does not stretch across the chat.
 const INVITE_WIDTH: i32 = 432;
 
-/// Largest inline media preview, in logical pixels.
-const MEDIA_MAX_WIDTH: f64 = 420.0;
-const MEDIA_MAX_HEIGHT: f64 = 300.0;
+/// The largest a picture or video is shown in a message, as on Discord, and
+/// in an embed's card, in the interface's pixels.
+const MEDIA_MOST: (u32, u32) = (550, 350);
+const CARD_MEDIA_MOST: (u32, u32) = (420, 300);
 const INLINE_EMOJI: i32 = 22;
 const JUMBO_EMOJI: i32 = 48;
 
@@ -292,7 +300,18 @@ fn local_video_poster(picture: &gtk::Picture, uri: &str) {
     let Some(path) = crate::images::local_path(uri).filter(|path| path.exists()) else {
         return;
     };
-    let media = gtk::MediaFile::for_filename(&path);
+    let picture = picture.downgrade();
+    crate::platform::when_media_ready(move || {
+        if let Some(picture) = picture.upgrade()
+            && kc_media::init().is_ok()
+        {
+            poster_of(&picture, &path);
+        }
+    });
+}
+
+fn poster_of(picture: &gtk::Picture, path: &std::path::Path) {
+    let media = gtk::MediaFile::for_filename(path);
     media.set_muted(true);
     // The media file keeps itself (through this handler) until a frame or
     // an error arrives; then the cycle is broken.
@@ -318,9 +337,14 @@ fn local_video_poster(picture: &gtk::Picture, uri: &str) {
 }
 
 fn fit(width: u32, height: u32) -> (i32, i32) {
+    fit_in(width, height, MEDIA_MOST)
+}
+
+/// The size of media in a box of `most`: never enlarged.
+fn fit_in(width: u32, height: u32, most: (u32, u32)) -> (i32, i32) {
     let (width, height) = (f64::from(width.max(1)), f64::from(height.max(1)));
-    let scale = (MEDIA_MAX_WIDTH / width)
-        .min(MEDIA_MAX_HEIGHT / height)
+    let scale = (f64::from(most.0) / width)
+        .min(f64::from(most.1) / height)
         .min(1.0);
     (
         (width * scale).round().max(16.0) as i32,
@@ -445,30 +469,6 @@ fn link_at(view: &gtk::TextView, links: &Links, x: f64, y: f64) -> Option<String
             .find(|(link, _)| link == tag)
             .map(|(_, uri)| uri.clone())
     })
-}
-
-/// Frames a text view is watched for after appearing or a resize.
-const SETTLE_FRAMES: u32 = 30;
-
-/// Asks a text view's parent to measure it again whenever its height (for
-/// its width) differs from what it was given, for [`SETTLE_FRAMES`] frames.
-pub(crate) fn settle_height(view: &gtk::TextView) {
-    let frames = std::cell::Cell::new(0);
-    view.add_tick_callback(move |view, _| {
-        let width = view.width();
-        if width > 0 {
-            let (height, ..) = view.measure(gtk::Orientation::Vertical, width);
-            if height != view.height() {
-                view.queue_resize();
-            }
-        }
-        frames.set(frames.get() + 1);
-        if frames.get() < SETTLE_FRAMES {
-            glib::ControlFlow::Continue
-        } else {
-            glib::ControlFlow::Break
-        }
-    });
 }
 
 /// A message split at its code blocks.
@@ -725,7 +725,7 @@ impl AppState {
         guild: Option<Snowflake>,
         resolver: &StateResolver,
     ) -> gtk::Widget {
-        let view = gtk::TextView::new();
+        let view = crate::rich_text::RichText::new();
         view.set_editable(false);
         view.set_cursor_visible(false);
         view.set_wrap_mode(gtk::WrapMode::WordChar);
@@ -734,11 +734,11 @@ impl AppState {
         let links: Rc<Links> = Rc::default();
         let pieces = Rc::new(pieces);
         let emoji_texts: Rc<EmojiTexts> = Rc::default();
-        self.fill_emoji_text(&view, &pieces, resolver, false, &links, &emoji_texts);
+        self.fill_emoji_text(view.upcast_ref(), &pieces, resolver, false, &links, &emoji_texts);
         // For copying a selection across messages, which reaches this view.
         EMOJI_TEXTS.with_borrow_mut(|views| {
             views.retain(|(view, _)| view.upgrade().is_some());
-            views.push((view.downgrade(), emoji_texts.clone()));
+            views.push((view.upcast_ref::<gtk::TextView>().downgrade(), emoji_texts.clone()));
         });
         // Copying gives each emoji image as text (the emoji, or `:name:`),
         // not the blank a text view gives an embedded widget.
@@ -789,32 +789,6 @@ impl AppState {
             view.set_cursor_from_name(Some(if over { "pointer" } else { "text" }));
         });
         view.add_controller(motion);
-        // A text view first measures itself before it knows its width (so
-        // as if every word wrapped), and does not ask again once it does:
-        // ask on the next frame, when it has its real width.
-        // A text view first measures itself before it knows its width (as if
-        // every word wrapped) and does not ask its parent again once its text
-        // wraps at the real width, so check for a short while after it
-        // appears, and again when the window's width changes.
-        let resized: Rc<RefCell<Option<(gtk::Window, glib::SignalHandlerId)>>> = Rc::default();
-        let on_resize = resized.clone();
-        view.connect_map(move |view| {
-            settle_height(view);
-            if let Some(window) = view.root().and_downcast::<gtk::Window>() {
-                let weak = view.downgrade();
-                let id = window.connect_default_width_notify(move |_| {
-                    if let Some(view) = weak.upgrade() {
-                        settle_height(&view);
-                    }
-                });
-                on_resize.replace(Some((window, id)));
-            }
-        });
-        view.connect_unmap(move |_| {
-            if let Some((window, id)) = resized.take() {
-                window.disconnect(id);
-            }
-        });
         view.upcast()
     }
 
@@ -940,6 +914,7 @@ impl AppState {
                 target: &attachment.url,
                 width,
                 height,
+                in_card: false,
                 kind: if attachment.is_video() {
                     // Play the original file (not the transcoded proxy) in-app.
                     let file_url = if attachment.url.is_empty() {
@@ -949,6 +924,7 @@ impl AppState {
                     };
                     MediaKind::Video {
                         file_url: Some(file_url),
+                        web: None,
                     }
                 } else if attachment.is_gif() {
                     MediaKind::AnimatedGif
@@ -1260,15 +1236,15 @@ impl AppState {
         let picture = gtk::Picture::new();
         picture.set_can_shrink(true);
         picture.set_content_fit(gtk::ContentFit::Contain);
-        picture.set_size_request(-1, 160);
         picture.add_css_class("kc-media");
         picture.set_overflow(gtk::Overflow::Hidden);
         // Take the fitted size once, from the first frame (a GIF swaps the
         // paintable every frame; resizing each time would be wasted work).
         let sized = Rc::new(std::cell::Cell::new(false));
         let overlay = gtk::Overlay::new();
-        let clamp = max_width(&overlay, MEDIA_MAX_WIDTH as i32);
-        let frame = clamp.downgrade();
+        // A place of some size until then.
+        let place = Fitted::new(&overlay, (160, 160));
+        let frame = place.downgrade();
         picture.connect_paintable_notify(move |picture| {
             if sized.get() {
                 return;
@@ -1277,12 +1253,8 @@ impl AppState {
                 let (width, height) = (paintable.intrinsic_width(), paintable.intrinsic_height());
                 if width > 0 && height > 0 {
                     sized.set(true);
-                    let (width, height) = fit(width as u32, height as u32);
-                    picture.set_size_request(width, height);
-                    // Narrow the frame to the picture so the GIF tag sits on it.
                     if let Some(frame) = frame.upgrade() {
-                        frame.set_maximum_size(width);
-                        frame.set_tightening_threshold(width);
+                        frame.set_size(fit(width as u32, height as u32));
                     }
                 }
             }
@@ -1342,7 +1314,7 @@ impl AppState {
         picture.add_controller(click);
         picture.set_cursor_from_name(Some("pointer"));
         self.attach_media_menu(&picture, links);
-        Some(clamp.upcast())
+        Some(place.upcast())
     }
 
     /// A preview of an image, video or GIF, sized to keep its aspect; or,
@@ -1350,14 +1322,15 @@ impl AppState {
     fn media_preview(self: &Rc<Self>, media: Media, tile: Option<(i32, i32)>) -> gtk::Widget {
         let (display_width, display_height) = match tile {
             Some(tile) => cover(media.width, media.height, tile),
+            None if media.in_card => fit_in(media.width, media.height, CARD_MEDIA_MOST),
             None => fit(media.width, media.height),
         };
-        let scale = self.window.scale_factor().max(1) as u32;
+        let scale = crate::interface_size::picture_scale(&self.window);
         let (pixel_width, pixel_height) =
             (display_width as u32 * scale, display_height as u32 * scale);
         // A video file's poster is a still frame the media proxy renders on
         // request; a webpage video's is its thumbnail image.
-        let video_file = matches!(media.kind, MediaKind::Video { file_url: Some(_) });
+        let video_file = matches!(media.kind, MediaKind::Video { file_url: Some(_), .. });
         let url = if video_file {
             cdn::video_poster(media.still, pixel_width, pixel_height)
         } else {
@@ -1367,23 +1340,9 @@ impl AppState {
         let picture = gtk::Picture::new();
         picture.set_can_shrink(true);
         picture.set_content_fit(gtk::ContentFit::Cover);
-        // A video's frame keeps its size before its poster arrives (or when
-        // it has none), so the play badge sits in the middle of it and the
-        // video played in it fills it.
-        let fixed_width =
-            tile.is_some() || media.still.is_empty() || matches!(media.kind, MediaKind::Video { .. });
-        if tile.is_none() {
-            picture.set_size_request(if fixed_width { display_width } else { -1 }, display_height);
-        }
-        // A spoiler is not loaded until revealed, and an empty picture is
-        // as narrow as its cover's text. An empty paintable of the media's
-        // size stands in (until the media replaces it), so the covered
-        // frame measures exactly as the media will, and revealing it does
-        // not move the chat.
-        let placeholder = (media.spoiler && !fixed_width)
-            .then(|| gtk::gdk::Paintable::new_empty(display_width, display_height));
-        if let Some(placeholder) = &placeholder {
-            picture.set_paintable(Some(placeholder));
+        // A video's still may be of any shape; its player fills the frame.
+        if tile.is_none() && !matches!(media.kind, MediaKind::Video { .. }) {
+            crate::fitted::show_whole(&picture, (display_width, display_height));
         }
         picture.add_css_class("kc-media");
         picture.set_overflow(gtk::Overflow::Hidden);
@@ -1414,6 +1373,11 @@ impl AppState {
                 badge.append(&play);
                 overlay.add_overlay(&badge);
                 overlay.add_css_class("kc-video-frame");
+                if matches!(media.kind, MediaKind::Video { web: Some(_), .. }) {
+                    // How the video finds its place again when the message is
+                    // drawn anew.
+                    overlay.set_widget_name(media.target);
+                }
                 cover.push(badge.clone().upcast());
                 marks.push(badge.upcast());
             }
@@ -1481,10 +1445,9 @@ impl AppState {
                     // cached) is quicker, the still must not cover it, which
                     // left the GIF frozen until clicked.
                     let weak = picture.downgrade();
-                    let placeholder = placeholder.clone();
                     app.images.load(&still, move |texture| {
                         if let Some(picture) = weak.upgrade()
-                            && picture.paintable().is_none_or(|shown| Some(&shown) == placeholder.as_ref())
+                            && picture.paintable().is_none()
                         {
                             picture.set_paintable(Some(texture));
                         }
@@ -1546,8 +1509,7 @@ impl AppState {
         }
 
         // What a click does: open the in-app image viewer (images and real
-        // GIFs, which it animates), play an uploaded video in the in-app player,
-        // open a webpage-backed video embed externally, or -- for an inline
+        // GIFs, which it animates), play a video in place, or -- for an inline
         // `gifv`, an MP4 the viewer cannot animate -- nothing (it keeps playing
         // inline instead).
         enum OnClick {
@@ -1555,6 +1517,8 @@ impl AppState {
             Viewer(String),
             /// Play in place: a video file, or a page yt-dlp can read.
             Inline(crate::video_player::InlineSource),
+            /// Play in the site's own player.
+            Web(crate::web_video::WebVideo),
         }
         let action = match &media.kind {
             // A real GIF opens animated in the viewer, pointed at the original
@@ -1562,9 +1526,10 @@ impl AppState {
             MediaKind::AnimatedGif => OnClick::Viewer(animate_url.clone()),
             MediaKind::Image => OnClick::Viewer(media.target.to_owned()),
             MediaKind::Video {
-                file_url: Some(file),
+                file_url: Some(file), ..
             } => OnClick::Inline(crate::video_player::InlineSource::Direct(file.clone())),
-            MediaKind::Video { file_url: None } => {
+            MediaKind::Video { web: Some(web), .. } => OnClick::Web(web.clone()),
+            MediaKind::Video { file_url: None, web: None } => {
                 OnClick::Inline(crate::video_player::InlineSource::Page(media.target.to_owned()))
             }
             MediaKind::Gif { .. } => OnClick::Nothing,
@@ -1583,7 +1548,7 @@ impl AppState {
                     file: Some(animate_url.clone()),
                     kind: MediaType::Gif,
                 },
-                MediaKind::Video { file_url } => MediaLinks {
+                MediaKind::Video { file_url, .. } => MediaLinks {
                     link: media.target.to_owned(),
                     file: file_url.clone(),
                     kind: MediaType::Video,
@@ -1602,8 +1567,8 @@ impl AppState {
                 MediaKind::Image => Some((ItemKind::Image, media.target.to_owned())),
                 MediaKind::AnimatedGif => Some((ItemKind::AnimatedGif, animate_url.clone())),
                 MediaKind::Gif { video_url } => Some((ItemKind::GifVideo, video_url.clone())),
-                MediaKind::Video { file_url: Some(file) } => Some((ItemKind::Video, file.clone())),
-                MediaKind::Video { file_url: None } => None,
+                MediaKind::Video { file_url: Some(file), .. } => Some((ItemKind::Video, file.clone())),
+                MediaKind::Video { file_url: None, .. } => None,
             };
             if let Some((kind, target)) = item {
                 // A video's still is its poster only when the media proxy
@@ -1651,6 +1616,15 @@ impl AppState {
                             app.play_inline(&frame, cover.clone(), source.clone(), link.clone());
                         }
                     }
+                    OnClick::Web(video) => {
+                        if let Some(frame) = frame.upgrade() {
+                            let place = crate::web_video::Place {
+                                frame: frame.downgrade(),
+                                cover: cover.iter().map(|widget| widget.downgrade()).collect(),
+                            };
+                            app.play_web_video(place, video, link.clone());
+                        }
+                    }
                     OnClick::Nothing => {}
                 }
             });
@@ -1661,7 +1635,7 @@ impl AppState {
         if tile.is_some() {
             return overlay.upcast();
         }
-        max_width(&overlay, display_width).upcast()
+        Fitted::new(&overlay, (display_width, display_height)).upcast()
     }
 
     /// Downloads a GIF's video and, once its first frame is decoded, shows it
@@ -1674,23 +1648,30 @@ impl AppState {
             else {
                 return;
             };
-            let shown = picture.downgrade();
-            let player = LoopingVideo::new(&path, move |paintable| {
-                if let Some(picture) = shown.upgrade() {
-                    picture.set_paintable(Some(&paintable));
+            let (app, picture) = (Rc::downgrade(&app), picture.downgrade());
+            crate::platform::when_media_ready(move || {
+                let (Some(app), Some(picture)) = (app.upgrade(), picture.upgrade()) else {
+                    return;
+                };
+                let shown = picture.downgrade();
+                let player = LoopingVideo::new(&path, move |paintable| {
+                    if let Some(picture) = shown.upgrade() {
+                        picture.set_paintable(Some(&paintable));
+                    }
+                });
+                match player {
+                    Some(player) => app.register_player(picture.upcast_ref(), player),
+                    None => tracing::debug!("gif playback unavailable; showing the still"),
                 }
             });
-            match player {
-                Some(player) => app.register_player(picture.upcast_ref(), player),
-                None => tracing::debug!("gif playback unavailable; showing the still"),
-            }
         });
     }
 
-    /// A link preview or rich embed.
+    /// A link preview or rich embed of a message with `text`.
     pub(crate) fn embed_widget(
         self: &Rc<Self>,
         embed: &Embed,
+        text: &str,
         guild: Option<Snowflake>,
         state: &State,
     ) -> Option<gtk::Widget> {
@@ -1746,6 +1727,7 @@ impl AppState {
                     target: &target,
                     width,
                     height,
+                    in_card: false,
                     kind: match video {
                         Some(video_url) => MediaKind::Gif { video_url },
                         None if animated_original.is_some() => MediaKind::AnimatedGif,
@@ -1783,6 +1765,7 @@ impl AppState {
                 target: &source,
                 width,
                 height,
+                in_card: false,
                 kind: if gif {
                     MediaKind::Gif {
                         video_url: source.clone(),
@@ -1790,6 +1773,7 @@ impl AppState {
                 } else {
                     MediaKind::Video {
                         file_url: Some(source.clone()),
+                        web: None,
                     }
                 },
                 spoiler: false,
@@ -1881,13 +1865,13 @@ impl AppState {
             );
             let picture = gtk::Picture::new();
             picture.set_can_shrink(true);
-            picture.set_size_request(thumb_width.max(16), thumb_height.max(16));
-            picture.set_valign(gtk::Align::Start);
+            let place = Fitted::new(&picture, (thumb_width.max(16), thumb_height.max(16)));
+            place.set_valign(gtk::Align::Start);
             picture.add_css_class("kc-media");
             picture.set_overflow(gtk::Overflow::Hidden);
             self.images
                 .set_picture(&picture, &cdn::resized(&url, 160, 160));
-            row.append(&picture);
+            row.append(&place);
         }
         card.append(&row);
 
@@ -1910,10 +1894,14 @@ impl AppState {
                 target: &target,
                 width,
                 height,
+                in_card: true,
                 kind: if kind == "video" {
-                    // A webpage-backed video embed (its target is a page, not a
-                    // media file), so it opens externally.
-                    MediaKind::Video { file_url: None }
+                    // Its target is a page, not a media file.
+                    let player = embed.video.as_ref().and_then(|video| video.url.as_deref());
+                    MediaKind::Video {
+                        file_url: None,
+                        web: crate::web_video::WebVideo::of(&target, player, text),
+                    }
                 } else {
                     MediaKind::Image
                 },
@@ -1954,9 +1942,12 @@ mod tests {
 
     #[test]
     fn media_fits_inside_the_preview_box() {
-        assert_eq!(fit(4000, 3000), (400, 300));
+        assert_eq!(fit(4000, 3000), (467, 350));
+        assert_eq!(fit(1024, 1024), (350, 350));
+        assert_eq!(fit(1100, 100), (550, 50));
+        // Never enlarged.
         assert_eq!(fit(100, 50), (100, 50));
-        assert_eq!(fit(840, 100), (420, 50));
+        assert_eq!(fit_in(1024, 1024, CARD_MEDIA_MOST), (300, 300));
     }
 
     #[test]

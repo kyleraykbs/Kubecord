@@ -20,6 +20,9 @@ libadwaita.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 
+[target.'cfg(target_os = "linux")'.dependencies]
+libc.workspace = true
+
 [features]
 default = ["captcha", "activities"]
 captcha = ["kc-ui/captcha"]

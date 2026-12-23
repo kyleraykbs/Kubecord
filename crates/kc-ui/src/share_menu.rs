@@ -149,6 +149,7 @@ impl AppState {
             page.append(&settings);
         }
         let scroll = gtk::ScrolledWindow::new();
+        crate::smooth_scroll::attach(&scroll);
         scroll.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
         scroll.set_propagate_natural_height(true);
         scroll.set_max_content_height(560);
@@ -257,6 +258,7 @@ impl AppState {
         }
         page.append(&recovery);
         let scroll = gtk::ScrolledWindow::new();
+        crate::smooth_scroll::attach(&scroll);
         scroll.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
         scroll.set_child(Some(&page));
 

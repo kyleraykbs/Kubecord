@@ -14,7 +14,7 @@ use kc_app::session::{self, AccountId, Command, UiEvent, VoiceUiState};
 use kc_app::volumes::{self, Volumes};
 use kc_core::Snowflake;
 use kc_http::cdn;
-use kc_state::{Channel, ChannelType, State, StoreEvent, permissions};
+use kc_state::{Channel, ChannelType, StartCall, State, StoreEvent, permissions};
 use kc_video::plug::Incoming;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -510,10 +510,9 @@ impl Shared {
         if mine && ((here && !inner.calls.leaving()) || inner.calls.joining == Some(id)) {
             return;
         }
-        let http = session.http.clone();
         let (refused, alone) = session.store.read(|state| {
             let people = state.voice_states.values().filter(|voice| voice.channel_id == Some(id)).count();
-            (refusal(state, &channel, people), !others_in(state, id))
+            (refusal(state, &channel, people), state.start_call(id) != StartCall::Join)
         });
         if let Some(refused) = refused {
             return self.notice(refused);
@@ -533,20 +532,21 @@ impl Shared {
             inner.calls.left = None;
             inner.calls.account = Some(account);
         }
+        // Starting a call rings the others; joining one going does not.
+        let ring = ring && channel.is_private() && alone;
         self.command(Command::JoinVoice {
             account,
             guild_id: channel.guild_id,
             channel_id: id,
+            ring,
         });
         let calls = &mut inner.calls;
         calls.joining = Some(id);
         calls.link = Link::Connecting;
         calls.joins += 1;
         calls.calling = None;
-        // Starting a call rings the others; joining one going does not.
-        if ring && channel.is_private() && alone {
+        if ring {
             calls.calling = Some((id, Instant::now()));
-            self.runtime.spawn(async move { http.ring_call(id).await });
             let shared = self.clone();
             self.runtime.spawn(async move {
                 tokio::time::sleep(RING_LIMIT).await;
@@ -926,7 +926,8 @@ impl Shared {
         let mine = {
             let mut inner = self.lock();
             // We are in the call that rings: answered on another device.
-            if let (StoreEvent::VoiceStateUpdated { .. }, Some((rung, channel))) = (event, inner.calls.ringing)
+            if let (StoreEvent::VoiceStateUpdated { .. } | StoreEvent::VoiceStatesReplaced, Some((rung, channel))) =
+                (event, inner.calls.ringing)
                 && rung == account
                 && inner.aside(account, |inner| inner.session.as_ref().is_some_and(|session| session.store.read(|state| {
                     let me = state.my_id();
@@ -942,7 +943,7 @@ impl Shared {
             mine
         };
         match event {
-            StoreEvent::VoiceStateUpdated { .. } if mine => {
+            StoreEvent::VoiceStateUpdated { .. } | StoreEvent::VoiceStatesReplaced if mine => {
                 let mut inner = self.call_side();
                 let inner = &mut *inner;
                 if let (Some(session), Some((channel, _))) = (&inner.session, inner.calls.calling)
@@ -954,6 +955,7 @@ impl Shared {
             }
             StoreEvent::Ready
             | StoreEvent::VoiceStateUpdated { .. }
+            | StoreEvent::VoiceStatesReplaced
             | StoreEvent::CallStartUpdated(_)
             | StoreEvent::GuildAdded(_)
             | StoreEvent::ChannelUpdated(_)

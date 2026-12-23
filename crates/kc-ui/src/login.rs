@@ -215,6 +215,7 @@ impl LoginPage {
         form.append(&note);
         clamp.set_child(Some(&form));
         let scroll = gtk::ScrolledWindow::new();
+        crate::smooth_scroll::attach(&scroll);
         scroll.set_hscrollbar_policy(gtk::PolicyType::Never);
         scroll.set_child(Some(&clamp));
 

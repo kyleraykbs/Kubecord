@@ -536,7 +536,11 @@ impl Shared {
             Request::Servers => return self.draw(|session| to_json(session.store.read(view::servers))),
             Request::Channels { server } => {
                 let hidden = self.lock().admin.show_hidden;
-                return self.draw(|session| to_json(session.store.read(|state| view::channels(state, server, hidden))));
+                return self.draw(|session| {
+                    let voice = session.voice.as_ref().map(|voice| voice.channel_id);
+                    let open: Vec<Snowflake> = session.selected_channel.into_iter().chain(voice).collect();
+                    to_json(session.store.read(|state| view::channels(state, server, hidden, &open)))
+                });
             }
             Request::Dms => return self.draw(|session| to_json(session.store.read(|state| view::dms(state, &pins(state))))),
             Request::OpenServer { server } => return self.open_server(server),
@@ -1396,7 +1400,7 @@ impl Shared {
         let last = session.last_channel.get(&server).copied();
         session.store.read(|state| {
             let channels: Vec<Channel> = state
-                .channel_tree(server)
+                .channel_list(server, &[])
                 .into_iter()
                 .flat_map(|section| section.channels)
                 .collect();

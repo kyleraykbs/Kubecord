@@ -134,11 +134,11 @@ impl AppState {
         // is resized while Settings is open.
         let fit = |window: &adw::ApplicationWindow, dialog: &adw::Dialog| {
             let (width, height) = (window.width(), window.height());
-            let (width, height) = if width > 0 && height > 0 {
+            let (width, height) = crate::interface_size::inner_size(if width > 0 && height > 0 {
                 (width, height)
             } else {
                 window.default_size()
-            };
+            });
             dialog.set_content_width(((f64::from(width) * 0.9) as i32).clamp(360, 1600));
             dialog.set_content_height(((f64::from(height) * 0.9) as i32).clamp(400, 1200));
         };
@@ -635,6 +635,73 @@ impl AppState {
         preview
     }
 
+    /// Which kind of sounds plays: the seasonal switch (returned as well)
+    /// and the packs, each with a sample.
+    fn sound_pack_group(self: &Rc<Self>) -> (adw::PreferencesGroup, adw::SwitchRow) {
+        use kc_app::sound_packs::SoundPack;
+
+        let group = adw::PreferencesGroup::new();
+        group.set_title("Sound Pack");
+        group.set_description(Some(
+            "Which kind of sounds to use. Sounds a pack doesn't have play Discord's default.",
+        ));
+        let seasonal = self.pref_switch(
+            "Seasonal Sounds",
+            &crate::sounds::season_text(),
+            |prefs| prefs.seasonal_sounds,
+            |prefs, on| prefs.seasonal_sounds = on,
+            "seasonal_sounds",
+        );
+        let app = self.clone();
+        seasonal.connect_active_notify(move |_| app.sound_choice_changed());
+        group.add(&seasonal);
+
+        let chosen = self.capture.borrow().sound_pack;
+        let mut first: Option<gtk::CheckButton> = None;
+        for pack in SoundPack::ALL {
+            let row = adw::ActionRow::builder().title(pack.title()).subtitle(pack.contents()).build();
+            let check = gtk::CheckButton::new();
+            check.set_valign(gtk::Align::Center);
+            match &first {
+                Some(first) => check.set_group(Some(first)),
+                None => first = Some(check.clone()),
+            }
+            check.set_active(pack == chosen);
+            if pack == chosen {
+                mark_declared(&row, "sound_pack");
+            }
+            let app = self.clone();
+            check.connect_toggled(move |check| {
+                if check.is_active() {
+                    app.update_prefs(|prefs| prefs.sound_pack = pack);
+                    app.sound_choice_changed();
+                }
+            });
+            row.add_prefix(&check);
+            row.set_activatable_widget(Some(&check));
+
+            let play = gtk::Button::from_icon_name("media-playback-start-symbolic");
+            play.add_css_class("flat");
+            play.set_valign(gtk::Align::Center);
+            play.set_tooltip_text(Some("Play a sample"));
+            let (app, shown) = (self.clone(), row.downgrade());
+            play.connect_clicked(move |play| {
+                // One at a time while it downloads.
+                play.set_sensitive(false);
+                let (play, shown) = (play.downgrade(), shown.clone());
+                app.play_pack_sample(pack, move |played| {
+                    if let (Some(play), Some(row)) = (play.upgrade(), shown.upgrade()) {
+                        play.set_sensitive(true);
+                        row.set_subtitle(if played { pack.contents() } else { "The sample could not be downloaded" });
+                    }
+                });
+            });
+            row.add_suffix(&play);
+            group.add(&row);
+        }
+        (group, seasonal)
+    }
+
     /// Interface sounds: on or off, how loud, where they come from, and
     /// each one with a preview.
     fn sounds_page(self: &Rc<Self>) -> gtk::Box {
@@ -697,6 +764,8 @@ impl AppState {
         board_row.add_suffix(&board);
         general.add(&board_row);
         page.append(&general);
+        let (packs, seasonal) = self.sound_pack_group();
+        page.append(&packs);
 
         let source = adw::PreferencesGroup::new();
         source.set_title("Discord's Sounds");
@@ -783,7 +852,11 @@ impl AppState {
         // Each row says where its sound comes from, and follows downloads.
         let show_sources = {
             let app = Rc::downgrade(self);
+            let seasonal = seasonal.downgrade();
             move || {
+                if let Some(seasonal) = seasonal.upgrade() {
+                    seasonal.set_subtitle(&crate::sounds::season_text());
+                }
                 let Some(app) = app.upgrade() else {
                     return false;
                 };
@@ -1634,13 +1707,13 @@ impl AppState {
         let see_through = adw::SwitchRow::new();
         see_through.set_title("Transparent Background");
         mark_declared(&see_through, "transparent_background");
-        see_through.set_subtitle("Let the desktop behind the window show through its background.");
+        see_through.set_subtitle(crate::platform::TRANSPARENCY_TEXT);
         see_through.set_subtitle_lines(0);
         see_through.set_active(self.capture.borrow().transparent_background);
         let opacity = adw::SpinRow::with_range(1.0, 100.0, 1.0);
         opacity.set_title("Background Opacity");
         mark_declared(&opacity, "background_opacity");
-        opacity.set_subtitle("Percent: 100 is solid, lower lets more of the desktop through.");
+        opacity.set_subtitle("Percent: 100 is solid, lower lets more of what is behind through.");
         opacity.set_subtitle_lines(0);
         opacity.set_digits(0);
         opacity.set_value(f64::from(self.capture.borrow().background_opacity.clamp(1, 100)));
@@ -1671,15 +1744,25 @@ impl AppState {
         workaround.connect_active_notify(move |row| {
             let on = row.is_active();
             app.update_prefs(|prefs| prefs.kde_transparency_workaround = on);
-            crate::decorations::set_server_side(&app.window, on);
+            crate::platform::set_server_side(&app.window, on);
         });
         window.add(&see_through);
         window.add(&opacity);
+        workaround.set_visible(crate::platform::HAS_KDE_WORKAROUND);
         window.add(&workaround);
         page.append(&window);
 
         let text = adw::PreferencesGroup::new();
-        text.set_title("Text");
+        text.set_title("Text and Size");
+        let size = self.pref_choice(
+            "Interface Size",
+            "Text, icons and pictures alike. Automatic is the size your system asks for.",
+            &crate::interface_size::CHOICES,
+            |prefs| prefs.interface_size,
+            |prefs, size| prefs.interface_size = size,
+            "interface_size",
+        );
+        text.add(&size);
         let font = adw::SwitchRow::new();
         font.set_title("Use Discord's Font");
         mark_declared(&font, "discord_font");
@@ -1845,6 +1928,27 @@ impl AppState {
         group.add(&test_row);
         page.append(&group);
 
+        #[cfg(windows)]
+        {
+            let group = adw::PreferencesGroup::new();
+            group.set_title("Drawing");
+            let on_card = adw::SwitchRow::new();
+            on_card.set_title("Draw on the Graphics Card");
+            mark_declared(&on_card, "draw_on_card");
+            on_card.set_subtitle(
+                "Faster. Turn it off if the window has black edges or looks wrong. Changes when Kubecord next starts.",
+            );
+            on_card.set_active(self.capture.borrow().draw_on_card);
+            let app = self.clone();
+            on_card.connect_active_notify(move |row| {
+                let active = row.is_active();
+                app.update_prefs(|prefs| prefs.draw_on_card = active);
+                crate::platform::try_card_again();
+            });
+            group.add(&on_card);
+            page.append(&group);
+        }
+
         // Debug: the log helps work out what went wrong in a call. It stays
         // on this computer.
         let group = adw::PreferencesGroup::new();
@@ -1931,6 +2035,31 @@ impl AppState {
             }
         });
         size.add_suffix(&open);
+        #[cfg(windows)]
+        {
+            let copy = gtk::Button::with_label("Copy to Desktop");
+            copy.set_valign(gtk::Align::Center);
+            copy.set_tooltip_text(Some("Makes \"Kubecord log.txt\", to send to somebody who helps you"));
+            let app = self.clone();
+            copy.connect_clicked(move |_| match crate::logging::copy_to_desktop() {
+                Ok(_) => app.tell("\"Kubecord log.txt\" is on your desktop.", 5),
+                Err(error) => app.tell(&format!("Could not copy the log: {error}"), 5),
+            });
+            size.add_suffix(&copy);
+        }
+        let copy = gtk::Button::with_label("Copy File");
+        copy.set_valign(gtk::Align::Center);
+        copy.set_tooltip_text(Some("Copies the log as a file, to paste into a chat"));
+        let app = self.clone();
+        copy.connect_clicked(move |_| {
+            let copied =
+                crate::logging::copy_to_share().and_then(|path| crate::platform::copy_file(&app.window, &path));
+            match copied {
+                Ok(()) => app.tell("Log file copied. Paste it into a chat to send it.", 5),
+                Err(error) => app.tell(&format!("Could not copy the log: {error}"), 5),
+            }
+        });
+        size.add_suffix(&copy);
         group.add(&size);
         page.append(&group);
         page
@@ -2505,7 +2634,7 @@ impl AppState {
         noise.set_title("Noise Suppression");
         mark_declared(&noise, "noise_suppression");
         noise.set_subtitle(
-            "Removes steady background noise. Standard keeps your voice natural; Strong (RNNoise) also takes out keyboards and fans and costs a little more processor time.",
+            "Removes steady background noise. Standard keeps your voice natural; Strong also takes out keyboards and mouse clicks and sends only speech, so music or an instrument is cut.",
         );
         noise.set_subtitle_lines(0);
         noise.set_model(Some(&gtk::StringList::new(

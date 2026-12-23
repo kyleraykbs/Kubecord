@@ -39,14 +39,10 @@ static APM: Mutex<Option<Apm>> = Mutex::new(None);
 
 /// What the library is asked to do for `settings`: `None` when nothing.
 fn config_for(settings: &VoiceProcessing) -> Option<config::Config> {
-    // Strong suppression is RNNoise, in the capture pipeline; the library's
-    // own stands in only where RNNoise is missing.
-    let rnnoise = settings.noise_suppression == NoiseSuppression::Strong
-        && crate::processing::element_available("audiornnoise");
     let noise = match settings.noise_suppression {
         NoiseSuppression::Off => None,
         NoiseSuppression::Standard => Some(config::NoiseSuppressionLevel::Moderate),
-        NoiseSuppression::Strong if rnnoise => None,
+        // RNNoise and its gate come after it (`denoise`).
         NoiseSuppression::Strong => Some(config::NoiseSuppressionLevel::High),
     };
     if !settings.echo_cancellation && noise.is_none() && !settings.auto_gain {

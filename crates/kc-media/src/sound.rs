@@ -43,11 +43,11 @@ impl Sound {
 /// Where sounds play: the configured output, or the default one.
 pub(crate) fn output_sink() -> Result<gst::Element> {
     let sink = match crate::devices::output_device() {
-        Some(device) => gst::ElementFactory::make("pulsesink")
+        Some(device) => gst::ElementFactory::make(crate::elements::OUTPUT)
             .property("device", device)
             .build(),
-        None if gst::ElementFactory::find("pulsesink").is_some() => {
-            gst::ElementFactory::make("pulsesink").build()
+        None if gst::ElementFactory::find(crate::elements::OUTPUT).is_some() => {
+            gst::ElementFactory::make(crate::elements::OUTPUT).build()
         }
         None => gst::ElementFactory::make("autoaudiosink").build(),
     }
@@ -66,13 +66,13 @@ pub(crate) fn output_sink() -> Result<gst::Element> {
 
 /// Plays `path` at `volume` (0.0-1.0) on the sound output.
 pub fn play(path: &Path, volume: f64, looping: bool) -> Result<Sound> {
-    gst::init().map_err(|error| Error::Message(format!("gstreamer init: {error}")))?;
+    crate::init()?;
     play_on(path, volume, looping, output_sink()?)
 }
 
 /// Plays `path` into `sink` (tests use a `fakesink`).
 pub fn play_on(path: &Path, volume: f64, looping: bool, sink: gst::Element) -> Result<Sound> {
-    gst::init().map_err(|error| Error::Message(format!("gstreamer init: {error}")))?;
+    crate::init()?;
     let uri = glib::filename_to_uri(path, None)
         .map_err(|error| Error::Message(format!("sound path: {error}")))?;
     let playbin = gst::ElementFactory::make("playbin")
@@ -259,7 +259,7 @@ mod tests {
         let path = std::env::temp_dir().join(format!("kubecord-sound-{}.mp3", std::process::id()));
         let encode = gst::parse::launch(&format!(
             "audiotestsrc num-buffers=20 ! audioconvert ! lamemp3enc ! filesink location={}",
-            path.display()
+            crate::elements::quoted(&path.to_string_lossy())
         ))
         .unwrap();
         encode.set_state(gst::State::Playing).unwrap();

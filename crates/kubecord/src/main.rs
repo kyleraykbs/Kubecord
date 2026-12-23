@@ -1,7 +1,31 @@
+// No console window behind Kubecord on Windows.
+#![cfg_attr(windows, windows_subsystem = "windows")]
+
 fn main() -> glib::ExitCode {
+    #[cfg(target_os = "linux")]
+    if kc_ui::decoder_trial() {
+        return glib::ExitCode::SUCCESS;
+    }
+    #[cfg(target_os = "linux")]
     use_freedesktop_notifications();
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    give_pictures_back();
+    #[cfg(windows)]
+    if kc_ui::media_helper() {
+        return glib::ExitCode::SUCCESS;
+    }
     kc_ui::logging::init();
     kc_ui::run()
+}
+
+/// Has memory for pictures (128 KB and more) taken from the system one by one
+/// and given back when freed. By default glibc raises that limit to 32 MB as
+/// pictures are freed; later ones then leave holes it keeps: 140 MB after a
+/// look through 50 channels.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+fn give_pictures_back() {
+    // SAFETY: called before any thread exists.
+    unsafe { libc::mallopt(libc::M_MMAP_THRESHOLD, 128 * 1024) };
 }
 
 /// Sends desktop notifications straight to the notification daemon
@@ -11,6 +35,7 @@ fn main() -> glib::ExitCode {
 /// GNOME Shell is not running -- dropping every notification silently. Inside
 /// a Flatpak the portal is the only way out, so it is left alone there, and an
 /// explicit `GNOTIFICATION_BACKEND` from the user always wins.
+#[cfg(target_os = "linux")]
 fn use_freedesktop_notifications() {
     let sandboxed = std::path::Path::new("/.flatpak-info").exists();
     if sandboxed || std::env::var_os("GNOTIFICATION_BACKEND").is_some() {

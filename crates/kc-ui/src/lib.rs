@@ -6,6 +6,7 @@ mod add_app;
 mod activities;
 mod activity_mods;
 mod animation;
+mod autoscroll;
 mod call_bar;
 mod call_timer;
 pub mod app;
@@ -42,31 +43,39 @@ mod composer;
 mod upload_compress;
 mod connection_icons;
 mod devices;
+mod dialog_drag;
 mod new_server;
 mod content;
 mod declared;
+#[cfg(target_os = "linux")]
 mod decorations;
 mod demo;
 mod discord_emoji;
 mod drafts;
 mod features_page;
+mod fitted;
 mod friends;
 mod gif_favorites;
 mod group_dm;
 mod image_viewer;
 mod interactions;
+mod interface_size;
 mod images;
 mod live;
 pub mod logging;
 mod logger;
 mod login;
 mod markdown;
+mod max_width;
 mod media_menu;
 mod media_overlay;
 mod media_proxy;
 mod media_stream;
 mod members;
+mod heavy;
+mod memory;
 mod permissions_view;
+mod rich_text;
 mod person_settings;
 mod hidden_channels;
 mod history_stack;
@@ -78,6 +87,7 @@ mod name_status;
 mod notifications;
 mod removals;
 mod ping;
+mod platform;
 mod play_glyph;
 mod rail_pill;
 mod player;
@@ -103,6 +113,7 @@ mod sounds;
 mod spelling;
 mod stalls;
 mod style;
+mod text_edges;
 mod theme;
 mod tile_grid;
 mod video_info;
@@ -112,8 +123,23 @@ mod video_setup;
 mod view_raw;
 mod voice;
 mod who_reacted;
+mod web_video;
 mod widgets;
 mod windows;
 
 pub use app::{build_app, run};
 pub(crate) use kc_app::{emoji_usage, link_tracking, rich};
+
+/// Settles which media plugins are used and does a helper's work if this
+/// process is one (see `kc_media::startup`). First thing in `main`.
+#[cfg(windows)]
+pub fn media_helper() -> bool {
+    kc_media::startup::prepare();
+    kc_media::startup::helper()
+}
+
+/// Tries a graphics card's decoder if this process was started for that.
+#[cfg(target_os = "linux")]
+pub fn decoder_trial() -> bool {
+    kc_media::decoders::helper()
+}

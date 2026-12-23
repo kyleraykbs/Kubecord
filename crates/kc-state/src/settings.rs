@@ -97,6 +97,8 @@ pub struct ChannelOverride {
     pub mute: Mute,
     /// One of [`level`]; [`level::INHERIT`] when the channel has none.
     pub message_notifications: u8,
+    /// See [`ChannelOverride::CHOSEN`].
+    pub flags: u64,
 }
 
 impl Default for ChannelOverride {
@@ -104,17 +106,22 @@ impl Default for ChannelOverride {
         Self {
             mute: Mute::default(),
             message_notifications: level::INHERIT,
+            flags: 0,
         }
     }
 }
 
 impl ChannelOverride {
+    /// In [`ChannelOverride::flags`]: picked for the list in Browse Channels.
+    pub const CHOSEN: u64 = 1 << 12;
+
     fn parse(value: &Value) -> Self {
         Self {
             mute: Mute::parse(value),
             message_notifications: value["message_notifications"]
                 .as_u64()
                 .map_or(level::INHERIT, |level| level as u8),
+            flags: value["flags"].as_u64().unwrap_or(0),
         }
     }
 }
@@ -137,9 +144,15 @@ pub struct GuildSettings {
     /// is on; a guild with no settings entry has it on too (see
     /// [`GuildSettings::mobile_push_of`]).
     pub mobile_push: bool,
+    /// See [`GuildSettings::CHOOSES_CHANNELS`].
+    pub flags: u64,
 }
 
 impl GuildSettings {
+    /// In [`GuildSettings::flags`]: only channels picked in Browse Channels
+    /// are listed ("Show All Channels" is off).
+    pub const CHOOSES_CHANNELS: u64 = 1 << 14;
+
     /// Whether a guild's notifications reach the phone, given its settings
     /// entry if it has one (none means Discord's default: on).
     pub fn mobile_push_of(settings: Option<&Self>) -> bool {
@@ -183,6 +196,7 @@ impl GuildSettings {
                 mute_scheduled_events: value["mute_scheduled_events"].as_bool().unwrap_or(false),
                 hide_muted_channels: value["hide_muted_channels"].as_bool().unwrap_or(false),
                 mobile_push: value["mobile_push"].as_bool().unwrap_or(true),
+                flags: value["flags"].as_u64().unwrap_or(0),
             },
         )
     }

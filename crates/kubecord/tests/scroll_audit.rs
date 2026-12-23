@@ -10,6 +10,21 @@ use std::time::{Duration, Instant};
 
 /// Runs the audit with `profile` (fast, slow or mixed) at `hz`.
 fn audit(profile: &str, hz: u32) {
+    audit_by(profile, hz, false);
+}
+
+/// The same, scrolling by wheel or (`middle`) by middle click.
+fn audit_by(profile: &str, hz: u32, middle: bool) {
+    let mut settings = vec![("KUBECORD_AUDIT_PROFILE", profile)];
+    if middle {
+        settings.push(("KUBECORD_AUDIT_MIDDLE", "1"));
+    }
+    demo("scroll-audit", hz, &settings);
+}
+
+/// Runs a demo that checks itself, on a hidden display of its own.
+fn demo(name: &str, hz: u32, settings: &[(&str, &str)]) {
+    static RUN: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
     let Ok(runtime) = std::env::var("XDG_RUNTIME_DIR") else {
         eprintln!("skipped: no XDG_RUNTIME_DIR");
         return;
@@ -18,8 +33,9 @@ fn audit(profile: &str, hz: u32) {
         eprintln!("skipped: weston is not installed (it is in the dev shell)");
         return;
     }
-    let socket = format!("kc-audit-{}-{profile}-{hz}", std::process::id());
-    let scratch = std::env::temp_dir().join(format!("kubecord-audit-test-{}-{profile}-{hz}", std::process::id()));
+    let run = format!("{}-{}", std::process::id(), RUN.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
+    let socket = format!("kc-audit-{run}");
+    let scratch = std::env::temp_dir().join(format!("kubecord-audit-test-{run}"));
     let _ = std::fs::create_dir_all(&scratch);
     let mut weston = Command::new("weston")
         .args([
@@ -40,11 +56,12 @@ fn audit(profile: &str, hz: u32) {
     while !path.exists() && started.elapsed() < Duration::from_secs(10) {
         std::thread::sleep(Duration::from_millis(50));
     }
-    let output = Command::new(env!("CARGO_BIN_EXE_kubecord"))
+    let mut kubecord = Command::new(env!("CARGO_BIN_EXE_kubecord"));
+    let output = kubecord
+        .envs(settings.iter().copied())
         .env("WAYLAND_DISPLAY", &socket)
         .env("GDK_BACKEND", "wayland")
-        .env("KUBECORD_DEMO", "scroll-audit")
-        .env("KUBECORD_AUDIT_PROFILE", profile)
+        .env("KUBECORD_DEMO", name)
         .env("XDG_CONFIG_HOME", &scratch)
         .env("XDG_CACHE_HOME", &scratch)
         .env("XDG_DATA_HOME", &scratch)
@@ -55,12 +72,12 @@ fn audit(profile: &str, hz: u32) {
     let _ = std::fs::remove_dir_all(&scratch);
     let report: Vec<String> = String::from_utf8_lossy(&output.stderr)
         .lines()
-        .filter(|line| line.starts_with("scroll-audit:"))
+        .filter(|line| line.starts_with(&format!("{name}:")))
         .map(str::to_owned)
         .collect();
     assert!(
         output.status.success() && report.iter().any(|line| line.ends_with("PASS")),
-        "scroll audit ({profile}, {hz} Hz) failed:\n{}",
+        "{name} ({settings:?}, {hz} Hz) failed:\n{}",
         report.join("\n")
     );
 }
@@ -81,6 +98,16 @@ fn scrolling_through_history_is_perfect_at_144_hz_with_everything_slow() {
 }
 
 #[test]
+fn middle_click_scrolling_through_history_is_perfect_with_mixed_timing() {
+    audit_by("mixed", 144, true);
+}
+
+#[test]
+fn middle_click_scrolling_through_history_is_perfect_with_everything_slow() {
+    audit_by("slow", 60, true);
+}
+
+#[test]
 fn scrolling_through_history_is_perfect_at_60_hz() {
     audit("mixed", 60);
 }
@@ -93,4 +120,14 @@ fn scrolling_through_history_is_perfect_at_60_hz_with_everything_slow() {
 #[test]
 fn scrolling_through_history_is_perfect_at_240_hz() {
     audit("fast", 240);
+}
+
+#[test]
+fn no_message_keeps_blank_space_under_its_text() {
+    demo("row-heights", 60, &[]);
+}
+
+#[test]
+fn nor_where_nothing_waiting_for_a_free_moment_gets_one() {
+    demo("row-heights", 60, &[("KUBECORD_AUDIT_STARVED", "1"), ("KUBECORD_AUDIT_BUSY", "45")]);
 }

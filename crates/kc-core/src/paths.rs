@@ -23,8 +23,12 @@ pub fn data_dir() -> Result<PathBuf> {
     {
         return Ok(PathBuf::from(dir).join(APP));
     }
-    dirs::data_dir()
-        .map(|dir| dir.join(APP))
+    // Windows has one local folder for a program's data and its cache.
+    #[cfg(windows)]
+    let dir = dirs::data_local_dir().map(|dir| dir.join(APP).join("data"));
+    #[cfg(not(windows))]
+    let dir = dirs::data_dir().map(|dir| dir.join(APP));
+    dir
         .ok_or(Error::NoConfigDir)
 }
 
@@ -35,8 +39,11 @@ pub fn cache_dir() -> Result<PathBuf> {
     {
         return Ok(PathBuf::from(dir).join(APP));
     }
-    dirs::cache_dir()
-        .map(|dir| dir.join(APP))
+    #[cfg(windows)]
+    let dir = dirs::cache_dir().map(|dir| dir.join(APP).join("cache"));
+    #[cfg(not(windows))]
+    let dir = dirs::cache_dir().map(|dir| dir.join(APP));
+    dir
         .ok_or(Error::NoConfigDir)
 }
 
@@ -64,5 +71,7 @@ pub fn restrict(path: &Path) -> Result<()> {
             },
         )?;
     }
+    #[cfg(not(unix))]
+    let _ = path;
     Ok(())
 }

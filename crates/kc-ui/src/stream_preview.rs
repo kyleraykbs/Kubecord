@@ -21,6 +21,15 @@ use crate::shell::AppState;
 /// How long a preview's address (or its absence) is reused. Discord
 /// replaces a stream's still every few minutes.
 const FRESH_FOR: Duration = Duration::from_secs(30);
+/// How long "it has none" is reused: a stream just started gets one within
+/// seconds.
+const MISSING_FOR: Duration = Duration::from_secs(2);
+/// When a stream's tile without a still asks again, after each answer.
+const ASK_AGAIN: [u64; 5] = [2, 3, 5, 10, 30];
+
+fn fresh(asked: &Instant, url: &Option<String>) -> bool {
+    asked.elapsed() < if url.is_some() { FRESH_FOR } else { MISSING_FOR }
+}
 
 /// How long the pointer rests on a row before its preview shows.
 const HOVER_DELAY: Duration = Duration::from_millis(350);
@@ -45,7 +54,7 @@ impl AppState {
         let known = KNOWN.with_borrow(|known| {
             known
                 .get(key)
-                .filter(|(asked, _)| asked.elapsed() < FRESH_FOR)
+                .filter(|(asked, url)| fresh(asked, url))
                 .map(|(_, url)| url.clone())
         });
         if let Some(url) = known {
@@ -85,7 +94,7 @@ impl AppState {
 
     fn stream_preview_answered(self: &Rc<Self>, key: String, url: Option<String>) {
         KNOWN.with_borrow_mut(|known| {
-            known.retain(|_, (asked, _)| asked.elapsed() < FRESH_FOR);
+            known.retain(|_, (asked, url)| fresh(asked, url));
             known.insert(key.clone(), (Instant::now(), url.clone()));
         });
         let waiters = WAITING.with_borrow_mut(|waiting| waiting.remove(&key)).unwrap_or_default();
@@ -112,6 +121,22 @@ impl AppState {
                 return;
             };
             app.images.set_picture(&picture, url);
+        });
+    }
+
+    /// Fills a stream tile's `picture`, asking again for a while when the
+    /// stream has no preview yet (it was just started).
+    pub(crate) fn follow_stream_preview(self: &Rc<Self>, key: String, picture: &gtk::Picture, asked: usize) {
+        let (app, weak) = (Rc::downgrade(self), picture.downgrade());
+        self.fill_stream_preview(&key.clone(), picture, move || {
+            let Some(wait) = ASK_AGAIN.get(asked) else {
+                return;
+            };
+            glib::timeout_add_local_once(Duration::from_secs(*wait), move || {
+                if let (Some(app), Some(picture)) = (app.upgrade(), weak.upgrade()) {
+                    app.follow_stream_preview(key, &picture, asked + 1);
+                }
+            });
         });
     }
 

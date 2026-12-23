@@ -8,6 +8,7 @@ use kc_state::{ChannelType, MemberListItem, State};
 pub const MAX_MEMBER_ROWS: usize = 400;
 
 /// A heading, or someone.
+#[derive(Clone, PartialEq)]
 pub enum MemberRow {
     Header(String),
     Member {

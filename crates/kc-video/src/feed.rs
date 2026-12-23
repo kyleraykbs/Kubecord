@@ -97,6 +97,15 @@ impl VideoFeed {
         feed.decoder = Some(Box::new(decoder));
     }
 
+    /// Puts `decoder` in the place of the one attached, once `before` has
+    /// run; no frame goes to either in between.
+    pub fn replace(&self, decoder: impl FnMut(Vec<u8>) + Send + 'static, before: impl FnOnce()) {
+        if let Ok(mut feed) = self.feed.lock() {
+            before();
+            feed.decoder = Some(Box::new(decoder));
+        }
+    }
+
     pub fn detach(&self) {
         if let Ok(mut feed) = self.feed.lock() {
             feed.decoder = None;
