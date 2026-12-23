@@ -70,6 +70,7 @@ mod media_overlay;
 mod media_proxy;
 mod media_stream;
 mod members;
+mod memory;
 mod permissions_view;
 mod person_settings;
 mod hidden_channels;

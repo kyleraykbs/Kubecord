@@ -2399,6 +2399,8 @@ impl AppState {
             }
             // `scroll-audit`: see `scroll_audit`.
             "scroll-audit" => self.scroll_audit(&store),
+            // `memory`: see `memory`.
+            "memory" => self.demo_memory(&store),
             // `person-settings`: Ada's settings dialog (from the cog on her
             // profile), with her messages kept forever.
             "person-settings" => {

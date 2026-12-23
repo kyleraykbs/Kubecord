@@ -168,6 +168,7 @@ pub fn run() -> glib::ExitCode {
         crate::smooth_scroll::set(state.capture.borrow().smooth_scrolling);
         state.install_notification_actions(app);
         crate::platform::install(&state);
+        state.watch_memory();
 
         let receiver = ui_rx_slot
             .borrow_mut()
