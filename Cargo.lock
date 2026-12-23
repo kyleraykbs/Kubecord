@@ -2371,6 +2371,7 @@ dependencies = [
  "gdk4-wayland",
  "glib",
  "gstreamer",
+ "gstreamer-video",
  "gtk4",
  "image-webp",
  "kc-app",

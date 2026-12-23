@@ -112,6 +112,13 @@ mod imp {
             let Some(pipeline) = self.pipeline.borrow().clone() else {
                 return false;
             };
+            // Not loaded yet: `message` starts it. Set playing now, the sink
+            // may start before it knows the pipeline's time; the first
+            // picture then looks days late, the decoder skips all the others
+            // and the video is over at once.
+            if !self.prepared.get() {
+                return true;
+            }
             // Played again after the end: from the start. The pipeline is
             // still at its end (GTK only marks the stream ended), and set
             // playing there it would end again at once.
@@ -159,7 +166,7 @@ mod imp {
             kc_media::init().ok()?;
             let pipeline = gst::Pipeline::new();
             let sink = gst::ElementFactory::make("gtk4paintablesink").build().ok()?;
-            crate::live::take_plain_memory(&sink);
+            crate::live::prepare_sink(&sink);
             let paintable = sink.property::<gdk::Paintable>("paintable");
             // The picture and its size follow the sink's.
             let weak = obj.downgrade();
@@ -299,6 +306,11 @@ mod imp {
                             duration.is_some(),
                             duration.map_or(0, |d| d.useconds() as i64),
                         );
+                        if obj.is_playing()
+                            && let Some(pipeline) = self.pipeline.borrow().clone()
+                        {
+                            let _ = pipeline.set_state(gst::State::Playing);
+                        }
                     } else if self.seeking.replace(false) {
                         obj.seek_success();
                         let position = self.pipeline.borrow().as_ref().and_then(|p| p.query_position::<gst::ClockTime>());
@@ -525,7 +537,12 @@ mod tests {
                 stream.imp().build(&stream).unwrap();
                 picture.set_paintable(Some(&stream));
                 stream.play();
-                turn(500);
+                for _ in 0..20 {
+                    turn(300);
+                    if stream.timestamp() > 0 {
+                        break;
+                    }
+                }
                 assert!(stream.intrinsic_width() == 1280 && stream.timestamp() > 0);
                 picture.set_paintable(None::<&gdk::Paintable>);
                 drop(stream);

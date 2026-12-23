@@ -33,7 +33,7 @@ impl LoopingVideo {
         let sink = gst::ElementFactory::make("gtk4paintablesink")
             .build()
             .ok()?;
-        crate::live::take_plain_memory(&sink);
+        crate::live::prepare_sink(&sink);
         let paintable = sink.property::<gdk::Paintable>("paintable");
         let uri = glib::filename_to_uri(path, None).ok()?;
         let pipeline = gst::ElementFactory::make("playbin")
@@ -287,7 +287,7 @@ pub(crate) mod tests {
         let elements = video.pipeline.downcast_ref::<gst::Bin>().unwrap().iterate_recurse();
         let names: Vec<_> = elements.into_iter().flatten().map(|element| element.name()).collect();
         assert!(names.iter().any(|name| name.starts_with("avdec_h264")), "{names:?}");
-        // In plain memory (see `take_plain_memory`).
+        // In plain memory (see `prepare_sink`).
         assert!(held().1 <= before, "{} {before}", held().1);
         let _ = std::fs::remove_file(file);
     }

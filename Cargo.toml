@@ -58,7 +58,7 @@ futures-util = "0.3"
 glib = "0.22"
 gstreamer = "0.25"
 gstreamer-app = { version = "0.25", features = ["v1_24"] }
-gstreamer-video = "0.25"
+gstreamer-video = { version = "0.25", features = ["v1_24"] }
 gtk = { package = "gtk4", version = "0.11" }
 libadwaita = "0.9"
 webkit6 = "0.6"

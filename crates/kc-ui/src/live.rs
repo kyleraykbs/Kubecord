@@ -3,15 +3,23 @@
 use std::sync::Arc;
 
 use gstreamer as gst;
+use gstreamer_video as gst_video;
 use gstreamer::prelude::*;
 use gtk::gdk;
 
 use kc_media::decode::{VideoDecoder, VideoFeed};
 
-/// Has `sink` (a `gtk4paintablesink`) take pictures in plain memory. It
-/// offers decoders shared memory (udmabuf) that a card can read from, and
-/// GTK's Vulkan renderer never lets go of one such picture of each video.
-pub(crate) fn take_plain_memory(sink: &gst::Element) {
+/// Prepares a `gtk4paintablesink`, before it is used.
+///
+/// It takes pictures in plain memory: it offers decoders shared memory
+/// (udmabuf) that a card can read from, and GTK's Vulkan renderer never lets
+/// go of one such picture of each video.
+///
+/// And colours are shown as sent, as browsers do. GTK would convert them from
+/// a television's brightness curve to a computer screen's, which washes
+/// everything out: a grey of 128 was drawn as 140.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub(crate) fn prepare_sink(sink: &gst::Element) {
     let Some(pad) = sink.static_pad("sink") else { return };
     // Pull: after the sink has answered.
     pad.add_probe(gst::PadProbeType::QUERY_DOWNSTREAM | gst::PadProbeType::PULL, |_, info| {
@@ -27,6 +35,42 @@ pub(crate) fn take_plain_memory(sink: &gst::Element) {
         }
         gst::PadProbeReturn::Ok
     });
+    pad.add_probe(gst::PadProbeType::EVENT_DOWNSTREAM, |_, info| {
+        let shown = info.event().and_then(|event| match event.view() {
+            gst::EventView::Caps(caps) => as_sent(caps.caps()),
+            _ => None,
+        });
+        if let (Some(caps), Some(event)) = (shown, info.event_mut()) {
+            *event = gst::event::Caps::builder(&caps).seqnum(event.seqnum()).build();
+        }
+        gst::PadProbeReturn::Ok
+    });
+}
+
+/// `caps` with the screen's own primaries and brightness curve, for video in
+/// the usual range (not HDR). None if there is nothing to change.
+fn as_sent(caps: &gst::CapsRef) -> Option<gst::Caps> {
+    use gst_video::{VideoColorPrimaries, VideoColorimetry, VideoTransferFunction};
+    let about = caps.structure(0)?;
+    let colours = match about.get::<&str>("colorimetry") {
+        Ok(colours) => colours.parse::<VideoColorimetry>().ok()?,
+        // Not said: by the size, as GStreamer does. RGB needs nothing.
+        Err(_) => {
+            let format = about.get::<&str>("format").unwrap_or_default();
+            if format != "DMA_DRM" && format.parse::<gst_video::VideoFormat>().is_ok_and(|format| gst_video::VideoFormatInfo::from_format(format).is_rgb()) {
+                return None;
+            }
+            let large = about.get::<i32>("height").is_ok_and(|height| height > 576);
+            if large { "bt709" } else { "bt601" }.parse().ok()?
+        }
+    };
+    if matches!(colours.transfer(), VideoTransferFunction::Smpte2084 | VideoTransferFunction::AribStdB67) {
+        return None;
+    }
+    let shown = VideoColorimetry::new(colours.range(), colours.matrix(), VideoTransferFunction::Srgb, VideoColorPrimaries::Bt709);
+    let mut caps = caps.to_owned();
+    caps.make_mut().set("colorimetry", shown.to_string());
+    Some(caps)
 }
 
 /// `picture` with what it needs in front of it. On Linux GTK itself takes
@@ -34,7 +78,7 @@ pub(crate) fn take_plain_memory(sink: &gst::Element) {
 /// while drawing.
 #[cfg(target_os = "linux")]
 fn shown_through(picture: &gst::Element) -> Option<gst::Element> {
-    take_plain_memory(picture);
+    prepare_sink(picture);
     Some(picture.clone())
 }
 
@@ -194,6 +238,40 @@ mod tests {
 
     fn known_decoders() -> Vec<String> {
         std::env::var("KC_DECODERS").map(|names| names.split(',').map(str::to_owned).collect()).unwrap_or_default()
+    }
+
+    /// Colours in between come out as they went in, whatever the size of the
+    /// video: nothing is adapted to another kind of screen.
+    #[gtk::test]
+    fn colours_are_shown_as_sent() {
+        if !gtk::is_initialized() {
+            return;
+        }
+        kc_media::decoders::use_only(&known_decoders().iter().map(String::as_str).collect::<Vec<_>>());
+        let picture = gtk::Picture::new();
+        let window = window(&picture, 640, 360);
+        for (width, height, matrix) in [(640, 360, "bt601"), (1280, 720, "bt709")] {
+            for colour in [[0x80, 0x80, 0x80], [0x30, 0x30, 0x30], [0x40, 0x60, 0x90], [0xc0, 0x50, 0x40]] {
+                let [red, green, blue] = colour;
+                let stream = frames(&format!(
+                    "videotestsrc num-buffers=3 pattern=solid-color foreground-color=0xff{red:02x}{green:02x}{blue:02x} \
+                     ! video/x-raw,format=I420,width={width},height={height},framerate=30/1,colorimetry={matrix} \
+                     ! x264enc tune=zerolatency bitrate=8000 ! video/x-h264,profile=constrained-baseline"
+                ));
+                let feed = Arc::new(VideoFeed::default());
+                let video = LiveVideo::start(feed.clone()).unwrap();
+                picture.set_paintable(Some(&video.paintable));
+                for frame in &stream {
+                    feed.push(frame.clone(), kc_media::video::is_keyframe(frame));
+                }
+                turn(300);
+                let (_, _, pixels) = seen(&video, &window);
+                let at = pixels.len() / 8 * 4 + width as usize * 2;
+                let got = &pixels[at..at + 3];
+                assert!(got.iter().zip(colour).all(|(got, sent): (&u8, u8)| got.abs_diff(sent) < 6), "{matrix} {colour:02x?} {got:02x?}");
+            }
+        }
+        kc_media::decoders::use_only(&[]);
     }
 
     /// Each decoder of KC_DECODERS shows what the processor's does, through

@@ -16,6 +16,7 @@ emojis = "0.9"
 flate2 = "1"
 glib.workspace = true
 gstreamer.workspace = true
+gstreamer-video.workspace = true
 gtk = { workspace = true, features = ["v4_14"] }
 # WebP has no GdkPixbuf loader on most systems; decode it in-process.
 image-webp = "0.2"
