@@ -3210,6 +3210,15 @@ impl AppState {
                     video: false,
                 }]);
                 self.open_channel(general);
+                // KUBECORD_AUDIT_BUSY: something always moves and every frame
+                // takes this many ms, as on a computer that paints slowly.
+                if let Some(busy) = std::env::var("KUBECORD_AUDIT_BUSY").ok().and_then(|ms| ms.parse().ok()) {
+                    self.window.add_tick_callback(move |window, _| {
+                        window.queue_draw();
+                        std::thread::sleep(std::time::Duration::from_millis(busy));
+                        glib::ControlFlow::Continue
+                    });
+                }
                 if mode == "gif-viewer" {
                     // Open the GIF in the viewer (it animates there when
                     // online); the still/first frame is what a screenshot
