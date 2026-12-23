@@ -1,0 +1,112 @@
+#!/usr/bin/env python3
+"""Puts Kubecord for Windows together: the program with every DLL it and its
+plugins need, laid out like the MSYS2 folder they come from (the libraries
+find their plugins and data relative to themselves).
+
+    nix develop .#windows -c python3 packaging/windows/bundle.py \\
+        target/x86_64-pc-windows-gnullvm/release/kubecord.exe target/windows
+
+Needs WINDOWS_SYSROOT (the shell sets it). Only DLLs something here really
+links are copied, so nothing has to be listed by hand.
+"""
+import os, pathlib, shutil, subprocess, sys, zipfile
+
+SYSROOT = pathlib.Path(os.environ["WINDOWS_SYSROOT"])
+OBJDUMP = "x86_64-w64-mingw32-objdump"
+ROOT = pathlib.Path(__file__).resolve().parents[2]
+APP = "io.github.kyleraykbs.Kubecord"
+
+# GStreamer plugins that are never used here and pull in a lot (or, like
+# python, cannot load). Everything else is kept: which decoder a video in a
+# chat needs is not known ahead.
+SKIP_PLUGINS = {
+    "opencv", "python", "validate", "validatetracer", "vulkan", "qt6d3d11", "qml6", "gtk", "gtk3", "cacasink",
+    "aasink", "zbar", "ladspa", "lv2", "webview2", "wpe", "aws", "spotify", "whisper", "burn", "analytics", "onnx",
+    "tflite", "elevenlabs", "speechmatics", "deepgram", "sdl2", "openal", "rtmp2", "rtmp", "srt", "srtp", "sctp",
+    "webrtc", "webrtchttp", "rswebrtc", "rsrtsp", "rsrtp", "ndi", "reqwest", "quinn", "raptorq", "decklink",
+    "directsoundsrc", "x265", "svtav1", "rav1e", "svthevcenc", "mlaudiofx", "nice",
+}
+MODULES = {  # folder: file name patterns
+    "lib/gstreamer-1.0": ["*.dll"],
+    "lib/gdk-pixbuf-2.0/2.10.0/loaders": ["*.dll"],
+    "lib/gio/modules": ["libgiognutls.dll"],
+}
+HELPERS = [
+    "bin/gspawn-win64-helper.exe",
+    "bin/gspawn-win64-helper-console.exe",
+    "libexec/gstreamer-1.0/gst-plugin-scanner.exe",
+]
+DATA = ["share/icons/Adwaita", "share/icons/hicolor", "share/gtk-4.0", "share/glib-2.0/schemas"]
+
+
+def imports(path):
+    out = subprocess.run([OBJDUMP, "-p", str(path)], capture_output=True, text=True, check=True).stdout
+    return [line.split(":", 1)[1].strip() for line in out.splitlines() if line.strip().startswith("DLL Name:")]
+
+
+def main():
+    program, out = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
+    folder = out / "Kubecord"
+    if folder.exists():
+        shutil.rmtree(folder)
+    (folder / "bin").mkdir(parents=True)
+
+    def put(source, relative):
+        target = folder / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(source, target)
+        return target
+
+    def put_all(source, relative):
+        # File by file: folders from the Nix store are read-only, and
+        # copying them whole would keep that.
+        for path in source.rglob("*"):
+            if path.is_file() and not path.name.endswith(".dll.a"):
+                put(path, f"{relative}/{path.relative_to(source)}")
+
+    todo = [put(program, "bin/kubecord.exe")]
+    for helper in HELPERS:
+        todo.append(put(SYSROOT / helper, helper))
+    for module, patterns in MODULES.items():
+        for pattern in patterns:
+            for source in sorted((SYSROOT / module).glob(pattern)):
+                name = source.stem.removeprefix("libgst")
+                if module.endswith("gstreamer-1.0") and name in SKIP_PLUGINS:
+                    continue
+                todo.append(put(source, f"{module}/{source.name}"))
+    available = {path.name.lower(): path for path in (SYSROOT / "bin").glob("*.dll")}
+    seen, system = set(), set()
+    while todo:
+        for name in imports(todo.pop()):
+            key = name.lower()
+            if key in seen:
+                continue
+            seen.add(key)
+            if key in available:
+                todo.append(put(available[key], f"bin/{available[key].name}"))
+            else:
+                system.add(key)
+
+    for data in DATA:
+        put_all(SYSROOT / data, data)
+    put_all(ROOT / "data/icons/hicolor", "share/icons/hicolor")
+    # Only the pictures GTK looks for by name; the cursors are Windows' own.
+    shutil.rmtree(folder / "share/icons/Adwaita/cursors", ignore_errors=True)
+    subprocess.run(["glib-compile-schemas", str(folder / "share/glib-2.0/schemas")], check=True)
+    for schema in (folder / "share/glib-2.0/schemas").glob("*.xml"):
+        schema.unlink()
+    shutil.copyfile(ROOT / "LICENSE", folder / "LICENSE.txt")
+    put_all(SYSROOT / "share/licenses", "licenses")
+
+    print("from Windows itself:", " ".join(sorted(system)))
+    files = [path for path in folder.rglob("*") if path.is_file()]
+    print(f"{len(files)} files, {sum(path.stat().st_size for path in files) / 1e6:.0f} MB")
+    if "--zip" in sys.argv:
+        archive = out / "Kubecord-windows-x86_64.zip"
+        with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as target:
+            for path in files:
+                target.write(path, path.relative_to(out))
+        print(archive, f"{archive.stat().st_size / 1e6:.0f} MB")
+
+
+main()

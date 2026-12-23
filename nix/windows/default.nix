@@ -181,6 +181,8 @@ in
       nasm
       pkgs.git
       pkgs.python3
+      # glib-compile-schemas, for the package.
+      pkgs.glib.dev
     ];
     CARGO_BUILD_TARGET = target;
     "CARGO_TARGET_${lib.toUpper target_}_LINKER" = "${tools}/bin/x86_64-w64-mingw32-clang";
