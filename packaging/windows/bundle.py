@@ -9,7 +9,7 @@ find their plugins and data relative to themselves).
 Needs WINDOWS_SYSROOT (the shell sets it). Only DLLs something here really
 links are copied, so nothing has to be listed by hand.
 """
-import os, pathlib, shutil, subprocess, sys, zipfile
+import os, pathlib, shutil, subprocess, sys, tomllib, zipfile
 
 SYSROOT = pathlib.Path(os.environ["WINDOWS_SYSROOT"])
 OBJDUMP = "x86_64-w64-mingw32-objdump"
@@ -108,6 +108,16 @@ def main():
             for path in files:
                 target.write(path, path.relative_to(out))
         print(archive, f"{archive.stat().st_size / 1e6:.0f} MB")
+    if "--installer" in sys.argv:
+        with open(ROOT / "Cargo.toml", "rb") as manifest:
+            version = tomllib.load(manifest)["workspace"]["package"]["version"]
+        setup = (out / "Kubecord-Setup.exe").resolve()
+        subprocess.run(
+            ["makensis", "-V2", f"-DOUT={setup}", f"-DFOLDER={folder.resolve()}", f"-DVERSION={version}",
+             str(ROOT / "packaging/windows/installer.nsi")],
+            check=True,
+        )
+        print(setup, f"{setup.stat().st_size / 1e6:.0f} MB")
 
 
 main()
