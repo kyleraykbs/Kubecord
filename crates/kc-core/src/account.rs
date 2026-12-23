@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use crate::error::{Error, Result};
 use crate::id::Snowflake;
 use crate::paths;
+use crate::secret;
 use crate::token::Token;
 
 /// One logged-in Discord account.
@@ -47,6 +48,7 @@ impl Default for AccountsFile {
 /// Lives at `$XDG_CONFIG_HOME/kubecord/accounts.json`, mode 0600. Tokens are
 /// plaintext on disk on purpose: this is a local, single-user client and the
 /// alternative (a keyring dependency) adds a daemon requirement to a GTK app.
+/// On Windows they are encrypted for the signed-in user ([`crate::secret`]).
 #[derive(Clone, Debug, Default)]
 pub struct AccountStore {
     path: PathBuf,
@@ -74,10 +76,14 @@ impl AccountStore {
             path: path.clone(),
             source,
         })?;
-        Ok(Self {
-            path,
-            accounts: file.accounts,
-        })
+        let mut accounts = file.accounts;
+        for account in &mut accounts {
+            account.token = secret::open(&account.token).map_err(|source| Error::Io {
+                path: path.clone(),
+                source,
+            })?;
+        }
+        Ok(Self { path, accounts })
     }
 
     pub fn save(&self) -> Result<()> {
@@ -86,9 +92,16 @@ impl AccountStore {
             paths::restrict(parent)?;
         }
 
+        let mut accounts = self.accounts.clone();
+        for account in &mut accounts {
+            account.token = secret::seal(&account.token).map_err(|source| Error::Io {
+                path: self.path.clone(),
+                source,
+            })?;
+        }
         let file = AccountsFile {
             version: 1,
-            accounts: self.accounts.clone(),
+            accounts,
         };
         let bytes = serde_json::to_vec_pretty(&file).expect("accounts serialise");
 
@@ -179,6 +192,8 @@ mod tests {
         });
         store.save().unwrap();
 
+        #[cfg(windows)]
+        assert!(!std::fs::read_to_string(&path).unwrap().contains("abc"));
         let loaded = AccountStore::load_from(path.clone()).unwrap();
         assert_eq!(loaded.accounts().len(), 1);
         assert_eq!(loaded.get(Snowflake(7)).unwrap().display_name(), "main");

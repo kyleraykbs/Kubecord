@@ -41,7 +41,8 @@ fn set(url: String) {
 
 /// The system's IANA timezone, as a browser reports it
 /// (`Intl.DateTimeFormat().resolvedOptions().timeZone`): `TZ` if it names
-/// one, else what `/etc/localtime` links to, else `UTC`.
+/// one, else what `/etc/localtime` links to (on Windows, what the system
+/// says), else `UTC`.
 pub fn timezone() -> &'static str {
     static ZONE: LazyLock<String> = LazyLock::new(|| {
         std::env::var("TZ")
@@ -57,11 +58,23 @@ pub fn timezone() -> &'static str {
                     zone_from_path(&std::fs::read_link("/etc/localtime").ok()?.to_string_lossy())
                 })
             })
+            .or_else(system_zone)
             .or_else(|| std::fs::read_to_string("/etc/timezone").ok().map(|s| s.trim().to_owned()))
             .filter(|tz| looks_like_zone(tz))
             .unwrap_or_else(|| "UTC".to_owned())
     });
     &ZONE
+}
+
+/// The zone by its IANA name, from Windows (which has names of its own).
+#[cfg(windows)]
+fn system_zone() -> Option<String> {
+    iana_time_zone::get_timezone().ok()
+}
+
+#[cfg(not(windows))]
+fn system_zone() -> Option<String> {
+    None
 }
 
 /// `America/Los_Angeles` from `/usr/share/zoneinfo/America/Los_Angeles`.
