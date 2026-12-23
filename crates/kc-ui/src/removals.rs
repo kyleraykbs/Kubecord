@@ -14,6 +14,7 @@ use gtk::prelude::*;
 use libadwaita as adw;
 use libadwaita::prelude::*;
 
+use kc_app::removals::{self, SEPARATE_AT_MOST, details, headline, summary, what};
 use kc_core::Snowflake;
 
 use crate::account_watch::{Removal, RemovalKind, Snapshot, with_saved, write_saved};
@@ -25,9 +26,6 @@ use crate::shell::AppState;
 pub(crate) const REMOVALS_ACTION: &str = "open-removals";
 /// The application action that opens the devices list (target: account).
 pub(crate) const DEVICES_ACTION: &str = "open-devices";
-/// More removals than this at one login make one notification, not one each.
-const SEPARATE_AT_MOST: usize = 3;
-
 /// How long ago a time (Unix milliseconds) was: `just now`, `3 hours ago`.
 pub(crate) fn ago(millis: u64) -> String {
     if kc_state::time::unix_millis_now().saturating_sub(millis) < 60_000 {
@@ -45,47 +43,6 @@ fn wanted(prefs: &CapturePreferences, kind: RemovalKind) -> bool {
             RemovalKind::Group => prefs.notify_group_removed,
             RemovalKind::Server => prefs.notify_server_removed,
         }
-}
-
-/// What happened, as a notification's title.
-fn headline(removal: &Removal) -> String {
-    match removal.kind {
-        RemovalKind::Friend => format!("{} removed you as a friend", removal.name),
-        RemovalKind::Group => format!("You were removed from {}", removal.name),
-        RemovalKind::Server => format!("You're no longer in {}", removal.name),
-    }
-}
-
-/// What happened, as the list says it under the name.
-fn what(removal: &Removal) -> &'static str {
-    match removal.kind {
-        RemovalKind::Friend => "Removed you as a friend",
-        RemovalKind::Group => "Removed you from the group",
-        RemovalKind::Server => "Kicked or banned you, or was deleted",
-    }
-}
-
-/// The notification for several removals found at once.
-fn summary(removals: &[Removal]) -> (String, String) {
-    let count = |kind| removals.iter().filter(|removal| removal.kind == kind).count();
-    let mut parts = Vec::new();
-    for (kind, one, many) in [
-        (RemovalKind::Friend, "friend", "friends"),
-        (RemovalKind::Group, "group DM", "group DMs"),
-        (RemovalKind::Server, "server", "servers"),
-    ] {
-        match count(kind) {
-            0 => {}
-            1 => parts.push(format!("1 {one}")),
-            n => parts.push(format!("{n} {many}")),
-        }
-    }
-    let title = format!("Dropped by {} while Kubecord was closed", parts.join(", "));
-    let mut names: Vec<&str> = removals.iter().map(|removal| removal.name.as_str()).take(5).collect();
-    if removals.len() > names.len() {
-        names.push("…");
-    }
-    (title, names.join(", "))
 }
 
 impl AppState {
@@ -124,30 +81,13 @@ impl AppState {
         let Some((user_id, store)) = self.account_owner(account) else {
             return;
         };
-        let (mut now, related) = store.read(|state| {
+        let (now, related) = store.read(|state| {
             let related: HashSet<String> = state.relationships.keys().map(Snowflake::to_string).collect();
             (Snapshot::of(state), related)
         });
         let prefs = self.capture.borrow().clone();
         let at = kc_state::time::unix_millis_now();
-        let found = with_saved(user_id, |saved| {
-            let found = match &saved.snapshot {
-                Some(old) => {
-                    now.keep_names(old);
-                    // Nothing at all came: keep the old one, judge nothing.
-                    if now.is_empty() {
-                        return Vec::new();
-                    }
-                    now.gone_since(old, &related, at)
-                }
-                None => Vec::new(),
-            };
-            saved.snapshot = Some(now);
-            let found: Vec<Removal> = found.into_iter().filter(|removal| wanted(&prefs, removal.kind)).collect();
-            saved.add_removals(found.clone());
-            found
-        });
-        write_saved(user_id);
+        let found = removals::after_login(user_id, now, &related, |kind| wanted(&prefs, kind));
         if found.len() > SEPARATE_AT_MOST {
             let (title, body) = summary(&found);
             self.removal_notice(account, &format!("removals-{account}-{at}"), &title, &body, None);
@@ -164,37 +104,15 @@ impl AppState {
             return;
         };
         let tell = wanted(&self.capture.borrow(), removal.kind);
-        with_saved(user_id, |saved| {
-            // Out of the snapshot at once, so a restart before it is redone
-            // does not report it again.
-            if let Some(snapshot) = &mut saved.snapshot {
-                let list = match removal.kind {
-                    RemovalKind::Friend => &mut snapshot.friends,
-                    RemovalKind::Group => &mut snapshot.groups,
-                    RemovalKind::Server => &mut snapshot.guilds,
-                };
-                list.remove(&removal.id);
-            }
-            if tell {
-                saved.add_removals([removal.clone()]);
-            }
-        });
-        write_saved(user_id);
+        removals::dropped(user_id, &removal, tell);
         if tell {
             self.tell_removal(account, &removal);
         }
     }
 
     fn tell_removal(self: &Rc<Self>, account: AccountId, removal: &Removal) {
-        let mut body = match removal.kind {
-            RemovalKind::Friend | RemovalKind::Group => String::new(),
-            RemovalKind::Server => "You were kicked or banned, or the server was deleted.".to_owned(),
-        };
-        if removal.while_closed {
-            body = format!("While Kubecord was closed. {body}");
-        }
         let id = format!("removal-{account}-{}", removal.id);
-        self.removal_notice(account, &id, &headline(removal), body.trim(), removal.icon.clone());
+        self.removal_notice(account, &id, &headline(removal), &details(removal), removal.icon.clone());
     }
 
     /// A removal notification: on the desktop (clicking it opens the
@@ -319,25 +237,6 @@ impl AppState {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn removal(kind: RemovalKind, name: &str) -> Removal {
-        Removal { kind, id: name.into(), name: name.into(), icon: None, at: 0, while_closed: true }
-    }
-
-    #[test]
-    fn notices_say_what_happened() {
-        assert_eq!(headline(&removal(RemovalKind::Friend, "Ada")), "Ada removed you as a friend");
-        assert_eq!(headline(&removal(RemovalKind::Server, "Rust")), "You're no longer in Rust");
-        let (title, body) = summary(&[
-            removal(RemovalKind::Friend, "Ada"),
-            removal(RemovalKind::Friend, "Grace"),
-            removal(RemovalKind::Server, "Rust"),
-            removal(RemovalKind::Server, "Nix"),
-            removal(RemovalKind::Group, "Pals"),
-        ]);
-        assert_eq!(title, "Dropped by 2 friends, 1 group DM, 2 servers while Kubecord was closed");
-        assert_eq!(body, "Ada, Grace, Rust, Nix, Pals");
-    }
 
     #[test]
     fn each_kind_has_its_own_switch() {

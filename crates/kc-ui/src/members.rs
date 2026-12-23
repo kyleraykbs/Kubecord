@@ -6,30 +6,15 @@ use gtk::prelude::*;
 use libadwaita as adw;
 use libadwaita::prelude::*;
 
+use kc_app::members::{MemberList, MemberRow};
 use kc_core::Snowflake;
 use kc_http::cdn;
-use kc_state::{ChannelType, MemberListItem, StatusEmoji};
+use kc_state::{ChannelType, StatusEmoji};
 
 use crate::session;
 use crate::shell::AppState;
 use crate::video_setup::spawn_local;
 use crate::widgets::{avatar_with_status, clear_box, hex_color, label, status_dot, status_label};
-
-/// Rows drawn before the list is cut off; the server sends 200 at a time.
-const MAX_MEMBER_ROWS: usize = 400;
-
-enum MemberRow {
-    Header(String),
-    Member {
-        id: Snowflake,
-        name: String,
-        avatar: String,
-        color: Option<u32>,
-        status: String,
-        summary: Option<kc_state::StatusLine>,
-        bot: bool,
-    },
-}
 
 impl AppState {
     /// Fills the chat header from the selected channel.
@@ -280,74 +265,10 @@ impl AppState {
 
         let data = self.with_session(|session| {
             let channel_id = session.selected_channel?;
-            session.store.read(|state| {
-                let channel = state.channels.get(&channel_id)?;
-                let member = |id: Snowflake, guild: Option<Snowflake>| -> Option<MemberRow> {
-                    let user = state.users.get(&id)?;
-                    Some(MemberRow::Member {
-                        id,
-                        name: state.display_name(guild, user),
-                        avatar: cdn::user_avatar(id, user.avatar.as_deref(), 64),
-                        color: guild.and_then(|guild| state.member_color(guild, id)),
-                        status: state.dot_status(id),
-                        summary: state.presence(id).and_then(|presence| presence.status_line()),
-                        bot: user.bot == Some(true),
-                    })
-                };
-
-                if channel.kind == ChannelType::GroupDm {
-                    let mut rows = vec![MemberRow::Header("MEMBERS".to_owned())];
-                    let mut ids: Vec<Snowflake> = channel
-                        .recipients
-                        .iter()
-                        .flatten()
-                        .map(|user| user.id)
-                        .collect();
-                    ids.extend(state.my_id());
-                    rows.extend(ids.into_iter().filter_map(|id| member(id, None)));
-                    return Some((rows, None));
-                }
-                let guild_id = channel.guild_id?;
-                let Some(list) = state.member_list_for(guild_id, channel.id) else {
-                    // Nothing synced yet: show the members we happen to know.
-                    let mut rows = vec![MemberRow::Header("MEMBERS".to_owned())];
-                    rows.extend(
-                        state
-                            .guild_member_users(guild_id)
-                            .into_iter()
-                            .take(MAX_MEMBER_ROWS)
-                            .filter_map(|user| member(user.id, Some(guild_id))),
-                    );
-                    return Some((rows, None));
-                };
-                let rows = list
-                    .rows()
-                    .take(MAX_MEMBER_ROWS)
-                    .filter_map(|item| match item {
-                        MemberListItem::Group { id, count } => {
-                            let count = list.group_counts.get(id).copied().unwrap_or(*count);
-                            let name = match id.as_str() {
-                                "online" => "Online".to_owned(),
-                                "offline" => "Offline".to_owned(),
-                                role => role
-                                    .parse()
-                                    .ok()
-                                    .and_then(|role| state.role(guild_id, role))
-                                    .map_or_else(|| "Members".to_owned(), |role| role.name.clone()),
-                            };
-                            Some(MemberRow::Header(format!(
-                                "{} — {count}",
-                                name.to_uppercase()
-                            )))
-                        }
-                        MemberListItem::Member { user_id } => member(*user_id, Some(guild_id)),
-                    })
-                    .collect();
-                Some((rows, Some((list.member_count, list.online_count))))
-            })
+            session.store.read(|state| kc_app::members::list(state, channel_id, 64))
         });
 
-        let Some((rows, counts)) = data.flatten() else {
+        let Some(MemberList { rows, counts }) = data.flatten() else {
             self.members_toggle.set_visible(false);
             self.show_member_side(false);
             return;

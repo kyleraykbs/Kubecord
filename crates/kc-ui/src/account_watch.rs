@@ -84,21 +84,6 @@ impl AppState {
         let Some((user_id, store)) = self.account_owner(account) else {
             return;
         };
-        let mut now = store.read(Snapshot::of);
-        let changed = with_saved(user_id, |saved| {
-            // Not before this login's READY was compared with it.
-            let Some(old) = &saved.snapshot else {
-                return false;
-            };
-            now.keep_names(old);
-            if now.is_empty() || &now == old {
-                return false;
-            }
-            saved.snapshot = Some(now);
-            true
-        });
-        if changed {
-            write_saved(user_id);
-        }
+        kc_app::removals::retake(user_id, store.read(Snapshot::of));
     }
 }
