@@ -604,7 +604,7 @@ fn pipeline_description(source: &str, settings: &VideoSettings, hardware: bool) 
     format!("{source} ! {}", pipeline_downstream(settings, hardware))
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", test))]
 fn screen_description(settings: &VideoSettings, hardware: bool) -> String {
     screen_description_from(
         "pipewiresrc name=src do-timestamp=true keepalive-time=1000 resend-last=true",
@@ -1541,8 +1541,8 @@ mod tests {
         // limited range decoders expect.
         gst::init().unwrap();
         let pipeline = gst::parse::launch(&format!(
-            "videotestsrc num-buffers=1 pattern=black \
-             ! video/x-raw,format=I420,width=64,height=48,colorimetry=1:4:0:0 \
+            "appsrc name=src format=time \
+             caps=video/x-raw,format=I420,width=64,height=48,framerate=30/1,colorimetry=1:4:0:0 \
              ! videoconvert ! video/x-raw,format=I420,colorimetry={} \
              ! appsink name=sink sync=false",
             limited_range(48)
@@ -1555,7 +1555,17 @@ mod tests {
             .unwrap()
             .downcast::<gstreamer_app::AppSink>()
             .unwrap();
+        let source = pipeline
+            .by_name("src")
+            .unwrap()
+            .downcast::<gstreamer_app::AppSrc>()
+            .unwrap();
         pipeline.set_state(gst::State::Playing).unwrap();
+        // The bytes themselves: what a test source draws as black differs
+        // between versions.
+        let mut picture = vec![0u8; 64 * 48];
+        picture.resize(64 * 48 * 3 / 2, 128);
+        source.push_buffer(gst::Buffer::from_slice(picture)).unwrap();
         let sample = sink.pull_sample().unwrap();
         let luma = sample.buffer().unwrap().map_readable().unwrap().as_slice()[0];
         pipeline.set_state(gst::State::Null).unwrap();

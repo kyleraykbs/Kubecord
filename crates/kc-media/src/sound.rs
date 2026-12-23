@@ -259,7 +259,7 @@ mod tests {
         let path = std::env::temp_dir().join(format!("kubecord-sound-{}.mp3", std::process::id()));
         let encode = gst::parse::launch(&format!(
             "audiotestsrc num-buffers=20 ! audioconvert ! lamemp3enc ! filesink location={}",
-            path.display()
+            crate::elements::quoted(&path.to_string_lossy())
         ))
         .unwrap();
         encode.set_state(gst::State::Playing).unwrap();
