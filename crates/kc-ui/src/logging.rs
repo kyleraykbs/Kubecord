@@ -46,6 +46,21 @@ pub fn path() -> Option<PathBuf> {
     Some(kc_core::paths::cache_dir().ok()?.join("kubecord.log"))
 }
 
+/// Puts this run's log and the one before into one file, to be sent to
+/// somebody; the file. It lies in the cache folder: the clipboard only
+/// names it, so it has to stay.
+pub(crate) fn copy_to_share() -> std::io::Result<PathBuf> {
+    let log = path().ok_or_else(|| std::io::Error::from(std::io::ErrorKind::NotFound))?;
+    let mut text = b"--- the run before ---\n".to_vec();
+    text.extend(std::fs::read(log.with_file_name("kubecord.log.1")).unwrap_or_default());
+    text.extend(b"\n--- this run ---\n");
+    text.extend(std::fs::read(&log)?);
+    let copy = log.with_file_name("Kubecord log.txt");
+    std::fs::write(&copy, text)?;
+    let _ = kc_core::paths::restrict(&copy);
+    Ok(copy)
+}
+
 /// Bytes written to the log file since launch.
 pub fn written() -> u64 {
     WRITTEN.load(Ordering::Relaxed)

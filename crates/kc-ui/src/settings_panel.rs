@@ -1931,6 +1931,24 @@ impl AppState {
             }
         });
         size.add_suffix(&open);
+        let copy = gtk::Button::with_label("Copy File");
+        copy.set_valign(gtk::Align::Center);
+        copy.set_tooltip_text(Some("Copies the log as a file, to paste into a chat"));
+        let app = self.clone();
+        copy.connect_clicked(move |_| {
+            let copied = crate::logging::copy_to_share().and_then(|path| {
+                let files = gtk::gdk::FileList::from_array(&[gtk::gio::File::for_path(path)]);
+                app.window
+                    .clipboard()
+                    .set_content(Some(&gtk::gdk::ContentProvider::for_value(&files.to_value())))
+                    .map_err(std::io::Error::other)
+            });
+            match copied {
+                Ok(()) => app.tell("Log file copied. Paste it into a chat to send it.", 5),
+                Err(error) => app.tell(&format!("Could not copy the log: {error}"), 5),
+            }
+        });
+        size.add_suffix(&copy);
         group.add(&size);
         page.append(&group);
         page
