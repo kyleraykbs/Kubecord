@@ -1646,9 +1646,45 @@ Demos: `KUBECORD_DEMO=places-…` (list at the top of `demo.rs`).
   only in `resume`, `loginToken` and the `signedIn` event: log none of them.
 - Pictures go through Rust (`Core.media`), not a Kotlin HTTP library, whose
   connections would not look like Chrome's.
-- One account at a time, and no message log yet (`keep_nothing`). Nothing
-  keeps the connection up in the background: that is the notification
-  service's job, and Kyle wants every device notified always.
+- One account at a time, and no message log yet (`keep_nothing`).
+- **Always connected** (`Connection.kt`). Discord pushes only to its own app,
+  so `ConnectionService` keeps the process and its gateway. Its type is
+  `specialUse`: `dataSync` may run 6 hours a day and not start at boot
+  (Android 15). `RestartReceiver` starts it after boot (after the first
+  unlock: the Keystore) and after an update; it stops only on logging out.
+  - A sleeping phone's timers stand still, so the gateway's heartbeat would
+    not go out and Discord would hang up. `kc_gateway::link` is the way
+    between the two: `Pulse::Due` sets an alarm a second after the beat
+    (so awake, Rust is first), the alarm calls `awake`, `Pulse::Quiet` ends
+    the wakelock (20 s at most). Exact alarms that often need the battery
+    exemption; without it the connection drops in deep sleep and comes back
+    when Android lets it.
+  - Networks: `network` with an id. None: no attempts at all. Another: a beat
+    at once, 15 s to answer it, else a reconnect. Attempts are never less
+    than a second apart. On the desktop nothing calls `link`, and only the
+    30 s limits on opening a connection and on HELLO are new there.
+  - A RESUME refused with op 9 (d false) starts the backoff over (1-5 s,
+    from Discord's documentation: no capture has one); an IDENTIFY refused
+    keeps backing off. `GatewayEvent::Dropped` makes the wait show as
+    "Reconnecting…".
+- **Notifications.** Rust decides (`kc-android/src/notify.rs`, by
+  `kc_state::notify::decide`) and never asks about other devices;
+  `Notifications.kt` shows. `Place`/`Notice` there and `Event` in `Data.kt`
+  mirror each other. Messages missed without a resumable session are told by
+  count: `files/newest-message` holds the newest one seen, so old ones are
+  never told. What is up is read back from Android after a restart
+  (`synced` → `notified`), then cleared by read marks from any device.
+  With no screen up the model reads nothing (`inFront`).
+- `BackgroundTest` and `ServiceTest` run both on the PC. The `probe` build
+  type (`:app:assembleProbe -x buildRust`, id ending in `.probe`) has a
+  made-up core and logs how late each beat's alarm came: allow it with
+  `adb shell cmd deviceidle whitelist +<id>`, then
+  `adb shell am broadcast -n <id>/io.github.kyleraykbs.kubecord.ProbeReceiver
+  -a start`, and read `adb logcat -s kubecord-probe`. Use that on Kyle's
+  phone, never the real app's data.
+- Open: the phone is one more session that is always there, so the account
+  shows as online around the clock, as with a desktop left on. Idle after a
+  while would be new traffic: Kyle's to decide.
 - **Voice, later.** Kyle wants the microphone and the sound output chosen
   separately. The bridge should list inputs and outputs, "Default" first, and
   take one of each. On Android: `AudioManager.getDevices`,

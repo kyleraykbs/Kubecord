@@ -345,6 +345,8 @@ class NotificationReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         val channel = intent.data?.schemeSpecificPart ?: return
         val notifications = context.kubecord.notifications
+        // The tap may be what started the process: it has to last.
+        ConnectionService.start(context)
         when (intent.action) {
             Notifications.ACTION_REPLY -> {
                 val text = RemoteInput.getResultsFromIntent(intent)?.getCharSequence(Notifications.REPLY)?.toString()
