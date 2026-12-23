@@ -28,7 +28,7 @@ use kc_state::{Message, State};
 
 use crate::shell::AppState;
 use crate::video_setup::spawn_local;
-use crate::widgets::{clear_box, empty_state, label};
+use crate::widgets::{clear_box, empty_state, label, paragraph};
 
 /// At most this many pages are fetched to fill one view when a filter
 /// that Discord can't apply (notifications) hides most of a page.
@@ -671,8 +671,7 @@ impl AppState {
                     }
                     Err(error) => {
                         clear_box(&inbox.list);
-                        let failed = label(&format!("Could not load mentions: {error}"), &["dim-label"]);
-                        failed.set_wrap(true);
+                        let failed = paragraph(&format!("Could not load mentions: {error}"), &["dim-label"]);
                         inbox.list.append(&failed);
                     }
                 }

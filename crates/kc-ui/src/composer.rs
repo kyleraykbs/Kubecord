@@ -16,7 +16,7 @@ use kc_state::ChannelType;
 use crate::app::TYPING_THROTTLE;
 use crate::session::{Command, Upload};
 use crate::shell::AppState;
-use crate::widgets::{clear_box, clear_list, label};
+use crate::widgets::{clear_box, clear_list, label, paragraph};
 
 /// Emoji size in the picker, when drawn in Discord's art.
 const PICKER_EMOJI_SIZE: i32 = 28;
@@ -2117,7 +2117,7 @@ impl AppState {
             .unwrap_or_default();
 
         if groups.is_empty() {
-            let empty = label(
+            let empty = paragraph(
                 if query.is_empty() {
                     "This server has no custom emoji you can use here."
                 } else {
@@ -2125,7 +2125,6 @@ impl AppState {
                 },
                 &["dim-label", "caption"],
             );
-            empty.set_wrap(true);
             empty.set_margin_top(12);
             sections.append(&empty);
             return;

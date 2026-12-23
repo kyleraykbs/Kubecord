@@ -24,7 +24,7 @@ use kc_state::{ChannelType, permissions};
 use crate::session::Command;
 use crate::shell::AppState;
 use crate::video_setup::spawn_local;
-use crate::widgets::{clear_box, label};
+use crate::widgets::{clear_box, label, paragraph};
 
 /// What a stage moderator needs, all three.
 const MODERATOR: u64 = permissions::MANAGE_CHANNELS | permissions::MUTE_MEMBERS | permissions::MOVE_MEMBERS;
@@ -159,13 +159,15 @@ impl AppState {
         header.append(&icon);
         let text = gtk::Box::new(gtk::Orientation::Vertical, 2);
         text.set_hexpand(true);
-        let topic = label(view.topic.as_deref().unwrap_or("Nothing is live on this stage"), &["title-4"]);
+        let topic = paragraph(view.topic.as_deref().unwrap_or("Nothing is live on this stage"), &["title-4"]);
         topic.set_xalign(0.0);
-        topic.set_wrap(true);
+        // Not squeezed to a letter a line by the buttons in a narrow window:
+        // those stack instead.
+        topic.set_width_chars(12);
         text.append(&topic);
         let speakers = view.people.iter().filter(|person| person.speaker).count();
         let listening = view.people.len() - speakers;
-        let facts = label(
+        let facts = paragraph(
             &format!(
                 "{} · {speakers} speaking · {listening} listening{}",
                 view.name,
@@ -177,25 +179,30 @@ impl AppState {
         text.append(&facts);
         header.append(&text);
         if view.moderator {
+            let controls = adw::WrapBox::new();
+            controls.set_child_spacing(12);
+            controls.set_line_spacing(6);
+            controls.set_valign(gtk::Align::Center);
+            header.append(&controls);
             if view.topic.is_some() {
                 let edit = gtk::Button::with_label("Edit Topic");
                 edit.set_valign(gtk::Align::Center);
                 let (app, current) = (self.clone(), view.topic.clone().unwrap_or_default());
                 edit.connect_clicked(move |_| app.stage_topic_dialog(channel_id, Some(current.clone())));
-                header.append(&edit);
+                controls.append(&edit);
                 let end = gtk::Button::with_label("End Stage");
                 end.add_css_class("destructive-action");
                 end.set_valign(gtk::Align::Center);
                 let app = self.clone();
                 end.connect_clicked(move |_| app.confirm_end_stage(channel_id));
-                header.append(&end);
+                controls.append(&end);
             } else {
                 let start = gtk::Button::with_label("Start Stage");
                 start.add_css_class("suggested-action");
                 start.set_valign(gtk::Align::Center);
                 let app = self.clone();
                 start.connect_clicked(move |_| app.stage_topic_dialog(channel_id, None));
-                header.append(&start);
+                controls.append(&start);
             }
         }
         page.append(&header);

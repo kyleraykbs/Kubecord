@@ -77,7 +77,7 @@ pub(crate) fn color_dot(color: u32) -> gtk::Box {
 /// An entry for an optional audit-log reason.
 fn reason_entry() -> gtk::Entry {
     let entry = gtk::Entry::new();
-    entry.set_placeholder_text(Some("Optional; shown in the audit log"));
+    entry.set_placeholder_text(Some("Optional (audit log)"));
     entry.set_max_length(512);
     entry
 }
@@ -407,6 +407,7 @@ impl AppState {
         );
         dialog.add_responses(&[("cancel", "Cancel"), ("kick", "Kick")]);
         dialog.set_response_appearance("kick", adw::ResponseAppearance::Destructive);
+        dialog.set_prefer_wide_layout(true);
         dialog.set_default_response(Some("cancel"));
         dialog.set_close_response("cancel");
         let fields = gtk::Box::new(gtk::Orientation::Vertical, 6);
@@ -441,6 +442,7 @@ impl AppState {
         );
         dialog.add_responses(&[("cancel", "Cancel"), ("ban", "Ban")]);
         dialog.set_response_appearance("ban", adw::ResponseAppearance::Destructive);
+        dialog.set_prefer_wide_layout(true);
         dialog.set_default_response(Some("cancel"));
         dialog.set_close_response("cancel");
         let fields = gtk::Box::new(gtk::Orientation::Vertical, 6);
@@ -487,6 +489,7 @@ impl AppState {
         );
         dialog.add_responses(&[("cancel", "Cancel"), ("timeout", "Time Out")]);
         dialog.set_response_appearance("timeout", adw::ResponseAppearance::Destructive);
+        dialog.set_prefer_wide_layout(true);
         dialog.set_default_response(Some("cancel"));
         dialog.set_close_response("cancel");
         let fields = gtk::Box::new(gtk::Orientation::Vertical, 6);

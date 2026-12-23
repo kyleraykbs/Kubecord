@@ -20,7 +20,7 @@ use crate::menu::{MenuAction, menu_item};
 use crate::moderation::color_dot;
 use crate::shell::AppState;
 use crate::video_setup::spawn_local;
-use crate::widgets::label;
+use crate::widgets::{label, paragraph};
 
 /// Slowmode choices, in seconds.
 const SLOWMODES: &[(&str, u32)] = &[
@@ -384,7 +384,7 @@ impl AppState {
         };
         let place = {
             let mut names = vec!["No Category".to_owned()];
-            names.extend(categories.iter().map(|(_, name)| name.to_uppercase()));
+            names.extend(categories.iter().map(|(_, name)| name.clone()));
             gtk::DropDown::from_strings(&names.iter().map(String::as_str).collect::<Vec<_>>())
         };
         place.set_selected(
@@ -396,11 +396,10 @@ impl AppState {
             fields.append(&label("Channel Type", &["caption-heading"]));
             fields.append(&kind);
             if !community {
-                let note = label(
+                let note = paragraph(
                     "Stage channels need a Community server (turned on in Discord's server settings).",
                     &["caption", "dim-label"],
                 );
-                note.set_wrap(true);
                 note.set_xalign(0.0);
                 fields.append(&note);
             }
@@ -529,9 +528,6 @@ impl AppState {
 
         let overview = adw::PreferencesGroup::new();
         overview.set_title("Overview");
-        if text || voice {
-            overview.set_description(Some("Slowmode: how long members wait between messages."));
-        }
         let name = adw::EntryRow::new();
         name.set_title(if channel.kind.is_category() {
             "Category Name"
@@ -582,6 +578,7 @@ impl AppState {
         if text || voice {
             let slowmode = adw::ComboRow::new();
             slowmode.set_title("Slowmode");
+            slowmode.set_subtitle("How long members wait between messages");
             slowmode.set_model(Some(&gtk::StringList::new(
                 &SLOWMODES.iter().map(|(name, _)| *name).collect::<Vec<_>>(),
             )));

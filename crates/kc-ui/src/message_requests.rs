@@ -21,7 +21,7 @@ use kc_state::Message;
 
 use crate::shell::AppState;
 use crate::video_setup::spawn_local;
-use crate::widgets::{clear_box, empty_state, label};
+use crate::widgets::{clear_box, empty_state, paragraph};
 
 /// One request, as listed.
 #[derive(Clone)]
@@ -138,7 +138,7 @@ impl AppState {
             ));
             return;
         }
-        let note = label(
+        let note = paragraph(
             if spam {
                 "Discord thinks these are spam. Be careful with links and files."
             } else {
@@ -147,7 +147,6 @@ impl AppState {
             &["dim-label", "caption"],
         );
         note.set_xalign(0.0);
-        note.set_wrap(true);
         page.append(&note);
         let list = gtk::ListBox::new();
         list.add_css_class("boxed-list");
@@ -247,11 +246,10 @@ impl AppState {
         clear_box(&self.request_bar);
         let text = gtk::Box::new(gtk::Orientation::Vertical, 2);
         text.set_hexpand(true);
-        let heading = label(&format!("{title} wants to message you"), &["heading"]);
+        let heading = paragraph(&format!("{title} wants to message you"), &["heading"]);
         heading.set_xalign(0.0);
-        heading.set_wrap(true);
         text.append(&heading);
-        let note = label(
+        let note = paragraph(
             if spam {
                 "Discord thinks this is spam. Accept only if you know them."
             } else {
@@ -260,7 +258,6 @@ impl AppState {
             &["caption", "dim-label"],
         );
         note.set_xalign(0.0);
-        note.set_wrap(true);
         text.append(&note);
         self.request_bar.append(&text);
         let ignore = gtk::Button::with_label("Ignore");

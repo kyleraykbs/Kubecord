@@ -21,7 +21,7 @@ use kc_http::search::{AuthorType, Has, Scope, SearchParams, Sort, Tab};
 use kc_state::{ChannelType, Message};
 
 use crate::shell::AppState;
-use crate::widgets::{clear_box, clear_list, empty_state, first_icon, icon_button, label};
+use crate::widgets::{clear_box, clear_list, empty_state, first_icon, icon_button, label, paragraph};
 
 /// The filters the box understands, by the name typed before the colon.
 const KEYS: [(&str, Key); 17] = [
@@ -498,7 +498,7 @@ impl AppState {
         .into_iter()
         .filter(|(key, _)| guild || *key != "in:")
         .collect();
-        panel.list.append(&label("Search for words, or add a filter:", &["dim-label", "caption"]));
+        panel.list.append(&paragraph("Search for words, or add a filter:", &["dim-label", "caption"]));
         let rows = gtk::ListBox::new();
         rows.add_css_class("boxed-list");
         rows.set_selection_mode(gtk::SelectionMode::None);

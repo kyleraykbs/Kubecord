@@ -141,7 +141,8 @@ impl AppState {
             Some(_) => "Add Friends to Group",
             None => "Select Friends",
         });
-        dialog.set_content_width(420);
+        // Wide enough for the note under the title.
+        dialog.set_content_width(480);
         dialog.set_content_height(560);
 
         let header = adw::HeaderBar::new();
@@ -157,7 +158,7 @@ impl AppState {
             body.append(&label(&format!("Adding to {title}"), &["dim-label"]));
         }
         let search = gtk::SearchEntry::new();
-        search.set_placeholder_text(Some("Type the username of a friend"));
+        search.set_placeholder_text(Some("Search friends"));
         body.append(&search);
         let chips = gtk::FlowBox::new();
         chips.set_selection_mode(gtk::SelectionMode::None);
@@ -246,6 +247,7 @@ impl AppState {
                     chip.add_css_class("kc-chip");
                     chip.set_tooltip_text(Some("Remove"));
                     let content = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+                    content.set_halign(gtk::Align::Center);
                     content.append(&label(&name, &[]));
                     content.append(&gtk::Image::from_icon_name("window-close-symbolic"));
                     chip.set_child(Some(&content));

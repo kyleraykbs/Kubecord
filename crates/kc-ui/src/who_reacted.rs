@@ -24,7 +24,7 @@ use kc_state::{Message, Reaction, User};
 
 use crate::session::AccountId;
 use crate::shell::AppState;
-use crate::widgets::label;
+use crate::widgets::{label, paragraph};
 
 /// How many people are asked for (the web client's tooltip asks for 3).
 const LIMIT: u8 = 3;
@@ -198,10 +198,9 @@ impl AppState {
             big.set_halign(gtk::Align::Center);
             head.append(&big);
             if let Some(title) = &title {
-                let text = label(title, &["heading"]);
+                let text = paragraph(title, &["heading"]);
                 text.set_valign(gtk::Align::Center);
                 text.set_halign(if beside { gtk::Align::Start } else { gtk::Align::Center });
-                text.set_wrap(true);
                 text.set_max_width_chars(28);
                 head.append(&text);
             }

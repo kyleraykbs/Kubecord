@@ -20,7 +20,7 @@ use kc_http::NewPoll;
 use kc_state::{Message, Poll, State, permissions};
 
 use crate::shell::AppState;
-use crate::widgets::label;
+use crate::widgets::{label, paragraph};
 
 /// Durations offered when making a poll, in hours.
 const DURATIONS: [(&str, u32); 7] = [
@@ -90,9 +90,8 @@ impl AppState {
         let card = gtk::Box::new(gtk::Orientation::Vertical, 6);
         card.add_css_class("kc-poll");
         card.set_margin_top(4);
-        let question = label(poll.question.text.as_deref().unwrap_or("Poll"), &["heading"]);
+        let question = paragraph(poll.question.text.as_deref().unwrap_or("Poll"), &["heading"]);
         question.set_xalign(0.0);
-        question.set_wrap(true);
         card.append(&question);
         let hint = if closed {
             "Voting has ended"
@@ -122,9 +121,8 @@ impl AppState {
                 };
                 line.append(&shown);
             }
-            let text = label(answer.poll_media.text.as_deref().unwrap_or(""), &[]);
+            let text = paragraph(answer.poll_media.text.as_deref().unwrap_or(""), &[]);
             text.set_xalign(0.0);
-            text.set_wrap(true);
             text.set_hexpand(true);
             line.append(&text);
             if results {

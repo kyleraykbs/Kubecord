@@ -942,7 +942,8 @@ button.kc-link-button:hover {
 }
 
 .kc-search-panel .linked button {
-    padding: 4px 6px;
+    padding: 4px 2px;
+    font-size: 0.8em;
     min-width: 0;
 }
 
