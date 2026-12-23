@@ -722,6 +722,9 @@ impl Shared {
             return;
         }
         kc_core::super_properties::set_app_focused(focused);
+        if focused {
+            link::came_back();
+        }
         if let Ok(gateways) = session::GATEWAYS.lock() {
             for gateway in gateways.values() {
                 gateway.set_focused(focused);
@@ -982,12 +985,6 @@ impl Shared {
             Pulse::Down => {
                 let mut inner = self.lock();
                 inner.seen.save();
-                if let Some(session) = &mut inner.session
-                    && matches!(session.connection, ConnState::Ready | ConnState::Connected)
-                {
-                    session.connection = ConnState::Disconnected;
-                    self.mark(changed::SESSION);
-                }
                 "down"
             }
         };

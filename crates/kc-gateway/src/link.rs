@@ -34,6 +34,8 @@ struct Outside {
     network: u64,
     /// Counts the times the phone was woken for us.
     woken: u64,
+    /// Counts the times someone came back to the app.
+    back: u64,
 }
 
 static OUTSIDE: LazyLock<watch::Sender<Outside>> = LazyLock::new(|| {
@@ -41,6 +43,7 @@ static OUTSIDE: LazyLock<watch::Sender<Outside>> = LazyLock::new(|| {
         online: true,
         network: 0,
         woken: 0,
+        back: 0,
     })
 });
 
@@ -52,6 +55,11 @@ pub fn on_pulse(hook: impl Fn(Pulse) + Send + Sync + 'static) {
 /// The phone is awake: do what is due.
 pub fn woke() {
     OUTSIDE.send_modify(|outside| outside.woken += 1);
+}
+
+/// Someone is at the app again: a long wait before the next attempt ends.
+pub fn came_back() {
+    OUTSIDE.send_modify(|outside| outside.back += 1);
 }
 
 /// Whether there is a network to use. Without one, no connection is tried.
@@ -75,6 +83,7 @@ pub(crate) fn tell(pulse: Pulse) {
 pub(crate) enum News {
     Woken,
     Network,
+    Back,
 }
 
 /// One connection loop's view of the outside.
@@ -94,12 +103,18 @@ impl Link {
     pub async fn news(&mut self) -> News {
         loop {
             let now = *self.outside.borrow_and_update();
-            let before = std::mem::replace(&mut self.seen, now);
-            if now.network != before.network {
+            // One at a time: what else happened comes with the next call.
+            if now.network != self.seen.network {
+                self.seen.network = now.network;
                 return News::Network;
             }
-            if now.woken != before.woken {
+            if now.woken != self.seen.woken {
+                self.seen.woken = now.woken;
                 return News::Woken;
+            }
+            if now.back != self.seen.back {
+                self.seen.back = now.back;
+                return News::Back;
             }
             if self.outside.changed().await.is_err() {
                 std::future::pending::<()>().await;
@@ -112,9 +127,9 @@ impl Link {
         while self.news().await != News::Network {}
     }
 
-    /// Waits before another attempt. True when the network changed, which
-    /// ends the wait (after a second: a network that keeps changing is not
-    /// a reason to try without a pause).
+    /// Waits before another attempt. Another network or someone coming back
+    /// to the app ends the wait, but not before a second is over, however
+    /// often it happens. True when the network changed.
     pub async fn rest(&mut self, wait: Duration) -> bool {
         const LEAST: Duration = Duration::from_secs(1);
         let start = Moment::now();
@@ -132,8 +147,8 @@ impl Link {
             }
             tokio::select! {
                 () = tokio::time::sleep(left) => return changed,
-                news = self.news() => if news == News::Network {
-                    changed = true;
+                news = self.news() => if news != News::Woken {
+                    changed |= news == News::Network;
                     until = until.min(LEAST);
                 }
             }
@@ -217,7 +232,7 @@ mod tests {
 
     /// A link of its own, so tests do not hear each other.
     fn link() -> (watch::Sender<Outside>, Link) {
-        let seen = Outside { online: true, network: 0, woken: 0 };
+        let seen = Outside { online: true, network: 0, woken: 0, back: 0 };
         let sender = watch::Sender::new(seen);
         let outside = sender.subscribe();
         (sender, Link { outside, seen })
@@ -252,6 +267,18 @@ mod tests {
         }
         assert!(rest.await.unwrap());
         assert_eq!(start.elapsed(), Duration::from_secs(1));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn coming_back_to_the_app_ends_a_long_wait() {
+        sleep_phone(Duration::ZERO);
+        let (outside, mut link) = link();
+        let start = tokio::time::Instant::now();
+        let rest = tokio::spawn(async move { link.rest(Duration::from_secs(30)).await });
+        tokio::time::sleep(Duration::from_secs(8)).await;
+        outside.send_modify(|outside| outside.back += 1);
+        assert!(!rest.await.unwrap(), "the network is the same, so the backoff goes on");
+        assert_eq!(start.elapsed(), Duration::from_secs(8));
     }
 
     #[tokio::test(start_paused = true)]
