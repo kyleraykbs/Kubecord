@@ -457,11 +457,15 @@ impl AppState {
         account_popover.set_child(Some(&account_popover_box));
         account_button.set_popover(Some(&account_popover));
 
-        let voice_mute = toggle_icon_button("microphone-sensitivity-muted-symbolic", "Mute");
+        let voice_mute = toggle_icon_button(crate::widgets::mic_muted_icon(), "Mute");
         voice_mute.set_sensitive(false);
-        let voice_deafen = toggle_icon_button("audio-volume-muted-symbolic", "Deafen");
+        let voice_deafen = toggle_icon_button(crate::widgets::deafened_icon(), "Deafen");
         voice_deafen.set_sensitive(false);
         let capture_button = icon_button("emblem-system-symbolic", "User Settings");
+        // Square, not as tall as the bar when pressed in.
+        for button in [voice_mute.upcast_ref::<gtk::Widget>(), voice_deafen.upcast_ref(), capture_button.upcast_ref()] {
+            button.set_valign(gtk::Align::Center);
+        }
 
         let user_bar = gtk::Box::new(gtk::Orientation::Horizontal, 2);
         user_bar.add_css_class("kc-userbar");

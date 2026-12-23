@@ -31,8 +31,6 @@ struct UserContext {
     watching: bool,
 }
 
-/// One item of a context menu: a flat button with a left-aligned label,
-/// red when it does something destructive.
 /// The icon an item gets, from what it does (the same action has the same
 /// icon in every menu); `None` leaves an aligned gap.
 fn menu_icon(text: &str) -> Option<&'static str> {
@@ -41,9 +39,9 @@ fn menu_icon(text: &str) -> Option<&'static str> {
         "Message" => &["chat-bubbles-text-symbolic", "mail-message-new-symbolic"],
         "Mention" => &["mail-reply-sender-symbolic"],
         "Start a Call" => &["call-start-symbolic"],
-        "Mark As Read" | "Mark Folder As Read" => &["mail-read-symbolic", "object-select-symbolic"],
-        "Mute" => &["audio-volume-muted-symbolic"],
-        "Unmute" => &["audio-volume-high-symbolic"],
+        "Mark As Read" | "Mark Folder As Read" => &["kc-read-all-symbolic", "object-select-symbolic"],
+        "Mute" | "Mute Server" | "Mute Channel" | "Mute Category" => &["kc-deafened-symbolic", "audio-volume-muted-symbolic"],
+        "Unmute" | "Unmute Server" | "Unmute Channel" | "Unmute Category" => &["audio-volume-high-symbolic"],
         "Watch Stream" => &["video-display-symbolic"],
         "Stop Watching" => &["media-playback-stop-symbolic"],
         "Copy User ID" | "Copy Message ID" | "Copy Channel ID" | "Copy Server ID" | "Copy Text" | "Copy Link" => {
@@ -57,11 +55,16 @@ fn menu_icon(text: &str) -> Option<&'static str> {
         "Block" => &["action-unavailable-symbolic", "dialog-error-symbolic"],
         "Unblock" => &["object-select-symbolic"],
         "Remove From Group" => &["list-remove-symbolic"],
-        "Folder Settings" => &["emblem-system-symbolic"],
+        "Folder Settings" | "Server Settings" => &["emblem-system-symbolic"],
+        "Notification Settings" => &["preferences-system-notifications-symbolic", "emblem-system-symbolic"],
+        "Add Friends to Group" | "Invite People" | "Invite to Speak" => &["kc-person-add-symbolic", "contact-new-symbolic"],
+        "Create Channel" | "Create Category" | "Add Account…" => &["list-add-symbolic"],
+        "Leave Group" | "Leave Server" => &["system-log-out-symbolic"],
+        "Close DM" => &["window-close-symbolic"],
         "Ungroup Folder" => &["folder-symbolic"],
         "Reply" => &["mail-reply-sender-symbolic"],
-        "Edit" | "Edit Message" => &["document-edit-symbolic"],
-        "Delete" | "Delete Message" => &["user-trash-symbolic"],
+        "Edit" | "Edit Message" | "Edit Channel" | "Edit Category" | "Rename Group" => &["document-edit-symbolic"],
+        "Delete" | "Delete Message" | "Delete Channel" | "Delete Category" | "Remove from Log" | "Remove Edit History" => &["user-trash-symbolic"],
         "Pin" | "Pin Message" | "Pin DM" | "Unpin DM" => &["view-pin-symbolic"],
         "Permissions" | "View Permissions" => &["security-high-symbolic", "channel-secure-symbolic", "dialog-password-symbolic"],
         text if text.starts_with("Pop ") && text.contains("Back In") => &["view-restore-symbolic"],
@@ -71,8 +74,10 @@ fn menu_icon(text: &str) -> Option<&'static str> {
         text if text.starts_with("Ban") => &["action-unavailable-symbolic"],
         text if text.starts_with("Timeout") || text.starts_with("Time Out") => &["alarm-symbolic", "preferences-system-time-symbolic"],
         text if text.starts_with("Move") || text.starts_with("Disconnect") => &["go-jump-symbolic"],
-        "Server Mute" | "Server Unmute" => &["microphone-disabled-symbolic", "microphone-sensitivity-muted-symbolic"],
-        "Server Deafen" | "Server Undeafen" => &["audio-volume-muted-symbolic"],
+        "Server Mute" => &["kc-mic-muted-symbolic", "microphone-sensitivity-muted-symbolic"],
+        "Remove Server Mute" => &["audio-input-microphone-symbolic"],
+        "Server Deafen" => &["kc-deafened-symbolic", "audio-volume-muted-symbolic"],
+        "Remove Server Deafen" => &["audio-volume-high-symbolic"],
         text if text.contains("Nickname") => &["document-edit-symbolic"],
         text if text.contains("Roles") => &["system-users-symbolic"],
         _ => return None,
@@ -80,6 +85,8 @@ fn menu_icon(text: &str) -> Option<&'static str> {
     Some(crate::widgets::first_icon(icons))
 }
 
+/// One item of a context menu: a flat button with an icon and a
+/// left-aligned label, red when it does something destructive.
 pub(crate) fn menu_item(text: &str, danger: bool) -> gtk::Button {
     let button = gtk::Button::new();
     button.add_css_class("flat");

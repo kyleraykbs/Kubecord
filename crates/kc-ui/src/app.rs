@@ -1665,12 +1665,6 @@ impl AppState {
             (model.active, model.accounts.accounts().to_vec())
         };
         clear_box(&self.account_popover_box);
-        let menu_item = |text: &str| {
-            let button = gtk::Button::new();
-            button.add_css_class("flat");
-            button.set_child(Some(&label(text, &[])));
-            button
-        };
 
         // Your profile card (it has the Edit Profile button, where the custom
         // status is set).
@@ -1714,7 +1708,12 @@ impl AppState {
                 status
             });
             dot.set_valign(gtk::Align::Center);
-            row.append(&dot);
+            dot.set_halign(gtk::Align::Center);
+            // As wide as the icons above and below, so the words line up.
+            let slot = gtk::CenterBox::new();
+            slot.set_size_request(16, -1);
+            slot.set_center_widget(Some(&dot));
+            row.append(&slot);
             row.append(&label(text, &[]));
             button.set_child(Some(&row));
             let app = self.clone();
@@ -1818,7 +1817,7 @@ impl AppState {
             self.account_popover_box.append(&line);
         }
 
-        let add = menu_item("Add Account…");
+        let add = crate::menu::menu_item("Add Account…", false);
         let app = self.clone();
         let popover = self.account_popover.clone();
         add.connect_clicked(move |_| {

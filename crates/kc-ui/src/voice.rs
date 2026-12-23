@@ -907,7 +907,7 @@ impl AppState {
         if !is_stream {
             if person.muted {
                 let icon = small_icon(
-                    "microphone-sensitivity-muted-symbolic",
+                    crate::widgets::mic_muted_icon(),
                     if person.server_muted {
                         "Server Muted"
                     } else {
@@ -921,7 +921,7 @@ impl AppState {
             }
             if person.deafened {
                 let icon = small_icon(
-                    "audio-volume-muted-symbolic",
+                    crate::widgets::deafened_icon(),
                     if person.server_deafened {
                         "Server Deafened"
                     } else {

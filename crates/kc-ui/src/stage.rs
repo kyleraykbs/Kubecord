@@ -281,7 +281,7 @@ impl AppState {
         let name = gtk::Box::new(gtk::Orientation::Horizontal, 4);
         name.set_halign(gtk::Align::Center);
         if person.speaker && person.muted {
-            let muted = gtk::Image::from_icon_name("microphone-disabled-symbolic");
+            let muted = gtk::Image::from_icon_name(crate::widgets::mic_muted_icon());
             muted.set_pixel_size(12);
             name.append(&muted);
         }

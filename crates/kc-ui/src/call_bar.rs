@@ -19,7 +19,6 @@ use crate::widgets::{first_icon, icon_available};
 const IDLE_HIDE: Duration = Duration::from_secs(3);
 
 const MIC_ON: &str = "audio-input-microphone-symbolic";
-const MIC_OFF: &str = "microphone-sensitivity-muted-symbolic";
 const CAMERA_ON: &str = "camera-web-symbolic";
 
 pub(crate) struct CallBar {
@@ -191,7 +190,7 @@ impl CallBar {
         // muted, a struck-out camera when it is off.
         this.mute.connect_active_notify(|button| {
             let muted = button.is_active();
-            button.set_icon_name(if muted { MIC_OFF } else { MIC_ON });
+            button.set_icon_name(if muted { crate::widgets::mic_muted_icon() } else { MIC_ON });
             button.set_tooltip_text(Some(if muted { "Unmute" } else { "Mute" }));
             if muted {
                 button.add_css_class("kc-call-off");

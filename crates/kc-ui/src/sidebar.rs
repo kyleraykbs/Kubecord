@@ -1039,13 +1039,13 @@ impl AppState {
             (
                 user.muted,
                 user.server_muted,
-                "microphone-sensitivity-muted-symbolic",
+                crate::widgets::mic_muted_icon(),
                 "Muted",
             ),
             (
                 user.deafened,
                 user.server_deafened,
-                "audio-volume-muted-symbolic",
+                crate::widgets::deafened_icon(),
                 "Deafened",
             ),
         ] {

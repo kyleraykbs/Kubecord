@@ -84,16 +84,7 @@ impl AppState {
             let popover = popover.clone();
             let menu = menu.clone();
             move |text: &str, danger: bool, action: MenuAction, app: &Rc<AppState>| {
-                let button = gtk::Button::new();
-                button.add_css_class("flat");
-                let text_label = label(text, &[]);
-                text_label.set_xalign(0.0);
-                text_label.set_halign(gtk::Align::Start);
-                text_label.set_hexpand(true);
-                button.set_child(Some(&text_label));
-                if danger {
-                    button.add_css_class("kc-danger");
-                }
+                let button = crate::menu::menu_item(text, danger);
                 let popover = popover.clone();
                 let app = app.clone();
                 button.connect_clicked(move |_| {
