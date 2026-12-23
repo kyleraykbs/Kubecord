@@ -180,6 +180,7 @@ impl AppState {
         // Unreads.
         let unreads = gtk::Box::new(gtk::Orientation::Vertical, 8);
         let unreads_scroll = gtk::ScrolledWindow::new();
+        crate::smooth_scroll::attach(&unreads_scroll);
         unreads_scroll.set_hscrollbar_policy(gtk::PolicyType::Never);
         unreads_scroll.set_vexpand(true);
         unreads_scroll.set_child(Some(&unreads));
@@ -198,6 +199,7 @@ impl AppState {
         column.append(&list);
         column.append(&more);
         let scroll = gtk::ScrolledWindow::new();
+        crate::smooth_scroll::attach(&scroll);
         scroll.set_hscrollbar_policy(gtk::PolicyType::Never);
         scroll.set_vexpand(true);
         scroll.set_child(Some(&column));
@@ -543,6 +545,7 @@ impl AppState {
             search.connect_search_changed(move |_| servers.invalidate_filter());
         }
         let list_scroll = gtk::ScrolledWindow::new();
+        crate::smooth_scroll::attach(&list_scroll);
         list_scroll.set_hscrollbar_policy(gtk::PolicyType::Never);
         list_scroll.set_max_content_height(200);
         list_scroll.set_propagate_natural_height(true);

@@ -340,6 +340,7 @@ fn page_scroll(page: &gtk::Box) -> gtk::ScrolledWindow {
     clamp.set_tightening_threshold(760);
     clamp.set_child(Some(page));
     let scroll = gtk::ScrolledWindow::new();
+    crate::smooth_scroll::attach(&scroll);
     scroll.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
     scroll.set_child(Some(&clamp));
     crate::settings_panel::dev_scroll(&scroll);

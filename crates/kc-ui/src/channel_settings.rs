@@ -121,6 +121,7 @@ fn page_dialog(title: &str, width: i32, height: i32) -> (adw::Dialog, adw::Toast
     page.set_margin_start(24);
     page.set_margin_end(24);
     let scroll = gtk::ScrolledWindow::new();
+    crate::smooth_scroll::attach(&scroll);
     scroll.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
     scroll.set_vexpand(true);
     scroll.set_child(Some(&page));
@@ -923,6 +924,7 @@ impl AppState {
             menu.append(&item);
         }
         let scroll = gtk::ScrolledWindow::new();
+        crate::smooth_scroll::attach(&scroll);
         scroll.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
         scroll.set_propagate_natural_height(true);
         scroll.set_max_content_height(360);
