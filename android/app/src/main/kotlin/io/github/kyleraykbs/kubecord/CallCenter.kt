@@ -40,6 +40,9 @@ class CallCenter(private val app: Application, val model: AppModel) {
 
     private var rung: Ring? = null
     private var picture: Job? = null
+    private var face: Bitmap? = null
+    /** Whether the ring says that answering ends a call. */
+    private var ends = false
     private val awake = app.getSystemService<PowerManager>()!!
         .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "kubecord:ringing").apply { setReferenceCounted(false) }
 
@@ -59,6 +62,7 @@ class CallCenter(private val app: Application, val model: AppModel) {
             ),
         )
         calls.onChange = ::changed
+        calls.onEnded = ::ended
         calls.onCameraFailed = capture::endCamera
         instance = this
     }
@@ -68,18 +72,48 @@ class CallCenter(private val app: Application, val model: AppModel) {
 
     private fun changed() {
         val ring = calls.ring
+        val inCall = calls.call != null
+        if (ring != null && ring == rung && ends != inCall) show(ring, face)
         if (ring != rung) {
+            face = null
             picture?.cancel()
             rung?.let { NotificationManagerCompat.from(app).cancel(it.channel, RING_ID) }
             rung = ring
             if (ring != null) {
                 show(ring, null)
-                picture = scope.launch { picture(ring.avatar)?.let { show(ring, it) } }
+                picture = scope.launch { picture(ring.avatar)?.let {
+                    face = it
+                    show(ring, it)
+                } }
             }
         }
+        if (inCall) NotificationManagerCompat.from(app).cancel(ENDED_ID)
         capture.callChanged()
         val service = CallService.running
         if (service != null) service.update() else if (calls.call != null) startService()
+    }
+
+    /** The call screen is on, and says itself why a call ended. */
+    var screenUp = false
+
+    /** A call ended by itself, taken over by another device say. */
+    private fun ended(why: String) {
+        if (screenUp) return
+        if (model.inFront) return model.tellUser(why)
+        if (!mayNotify) return
+        val open = Intent(app, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+        @Suppress("MissingPermission")
+        NotificationManagerCompat.from(app).notify(
+            ENDED_ID,
+            NotificationCompat.Builder(app, ONGOING)
+                .setSmallIcon(R.drawable.call_end)
+                .setContentTitle("Call Ended")
+                .setContentText(why)
+                .setStyle(NotificationCompat.BigTextStyle().bigText(why))
+                .setContentIntent(PendingIntent.getActivity(app, ENDED_ID, open, PendingIntent.FLAG_IMMUTABLE))
+                .setAutoCancel(true)
+                .build(),
+        )
     }
 
     private fun startService() {
@@ -119,6 +153,7 @@ class CallCenter(private val app: Application, val model: AppModel) {
 
     private fun show(ring: Ring, picture: Bitmap?) {
         if (!mayNotify || calls.ring?.channel != ring.channel) return
+        ends = calls.call != null
         val screen = screen(CallActivity.RING, ring.channel)
         val notification = NotificationCompat.Builder(app, RINGING)
             .setSmallIcon(R.drawable.call)
@@ -126,7 +161,7 @@ class CallCenter(private val app: Application, val model: AppModel) {
             .setPriority(NotificationCompat.PRIORITY_MAX)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setContentTitle(ring.name)
-            .setContentText(if (ring.group) "Incoming Group Call" else "Incoming Call")
+            .setContentText(ringText(ring, ends))
             .setContentIntent(screen)
             // Over the lock screen; a card at the top while the phone is in
             // use, which takes neither the keyboard nor a key press.
@@ -149,7 +184,9 @@ class CallCenter(private val app: Application, val model: AppModel) {
 
     /** Opens the DM behind the call screen, and joins. */
     fun accept(channel: String) {
-        model.openChannel(channel)
+        // On another account, that one is shown first, and then its DM.
+        val ring = calls.ring?.takeIf { it.channel == channel }
+        if (ring != null && ring.account in listOf("", model.session.account)) model.openChannel(channel)
         calls.accept(channel)
     }
 
@@ -158,6 +195,7 @@ class CallCenter(private val app: Application, val model: AppModel) {
         const val ONGOING = "call"
         const val RING_ID = 0x4341
         const val CALL_ID = 0x4342
+        const val ENDED_ID = 0x4343
         const val CHANNEL = "channel"
         const val DECLINE = "decline"
         const val LEAVE = "leave"

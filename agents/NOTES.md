@@ -1700,6 +1700,18 @@ No stage channels. Video is under "Video on Android" below.
   What it must keep: a call left while connecting stays left (`left`: what
   the session still says about it is ignored until `VoiceLeft`), and
   `acceptCall` joins only the call that rings and never rings anyone back.
+- **A call belongs to its own account** (`Calls.account`, kept after it ends
+  so late words about it are still understood), whichever is shown. Whatever
+  asks for or hears about the call takes `call_side()` instead of `lock()`:
+  the same lock with the call's account in front while it is held, and nobody
+  in front if that account is gone, so nothing is ever done as another. What
+  the lists show (`callIn`, `voicePeople`, `dmCalls`) is the shown account's.
+  `accountName` in the call is set only while another account is shown ("As
+  Robin"); compare channels with `CallModel.isIn`, as two accounts can be in
+  one server. One call at a time: joining elsewhere hangs up first, and the
+  app asks before. Answering a ring on another account shows that account.
+  A volume set during a call on one account is known to a call on another
+  only after a restart (each connection reads the file once), as on the PC.
 - **CallService** lives as long as the call and holds the recorder and player
   (`CallAudio.kt`). It keeps no connection: ringing needs the app connected.
   Android gives a service the microphone only when it starts while the app is
@@ -1720,6 +1732,11 @@ No stage channels. Video is under "Video on Android" below.
   focus, which would put the call on hold. Clips (GIFs) are silent.
 - **Accept** is a slide on the call screen, and on the notification a tap
   that counts only 0.8 s after it appeared (`mayAccept`).
+- **Why a call ended by itself** (another device took it over, say) comes as a
+  `VoiceError` just after `VoiceLeft` and goes to Kotlin as `callEnded`: said
+  on the call screen for 4 s, else in the app, else in a silent notification.
+  The phone has no sound for a call's end. A ring stops by `CallRinging`, or
+  when our own voice state is in the channel that rings.
 - Ringing is a notification with the phone's ringtone and `FLAG_INSISTENT`;
   over the lock screen by full-screen intent, which Android 14 lets one turn
   off. Without the notification permission there is only a card in the app,
@@ -1922,8 +1939,7 @@ not yet in a real one.
 - One phone, one alarm: `kc_gateway::link` merges the connections' pulses
   (earliest beat, quiet only when all are quiet). An extra account means its
   own gateway connection and about one more wake-up every 41 s.
-- Switching is refused during a call. Answering a call on another account
-  leaves the current call and switches.
+- A call goes on while another account is shown; see "Calls on Android".
 - Not covered by a capture: muting a DM (sent as a channel override in the
   settings of no server).
 - `people_tests.rs` runs requests against a pretend Discord on 127.0.0.1;
@@ -1940,3 +1956,10 @@ not yet in a real one.
   one: a software canvas cuts such a layer off at its old place.
 - Hidden channels: `Prefs.hiddenChannels`, told to Rust as `showHidden`. They
   open a page of facts and are never fetched.
+
+## A call taken over by another device (2026-12-22)
+
+- Discord allows one call per account. When another device of ours joined one, `handle_voice_state` took that device's voice session for our own and tried to keep the connection. Now each own voice state is compared with this connection's gateway session (`VoiceRuntime::gateway_session`, from READY):
+  - theirs with a channel while we are in a call → `taken_over`: the call, stream and watching end here and nothing is sent (a leave or stream delete could end what the other device just started), and the status line says why;
+  - theirs with no channel (it left), or while we join or rejoin → ignored.
+- Covered by the `another_device…` tests. Not seen against Discord yet.

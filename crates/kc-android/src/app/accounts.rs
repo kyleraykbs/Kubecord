@@ -131,7 +131,54 @@ impl Inner {
     }
 }
 
-fn name(session: &Session) -> Option<String> {
+/// The lock, with another account in front for as long as it is held.
+pub(super) struct OnSide<'a> {
+    inner: MutexGuard<'a, Inner>,
+    /// Who was in front, where someone else is now.
+    front: Option<Option<AccountId>>,
+}
+
+impl<'a> OnSide<'a> {
+    /// With `account` in front: nobody when it is signed out, so that what
+    /// was meant for it is not done as another.
+    pub(super) fn new(mut inner: MutexGuard<'a, Inner>, account: Option<AccountId>) -> Self {
+        let front = (inner.account != account).then_some(inner.account);
+        if front.is_some() {
+            inner.park();
+            if let Some(account) = account {
+                inner.unpark(account);
+            }
+        }
+        Self { inner, front }
+    }
+}
+
+impl std::ops::Deref for OnSide<'_> {
+    type Target = Inner;
+
+    fn deref(&self) -> &Inner {
+        &self.inner
+    }
+}
+
+impl std::ops::DerefMut for OnSide<'_> {
+    fn deref_mut(&mut self) -> &mut Inner {
+        &mut self.inner
+    }
+}
+
+impl Drop for OnSide<'_> {
+    fn drop(&mut self) {
+        if let Some(front) = self.front {
+            self.inner.park();
+            if let Some(front) = front {
+                self.inner.unpark(front);
+            }
+        }
+    }
+}
+
+pub(super) fn name(session: &Session) -> Option<String> {
     let me = session.user.clone().or_else(|| session.store.read(|state| state.me.clone()));
     me.map(|me| me.display_name().to_owned()).or_else(|| session.account.label.clone())
 }
@@ -248,17 +295,11 @@ impl Shared {
             }
         }
         self.command(Command::StartAccount { account: id, token, store });
-        self.leave_for_another();
         self.bring_forward(id);
     }
 
-    /// A call belongs to the account it is on.
-    fn leave_for_another(self: &Arc<Self>) {
-        self.leave_call();
-        self.forget_calls();
-    }
-
-    fn bring_forward(self: &Arc<Self>, account: AccountId) {
+    /// Shows an account. A call goes on, on the account it is on.
+    pub(super) fn bring_forward(self: &Arc<Self>, account: AccountId) {
         let key = {
             let mut inner = self.lock();
             if let Some(before) = inner.account {
@@ -282,9 +323,9 @@ impl Shared {
         kc_core::page::show_home();
         self.say(json!({"type": "switched", "account": key}));
         self.mark(changed::ALL);
+        self.calls_changed();
     }
 
-    /// Shows another account. Not during a call: it is this account's.
     pub(super) fn switch(self: &Arc<Self>, account: AccountId) {
         {
             let inner = self.lock();
@@ -292,18 +333,7 @@ impl Shared {
                 return;
             }
         }
-        if self.in_or_joining_call() {
-            return self.notice("Leave the call first to switch accounts");
-        }
         self.bring_forward(account);
-    }
-
-    pub(super) fn switch_for_call(self: &Arc<Self>, account: AccountId) {
-        self.leave_call();
-        self.lock().calls.forget_left();
-        if self.lock().account != Some(account) {
-            self.bring_forward(account);
-        }
     }
 
     /// The account's connection, and what was kept of it, go. Another one
@@ -311,9 +341,7 @@ impl Shared {
     fn log_out(self: &Arc<Self>, key: Option<&str>) {
         let Some(account) = self.lock().named(key) else { return };
         let front = self.lock().account == Some(account);
-        if front {
-            self.leave_for_another();
-        }
+        self.end_calls_of(account, true);
         self.command(Command::StopAccount { account });
         let key = self.lock().key_of(account);
         let next = {
@@ -377,9 +405,7 @@ impl Shared {
             if before == session::account_id(&token) {
                 return self.switch(before);
             }
-            if self.lock().account == Some(before) {
-                self.leave_for_another();
-            }
+            self.end_calls_of(before, true);
             self.command(Command::StopAccount { account: before });
             let mut inner = self.lock();
             if inner.account == Some(before) {
@@ -393,6 +419,7 @@ impl Shared {
     /// An event of an account that is not in front: what notifies does, the
     /// rest waits until it is.
     pub(super) fn event_aside(self: &Arc<Self>, account: AccountId, event: StoreEvent) {
+        self.call_store_event(account, &event);
         match event {
             StoreEvent::MessageAdded { channel_id, message_id } => {
                 self.notify(account, channel_id, message_id);

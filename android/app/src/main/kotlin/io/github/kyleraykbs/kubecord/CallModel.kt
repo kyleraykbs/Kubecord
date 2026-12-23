@@ -37,6 +37,9 @@ data class CallPerson(
 data class Call(
     val channel: String,
     val title: String,
+    /** Whose call it is, and their name when another account is shown. */
+    val account: String = "",
+    val accountName: String? = null,
     val server: String? = null,
     val icon: String? = null,
     val state: String = "none",
@@ -54,11 +57,16 @@ data class Call(
     val watching: String? = null,
     val canShare: Boolean = true,
     val people: List<CallPerson> = emptyList(),
-)
+) {
+    /** What a notification or the call screen opens its chat by. */
+    val place get() = if (account.isEmpty()) channel else "$account/$channel"
+}
 
 /** Someone calling. */
 @Immutable @Serializable
 data class Ring(
+    /** The account rung. */
+    val account: String = "",
     val channel: String,
     val name: String,
     val avatar: String? = null,
@@ -93,7 +101,7 @@ data class SoundState(
 
 /** The calls' half of [AppModel]: what the call screens show and ask for. */
 class CallModel(private val scope: CoroutineScope, private val order: CoroutineDispatcher, private val bridge: Bridge) {
-    /** The call the account is in, or is joining. */
+    /** The call one of the accounts is in, or is joining. */
     var call by mutableStateOf<Call?>(null)
         private set
     var ring by mutableStateOf<Ring?>(null)
@@ -123,8 +131,18 @@ class CallModel(private val scope: CoroutineScope, private val order: CoroutineD
     /** The phone's side of calls: told when [call] or [ring] changed. */
     var onChange: () -> Unit = {}
 
+    /** Why the last call ended by itself, for the call screen. */
+    var ended by mutableStateOf<String?>(null)
+        private set
+
+    /** Told why, as no screen may be up. */
+    var onEnded: (String) -> Unit = {}
+
     /** Told when our camera did not start. */
     var onCameraFailed: () -> Unit = {}
+
+    /** Whether the account shown is in a channel's call. */
+    fun isIn(channel: String) = call?.let { it.channel == channel && it.accountName == null } == true
 
     private var server: String? = null
     private var looking: String? = null
@@ -133,6 +151,12 @@ class CallModel(private val scope: CoroutineScope, private val order: CoroutineD
     fun onEvent(type: String, event: String): Boolean {
         when (type) {
             "callTrouble" -> json.decodeFromString<Trouble>(event).let { scope.launch { trouble = it.text } }
+            "callEnded" -> json.decodeFromString<Trouble>(event).let {
+                scope.launch {
+                    ended = it.text
+                    onEnded(it.text)
+                }
+            }
             "cameraFailed" -> scope.launch { onCameraFailed() }
             "callsChanged" -> scope.launch { refresh() }
             "ring" -> json.decodeFromString<Ring>(event).let { scope.launch { ringing(it) } }
@@ -140,7 +164,11 @@ class CallModel(private val scope: CoroutineScope, private val order: CoroutineD
             "speaking" -> json.decodeFromString<Speaking>(event).let {
                 scope.launch { if (it.speaking) speaking[it.user] = Unit else speaking.remove(it.user) }
             }
-            else -> return false
+            else -> {
+                // What was looked at is the other account's.
+                if (type == "switched") scope.launch { look(null) }
+                return false
+            }
         }
         return true
     }
@@ -165,6 +193,7 @@ class CallModel(private val scope: CoroutineScope, private val order: CoroutineD
         }
         LivePictures.keep(now?.people.orEmpty().flatMap { listOfNotNull(it.camera, it.stream) }.toSet())
         val changed = now != call
+        if (call == null && now != null) ended = null
         call = now
         server?.let { readPeople(it) }
         dmCalls = read<Set<String>>("dmCalls").orEmpty()

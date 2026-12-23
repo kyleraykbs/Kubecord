@@ -41,6 +41,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -91,20 +92,27 @@ private val Red = Color(0xFFDA373C)
 @Composable
 fun CallScreen(
     calls: CallModel, sound: CallSoundChoice, accept: (String) -> Unit, close: () -> Unit, stage: CallStage = remember { CallStage() },
+    openChat: (Call) -> Unit = {},
 ) {
     val ring = calls.ring
     // Keeps showing the call while its last frame fades.
     if (ring != null) {
-        RingScreen(ring, { accept(ring.channel) }, { calls.decline(ring.channel) })
+        RingScreen(ring, calls.call != null, { accept(ring.channel) }, { calls.decline(ring.channel) })
     } else {
-        calls.call?.let { InCall(calls, sound, it, stage, close) } ?: Box(Modifier.fillMaxSize())
+        calls.call?.let { InCall(calls, sound, it, stage, close, openChat) } ?: Box(Modifier.fillMaxSize().systemBarsPadding().padding(24.dp), Alignment.Center) {
+            calls.ended?.let { Text(it, style = MaterialTheme.typography.titleMedium, textAlign = TextAlign.Center) }
+        }
     }
 }
 
 // -- ringing -----------------------------------------------------------------
 
+/** Where Accept is a button with no room of its own to say what it ends. */
+fun ringText(ring: Ring, inCall: Boolean): String =
+    (if (ring.group) "Incoming Group Call" else "Incoming Call") + if (inCall) "  ·  Ends your current call" else ""
+
 @Composable
-private fun RingScreen(ring: Ring, accept: () -> Unit, decline: () -> Unit) {
+private fun RingScreen(ring: Ring, inCall: Boolean, accept: () -> Unit, decline: () -> Unit) {
     Column(
         Modifier.fillMaxSize().systemBarsPadding().padding(24.dp), Arrangement.SpaceBetween, Alignment.CenterHorizontally,
     ) {
@@ -116,7 +124,8 @@ private fun RingScreen(ring: Ring, accept: () -> Unit, decline: () -> Unit) {
             Text(if (ring.group) "Incoming Group Call" else "Incoming Call", color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         Column(Modifier.fillMaxWidth(), Arrangement.spacedBy(28.dp), Alignment.CenterHorizontally) {
-            SlideToAccept(accept)
+            if (inCall) Text("Accepting ends your current call", color = MaterialTheme.colorScheme.onSurfaceVariant)
+            SlideToAccept(accept, if (inCall) "Slide to End and Accept" else "Slide to Accept")
             TextButton(decline) {
                 Icon(painterResource(R.drawable.call_end), null, tint = Red)
                 Text("Decline", Modifier.padding(start = 8.dp), color = Red)
@@ -130,7 +139,7 @@ private fun RingScreen(ring: Ring, accept: () -> Unit, decline: () -> Unit) {
  * there, does not get that far. A screen reader has a plain action instead.
  */
 @Composable
-fun SlideToAccept(accept: () -> Unit) {
+fun SlideToAccept(accept: () -> Unit, text: String = "Slide to Accept") {
     BoxWithConstraints(
         Modifier.fillMaxWidth().height(72.dp).clip(CircleShape).background(MaterialTheme.colorScheme.surfaceContainerHigh)
             .semantics(mergeDescendants = true) {
@@ -145,7 +154,7 @@ fun SlideToAccept(accept: () -> Unit) {
         val room = with(LocalDensity.current) { (maxWidth - 72.dp).toPx() }
         val slid = remember { Animatable(0f) }
         val scope = rememberCoroutineScope()
-        Text("Slide to Accept", Modifier.fillMaxWidth(), color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
+        Text(text, Modifier.fillMaxWidth(), color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
         Box(
             Modifier.offset { IntOffset(slid.value.roundToInt(), 0) }.padding(6.dp).size(60.dp).clip(CircleShape).background(Green)
                 .draggable(
@@ -164,7 +173,7 @@ fun SlideToAccept(accept: () -> Unit) {
 // -- in a call ---------------------------------------------------------------
 
 @Composable
-private fun InCall(calls: CallModel, sound: CallSoundChoice, call: Call, stage: CallStage, close: () -> Unit) {
+private fun InCall(calls: CallModel, sound: CallSoundChoice, call: Call, stage: CallStage, close: () -> Unit, openChat: (Call) -> Unit) {
     val capture = CallCenter.instance?.capture
     var picking by remember { mutableStateOf(false) }
     var chosen by remember { mutableStateOf<String?>(null) }
@@ -208,6 +217,7 @@ private fun InCall(calls: CallModel, sound: CallSoundChoice, call: Call, stage: 
                         Text(call.title, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Status(calls, call)
                     }
+                    IconButton({ openChat(call) }) { Icon(painterResource(R.drawable.messages), "Open Chat") }
                     if (capture?.cameraOn == true) IconButton(capture::switchCamera) {
                         Icon(painterResource(R.drawable.camera_switch), if (mirrorMe) "Use Back Camera" else "Use Front Camera")
                     }
@@ -251,7 +261,7 @@ private fun Trouble(calls: CallModel, modifier: Modifier) {
     ) { Text(text, Modifier.padding(16.dp, 12.dp)) }
 }
 
-/** The state, or how long the call has been going. */
+/** Whose call it is when not the shown account's, then the state, or how long it has been going. */
 @Composable
 private fun Status(calls: CallModel, call: Call) {
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
@@ -265,7 +275,7 @@ private fun Status(calls: CallModel, call: Call) {
     val text = statusText(call, calls.sound.held)
     val timed = since != null && call.state == "connected" && !call.calling && !calls.sound.held
     Text(
-        listOfNotNull(text.ifEmpty { null }, if (timed) lasting((now - since!!) / 1000) else null).joinToString("  ·  "),
+        listOfNotNull(call.accountName?.let { "As $it" }, text.ifEmpty { null }, if (timed) lasting((now - since!!) / 1000) else null).joinToString("  ·  "),
         style = MaterialTheme.typography.bodySmall, color = LocalContentColor.current.copy(alpha = 0.75f),
         maxLines = 1, overflow = TextOverflow.Ellipsis,
     )
@@ -410,9 +420,17 @@ private fun Choice(name: String, detail: String?, chosen: Boolean, click: () -> 
 
 // -- in the rest of the app --------------------------------------------------
 
-/** Joining, after asking for the microphone the first time. */
+/** What joining on this account does to a call on another one; none without one. */
+private fun leaves(calls: CallModel): String? = calls.call?.let { call ->
+    call.accountName?.let { "You are in ${call.title} as $it. That call will end." }
+}
+
+/**
+ * Joining, after asking for the microphone the first time, and before
+ * leaving a call on another account unless that was asked (`true`).
+ */
 @Composable
-private fun rememberJoin(calls: CallModel): (String) -> Unit {
+private fun rememberJoin(calls: CallModel): (String, Boolean) -> Unit {
     val context = LocalContext.current
     var waiting by remember { mutableStateOf<String?>(null) }
     val join = { channel: String ->
@@ -424,7 +442,7 @@ private fun rememberJoin(calls: CallModel): (String) -> Unit {
         waiting?.let(join)
         waiting = null
     }
-    return { channel ->
+    val allowed = { channel: String ->
         if (CallCenter.instance?.sound?.microphoneAllowed != false) {
             join(channel)
         } else {
@@ -432,6 +450,22 @@ private fun rememberJoin(calls: CallModel): (String) -> Unit {
             ask.launch(Manifest.permission.RECORD_AUDIO)
         }
     }
+    var leaving by remember { mutableStateOf<String?>(null) }
+    leaving?.let { channel ->
+        AlertDialog(
+            onDismissRequest = { leaving = null },
+            title = { Text("Leave your current call?") },
+            text = { leaves(calls)?.let { Text(it) } },
+            confirmButton = {
+                TextButton({
+                    leaving = null
+                    allowed(channel)
+                }) { Text("Leave and Join") }
+            },
+            dismissButton = { TextButton({ leaving = null }) { Text("Cancel") } },
+        )
+    }
+    return { channel, asked -> if (asked || leaves(calls) == null) allowed(channel) else leaving = channel }
 }
 
 /** The call going on, wherever one is in the app: a tap opens it. */
@@ -465,23 +499,24 @@ fun CallBar(calls: CallModel) {
 /** In a DM's header: call, or join the call going on. */
 @Composable
 fun CallButton(calls: CallModel, channel: String) {
-    if (calls.call?.channel == channel) return
+    if (calls.isIn(channel)) return
     val join = rememberJoin(calls)
     val going = channel in calls.dmCalls
     if (going) {
-        Button({ join(channel) }, contentPadding = PaddingValues(horizontal = 14.dp)) { Text("Join Call") }
+        Button({ join(channel, false) }, contentPadding = PaddingValues(horizontal = 14.dp)) { Text("Join Call") }
         return
     }
     // Ringing someone by a stray tap is asked about first.
     var asking by remember(channel) { mutableStateOf(false) }
     IconButton({ asking = true }) { Icon(painterResource(R.drawable.call), "Call") }
-    if (asking) androidx.compose.material3.AlertDialog(
+    if (asking) AlertDialog(
         onDismissRequest = { asking = false },
         title = { Text("Start a call?") },
+        text = leaves(calls)?.let { { Text(it) } },
         confirmButton = {
             TextButton({
                 asking = false
-                join(channel)
+                join(channel, true)
             }) { Text("Call") }
         },
         dismissButton = { TextButton({ asking = false }) { Text("Cancel") } },
@@ -516,12 +551,13 @@ fun VoiceFaces(calls: CallModel, channel: String) {
 @Composable
 fun CallOverlay(model: AppModel) {
     val calls = model.calls
+    // Outlives the sheet, as its questions come after it.
+    val join = rememberJoin(calls)
     calls.preview?.let { call ->
-        val join = rememberJoin(calls)
         ModalBottomSheet({ calls.look(null) }) {
-            VoicePreview(call, calls.call?.channel == call.channel, model.calls.call != null) {
+            VoicePreview(call, calls.isIn(call.channel), model.calls.call != null) {
                 calls.look(null)
-                join(call.channel)
+                join(call.channel, false)
             }
         }
     }
@@ -568,7 +604,7 @@ private fun RingCard(calls: CallModel, ring: Ring) {
             Face(ring.avatar, ring.name, Modifier.size(44.dp).clip(CircleShape))
             Column(Modifier.weight(1f)) {
                 Text(ring.name, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(if (ring.group) "Incoming Group Call" else "Incoming Call", style = MaterialTheme.typography.bodySmall)
+                Text(ringText(ring, calls.call != null), style = MaterialTheme.typography.bodySmall)
             }
             IconButton({ calls.decline(ring.channel) }) { Icon(painterResource(R.drawable.call_end), "Decline", tint = Red) }
             // Goes through the call screen, which refuses a tap that comes
