@@ -131,6 +131,12 @@ fn requests_are_understood() {
         json!({"do": "chat", "channel": "5", "width": 300, "scale": 2.5}),
         json!({"do": "focus", "focused": true}),
         json!({"do": "window", "height": 800}),
+        json!({"do": "network", "id": "100"}),
+        json!({"do": "awake"}),
+        json!({"do": "notified", "channels": ["5"]}),
+        json!({"do": "markRead", "channel": "5"}),
+        json!({"do": "serverOf", "channel": "5"}),
+        json!({"do": "reading", "reading": false, "shown": false}),
         json!({"do": "retry", "channel": "5", "nonce": "1"}),
         json!({"do": "nonsense"}),
     ] {

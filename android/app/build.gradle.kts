@@ -55,6 +55,13 @@ android {
     }
     buildTypes {
         release { isMinifyEnabled = false }
+        // Beside the real app on a phone, with a made-up core (src/probe):
+        // tries the service and its alarms without an account.
+        create("probe") {
+            initWith(getByName("debug"))
+            applicationIdSuffix = ".probe"
+            matchingFallbacks += "debug"
+        }
     }
     sourceSets["main"].jniLibs.srcDir(rustOut)
     compileOptions {

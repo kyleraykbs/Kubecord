@@ -23,7 +23,13 @@ class Captcha(val page: String, val userAgent: String)
  * What the screens show, read again from the Rust side whenever it says
  * something changed. It lives as long as the process, not a screen.
  */
-class AppModel(private val tokens: TokenStore, private val bridge: Bridge = Core) : Core.Listener {
+class AppModel(
+    private val tokens: TokenStore,
+    /** Whether a screen is up: without one, nothing is read for it. */
+    private var inFront: Boolean = true,
+    private val onLogOut: () -> Unit = {},
+    private val bridge: Bridge = Core,
+) : Core.Listener {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     /** One at a time, so requests reach the Rust side in the order made. */
@@ -73,6 +79,13 @@ class AppModel(private val tokens: TokenStore, private val bridge: Bridge = Core
     private val noticeQueue = Channel<String>(Channel.BUFFERED)
     val notices = noticeQueue.receiveAsFlow()
 
+    /** What changed while no screen was up. */
+    private val missed = linkedSetOf<String>()
+
+    /** A channel to open once it is known. */
+    private var wanted: String? = null
+    private var atNewest = false
+
     private var chatWidth = 300
     private var chatScale = 3f
 
@@ -92,7 +105,7 @@ class AppModel(private val tokens: TokenStore, private val bridge: Bridge = Core
         if (event.type == "signedIn") tokens.save(event.token, event.name)
         scope.launch {
             when (event.type) {
-                "changed" -> refresh(event.what)
+                "changed" -> if (inFront) refresh(event.what) else missed += event.what
                 "captcha" -> captcha = Captcha(event.page, event.userAgent)
                 "notice" -> noticeQueue.send(event.text)
                 "signedIn" -> captcha = null
@@ -110,6 +123,7 @@ class AppModel(private val tokens: TokenStore, private val bridge: Bridge = Core
             "messages" -> readChat()
             "typing" -> typing = read<String>("typingLine").orEmpty()
         }
+        if ("servers" in what || "session" in what) openWanted()
     }
 
     private suspend inline fun <reified T : Any> read(what: String, vararg fields: Pair<String, Any?>): T? =
@@ -148,11 +162,13 @@ class AppModel(private val tokens: TokenStore, private val bridge: Bridge = Core
     /** Forgets the login on this phone. */
     fun logOut() {
         tokens.clear()
+        onLogOut()
         closeAll()
         tell("logOut")
     }
 
     private fun closeAll() {
+        wanted = null
         server = null
         channel = null
         chat = null
@@ -193,13 +209,43 @@ class AppModel(private val tokens: TokenStore, private val bridge: Bridge = Core
 
     fun showChat(shown: Boolean) {
         chatShown = shown && channel != null
-        if (!chatShown) reading(false)
+        reading(atNewest)
+    }
+
+    /** From a notification, which may have started the app. */
+    fun openFromOutside(id: String) {
+        wanted = id
+        scope.launch { openWanted() }
+    }
+
+    private suspend fun openWanted() {
+        val id = wanted ?: return
+        // Not known before Discord has sent the account: tried again then.
+        read<Chat>("chat", "channel" to id, "width" to chatWidth, "scale" to chatScale) ?: return
+        val inServer = read<String>("serverOf", "channel" to id)
+        if (wanted != id) return
+        wanted = null
+        val found = servers.flatMap { it.servers }.firstOrNull { it.id == inServer }
+        if (found == null) showDms() else showServer(found)
+        openChannel(id)
     }
 
     /** Whether the newest message is in view: only then is the channel read. */
-    fun reading(reading: Boolean) = tell("reading", "reading" to (reading && chatShown))
+    fun reading(reading: Boolean) {
+        atNewest = reading
+        tell("reading", "reading" to (reading && chatShown), "shown" to chatShown)
+    }
 
-    fun setFocused(focused: Boolean) = tell("focus", "focused" to focused)
+    fun setFocused(focused: Boolean) {
+        tell("focus", "focused" to focused)
+        inFront = focused
+        if (focused && missed.isNotEmpty()) {
+            val what = missed.toList()
+            missed.clear()
+            scope.launch { refresh(what) }
+        }
+    }
+
     fun setWindowHeight(dp: Int) = tell("window", "height" to dp)
 
     fun setChatSize(width: Int, scale: Float) {

@@ -18,7 +18,7 @@ fun interface Bridge {
 }
 
 object Core : Bridge {
-    interface Listener {
+    fun interface Listener {
         /** Called from any thread. */
         fun onEvent(event: String)
     }

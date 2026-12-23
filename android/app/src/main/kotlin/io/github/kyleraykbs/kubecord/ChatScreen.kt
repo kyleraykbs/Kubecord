@@ -329,7 +329,10 @@ private fun Reaction(reaction: ReactionChip, toggle: () -> Unit) {
     ) {
         if (reaction.emoji != null) RemotePicture(reaction.emoji, reaction.text, Modifier.size(18.dp), ContentScale.Fit)
         else Text(reaction.text, fontSize = 15.sp)
-        Text("${reaction.count}", style = MaterialTheme.typography.labelMedium)
+        Text(
+            "${reaction.count}", style = MaterialTheme.typography.labelMedium,
+            color = if (reaction.mine) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
+        )
     }
 }
 
@@ -494,7 +497,7 @@ private fun Composer(model: AppModel, chat: Chat?) {
                         field()
                     },
                 )
-                AnimatedVisibility(text.isNotBlank() && canSend, enter = scaleIn(Motion.bouncy()) + fadeIn(), exit = scaleOut(Motion.quick()) + fadeOut()) {
+                AnimatedVisibility((text.isNotBlank() || uploads.isNotEmpty()) && canSend, enter = scaleIn(Motion.bouncy()) + fadeIn(), exit = scaleOut(Motion.quick()) + fadeOut()) {
                     Box(
                         Modifier.size(48.dp).pressable(sink = 0.85f, onClick = model::send).clip(CircleShape)
                             .background(MaterialTheme.colorScheme.primary),

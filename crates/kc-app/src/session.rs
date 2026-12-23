@@ -59,7 +59,8 @@ impl ConnState {
             // The gateway is open, but Discord has not sent the account yet.
             Self::Connected => "Logging in…".to_owned(),
             Self::Ready => "Connected".to_owned(),
-            Self::Disconnected | Self::Stopped => "Offline".to_owned(),
+            Self::Disconnected => "Reconnecting…".to_owned(),
+            Self::Stopped => "Offline".to_owned(),
             Self::SignedOut => "Signed out".to_owned(),
         }
     }
@@ -1256,12 +1257,16 @@ fn spawn_account(
                             let _ = ui.send(UiEvent::Resumed { account }).await;
                         }
                         GatewayEvent::Reconnect => {}
-                        GatewayEvent::InvalidSession { resumable } => {
-                            warn!(account, resumable, "gateway invalidated the session");
+                        // In the gateway's log; it starts a new session by
+                        // itself, so there is nothing to tell the user.
+                        GatewayEvent::InvalidSession { .. } => {}
+                        GatewayEvent::Dropped => {
                             let _ = ui
-                                .send(UiEvent::Error {
-                                    account: Some(account),
-                                    message: "gateway session invalidated".to_owned(),
+                                .send(UiEvent::GatewayClosed {
+                                    account,
+                                    code: None,
+                                    reason: String::new(),
+                                    fatal: false,
                                 })
                                 .await;
                         }

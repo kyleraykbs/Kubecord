@@ -209,6 +209,9 @@ data class Chat(
 )
 
 @Serializable
+data class Sender(val id: String, val name: String, val avatar: String)
+
+@Serializable
 data class Event(
     val type: String,
     val what: List<String> = emptyList(),
@@ -217,6 +220,19 @@ data class Event(
     val userAgent: String = "",
     val token: String = "",
     val name: String = "",
+    // The connection.
+    val inMs: Long = 0,
+    val state: String = "",
+    // Notifications.
+    val channel: String = "",
+    val kind: String = "",
+    val title: String = "",
+    val group: Boolean = false,
+    val picture: String? = null,
+    val message: String = "",
+    val sender: Sender? = null,
+    val millis: Long = 0,
+    val upTo: String = "",
 ) {
     // Holds the token once: never let it be printed.
     override fun toString() = "Event($type)"

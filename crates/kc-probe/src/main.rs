@@ -706,6 +706,7 @@ async fn watch(token: Token, dms_only: bool) -> Result<()> {
                     GatewayEvent::Resumed => eprintln!("resumed"),
                     GatewayEvent::InvalidSession { resumable } => eprintln!("invalid session (resumable={resumable})"),
                     GatewayEvent::Reconnect => eprintln!("reconnect requested"),
+                    GatewayEvent::Dropped => eprintln!("connection lost; reconnecting"),
                     GatewayEvent::Closed { code, reason, .. } => {
                         eprintln!("gateway closed: {code:?} {reason}");
                         break;

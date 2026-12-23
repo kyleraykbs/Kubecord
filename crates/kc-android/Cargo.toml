@@ -17,6 +17,7 @@ emojis = "0.9"
 async-channel = "2"
 kc-app.workspace = true
 kc-core.workspace = true
+kc-gateway.workspace = true
 kc-http.workspace = true
 kc-state.workspace = true
 serde.workspace = true

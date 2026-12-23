@@ -1,26 +1,67 @@
 package io.github.kyleraykbs.kubecord
 
 import android.app.Application
+import android.content.Context
 import org.json.JSONObject
 import java.util.TimeZone
 
-/** Starts the Rust side with the process, before any screen. */
-class KubecordApp : Application() {
+val Context.kubecord get() = applicationContext as KubecordApp
+
+/** Starts the Rust side with the process, whether for a screen or without one. */
+open class KubecordApp : Application() {
+    /** The Rust side; tests put something else in its place. */
+    protected open val bridge: Bridge get() = Core
+
+    protected open fun startCore(config: String) {
+        Media.source = Core::media
+        RemoteFile.source = Core::mediaPart
+        Core.start(config, ::onEvent)
+    }
+
+    lateinit var tokens: TokenStore
+        private set
     lateinit var model: AppModel
+        private set
+    lateinit var connection: Connection
+        private set
+    lateinit var notifications: Notifications
         private set
 
     override fun onCreate() {
         super.onCreate()
-        Media.source = Core::media
-        RemoteFile.source = Core::mediaPart
         Upload.clear(this)
         Media.cacheIn(cacheDir.resolve("media"))
-        model = AppModel(TokenStore(this))
+        tokens = TokenStore(this)
+        notifications = Notifications(this, bridge)
+        connection = Connection(this, bridge).apply { onState = notifications::showConnected }
+        model = AppModel(tokens, inFront = false, bridge = bridge, onLogOut = {
+            ConnectionService.stop(this)
+            connection.rest()
+            notifications.clear()
+        })
         val config = JSONObject()
             .put("files", filesDir.path)
             .put("cache", cacheDir.path)
             .put("timezone", TimeZone.getDefault().id)
-        Core.start(config.toString(), model)
+            .put("focused", false)
+        startCore(config.toString())
+        connection.watchNetwork()
         model.resume()
+    }
+
+    /** Each event to whom it concerns, whether or not a screen is up. */
+    protected fun onEvent(text: String) {
+        val event = json.decodeFromString<Event>(text)
+        when (event.type) {
+            "due", "quiet" -> connection.onEvent(event)
+            "link" -> {
+                connection.onEvent(event)
+                notifications.onEvent(event)
+                if (event.state == "signedOut") ConnectionService.stop(this)
+            }
+            "message", "missed", "read", "deleted", "unsent", "synced" -> notifications.onEvent(event)
+            else -> model.onEvent(text)
+        }
+        if (event.type == "signedIn") ConnectionService.start(this)
     }
 }
