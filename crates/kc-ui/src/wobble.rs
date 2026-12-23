@@ -19,8 +19,6 @@ const CALM: f64 = 11.0;
 /// The same for the card's size as it is picked up.
 const GROW_PULL: f64 = 420.0;
 const GROW_CALM: f64 = 24.0;
-/// Where the pointer holds the card, from its corner.
-const HOLD: i32 = 6;
 
 /// The card's movement: advanced by [`Swing::step`] once a frame.
 #[derive(Clone, Copy, Debug)]
@@ -144,7 +142,11 @@ mod imp {
             let (width, height) = self.obj().card_size();
             let (across, down) = room(width, height);
             let swing = self.swing.get();
-            let held = graphene::Point::new((across + HOLD) as f32, (down + HOLD) as f32);
+            // Held, and so turned, at its middle.
+            let held = graphene::Point::new(
+                across as f32 + width as f32 / 2.0,
+                down as f32 + height as f32 / 2.0,
+            );
             let back = graphene::Point::new(-held.x(), -held.y());
             let size = swing.size as f32;
             let turned = gsk::Transform::new()
@@ -166,15 +168,22 @@ glib::wrapper! {
         @implements gtk::Accessible, gtk::Buildable, gtk::ConstraintTarget;
 }
 
-/// The room to leave around a card of this size for it to lean in.
+/// The room to leave around a card of this size for it to lean in, turning
+/// about its middle.
 fn room(width: i32, height: i32) -> (i32, i32) {
     let sine = MOST_LEAN.to_radians().sin();
     // It grows a touch past full size when picked up.
     let past = 0.06;
     (
-        (f64::from(height) * sine + f64::from(width) * past).ceil() as i32,
-        (f64::from(width) * sine + f64::from(height) * past).ceil() as i32,
+        ((f64::from(height) * sine + f64::from(width) * past) / 2.0).ceil() as i32,
+        ((f64::from(width) * sine + f64::from(height) * past) / 2.0).ceil() as i32,
     )
+}
+
+fn natural_size(widget: &gtk::Widget) -> (i32, i32) {
+    let (_, width, _, _) = widget.measure(gtk::Orientation::Horizontal, -1);
+    let (_, height, _, _) = widget.measure(gtk::Orientation::Vertical, width);
+    (width, height)
 }
 
 impl Hanging {
@@ -192,11 +201,7 @@ impl Hanging {
     }
 
     fn card_size(&self) -> (i32, i32) {
-        self.imp().child.borrow().as_ref().map_or((0, 0), |child| {
-            let (_, width, _, _) = child.measure(gtk::Orientation::Horizontal, -1);
-            let (_, height, _, _) = child.measure(gtk::Orientation::Vertical, width);
-            (width, height)
-        })
+        self.imp().child.borrow().as_ref().map_or((0, 0), natural_size)
     }
 
     /// One frame, at `now` (microseconds).
@@ -230,14 +235,15 @@ pub(crate) fn carry(source: &gtk::DragSource, drag: &gdk::Drag, card: &impl IsA<
     let window = source.widget().and_then(|widget| widget.root());
     let (Some(strength), Some(window)) = (strength, window) else {
         icon.set_child(Some(card));
-        drag.set_hotspot(HOLD, HOLD);
+        let (width, height) = natural_size(card.upcast_ref());
+        drag.set_hotspot(width / 2, height / 2);
         return;
     };
     let hanging = Hanging::new(card.upcast_ref(), strength);
     icon.set_child(Some(&hanging));
     let (width, height) = hanging.card_size();
     let (across, down) = room(width, height);
-    drag.set_hotspot(across + HOLD, down + HOLD);
+    drag.set_hotspot(across + width / 2, down + height / 2);
 
     // During a drag the window hears of the pointer only as a drop that
     // may come: listened to for as long as this drag lasts.
@@ -335,6 +341,17 @@ mod tests {
             swing.lean
         };
         assert!((after(60.0) - after(240.0)).abs() < 1.0, "{} {}", after(60.0), after(240.0));
+    }
+
+    #[test]
+    fn a_leaning_card_stays_within_its_room() {
+        for (width, height) in [(60, 56), (180, 64), (340, 64)] {
+            let (across, down) = room(width, height);
+            let (sine, cosine) = MOST_LEAN.to_radians().sin_cos();
+            let (w, h) = (f64::from(width), f64::from(height));
+            assert!(w * cosine + h * sine <= f64::from(width + 2 * across));
+            assert!(w * sine + h * cosine <= f64::from(height + 2 * down));
+        }
     }
 
     #[test]
