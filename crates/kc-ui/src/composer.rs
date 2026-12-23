@@ -11,7 +11,8 @@ use gtk::prelude::*;
 
 use kc_core::Snowflake;
 use kc_app::compose::{
-    COMPLETIONS, Completion, MESSAGE_LIMIT, MESSAGE_LIMIT_NITRO, split_message, word_matches,
+    COMPLETIONS, Completion, MEMBER_SEARCH_PAUSE, MESSAGE_LIMIT, MESSAGE_LIMIT_NITRO, member_search_due, split_message,
+    word_matches,
 };
 use kc_http::{Outgoing, cdn};
 
@@ -2696,27 +2697,7 @@ impl AppState {
         let before = buffer
             .slice(&buffer.start_iter(), &cursor, true)
             .to_string();
-        let start = before
-            .char_indices()
-            .rev()
-            .take_while(|(_, ch)| !ch.is_whitespace())
-            .last()
-            .map(|(index, _)| index)?;
-        let token = &before[start..];
-        let trigger = token.chars().next()?;
-        if !matches!(trigger, '@' | '#' | ':') {
-            return None;
-        }
-        let query = &token[trigger.len_utf8()..];
-        // `:` needs two characters so smileys do not open the list.
-        if trigger == ':' && query.chars().count() < 2 {
-            return None;
-        }
-        if query.contains(['@', '#', ':']) {
-            return None;
-        }
-        let offset = before[..start].chars().count() as i32;
-        Some((trigger, query.to_lowercase(), offset))
+        kc_app::compose::word_at(&before)
     }
 
     /// Shows suggestions again for what is typed now.
@@ -3462,33 +3443,12 @@ mod tests {
     }
 }
 
-/// How long typing must pause before a member search goes to Discord.
-const MEMBER_SEARCH_PAUSE: Duration = Duration::from_millis(400);
-/// A search already sent is not sent again for this long.
-const MEMBER_SEARCH_REMEMBER: Duration = Duration::from_secs(10 * 60);
 
 thread_local! {
     /// Member searches sent lately: (server, query) and when.
     static MEMBER_SEARCHES: RefCell<HashMap<(Snowflake, String), Instant>> = RefCell::default();
     /// The search waiting for typing to pause.
     static MEMBER_SEARCH_TIMER: RefCell<Option<gtk::glib::SourceId>> = const { RefCell::new(None) };
-}
-
-/// Whether `query` in `guild` is worth asking Discord about: not asked in
-/// the last few minutes. Notes it as asked when it is.
-fn member_search_due(
-    searches: &mut HashMap<(Snowflake, String), Instant>,
-    guild: Snowflake,
-    query: &str,
-    now: Instant,
-) -> bool {
-    searches.retain(|_, sent| now.duration_since(*sent) < MEMBER_SEARCH_REMEMBER);
-    let key = (guild, query.to_lowercase());
-    if searches.contains_key(&key) {
-        return false;
-    }
-    searches.insert(key, now);
-    true
 }
 
 /// Asks Discord for the members of `guild` matching `query` (gateway op 8)
@@ -3510,21 +3470,4 @@ pub(crate) fn search_members_soon(account: crate::session::AccountId, guild: Sno
             }
         }));
     });
-}
-
-#[cfg(test)]
-mod member_search_tests {
-    use super::*;
-
-    #[test]
-    fn a_search_is_sent_once_until_it_is_old() {
-        let mut searches = HashMap::new();
-        let start = Instant::now();
-        let guild = Snowflake(1);
-        assert!(member_search_due(&mut searches, guild, "jo", start));
-        assert!(!member_search_due(&mut searches, guild, "JO", start + Duration::from_secs(5)));
-        assert!(member_search_due(&mut searches, guild, "joh", start));
-        assert!(member_search_due(&mut searches, Snowflake(2), "jo", start));
-        assert!(member_search_due(&mut searches, guild, "jo", start + MEMBER_SEARCH_REMEMBER));
-    }
 }

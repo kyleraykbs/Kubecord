@@ -1,6 +1,9 @@
 //! Writing a message, whatever draws the box: what is suggested for the
 //! `@`, `#` or `:` word being typed, and what the text becomes when sent.
 
+use std::collections::HashMap;
+use std::time::{Duration, Instant};
+
 use kc_core::Snowflake;
 use kc_http::cdn;
 use kc_state::{ChannelType, State};
@@ -124,6 +127,70 @@ pub fn server_emoji(state: &State, guild: Option<Snowflake>, nitro: bool) -> Vec
 /// The longest message Discord takes: 2000 characters, 4000 with Nitro.
 pub const MESSAGE_LIMIT: usize = 2000;
 pub const MESSAGE_LIMIT_NITRO: usize = 4000;
+
+/// The `@`, `#` or `:` word that ends `before` (the text up to the cursor):
+/// its trigger, the rest in lowercase, and where it starts in characters.
+pub fn word_at(before: &str) -> Option<(char, String, i32)> {
+    let start = before
+        .char_indices()
+        .rev()
+        .take_while(|(_, ch)| !ch.is_whitespace())
+        .last()
+        .map(|(index, _)| index)?;
+    let token = &before[start..];
+    let trigger = token.chars().next()?;
+    if !matches!(trigger, '@' | '#' | ':') {
+        return None;
+    }
+    let query = &token[trigger.len_utf8()..];
+    // `:` needs two characters so smileys do not open the list.
+    if trigger == ':' && query.chars().count() < 2 {
+        return None;
+    }
+    if query.contains(['@', '#', ':']) {
+        return None;
+    }
+    Some((trigger, query.to_lowercase(), before[..start].chars().count() as i32))
+}
+
+/// A sent message's text as it is written: mentions and server emoji as
+/// `@Name` and `:emoji:`, with what each stands for (longest first, for
+/// [`outgoing`]). One whose name is taken, or already in the text, stays as
+/// it is.
+pub fn editable(content: &str, names: &impl crate::rich::Resolver) -> (String, Vec<(String, String)>) {
+    static RAW: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"<(?:@!?(?P<user>\d+)|@&(?P<role>\d+)|#(?P<channel>\d+)|a?:(?P<emoji>\w+):\d+)>").expect("a valid pattern")
+    });
+    let mut tokens: Vec<(String, String)> = Vec::new();
+    let text = RAW.replace_all(content, |found: &regex::Captures| {
+        let raw = found[0].to_owned();
+        let id = |name: &str| found.name(name).and_then(|id| id.as_str().parse().ok()).map(Snowflake);
+        let display = if let Some(id) = id("user") {
+            names.user(id).map(|name| format!("@{name}"))
+        } else if let Some(id) = id("role") {
+            names.role(id).map(|(name, _)| format!("@{name}"))
+        } else if let Some(id) = id("channel") {
+            names.channel(id).map(|name| format!("#{name}"))
+        } else {
+            found.name("emoji").map(|name| format!(":{}:", name.as_str()))
+        };
+        let Some(display) = display.filter(|display| !content.contains(display.as_str())) else { return raw };
+        match tokens.iter().find(|(known, _)| *known == display) {
+            Some((_, known)) if *known != raw => return raw,
+            Some(_) => {}
+            None => tokens.push((display.clone(), raw)),
+        }
+        display
+    });
+    let text = text.into_owned();
+    longest_first(&mut tokens);
+    (text, tokens)
+}
+
+/// `@Anna` is replaced before `@Ann`.
+pub fn longest_first(tokens: &mut [(String, String)]) {
+    tokens.sort_by_key(|(display, _)| std::cmp::Reverse(display.len()));
+}
 
 /// The suggestions for the word `query` (lowercase) typed after `trigger`
 /// (`@`, `#` or `:`) in a channel of `guild` (or a DM).
@@ -303,6 +370,28 @@ pub fn split_message(text: &str, limit: usize) -> Vec<String> {
     parts
 }
 
+/// A search already sent is not sent again for this long.
+const MEMBER_SEARCH_REMEMBER: Duration = Duration::from_secs(10 * 60);
+/// How long typing must pause before a member search goes to Discord.
+pub const MEMBER_SEARCH_PAUSE: Duration = Duration::from_millis(400);
+
+/// Whether `query` in `guild` is worth asking Discord about: not asked in
+/// the last few minutes. Notes it as asked when it is.
+pub fn member_search_due(
+    searches: &mut HashMap<(Snowflake, String), Instant>,
+    guild: Snowflake,
+    query: &str,
+    now: Instant,
+) -> bool {
+    searches.retain(|_, sent| now.duration_since(*sent) < MEMBER_SEARCH_REMEMBER);
+    let key = (guild, query.to_lowercase());
+    if searches.contains_key(&key) {
+        return false;
+    }
+    searches.insert(key, now);
+    true
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -383,5 +472,53 @@ mod tests {
         let found = standard_emoji_matches("smile", 5);
         assert_eq!(found.first().map(|c| c.title.as_str()), Some(":smile:"));
         assert!(found.iter().all(|c| c.glyph.is_some() && c.display == c.raw));
+    }
+
+    #[test]
+    fn a_search_is_sent_once_until_it_is_old() {
+        let mut searches = HashMap::new();
+        let start = Instant::now();
+        let guild = Snowflake(1);
+        assert!(member_search_due(&mut searches, guild, "jo", start));
+        assert!(!member_search_due(&mut searches, guild, "JO", start + Duration::from_secs(5)));
+        assert!(member_search_due(&mut searches, guild, "joh", start));
+        assert!(member_search_due(&mut searches, Snowflake(2), "jo", start));
+        assert!(member_search_due(&mut searches, guild, "jo", start + MEMBER_SEARCH_REMEMBER));
+    }
+
+    struct Names;
+
+    impl crate::rich::Resolver for Names {
+        fn user(&self, id: Snowflake) -> Option<String> {
+            (id.0 < 3).then(|| "Ann".to_owned())
+        }
+        fn role(&self, _: Snowflake) -> Option<(String, u32)> {
+            Some(("Mods".to_owned(), 0))
+        }
+        fn channel(&self, _: Snowflake) -> Option<String> {
+            None
+        }
+        fn timestamp(&self, _: i64, _: char) -> String {
+            String::new()
+        }
+    }
+
+    #[test]
+    fn an_edit_shows_names_and_sends_what_they_stand_for() {
+        let raw = "hi <@1> <@1> <@2> <@&9> <:wave:55> <#4>";
+        let (text, tokens) = editable(raw, &Names);
+        // Another Ann, and a channel not known here, stay as they are.
+        assert_eq!(text, "hi @Ann @Ann <@2> @Mods :wave: <#4>");
+        assert_eq!(outgoing(&text, &tokens, &[]), raw);
+        // A name already written as plain text is not made a mention.
+        assert_eq!(editable("@Ann is <@1>", &Names).0, "@Ann is <@1>");
+    }
+
+    #[test]
+    fn the_word_at_the_cursor_is_found() {
+        assert_eq!(word_at("hé @Jo"), Some(('@', "jo".to_owned(), 3)));
+        assert_eq!(word_at("a :x"), None);
+        assert_eq!(word_at("a@b"), None);
+        assert_eq!(word_at("done @jo "), None);
     }
 }
