@@ -2,6 +2,7 @@
 //! and programs with sound.
 
 pub mod diagnose;
+pub(crate) mod endpoints;
 pub mod portal;
 pub(crate) mod sessions;
 pub mod share_audio;

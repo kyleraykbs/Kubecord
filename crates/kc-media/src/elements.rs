@@ -21,9 +21,10 @@ pub(crate) fn microphone(device: Option<&str>) -> String {
 /// Records from the chosen microphone, or the default one.
 #[cfg(windows)]
 pub(crate) fn microphone(device: Option<&str>) -> String {
-    match device {
-        Some(device) => format!("wasapi2src low-latency=true device={}", quoted(device)),
-        None => "wasapi2src low-latency=true".to_owned(),
+    let element = format!("wasapi2src name={} low-latency=true continue-on-error=true", crate::windows::endpoints::WATCHED);
+    match crate::windows::endpoints::usable(device) {
+        Some(device) => format!("{element} device={}", quoted(device)),
+        None => element,
     }
 }
 
@@ -42,8 +43,13 @@ pub(crate) fn call_output(device: Option<&str>) -> String {
 /// Plays a call to `device`, or the default output, with little delay.
 #[cfg(windows)]
 pub(crate) fn call_output(device: Option<&str>) -> String {
-    let device = device.map(|device| format!(" device={}", quoted(device))).unwrap_or_default();
-    format!("wasapi2sink low-latency=true buffer-time=60000{device}")
+    let device = crate::windows::endpoints::usable(device)
+        .map(|device| format!(" device={}", quoted(device)))
+        .unwrap_or_default();
+    format!(
+        "wasapi2sink name={} low-latency=true continue-on-error=true buffer-time=60000{device}",
+        crate::windows::endpoints::WATCHED
+    )
 }
 
 /// The element sounds and music play on.

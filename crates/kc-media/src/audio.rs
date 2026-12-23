@@ -217,6 +217,9 @@ impl Capture {
 
 /// A playing capture pipeline and its sink.
 struct Running {
+    /// Keeps a microphone on a device that is there.
+    #[cfg(windows)]
+    _watch: Option<crate::windows::endpoints::Watch>,
     pipeline: gst::Pipeline,
     appsink: gstreamer_app::AppSink,
 }
@@ -240,7 +243,16 @@ fn launch(line: &str, configure: impl FnOnce(&gst::Pipeline)) -> Result<Running>
         let _ = pipeline.set_state(gst::State::Null);
         return Err(Error::Message(format!("capture state: {error}")));
     }
-    Ok(Running { pipeline, appsink })
+    Ok(Running {
+        #[cfg(windows)]
+        _watch: crate::windows::endpoints::watch(
+            &pipeline,
+            crate::windows::endpoints::Direction::Microphone,
+            crate::devices::input_device,
+        ),
+        pipeline,
+        appsink,
+    })
 }
 
 /// How a microphone capture remakes itself when its settings change.

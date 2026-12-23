@@ -565,6 +565,9 @@ impl Mixer {
 /// decides when the next frame is needed, so playback cannot drift against it
 /// the way a timer would.
 pub(crate) struct Output {
+    /// Keeps the sound on an output that is there.
+    #[cfg(windows)]
+    _watch: Option<crate::windows::endpoints::Watch>,
     pipeline: gst::Pipeline,
     /// Present while the playback carries the echo probe.
     _probe: Option<crate::processing::EchoProbeGuard>,
@@ -587,10 +590,13 @@ impl Output {
         // the sink, is what absorbs network timing.
         // The chosen output: an explicit env override, then the configured
         // device, then the default sink.
-        let configured = std::env::var("KUBECORD_PLAYBACK_DEVICE")
-            .ok()
-            .filter(|device| !device.is_empty())
-            .or_else(crate::devices::output_device);
+        let chosen = || {
+            std::env::var("KUBECORD_PLAYBACK_DEVICE")
+                .ok()
+                .filter(|device| !device.is_empty())
+                .or_else(crate::devices::output_device)
+        };
+        let configured = chosen();
         let sink = crate::elements::call_output(configured.as_deref());
         let probe = echo_probe && crate::processing::echo_probe_available();
         let probe_element = if probe {
@@ -649,6 +655,12 @@ impl Output {
             .set_state(gst::State::Playing)
             .map_err(|error| Error::Message(format!("playback state: {error}")))?;
         Ok(Self {
+            #[cfg(windows)]
+            _watch: crate::windows::endpoints::watch(
+                &pipeline,
+                crate::windows::endpoints::Direction::Output,
+                chosen,
+            ),
             pipeline,
             _probe: probe.then(crate::processing::EchoProbeGuard::new),
         })

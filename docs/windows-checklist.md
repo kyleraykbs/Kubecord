@@ -35,10 +35,13 @@ messages or passwords, but look through it before you share it.
 9. Join a voice channel. You hear each other.
 10. In Settings, change the microphone and the output during the call. Both switch
     without leaving.
+    If nobody hears you at all, look in Windows' Settings, Privacy, Microphone:
+    desktop apps must be allowed to use it.
 11. Talk while the other person plays through speakers: no echo. Turn noise
     suppression on and off.
 12. Play a soundboard sound: the other person hears it.
-13. Unplug a headset during the call, then plug it in again.
+13. Choose a headset in Settings, then unplug it during the call: the sound moves
+    to the default device. Plug it in again: it moves back within a second or so.
 
 ## Webcam
 
