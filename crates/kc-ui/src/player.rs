@@ -243,3 +243,38 @@ fn queue_update(app: &Weak<AppState>) {
         });
     }
 }
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use std::time::{Duration, Instant};
+
+    use super::*;
+
+    #[gtk::test]
+    fn a_gif_video_plays_on_the_processor() {
+        kc_media::init().unwrap();
+        let file = std::env::temp_dir().join(format!("kc-gif-video-{}.mp4", std::process::id()));
+        let made = gst::parse::launch(&format!(
+            "videotestsrc num-buffers=20 ! video/x-raw,format=I420,width=320,height=180,framerate=30/1 ! x264enc \
+             ! h264parse ! mp4mux ! filesink location={}",
+            file.display()
+        ))
+        .unwrap();
+        made.set_state(gst::State::Playing).unwrap();
+        made.bus().unwrap().timed_pop_filtered(gst::ClockTime::from_seconds(60), &[gst::MessageType::Eos]).unwrap();
+        made.set_state(gst::State::Null).unwrap();
+        let shown = Rc::new(Cell::new(0));
+        let into = shown.clone();
+        let video = LoopingVideo::new(&file, move |paintable| into.set(paintable.intrinsic_width())).unwrap();
+        let began = Instant::now();
+        while shown.get() == 0 && began.elapsed() < Duration::from_secs(10) {
+            glib::MainContext::default().iteration(false);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(shown.get(), 320);
+        let elements = video.pipeline.downcast_ref::<gst::Bin>().unwrap().iterate_recurse();
+        let names: Vec<_> = elements.into_iter().flatten().map(|element| element.name()).collect();
+        assert!(names.iter().any(|name| name.starts_with("avdec_h264")), "{names:?}");
+        let _ = std::fs::remove_file(file);
+    }
+}
