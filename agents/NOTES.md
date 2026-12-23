@@ -1603,3 +1603,8 @@ Demos: `KUBECORD_DEMO=places-…` (list at the top of `demo.rs`).
   configured twice and the wrapper makes CMake drop its cache in between.
 - After changing any of that, delete `build/btls-sys-*` in the target folder
   (`cargo clean -p btls-sys` leaves half of it, and the copy then fails).
+- `kc-http`'s `connection_check` example (no account) prints the fingerprint
+  a phone presents and tries the gateway. On a Pixel 7 it equals the PC's
+  (2026-12-22). Push it with the NDK's `libc++_shared.so` to
+  `/data/local/tmp` and run with `LD_LIBRARY_PATH=.`; the app has to bundle
+  that library too.
