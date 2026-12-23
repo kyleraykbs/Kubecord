@@ -1197,6 +1197,11 @@ impl AppState {
         let guild = self
             .with_session(|session| session.selected_guild.filter(|_| !session.dm_mode))
             .flatten();
+        let redacted: Vec<Snowflake> = items
+            .iter()
+            .filter(|(_, mark)| *mark == Mark::Redacted)
+            .map(|(message, _)| message.id)
+            .collect();
         self.with_session(|session| {
             session.store.read(|state| {
                 let mut previous: Option<&Message> = None;
@@ -1215,7 +1220,16 @@ impl AppState {
                         Mark::In => {
                             let headed = !previous
                                 .is_some_and(|previous| crate::chat::continues(previous, message));
-                            let body = self.share_body(message, headed, guild, state);
+                            let body = match without_redacted_reply(message, &redacted) {
+                                Some(message) => {
+                                    let body = self.share_body(&message, headed, guild, state);
+                                    if !options.leave_out_redacted {
+                                        body.prepend(&redacted_reply());
+                                    }
+                                    body
+                                }
+                                None => self.share_body(message, headed, guild, state),
+                            };
                             body.add_css_class("kc-message");
                             if headed {
                                 body.add_css_class("kc-first");
@@ -1316,9 +1330,31 @@ impl AppState {
                 selection.range, selection.excluded, selection.included
             );
         }
+        // Someone answers the redacted message: the picture must not quote it.
+        if let (Some(target), Some((_, _, store)), Some(channel)) = (
+            selection().and_then(|selection| selection.excluded.iter().next().copied()),
+            self.active(),
+            self.with_session(|session| session.selected_channel).flatten(),
+        ) {
+            let quoted = store.read(|state| state.messages.get(&channel).and_then(|open| open.get(target).cloned()));
+            if let (Some(quoted), Some((_, _, last))) = (quoted, centre(0)) {
+                eprintln!("demo: an answer to {:?}: {:?}", quoted.author.username, quoted.content);
+                store.apply("MESSAGE_CREATE", &serde_json::json!({
+                    "id": (last.get() + 1).to_string(), "channel_id": channel.to_string(), "type": 19,
+                    "content": "Answering what was redacted.", "timestamp": quoted.timestamp,
+                    "author": {"id": quoted.author.id.to_string(), "username": quoted.author.username},
+                    "message_reference": {"message_id": target.to_string(), "channel_id": channel.to_string()},
+                    "referenced_message": {
+                        "id": target.to_string(), "channel_id": channel.to_string(),
+                        "content": quoted.content, "timestamp": quoted.timestamp,
+                        "author": {"id": quoted.author.id.to_string(), "username": quoted.author.username},
+                    },
+                }));
+            }
+        }
         // Drag the bottom handle down onto the last message, once laid out.
         let app = self.clone();
-        glib::timeout_add_local_once(Duration::from_millis(300), move || {
+        glib::timeout_add_local_once(Duration::from_millis(600), move || {
             let bottom = SHARE.with_borrow(|share| share.as_ref().map(|share| share.bottom.clone()));
             let (Some(bottom), Some(last)) = (bottom, centre_of_last(&app)) else {
                 return;
@@ -1453,6 +1489,38 @@ fn skipped_row(count: usize) -> gtk::Box {
     row.append(&left);
     row.append(&label(&skipped_text(count), &["kc-divider"]));
     row.append(&right);
+    row
+}
+
+/// `message` without the quote above it, if it answers a redacted message:
+/// the quote would show what was blocked out.
+fn without_redacted_reply(message: &Message, redacted: &[Snowflake]) -> Option<Message> {
+    let quoted = message
+        .message_reference
+        .as_ref()
+        .and_then(|reference| reference.message_id)
+        .or_else(|| message.referenced_message.as_ref().map(|quoted| quoted.id))?;
+    // A forward carries its own copy; it has no such quote.
+    if !message.message_snapshots.is_empty() || !redacted.contains(&quoted) {
+        return None;
+    }
+    let mut message = message.clone();
+    message.message_reference = None;
+    message.referenced_message = None;
+    Some(message)
+}
+
+/// The line above an answer to a redacted message.
+fn redacted_reply() -> gtk::Box {
+    let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    row.add_css_class("kc-reply");
+    row.set_margin_start(56);
+    let arrow = gtk::Image::from_icon_name("mail-reply-sender-symbolic");
+    arrow.set_pixel_size(12);
+    row.append(&arrow);
+    let note = gtk::Label::new(Some("Redacted"));
+    note.add_css_class("kc-redacted-note");
+    row.append(&note);
     row
 }
 
@@ -1744,6 +1812,24 @@ mod tests {
             format_text(&items, &name, &body, &time, &system, options),
             "**linus**\n~~Meet at 5.~~ *(edited)*\nMeet at 6.\n"
         );
+    }
+
+    #[test]
+    fn an_answer_does_not_quote_a_redacted_message() {
+        let answer: Message = serde_json::from_value(serde_json::json!({
+            "id": "5", "channel_id": "1", "content": "yes", "type": 19,
+            "author": {"id": "7", "username": "linus"}, "timestamp": "2026-11-21T10:00:00+00:00",
+            "message_reference": {"message_id": "3", "channel_id": "1"},
+            "referenced_message": {
+                "id": "3", "channel_id": "1", "content": "secret",
+                "author": {"id": "8", "username": "ada"}, "timestamp": "2026-11-21T09:00:00+00:00"
+            }
+        }))
+        .unwrap();
+        let shown = without_redacted_reply(&answer, &[Snowflake::new(3)]).unwrap();
+        assert!(shown.referenced_message.is_none() && shown.message_reference.is_none());
+        assert_eq!(shown.content, "yes");
+        assert!(without_redacted_reply(&answer, &[Snowflake::new(4)]).is_none());
     }
 
     #[test]
