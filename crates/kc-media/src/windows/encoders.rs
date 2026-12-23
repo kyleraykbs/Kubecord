@@ -6,6 +6,7 @@
 use std::sync::OnceLock;
 
 use super::*;
+use crate::decoders::error_of;
 
 /// Best first. The last is whatever encoder the card's driver registers
 /// with Windows itself.
@@ -186,15 +187,4 @@ fn judge(pipeline: &gst::Pipeline, sink: &gstreamer_app::AppSink) -> std::result
     }
     // Viewers who join or lose a packet would wait for good.
     Err("it makes no keyframe when asked".to_owned())
-}
-
-/// The error `pipeline` reported, if it did.
-pub(crate) fn error_of(pipeline: &gst::Pipeline) -> Option<String> {
-    let message = pipeline
-        .bus()?
-        .timed_pop_filtered(gst::ClockTime::from_mseconds(200), &[gst::MessageType::Error])?;
-    match message.view() {
-        gst::MessageView::Error(error) => Some(format!("{} ({})", error.error(), error.debug().unwrap_or_default())),
-        _ => None,
-    }
 }

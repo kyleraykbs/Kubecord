@@ -21,6 +21,7 @@ use std::thread::ThreadId;
 use std::time::{Duration, Instant, SystemTime};
 
 use gstreamer as gst;
+use gstreamer::prelude::*;
 use windows::Win32::Foundation::{CloseHandle, HANDLE};
 use windows::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
@@ -220,10 +221,10 @@ pub fn start() {
             let result = gst::init()
                 .map_err(|error| error.to_string())
                 // Loaded now, not in the middle of a call.
-                .map(|()| drop(gst::ElementFactory::make("d3d11screencapturesrc").build()));
+                .map(|()| drop(gst::ElementFactory::make("d3d11screencapturesrc").build()))
+                .map(|()| leave_out_d3d12());
             match result {
                 Ok(()) => {
-                    leave_out_d3d12();
                     tracing::info!(
                         took_ms = began.elapsed().as_millis() as u64,
                         after_ms = running_for().as_millis() as u64,
@@ -251,15 +252,12 @@ pub fn start() {
     });
 }
 
-/// Videos and GIFs would be decoded through Direct3D 12 first. On a tester's
-/// PC that took the graphics card's driver down in the middle of a call;
-/// Direct3D 11 does the same work.
+/// Keeps videos from being given to Direct3D 12's decoders: on a real PC
+/// they lost the graphics card in the middle of one. Direct3D 11's take over.
 fn leave_out_d3d12() {
-    use gst::prelude::{GstObjectExt, PluginFeatureExtManual};
-    for decoder in gst::ElementFactory::factories_with_type(gst::ElementFactoryType::DECODER, gst::Rank::MARGINAL) {
-        if decoder.name().starts_with("d3d12") {
-            decoder.set_rank(gst::Rank::NONE);
-        }
+    let decoders = gst::ElementFactory::factories_with_type(gst::ElementFactoryType::DECODER, gst::Rank::MARGINAL);
+    for decoder in decoders.iter().filter(|decoder| decoder.name().starts_with("d3d12")) {
+        decoder.set_rank(gst::Rank::NONE);
     }
 }
 
@@ -375,7 +373,7 @@ pub fn helper() -> bool {
         ["scan", list] => scan(list),
         ["try", element] => {
             let result = match gst::init() {
-                Ok(()) if *element == DECODER => super::decoders::trial(element),
+                Ok(()) if *element == DECODER => crate::decoders::trial(element),
                 Ok(()) => crate::video::try_encoder(element),
                 Err(error) => Err(error.to_string()),
             };

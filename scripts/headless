@@ -5,6 +5,7 @@
 # Cargo runs every program through it (.cargo/config.toml): tests go on the
 # hidden display, `cargo run` stays on the desktop. Without Weston (the
 # sandboxed Nix build) tests get no display at all.
+# KC_RENDERER=gl draws with the graphics card, as a real desktop does.
 # KC_ON_DESKTOP=1 shows them after all.
 as_runner=
 if [ "$1" = --cargo ]; then
@@ -21,7 +22,7 @@ if [ -z "$XDG_RUNTIME_DIR" ] || ! command -v weston > /dev/null; then
     exit 1
 fi
 socket="kc-headless-$$"
-weston --backend=headless --renderer=pixman --socket="$socket" \
+weston --backend=headless --renderer="${KC_RENDERER:-pixman}" --socket="$socket" \
     --width="${KC_WIDTH:-1920}" --height="${KC_HEIGHT:-1200}" --scale="${KC_SCALE:-1}" --refresh-rate=60000 --idle-time=0 \
     > /dev/null 2>&1 &
 weston=$!

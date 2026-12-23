@@ -41,8 +41,10 @@ impl LoopingVideo {
             .property("mute", true)
             .build()
             .ok()?;
-        // Video only: no audio decoding and no subtitle parsing.
-        pipeline.set_property_from_str("flags", "video");
+        // Video only: no audio decoding and no subtitle parsing. On the
+        // processor: these are small, and with many in a chat each would hold
+        // a decoder and pictures on the graphics card.
+        pipeline.set_property_from_str("flags", "video+force-sw-decoders");
 
         let failed = Rc::new(Cell::new(false));
         let weak = pipeline.downgrade();

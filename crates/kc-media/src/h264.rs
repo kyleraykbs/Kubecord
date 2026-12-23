@@ -41,7 +41,7 @@ pub fn conform(frame: &[u8]) -> Vec<u8> {
                 None
             }
             SPS => {
-                let rewritten = rewrite_sps(unit);
+                let rewritten = rewrite_sps(unit, 0);
                 changed |= rewritten.is_some();
                 Some((*unit, rewritten))
             }
@@ -61,16 +61,38 @@ pub fn conform(frame: &[u8]) -> Vec<u8> {
 
 /// True when a receiver would rewrite this SPS unit.
 pub fn receivers_rewrite(sps: &[u8]) -> bool {
-    rewrite_sps(sps).is_some()
+    rewrite_sps(sps, 0).is_some()
+}
+
+/// A received frame for a graphics card's decoder, or `None` when it needs no
+/// change. GStreamer's hands a picture on at once only while it has room for
+/// one more, and what Discord sends promises that there is none: each picture
+/// then waits for the next frame. So one more is declared.
+pub(crate) fn with_room(frame: &[u8]) -> Option<Vec<u8>> {
+    // It comes first, behind a delimiter at most.
+    let start = &frame[..frame.len().min(32)];
+    if !start.windows(4).any(|bytes| bytes[..3] == START_CODE[1..] && bytes[3] & NAL_TYPE_MASK == SPS) {
+        return None;
+    }
+    let mut out = Vec::with_capacity(frame.len() + 16);
+    let mut changed = false;
+    for unit in split_nalus(frame) {
+        let roomy = (unit[0] & NAL_TYPE_MASK == SPS).then(|| rewrite_sps(unit, 1)).flatten();
+        changed |= roomy.is_some();
+        out.extend_from_slice(&START_CODE);
+        out.extend_from_slice(roomy.as_deref().unwrap_or(unit));
+    }
+    changed.then_some(out)
 }
 
 /// The SPS as a receiver would rewrite it, or `None` when it would leave
 /// it alone (or it cannot be read, in which case it is best left alone).
-fn rewrite_sps(unit: &[u8]) -> Option<Vec<u8>> {
+/// With `spare`, it declares room for that many more frames.
+fn rewrite_sps(unit: &[u8], spare: u32) -> Option<Vec<u8>> {
     let (header, payload) = unit.split_first()?;
     let rbsp = without_emulation_prevention(payload);
     let mut source = Reader::new(&rbsp);
-    let max_num_ref_frames = read_sps_up_to_vui(&mut source)?;
+    let held = read_sps_up_to_vui(&mut source)? + spare;
     // Everything before the flag that says whether a VUI follows is kept.
     let mut out = Writer::default();
     let mut head = Reader::new(&rbsp);
@@ -86,7 +108,7 @@ fn rewrite_sps(unit: &[u8]) -> Option<Vec<u8>> {
         out.put(0, 8);
         // bitstream_restriction_flag
         out.put(1, 1);
-        put_bitstream_restriction(&mut out, max_num_ref_frames);
+        put_bitstream_restriction(&mut out, held);
         rewritten = true;
     } else {
         // aspect_ratio_info_present_flag
@@ -139,7 +161,7 @@ fn rewrite_sps(unit: &[u8]) -> Option<Vec<u8>> {
         let restricted = source.bit()? == 1;
         out.put(1, 1);
         if !restricted {
-            put_bitstream_restriction(&mut out, max_num_ref_frames);
+            put_bitstream_restriction(&mut out, held);
             rewritten = true;
         } else {
             // motion_vectors_over_pic_boundaries_flag
@@ -152,8 +174,10 @@ fn rewrite_sps(unit: &[u8]) -> Option<Vec<u8>> {
             let max_num_reorder_frames = source.ue()?;
             let max_dec_frame_buffering = source.ue()?;
             out.put_ue(0);
-            out.put_ue(max_num_ref_frames);
-            rewritten = max_num_reorder_frames != 0 || max_dec_frame_buffering > max_num_ref_frames;
+            out.put_ue(held);
+            rewritten = max_num_reorder_frames != 0
+                || max_dec_frame_buffering > held
+                || (spare > 0 && max_dec_frame_buffering < held);
         }
     }
     if !rewritten {
@@ -493,7 +517,7 @@ mod tests {
     fn a_hardware_sps_is_made_one_no_receiver_edits() {
         assert_eq!(buffering(&VAAPI_SPS), (1, Some((0, 2))));
         assert!(receivers_rewrite(&VAAPI_SPS));
-        let fixed = rewrite_sps(&VAAPI_SPS).unwrap();
+        let fixed = rewrite_sps(&VAAPI_SPS, 0).unwrap();
         assert_eq!(buffering(&fixed), (1, Some((0, 1))));
         assert!(!receivers_rewrite(&fixed));
         // The two values take the same bits, so nothing else moves: only
@@ -535,7 +559,7 @@ mod tests {
         with_emulation_prevention(&out.finish(), &mut sps);
         assert_eq!(buffering(&sps), (1, None));
 
-        let fixed = rewrite_sps(&sps).unwrap();
+        let fixed = rewrite_sps(&sps, 0).unwrap();
         assert_eq!(buffering(&fixed), (1, Some((0, 1))));
         assert!(!receivers_rewrite(&fixed));
         assert_ne!(*fixed.last().unwrap(), 0, "a unit must not end in zero");
@@ -560,7 +584,7 @@ mod tests {
         with_emulation_prevention(&out.finish(), &mut sps);
         assert_eq!(buffering(&sps), (1, Some((2, 4))));
 
-        let fixed = rewrite_sps(&sps).unwrap();
+        let fixed = rewrite_sps(&sps, 0).unwrap();
         assert_eq!(buffering(&fixed), (1, Some((0, 1))));
         assert!(!receivers_rewrite(&fixed));
     }
@@ -596,8 +620,8 @@ mod tests {
 
     #[test]
     fn something_that_is_not_an_sps_is_left_alone() {
-        assert_eq!(rewrite_sps(&[0x67]), None);
-        assert_eq!(rewrite_sps(&[0x67, 0x42, 0xc0]), None);
+        assert_eq!(rewrite_sps(&[0x67], 0), None);
+        assert_eq!(rewrite_sps(&[0x67, 0x42, 0xc0], 0), None);
         let broken = frame(&[&[0x67, 0x42, 0xc0], &[0x65, 0x88]]);
         assert_eq!(conform(&broken), broken);
     }
@@ -629,5 +653,23 @@ mod tests {
                 .any(|w| w[0] == 0 && w[1] == 0 && w[2] <= 2)
         );
         assert_eq!(without_emulation_prevention(&escaped), rbsp);
+    }
+
+    #[test]
+    fn a_card_is_given_room_for_one_more_picture() {
+        for sps in [&X264_SPS[..], &VAAPI_SPS[..]] {
+            let slice = [0x65, 1, 2, 3];
+            let frame = [&START_CODE[..], &[0x09, 0x10], &START_CODE, sps, &START_CODE, &slice].concat();
+            // What receivers get has been made to promise there is none.
+            let sent = conform(&frame);
+            let roomy = with_room(&sent).unwrap();
+            let units = split_nalus(&roomy);
+            let refs = buffering(sps).0;
+            assert_eq!(buffering(units[1]), (refs, Some((0, refs + 1))));
+            assert_eq!(units[2], slice);
+            assert_eq!(with_room(&roomy), None);
+        }
+        assert_eq!(with_room(&[&START_CODE[..], &[0x61, 1, 2]].concat()), None);
+        assert_eq!(with_room(&[]), None);
     }
 }

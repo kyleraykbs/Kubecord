@@ -1425,7 +1425,7 @@ impl VideoSource {
 #[path = "windows/video.rs"]
 mod windows;
 #[cfg(windows)]
-pub(crate) use windows::{HARDWARE_ENCODERS, error_of, there, try_encoder};
+pub(crate) use windows::{HARDWARE_ENCODERS, there, try_encoder};
 
 impl Drop for VideoSource {
     fn drop(&mut self) {

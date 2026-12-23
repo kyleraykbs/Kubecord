@@ -1889,3 +1889,12 @@ Demos: `KUBECORD_DEMO=places-…` (list at the top of `demo.rs`).
 - Real clicks without the desktop: Xvfb, openbox, xcompmgr and xdotool from
   nixpkgs with `GDK_BACKEND=x11`. xclip cannot stand in for a file manager:
   it answers every format asked for with the same bytes.
+
+## Video on the graphics card (2026-12-22)
+
+- `kc_media::decoders` decodes what others share on the card: `d3d11h264dec` on Windows, VA-API on Linux. `Front` has a pipeline of its own; an error, a second without a picture, or a display that refuses the pictures brings the processor's decoder, from the latest keyframe on. Three failures in a run and the card is left alone.
+- On Linux each decoder is tried 2 s after the start in a process of its own (`kubecord --try-decoder vah264dec`). It is used only if its pictures can stay on the card (DMABuf in a format the window's OpenGL takes, so the card that draws). Copied through main memory a Radeon is worse than the processor. NVIDIA's `nvh264dec` would need that copy and is not used.
+- Measured (6900 XT, debug build, busy PC; share of one core, median delay to GTK): 1080p60 31 % and 3.4 ms on the processor, 8 % and 0.6 ms on the card; 1440p60 43 % and 2.6 ms, 9 % and 1.1 ms; copied 49 % and 98 %.
+- GStreamer's card decoders (all of them, `gsth264decoder.c`) hold each picture back until the next frame when the reference frames fill the DPB, which is what a stream made for WebRTC promises. `h264::with_room` declares one more on arrival. Trials fail a decoder that holds anything back.
+- `KC_RENDERER=gl scripts/headless` draws with a card; `DRI_PRIME=pci-0000_03_00_0` picks which. `KC_RENDERER=gl KC_DECODERS=vah264dec cargo test -p kc-ui live:: -- --ignored --test-threads=1` compares pictures; `KC_BENCH=file.h264` measures.
+- Videos in the chat (`UriStream`) use whatever decoder ranks first and start again on the processor where they were if the card's fails. GIF videos always decode on the processor. Direct3D 12's decoders are ranked out on Windows: they lost the card on a real PC (`0x887a0005`).

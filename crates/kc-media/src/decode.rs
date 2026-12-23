@@ -26,14 +26,12 @@ struct Feed {
     /// Frames since the latest keyframe, kept until a decoder attaches.
     pending: Vec<Vec<u8>>,
     /// Sees each frame the decoder gets.
-    #[cfg(windows)]
     watcher: Option<Box<dyn Fn(&gst::Buffer) + Send>>,
 }
 
 impl Feed {
     fn give(&self, decoder: &gst_app::AppSrc, frame: Vec<u8>) {
         let buffer = gst::Buffer::from_mut_slice(frame);
-        #[cfg(windows)]
         if let Some(watcher) = &self.watcher {
             watcher(&buffer);
         }
@@ -107,7 +105,6 @@ impl VideoFeed {
     }
 
     /// Has `watcher` see each frame given to a decoder.
-    #[cfg(windows)]
     pub(crate) fn watch(&self, watcher: impl Fn(&gst::Buffer) + Send + 'static) {
         if let Ok(mut feed) = self.feed.lock() {
             feed.watcher = Some(Box::new(watcher));
@@ -116,7 +113,6 @@ impl VideoFeed {
 
     /// Puts `decoder` in the place of the one attached, after the frames
     /// `again` returns; none is missed in between.
-    #[cfg(windows)]
     pub(crate) fn replace(&self, decoder: gst_app::AppSrc, again: impl FnOnce() -> Vec<gst::Buffer>) {
         if let Ok(mut feed) = self.feed.lock() {
             for buffer in again() {
@@ -139,10 +135,7 @@ impl VideoFeed {
     pub(crate) fn detach(&self) {
         if let Ok(mut feed) = self.feed.lock() {
             feed.decoder = None;
-            #[cfg(windows)]
-            {
-                feed.watcher = None;
-            }
+            feed.watcher = None;
         }
     }
 }
@@ -153,8 +146,7 @@ pub struct VideoDecoder {
     feed: Arc<VideoFeed>,
     decoded: Arc<AtomicU64>,
     /// The graphics card's decoder, in front of `pipeline`.
-    #[cfg(windows)]
-    _front: Option<crate::windows::decoders::Front>,
+    front: Option<crate::decoders::Front>,
 }
 
 impl VideoDecoder {
@@ -162,9 +154,8 @@ impl VideoDecoder {
     /// video. Frames are shown as they arrive, not held to a clock.
     pub fn start(feed: Arc<VideoFeed>, sink: &gst::Element) -> Result<Self> {
         crate::init()?;
-        #[cfg(windows)]
-        if let Some(decoder) = crate::windows::decoders::hardware() {
-            match Self::start_on_card(feed.clone(), sink, &decoder) {
+        if let Some(choice) = crate::decoders::hardware(&taken_by(sink)) {
+            match Self::start_on_card(feed.clone(), sink, &choice) {
                 Ok(started) => return Ok(started),
                 Err(error) => tracing::warn!(%error, "decoding on the processor instead"),
             }
@@ -229,36 +220,47 @@ impl VideoDecoder {
             pipeline,
             feed,
             decoded,
-            #[cfg(windows)]
-            _front: None,
+            front: None,
         })
     }
 
-    /// The same with the graphics card's `decoder`; `sink` is untouched if
+    /// The same with the graphics card's decoder; `sink` is untouched if
     /// it cannot start.
-    #[cfg(windows)]
-    fn start_on_card(feed: Arc<VideoFeed>, sink: &gst::Element, decoder: &str) -> Result<Self> {
+    fn start_on_card(feed: Arc<VideoFeed>, sink: &gst::Element, choice: &crate::decoders::Choice) -> Result<Self> {
         let failed = |error: &dyn std::fmt::Display| Error::Message(format!("video decoder: {error}"));
         let pipeline = gst::Pipeline::new();
-        let shown = gst_app::AppSrc::builder().format(gst::Format::Time).is_live(true).build();
-        let decoded = Arc::new(AtomicU64::new(0));
-        let front = crate::windows::decoders::Front::start(feed.clone(), decoder, shown.clone(), decoded.clone())?;
+        let shown = gst_app::AppSrc::builder()
+            .format(gst::Format::Time)
+            .is_live(true)
+            // A display that cannot keep up skips to the newest.
+            .max_buffers(2)
+            .leaky_type(gst_app::AppLeakyType::Downstream)
+            .build();
         pipeline.add_many([shown.upcast_ref(), sink]).map_err(|error| failed(&error))?;
+        let decoded = Arc::new(AtomicU64::new(0));
+        let decoder = crate::decoders::chain(&choice.element);
         let started = shown
             .link(sink)
             .map_err(|error| failed(&error))
-            .and_then(|()| pipeline.set_state(gst::State::Playing).map_err(|error| failed(&error)));
-        if let Err(error) = started {
-            let _ = pipeline.set_state(gst::State::Null);
-            let _ = pipeline.remove(sink);
-            return Err(error);
-        }
-        tracing::info!(decoder, "decoding on the graphics card");
+            .and_then(|()| pipeline.set_state(gst::State::Playing).map_err(|error| failed(&error)))
+            .and_then(|_| {
+                crate::decoders::Front::start(feed.clone(), &decoder, &choice.output, shown.clone(), &pipeline, decoded.clone())
+            });
+        let front = match started {
+            Ok(front) => front,
+            Err(error) => {
+                let _ = pipeline.set_state(gst::State::Null);
+                let _ = pipeline.remove(sink);
+                return Err(error);
+            }
+        };
+        let on_card = choice.output.features(0).is_some_and(|features| features.contains("memory:DMABuf"));
+        tracing::info!(decoder, on_card, "decoding on the graphics card");
         Ok(Self {
             pipeline,
             feed,
             decoded,
-            _front: Some(front),
+            front: Some(front),
         })
     }
 
@@ -270,6 +272,17 @@ impl VideoDecoder {
             .build()
             .map_err(|_| Error::Message("missing GStreamer element fakesink".into()))?;
         Self::start(feed, &sink)
+    }
+
+    /// Whether the graphics card decodes, and has not failed.
+    pub fn on_card(&self) -> bool {
+        self.front.as_ref().is_some_and(crate::decoders::Front::on_card)
+    }
+
+    /// The count behind [`Self::decoded`], for measurements.
+    #[doc(hidden)]
+    pub fn counter(&self) -> Arc<AtomicU64> {
+        self.decoded.clone()
     }
 
     /// Frames the decoder has produced so far.
@@ -286,6 +299,12 @@ impl Drop for VideoDecoder {
         }
         let _ = self.pipeline.set_state(gst::State::Null);
     }
+}
+
+/// What `sink` takes, once it knows what it draws with.
+fn taken_by(sink: &gst::Element) -> gst::Caps {
+    let _ = sink.set_state(gst::State::Ready);
+    sink.static_pad("sink").map_or_else(gst::Caps::new_empty, |pad| pad.query_caps(None))
 }
 
 /// Encodes a moving test picture into H.264 frames (Annex-B, one access

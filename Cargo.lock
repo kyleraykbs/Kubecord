@@ -2381,6 +2381,7 @@ dependencies = [
  "kc-state",
  "kc-voice",
  "libadwaita",
+ "libc",
  "pango",
  "regex",
  "rusqlite",
