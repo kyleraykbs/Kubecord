@@ -1,11 +1,13 @@
 package io.github.kyleraykbs.kubecord
 
 import android.Manifest
+import android.app.KeyguardManager
 import android.app.PictureInPictureParams
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.Configuration
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
@@ -21,6 +23,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.core.content.getSystemService
 import androidx.lifecycle.Lifecycle
 import kotlinx.coroutines.delay
 
@@ -61,7 +64,7 @@ class CallActivity : ComponentActivity() {
                     finish()
                 }
                 WindowShape(calls)
-                Surface { CallScreen(calls, center.sound, ::accept, ::minimise, stage) }
+                Surface { CallScreen(calls, center.sound, ::accept, ::minimise, stage, ::openChat) }
             }
         }
     }
@@ -69,6 +72,22 @@ class CallActivity : ComponentActivity() {
     /** Back to the app: with something to watch, in a small window over it. */
     private fun minimise() {
         if (!shrink()) finish()
+    }
+
+    /** The call's chat, in the app and on the call's account; a locked phone asks to be unlocked first. */
+    private fun openChat(call: Call) {
+        val open = {
+            startActivity(
+                Intent(this, MainActivity::class.java).setAction(Intent.ACTION_VIEW)
+                    .setData(Uri.fromParts("kubecord", call.place, null)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            )
+            minimise()
+        }
+        val guard = getSystemService<KeyguardManager>()!!
+        if (!guard.isKeyguardLocked) return open()
+        guard.requestDismissKeyguard(this, object : KeyguardManager.KeyguardDismissCallback() {
+            override fun onDismissSucceeded() = open()
+        })
     }
 
     private fun shrink(): Boolean =

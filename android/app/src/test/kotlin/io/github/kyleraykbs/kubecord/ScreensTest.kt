@@ -64,6 +64,7 @@ class ScreensTest {
             "send", "edit" -> "true"
             "emojis" -> EMOJIS
             "call" -> call
+            "callIn" -> LOOKED_AT
             "dmCalls" -> """["31"]"""
             "voicePeople" -> """{"14": [{"id": "2", "name": "Ann"}, {"id": "1", "name": "Robin"}, {"id": "3", "name": "Sam"}]}"""
             else -> "null"
@@ -164,6 +165,78 @@ class ScreensTest {
         picture("call")
         compose.onNodeWithContentDescription("Deafen").performClick()
         compose.waitUntil { asked("deafen").single().getBoolean("deafened") }
+    }
+
+    @Test
+    fun aCallOfTheOtherAccount() {
+        val model = model()
+        call = ELSEWHERE
+        model.onEvent("""{"type": "callsChanged"}""")
+        val sound = CallSoundChoice(RuntimeEnvironment.getApplication())
+        var opened: Call? = null
+        compose.setContent { KubecordTheme { Surface { CallScreen(model.calls, sound, {}, {}, openChat = { opened = it }) } } }
+        compose.waitUntilAtLeastOneExists(hasText("As Sky", substring = true))
+        picture("call-elsewhere")
+        compose.onNodeWithContentDescription("Open Chat").performClick()
+        compose.runOnIdle { assertTrue(opened?.place == "second/14") }
+        // Someone calls: answering says what it ends.
+        model.onEvent("""{"type": "ring", "account": "first", "channel": "30", "name": "Ann"}""")
+        compose.waitUntilAtLeastOneExists(hasText("Slide to End and Accept"))
+        picture("call-ringing-in-call")
+    }
+
+    @Test
+    fun joiningAsksBeforeLeavingTheOtherAccountsCall() {
+        val model = model()
+        CallCenter(RuntimeEnvironment.getApplication(), model)
+        shadowOf(RuntimeEnvironment.getApplication()).grantPermissions(android.Manifest.permission.RECORD_AUDIO)
+        call = ELSEWHERE
+        model.onEvent("""{"type": "callsChanged"}""")
+        model.onEvent("""{"type": "changed", "what": ["session", "servers", "dms"]}""")
+        compose.setContent {
+            KubecordTheme {
+                HomeScreen(model)
+                CallOverlay(model)
+            }
+        }
+        compose.waitUntilAtLeastOneExists(hasText("As Sky", substring = true))
+        picture("dms-call-elsewhere")
+        // The same channel, seen from the account that is not in it.
+        compose.runOnIdle { model.calls.look("14") }
+        compose.waitUntilAtLeastOneExists(hasText("Switch to This Channel"))
+        compose.onNodeWithText("Switch to This Channel").performClick()
+        compose.waitUntilAtLeastOneExists(hasText("Leave your current call?"))
+        assertTrue(asked("joinCall").isEmpty())
+        compose.onNodeWithText("Cancel").performClick()
+        compose.waitForIdle()
+        assertTrue(asked("joinCall").isEmpty())
+        compose.runOnIdle { model.calls.look("14") }
+        compose.waitUntilAtLeastOneExists(hasText("Switch to This Channel"))
+        compose.onNodeWithText("Switch to This Channel").performClick()
+        compose.waitUntilAtLeastOneExists(hasText("Leave and Join"))
+        compose.onNodeWithText("Leave and Join").performClick()
+        compose.waitUntil { asked("joinCall").singleOrNull()?.getString("channel") == "14" }
+    }
+
+    @Test
+    fun anAnswerOpensItsConversationOnlyOnItsOwnAccount() {
+        val model = model()
+        val center = CallCenter(RuntimeEnvironment.getApplication(), model)
+        model.onEvent("""{"type": "changed", "what": ["session"]}""")
+        for ((account, opens) in listOf("second" to 0, "" to 1)) {
+            model.onEvent("""{"type": "ring", "account": "$account", "channel": "30", "name": "Ann"}""")
+            compose.waitUntil {
+                shadowOf(Looper.getMainLooper()).idle()
+                model.calls.ring?.account == account
+            }
+            asked.clear()
+            compose.runOnIdle { center.accept("30") }
+            compose.waitUntil {
+                shadowOf(Looper.getMainLooper()).idle()
+                asked("acceptCall").size == 1
+            }
+            assertTrue(asked("openChannel").size == opens)
+        }
     }
 
     /** Ann shares her screen, and nothing of anyone's starts by itself. */
@@ -410,6 +483,11 @@ class ScreensTest {
         const val CALL = """{"channel": "14", "title": "Potting Shed", "server": "Garden Club", "state": "connected", "since": 1766390000000,
             "people": [{"id": "2", "name": "Ann"}, {"id": "1", "name": "Robin", "me": true},
                 {"id": "3", "name": "Sam", "muted": true, "deafened": true, "serverMuted": true}]}"""
+        const val ELSEWHERE = """{"channel": "14", "title": "Potting Shed", "server": "Garden Club", "state": "connected", "since": 1766390000000,
+            "account": "second", "accountName": "Sky",
+            "people": [{"id": "2", "name": "Ann"}, {"id": "60", "name": "Sky", "me": true}, {"id": "3", "name": "Sam"}]}"""
+        const val LOOKED_AT = """{"channel": "14", "title": "Potting Shed", "server": "Garden Club",
+            "people": [{"id": "2", "name": "Ann"}, {"id": "60", "name": "Sky"}, {"id": "3", "name": "Sam"}]}"""
         const val STREAMING = """{"channel": "14", "title": "Potting Shed", "server": "Garden Club", "state": "connected", "share": "off",
             "people": [{"id": "2", "name": "Ann", "streaming": true}, {"id": "1", "name": "Robin", "me": true}, {"id": "3", "name": "Sam"}]}"""
         const val EMOJIS = """[{"name": "Garden Club", "emojis": [{"key": "bee:5", "name": "bee", "url": "bee"}]},

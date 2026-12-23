@@ -37,6 +37,9 @@ data class CallPerson(
 data class Call(
     val channel: String,
     val title: String,
+    /** Whose call it is, and their name when another account is shown. */
+    val account: String = "",
+    val accountName: String? = null,
     val server: String? = null,
     val icon: String? = null,
     val state: String = "none",
@@ -54,11 +57,16 @@ data class Call(
     val watching: String? = null,
     val canShare: Boolean = true,
     val people: List<CallPerson> = emptyList(),
-)
+) {
+    /** What a notification or the call screen opens its chat by. */
+    val place get() = if (account.isEmpty()) channel else "$account/$channel"
+}
 
 /** Someone calling. */
 @Immutable @Serializable
 data class Ring(
+    /** The account rung. */
+    val account: String = "",
     val channel: String,
     val name: String,
     val avatar: String? = null,
@@ -93,7 +101,7 @@ data class SoundState(
 
 /** The calls' half of [AppModel]: what the call screens show and ask for. */
 class CallModel(private val scope: CoroutineScope, private val order: CoroutineDispatcher, private val bridge: Bridge) {
-    /** The call the account is in, or is joining. */
+    /** The call one of the accounts is in, or is joining. */
     var call by mutableStateOf<Call?>(null)
         private set
     var ring by mutableStateOf<Ring?>(null)
@@ -126,6 +134,9 @@ class CallModel(private val scope: CoroutineScope, private val order: CoroutineD
     /** Told when our camera did not start. */
     var onCameraFailed: () -> Unit = {}
 
+    /** Whether the account shown is in a channel's call. */
+    fun isIn(channel: String) = call?.let { it.channel == channel && it.accountName == null } == true
+
     private var server: String? = null
     private var looking: String? = null
 
@@ -140,7 +151,11 @@ class CallModel(private val scope: CoroutineScope, private val order: CoroutineD
             "speaking" -> json.decodeFromString<Speaking>(event).let {
                 scope.launch { if (it.speaking) speaking[it.user] = Unit else speaking.remove(it.user) }
             }
-            else -> return false
+            else -> {
+                // What was looked at is the other account's.
+                if (type == "switched") scope.launch { look(null) }
+                return false
+            }
         }
         return true
     }

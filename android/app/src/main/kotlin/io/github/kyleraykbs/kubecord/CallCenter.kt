@@ -40,6 +40,9 @@ class CallCenter(private val app: Application, val model: AppModel) {
 
     private var rung: Ring? = null
     private var picture: Job? = null
+    private var face: Bitmap? = null
+    /** Whether the ring says that answering ends a call. */
+    private var ends = false
     private val awake = app.getSystemService<PowerManager>()!!
         .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "kubecord:ringing").apply { setReferenceCounted(false) }
 
@@ -68,13 +71,19 @@ class CallCenter(private val app: Application, val model: AppModel) {
 
     private fun changed() {
         val ring = calls.ring
+        val inCall = calls.call != null
+        if (ring != null && ring == rung && ends != inCall) show(ring, face)
         if (ring != rung) {
+            face = null
             picture?.cancel()
             rung?.let { NotificationManagerCompat.from(app).cancel(it.channel, RING_ID) }
             rung = ring
             if (ring != null) {
                 show(ring, null)
-                picture = scope.launch { picture(ring.avatar)?.let { show(ring, it) } }
+                picture = scope.launch { picture(ring.avatar)?.let {
+                    face = it
+                    show(ring, it)
+                } }
             }
         }
         capture.callChanged()
@@ -119,6 +128,7 @@ class CallCenter(private val app: Application, val model: AppModel) {
 
     private fun show(ring: Ring, picture: Bitmap?) {
         if (!mayNotify || calls.ring?.channel != ring.channel) return
+        ends = calls.call != null
         val screen = screen(CallActivity.RING, ring.channel)
         val notification = NotificationCompat.Builder(app, RINGING)
             .setSmallIcon(R.drawable.call)
@@ -126,7 +136,7 @@ class CallCenter(private val app: Application, val model: AppModel) {
             .setPriority(NotificationCompat.PRIORITY_MAX)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setContentTitle(ring.name)
-            .setContentText(if (ring.group) "Incoming Group Call" else "Incoming Call")
+            .setContentText(ringText(ring, ends))
             .setContentIntent(screen)
             // Over the lock screen; a card at the top while the phone is in
             // use, which takes neither the keyboard nor a key press.
@@ -149,7 +159,9 @@ class CallCenter(private val app: Application, val model: AppModel) {
 
     /** Opens the DM behind the call screen, and joins. */
     fun accept(channel: String) {
-        model.openChannel(channel)
+        // On another account, that one is shown first, and then its DM.
+        val ring = calls.ring?.takeIf { it.channel == channel }
+        if (ring != null && ring.account in listOf("", model.session.account)) model.openChannel(channel)
         calls.accept(channel)
     }
 

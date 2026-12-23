@@ -1700,6 +1700,18 @@ No stage channels. Video is under "Video on Android" below.
   What it must keep: a call left while connecting stays left (`left`: what
   the session still says about it is ignored until `VoiceLeft`), and
   `acceptCall` joins only the call that rings and never rings anyone back.
+- **A call belongs to its own account** (`Calls.account`, kept after it ends
+  so late words about it are still understood), whichever is shown. Whatever
+  asks for or hears about the call takes `call_side()` instead of `lock()`:
+  the same lock with the call's account in front while it is held, and nobody
+  in front if that account is gone, so nothing is ever done as another. What
+  the lists show (`callIn`, `voicePeople`, `dmCalls`) is the shown account's.
+  `accountName` in the call is set only while another account is shown ("As
+  Robin"); compare channels with `CallModel.isIn`, as two accounts can be in
+  one server. One call at a time: joining elsewhere hangs up first, and the
+  app asks before. Answering a ring on another account shows that account.
+  A volume set during a call on one account is known to a call on another
+  only after a restart (each connection reads the file once), as on the PC.
 - **CallService** lives as long as the call and holds the recorder and player
   (`CallAudio.kt`). It keeps no connection: ringing needs the app connected.
   Android gives a service the microphone only when it starts while the app is
@@ -1898,8 +1910,7 @@ not yet in a real one.
 - One phone, one alarm: `kc_gateway::link` merges the connections' pulses
   (earliest beat, quiet only when all are quiet). An extra account means its
   own gateway connection and about one more wake-up every 41 s.
-- Switching is refused during a call. Answering a call on another account
-  leaves the current call and switches.
+- A call goes on while another account is shown; see "Calls on Android".
 - Not covered by a capture: muting a DM (sent as a channel override in the
   settings of no server).
 - `people_tests.rs` runs requests against a pretend Discord on 127.0.0.1;
