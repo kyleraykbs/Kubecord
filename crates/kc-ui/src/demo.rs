@@ -2332,6 +2332,44 @@ impl AppState {
             "dm-open" => self.dm_open_timings(&store),
             // `long-lists`: see `long_lists`.
             "long-lists" => self.long_lists(&store),
+            // `call-typing`: a call comes in while a message is being typed,
+            // then again with Settings open; prints FAULT when the keyboard
+            // leaves where it was. The card is saved like the user menu.
+            "call-typing" => {
+                self.open_channel(general);
+                let app = self.clone();
+                glib::spawn_future_local(async move {
+                    let wait = |ms| glib::timeout_future(Duration::from_millis(ms));
+                    wait(1500).await;
+                    app.composer.grab_focus();
+                    for place in ["typing a message", "in Settings"] {
+                        if place == "in Settings" {
+                            app.show_settings();
+                            wait(1200).await;
+                        }
+                        let before = gtk::prelude::GtkWindowExt::focus(&app.window);
+                        app.show_incoming_call(Snowflake::new(DM));
+                        wait(1000).await;
+                        let after = gtk::prelude::GtkWindowExt::focus(&app.window);
+                        let card = app.incoming_call.borrow().as_ref().map(|(_, card)| card.clone());
+                        let shown = card.as_ref().is_some_and(|card| card.is_mapped());
+                        let kept = before.is_some() && before == after;
+                        eprintln!(
+                            "demo: {}call while {place}: card shown {shown}, keyboard stays on {:?}: {kept}",
+                            if shown && kept { "" } else { "FAULT " },
+                            before.map(|widget| widget.type_().name()),
+                        );
+                        if place != "in Settings" {
+                            if let Some(card) = card {
+                                save_menu(card);
+                            }
+                            wait(1800).await;
+                            app.dismiss_incoming_call(Snowflake::new(DM));
+                            wait(300).await;
+                        }
+                    }
+                });
+            }
             // `scroll-audit`: see `scroll_audit`.
             "scroll-audit" => self.scroll_audit(&store),
             // `person-settings`: Ada's settings dialog (from the cog on her

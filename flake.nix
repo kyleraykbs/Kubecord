@@ -55,12 +55,14 @@
             src = ./.;
             filter =
               path: type:
-              (builtins.match ".*/assets/.*" path != null)
-              # .cargo/config.toml runs the tests through it.
-              || lib.hasSuffix "/scripts" path
-              || lib.hasSuffix "/scripts/headless" path
-              || (builtins.match ".*/data(/.*)?" path != null)
-              || (craneLib.filterCargoSources path type);
+              # .cargo sends tests to a hidden display; a build has no
+              # display to hide them from, nor what the script needs.
+              baseNameOf path != ".cargo"
+              && (
+                (builtins.match ".*/assets/.*" path != null)
+                || (builtins.match ".*/data(/.*)?" path != null)
+                || (craneLib.filterCargoSources path type)
+              );
           };
 
           gstPlugins = with pkgs.gst_all_1; [
