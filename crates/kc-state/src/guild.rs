@@ -486,6 +486,10 @@ pub struct Stream {
     /// Who is watching (STREAM_UPDATE).
     #[serde(default)]
     pub viewer_ids: Vec<Snowflake>,
+    /// Another number for each STREAM_CREATE: one made again after a new
+    /// gateway session has the same key, but nobody watching yet.
+    #[serde(skip)]
+    pub opened: u64,
 }
 
 /// The emoji beside a status: a Unicode emoji, or a server (custom) emoji.

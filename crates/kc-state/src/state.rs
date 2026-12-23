@@ -249,6 +249,10 @@ pub enum StoreEvent {
         guild_id: Option<Snowflake>,
         user_id: Snowflake,
     },
+    /// Discord told anew who is in a server's or DM's voice channels, or in
+    /// all of them (a new gateway session): not people coming and going (see
+    /// [`State::voice_snapshot`]).
+    VoiceStatesReplaced,
     VoiceServerUpdated {
         guild_id: Snowflake,
         endpoint: Option<String>,
@@ -287,10 +291,15 @@ pub struct State {
     pub messages: HashMap<Snowflake, MessageBuffer>,
     pub read_states: HashMap<Snowflake, ReadState>,
     pub voice_states: HashMap<(Option<Snowflake>, Snowflake), VoiceState>,
+    /// How often every voice state was told anew, and those of one server or
+    /// DM call (see [`State::voice_snapshot`]).
+    voice_sessions: u64,
+    voice_lists: HashMap<Snowflake, u64>,
     /// The latest presence seen for each user, from any guild or friendship.
     pub presences: HashMap<Snowflake, Presence>,
     pub relationships: HashMap<Snowflake, Relationship>,
     pub streams: HashMap<String, Stream>,
+    streams_opened: u64,
     /// Guild id -> member user ids, seeded by READY/GUILD_CREATE and refreshed
     /// by GUILD_MEMBER_LIST_UPDATE.
     pub guild_members: HashMap<Snowflake, HashSet<Snowflake>>,
@@ -378,6 +387,7 @@ impl State {
                     self.channels
                         .retain(|_, channel| channel.guild_id != Some(id));
                     self.member_lists.remove(&id);
+                    self.replace_voice_states(id, |voice| voice.guild_id == Some(id), Vec::new(), &mut events);
                     events.push(StoreEvent::GuildRemoved(id));
                 }
             }
@@ -810,34 +820,31 @@ impl State {
             "CALL_UPDATE" => self.note_ringing(data),
             "CALL_CREATE" => {
                 self.note_ringing(data);
-                for value in data["voice_states"].as_array().into_iter().flatten() {
-                    if let Ok(voice_state) = serde_json::from_value::<VoiceState>(value.clone()) {
-                        events.push(StoreEvent::VoiceStateUpdated {
-                            guild_id: voice_state.guild_id,
-                            user_id: voice_state.user_id,
-                        });
-                        self.voice_states.insert(voice_state.key(), voice_state);
-                    }
+                if let (Some(channel_id), Some(states)) = (snowflake(data, "channel_id"), data["voice_states"].as_array()) {
+                    let states = states
+                        .iter()
+                        .filter_map(|state| serde_json::from_value::<VoiceState>(state.clone()).ok())
+                        .collect();
+                    let here = |voice: &VoiceState| voice.guild_id.is_none() && voice.channel_id == Some(channel_id);
+                    self.replace_voice_states(channel_id, here, states, &mut events);
                 }
             }
             "CALL_DELETE" => {
                 if let Some(channel_id) = snowflake(data, "channel_id") {
                     self.calls.remove(&channel_id);
-                    let gone: Vec<(Option<Snowflake>, Snowflake)> = self
-                        .voice_states
-                        .iter()
-                        .filter(|(_, voice)| {
-                            voice.guild_id.is_none() && voice.channel_id == Some(channel_id)
-                        })
-                        .map(|(key, _)| *key)
-                        .collect();
-                    for key in gone {
-                        self.voice_states.remove(&key);
-                        events.push(StoreEvent::VoiceStateUpdated {
-                            guild_id: None,
-                            user_id: key.1,
-                        });
+                    let here = |voice: &VoiceState| voice.guild_id.is_none() && voice.channel_id == Some(channel_id);
+                    // An outage: the call is gone from here, nobody left it.
+                    if data["unavailable"].as_bool() == Some(true) {
+                        self.replace_voice_states(channel_id, here, Vec::new(), &mut events);
+                        return events;
                     }
+                    self.voice_states.retain(|(_, user_id), voice| {
+                        let gone = here(voice);
+                        if gone {
+                            events.push(StoreEvent::VoiceStateUpdated { guild_id: None, user_id: *user_id });
+                        }
+                        !gone
+                    });
                 }
             }
             // Op 43's answer (asked for when a server is opened): when each
@@ -876,8 +883,27 @@ impl State {
                     });
                 }
             }
-            "STREAM_CREATE" | "STREAM_UPDATE" => {
-                if let Ok(stream) = serde_json::from_value::<Stream>(data.clone()) {
+            "STREAM_CREATE" => {
+                if let Ok(mut stream) = serde_json::from_value::<Stream>(data.clone()) {
+                    self.streams_opened += 1;
+                    stream.opened = self.streams_opened;
+                    let key = stream.stream_key.clone();
+                    self.streams.insert(key.clone(), stream);
+                    events.push(StoreEvent::StreamUpdated(key));
+                }
+            }
+            // Says only what changed: a pause leaves out who watches.
+            "STREAM_UPDATE" => {
+                let before = data["stream_key"].as_str().and_then(|key| self.streams.get(key));
+                let opened = before.map_or(0, |stream| stream.opened);
+                let mut whole = before
+                    .and_then(|stream| serde_json::to_value(stream).ok())
+                    .unwrap_or_else(|| serde_json::json!({}));
+                if let (Some(whole), Some(changes)) = (whole.as_object_mut(), data.as_object()) {
+                    whole.extend(changes.clone());
+                }
+                if let Ok(mut stream) = serde_json::from_value::<Stream>(whole) {
+                    stream.opened = opened;
                     let key = stream.stream_key.clone();
                     self.streams.insert(key.clone(), stream);
                     events.push(StoreEvent::StreamUpdated(key));
@@ -907,6 +933,8 @@ impl State {
         for call in self.calls.values_mut() {
             call.ringing.clear();
         }
+        // Streams belong to the session; those still wanted are created anew.
+        events.extend(self.streams.drain().map(|(key, _)| StoreEvent::StreamUpdated(key)));
         self.session_id = data["session_id"].as_str().map(str::to_owned);
         if let Ok(user) = serde_json::from_value::<User>(data["user"].clone()) {
             self.users.insert(user.id, user.clone());
@@ -1185,20 +1213,9 @@ impl State {
             self.upsert_presence(presence);
         }
 
-        if let Some(voice_states) = data["voice_states"].as_array() {
-            for voice_state in voice_states {
-                if let Some(user) = voice_state.pointer("/member/user") {
-                    self.upsert_user_from_value(user);
-                }
-                if let Ok(mut voice_state) =
-                    serde_json::from_value::<VoiceState>(voice_state.clone())
-                {
-                    if voice_state.guild_id.is_none() {
-                        voice_state.guild_id = Some(id);
-                    }
-                    self.voice_states.insert(voice_state.key(), voice_state);
-                }
-            }
+        if let Some(states) = data["voice_states"].as_array() {
+            let states = self.guild_voice_states_in(id, states);
+            self.replace_voice_states(id, |voice| voice.guild_id == Some(id), states, events);
         }
 
         events.push(if is_new {
@@ -1824,32 +1841,57 @@ impl State {
             }
         }
 
+        // Everyone in every voice channel now: who left while we were away is
+        // not in it (the web client starts from nothing here too).
         if let Some(guilds) = data["guilds"].as_array() {
+            let mut states = Vec::new();
             for guild in guilds {
-                let guild_id = snowflake(guild, "id");
-                let Some(states) = guild["voice_states"].as_array() else {
-                    continue;
-                };
-                for state in states {
-                    if let Some(user) = state.pointer("/member/user") {
-                        self.upsert_user_from_value(user);
-                    }
-                    let Ok(mut voice_state) = serde_json::from_value::<VoiceState>(state.clone())
-                    else {
-                        continue;
-                    };
-                    if voice_state.guild_id.is_none() {
-                        voice_state.guild_id = guild_id;
-                    }
-                    let event = StoreEvent::VoiceStateUpdated {
-                        guild_id: voice_state.guild_id,
-                        user_id: voice_state.user_id,
-                    };
-                    self.voice_states.insert(voice_state.key(), voice_state);
-                    events.push(event);
+                if let (Some(id), Some(list)) = (snowflake(guild, "id"), guild["voice_states"].as_array()) {
+                    states.extend(self.guild_voice_states_in(id, list));
                 }
             }
+            self.voice_states = states.into_iter().map(|state| (state.key(), state)).collect();
+            self.voice_sessions += 1;
+            events.push(StoreEvent::VoiceStatesReplaced);
         }
+    }
+
+    /// A server's list of voice states, read.
+    fn guild_voice_states_in(&mut self, guild_id: Snowflake, states: &[Value]) -> Vec<VoiceState> {
+        let mut found = Vec::with_capacity(states.len());
+        for state in states {
+            if let Some(user) = state.pointer("/member/user") {
+                self.upsert_user_from_value(user);
+            }
+            if let Ok(mut state) = serde_json::from_value::<VoiceState>(state.clone()) {
+                state.guild_id.get_or_insert(guild_id);
+                found.push(state);
+            }
+        }
+        found
+    }
+
+    /// Puts `states` in place of the ones `of` picks: all there are now in
+    /// `place` (a server, or a DM's channel).
+    fn replace_voice_states(
+        &mut self,
+        place: Snowflake,
+        of: impl Fn(&VoiceState) -> bool,
+        states: Vec<VoiceState>,
+        events: &mut Vec<StoreEvent>,
+    ) {
+        self.voice_states.retain(|_, voice| !of(voice));
+        self.voice_states.extend(states.into_iter().map(|state| (state.key(), state)));
+        *self.voice_lists.entry(place).or_default() += 1;
+        events.push(StoreEvent::VoiceStatesReplaced);
+    }
+
+    /// Changes whenever Discord tells anew who is in a voice channel rather than
+    /// that someone came or went: a difference in who is there across that
+    /// is no arrival or departure to be heard.
+    pub fn voice_snapshot(&self, guild_id: Option<Snowflake>, channel_id: Snowflake) -> (u64, u64) {
+        let place = guild_id.unwrap_or(channel_id);
+        (self.voice_sessions, self.voice_lists.get(&place).copied().unwrap_or(0))
     }
 
     /// Fills `recipients` from `recipient_ids` using the known users.

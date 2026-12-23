@@ -3311,6 +3311,10 @@ async fn rejoin_after_new_session(
         }
     }
     announce_voice_state(voice);
+    // Who is in a DM's call comes only when asked for, unlike a server's.
+    if voice.connection.as_ref().is_some_and(|connection| connection.guild_id.is_none()) {
+        voice.handle.call_connect(channel_id);
+    }
     // Said already when the voice server closed the call first.
     let told = voice.relocating;
     await_relocation(voice, control_tx);
