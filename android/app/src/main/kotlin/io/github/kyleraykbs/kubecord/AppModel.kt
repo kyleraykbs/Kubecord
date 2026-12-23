@@ -93,6 +93,13 @@ class AppModel(
     val calls = CallModel(scope, order, bridge)
 
     private val noticeQueue = Channel<String>(Channel.BUFFERED)
+
+    /** Profiles, friends, member lists, server menus and the inbox. */
+    val people = PeopleModel(scope, order, bridge, noticeQueue::send, ::openChannel) {
+        wantedServer = it
+        openWantedServer()
+    }
+
     val notices = noticeQueue.receiveAsFlow()
 
     /** What changed while no screen was up. */
@@ -100,6 +107,8 @@ class AppModel(
 
     /** A channel to open once it is known. */
     private var wanted: String? = null
+    private var wantedAccount = ""
+    private var wantedServer: String? = null
     private var atNewest = false
 
     private var chatWidth = 300
@@ -112,7 +121,11 @@ class AppModel(
     fun resume() {
         scope.launch {
             withContext(order) {
-                tokens.load()?.let { bridge.ask("resume", "token" to it.token, "name" to it.name) }
+                tokens.load().forEachIndexed { index, login ->
+                    bridge.ask(
+                        "resume", "token" to login.token, "name" to login.name, "key" to login.account, "front" to (index == 0),
+                    )
+                }
             }
             refresh(listOf("session"))
             started = true
@@ -122,15 +135,23 @@ class AppModel(
     override fun onEvent(event: String) {
         val text = event
         val event = json.decodeFromString<Event>(event)
-        if (calls.onEvent(event.type, text) || talk.onEvent(event.type, text)) return
+        if (calls.onEvent(event.type, text) || talk.onEvent(event.type, text) || people.onEvent(event.type, text)) return
         // Saved at once, even if the app is about to be closed.
-        if (event.type == "signedIn") tokens.save(event.token, event.name)
+        when (event.type) {
+            "signedIn" -> tokens.save(event.account, event.token, event.name)
+            "switched" -> tokens.front = event.account
+            "loggedOut" -> forget(event.account)
+        }
         scope.launch {
             when (event.type) {
                 "changed" -> if (inFront) refresh(event.what) else missed += event.what
                 "captcha" -> captcha = Captcha(event.page, event.userAgent)
                 "notice" -> noticeQueue.send(event.text)
-                "signedIn" -> captcha = null
+                "signedIn" -> {
+                    captcha = null
+                    addingAccount = false
+                }
+                "switched" -> closeAll()
                 // A refused command, or a message that was not sent.
                 "restore" -> if (drafts[event.channel].isNullOrEmpty()) drafts[event.channel] = event.text
             }
@@ -138,6 +159,7 @@ class AppModel(
     }
 
     private suspend fun refresh(what: List<String>) {
+        what.forEach(people::changed)
         for (part in what) when (part) {
             "session" -> read<SessionState>("session")?.let { session = it }
             "login" -> read<LoginState>("login")?.let { login = it }
@@ -147,6 +169,7 @@ class AppModel(
             "messages" -> readChat()
             "typing" -> typing = read<String>("typingLine").orEmpty()
         }
+        if ("servers" in what) openWantedServer()
         if ("servers" in what || "session" in what) openWanted()
     }
 
@@ -171,6 +194,11 @@ class AppModel(
 
     // -- signing in
 
+    /** A line at the bottom of the screen. */
+    fun tellUser(text: String) {
+        noticeQueue.trySend(text)
+    }
+
     fun openLogin() = tell("loginOpen")
     fun logIn(name: String, password: String) = tell("loginPassword", "login" to name, "password" to password)
     fun submitCode(code: String) = tell("loginCode", "code" to code)
@@ -183,16 +211,37 @@ class AppModel(
         tell("loginCaptcha", "key" to key)
     }
 
-    /** Forgets the login on this phone. */
-    fun logOut() {
-        tokens.clear()
-        onLogOut()
-        closeAll()
-        tell("logOut")
+    /** Forgets an account's login on this phone; the one shown unless said. */
+    fun logOut(account: String = session.account) {
+        forget(account)
+        if (account == session.account) {
+            wanted = null
+            closeAll()
+        }
+        tell("logOut", "account" to account)
+    }
+
+    private fun forget(account: String) {
+        val before = tokens.saved
+        tokens.remove(account)
+        if (before && !tokens.saved) onLogOut()
+    }
+
+    fun switchTo(account: String) = tell("switchAccount", "account" to account)
+
+    /** The login screen is up to add an account. */
+    var addingAccount by mutableStateOf(false)
+        private set
+
+    fun addAccount(adding: Boolean) {
+        people.closeSheet()
+        if (!adding && addingAccount) cancelLogin()
+        addingAccount = adding
     }
 
     private fun closeAll() {
-        wanted = null
+        wantedServer = null
+        people.closeAll()
         server = null
         calls.watch(null)
         channel = null
@@ -269,14 +318,25 @@ class AppModel(
         reading(atNewest)
     }
 
+    private fun openWantedServer() {
+        val found = servers.flatMap { it.servers }.firstOrNull { it.id == wantedServer } ?: return
+        wantedServer = null
+        while (people.pages.isNotEmpty()) people.back()
+        chatShown = false
+        showServer(found)
+    }
+
     /** From a notification, which may have started the app. */
-    fun openFromOutside(id: String) {
-        wanted = id
+    fun openFromOutside(place: String) {
+        wanted = place.substringAfter('/')
+        wantedAccount = place.substringBefore('/', "")
+        if (wantedAccount.isNotEmpty() && wantedAccount != session.account) switchTo(wantedAccount)
         scope.launch { openWanted() }
     }
 
     private suspend fun openWanted() {
         val id = wanted ?: return
+        if (wantedAccount.isNotEmpty() && wantedAccount != session.account) return
         // Not known before Discord has sent the account: tried again then.
         read<Chat>("chat", "channel" to id, "width" to chatWidth, "scale" to chatScale) ?: return
         val inServer = read<String>("serverOf", "channel" to id)

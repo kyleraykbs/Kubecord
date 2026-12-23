@@ -1876,3 +1876,31 @@ not yet in a real one.
   newer ones, nothing is marked read, and the arrow goes to the present.
 - Sheets are windows of their own, so `ChatTest` draws what they hold
   (`Pins`, `NewPoll`, `Form`, `Pickers`) without the sheet.
+
+## Android: people, servers, the inbox and several accounts (2026-12-22)
+
+- Rust: `app/people.rs`, `app/servers.rs`, `app/accounts.rs` answer the
+  requests; `people.rs` holds what is drawn. The rules (safety limits, DM
+  pins, groups, profiles, own status, inbox, invites, member rows, removals)
+  are in kc-app and used by the desktop too.
+- What the safety limits stop answers `{"ask"}` or `{"refused"}`; Kotlin asks
+  and sends the same again with `"anyway": true`. The limits have no switch
+  on the phone.
+- Kotlin: `PeopleModel` holds the open pages and the one sheet;
+  `PeopleOverlays` draws them over `HomeScreen`. Each page is its own file.
+  Text is asked for in a bottom sheet: an `AlertDialog` with a text field
+  never goes idle under Robolectric.
+- Accounts: one is in front (`Inner.account/session`), the others are
+  `parked` and stay connected. `Inner::aside(account, …)` runs something as
+  if that account were in front. Kotlin's name for an account is its `key`
+  (`main` for the login from before there could be several, else the user id);
+  notifications are tagged `key/channel`, and each login is sealed by itself.
+- One phone, one alarm: `kc_gateway::link` merges the connections' pulses
+  (earliest beat, quiet only when all are quiet). An extra account means its
+  own gateway connection and about one more wake-up every 41 s.
+- Switching is refused during a call. Answering a call on another account
+  leaves the current call and switches.
+- Not covered by a capture: muting a DM (sent as a channel override in the
+  settings of no server).
+- `people_tests.rs` runs requests against a pretend Discord on 127.0.0.1;
+  `HttpClient::with_base` allows plain HTTP to that address only.

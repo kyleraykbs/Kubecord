@@ -86,6 +86,7 @@ private fun Root(model: AppModel) {
                     exit = fadeOut() + slideOutHorizontally(Motion.quick()) { it / 6 },
                 ) { SettingsScreen(model) { model.showSettings(false) } }
             }
+            if (model.addingAccount) Surface(Modifier.fillMaxSize()) { LoginScreen(model) }
             SnackbarHost(
                 notices,
                 Modifier.align(Alignment.BottomCenter).navigationBarsPadding().imePadding(),

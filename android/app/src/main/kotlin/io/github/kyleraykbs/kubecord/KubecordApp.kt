@@ -39,7 +39,7 @@ open class KubecordApp : Application() {
         Upload.clear(this)
         Media.cacheIn(cacheDir.resolve("media"))
         tokens = TokenStore(this)
-        notifications = Notifications(this, bridge)
+        notifications = Notifications(this, bridge, tokens)
         connection = Connection(this, bridge).apply { onState = notifications::showConnected }
         model = AppModel(tokens, inFront = false, bridge = bridge, onLogOut = {
             ConnectionService.stop(this)
@@ -66,12 +66,12 @@ open class KubecordApp : Application() {
             "due", "quiet" -> connection.onEvent(event)
             "link" -> {
                 connection.onEvent(event)
-                notifications.onEvent(event)
                 if (event.state == "signedOut") ConnectionService.stop(this)
             }
-            "message", "missed", "read", "deleted", "unsent", "synced" -> notifications.onEvent(event)
+            "message", "missed", "read", "deleted", "unsent", "synced", "removal", "tokenRefused" -> notifications.onEvent(event)
             else -> {
                 if (event.type == "ring") calls.stayAwake()
+                if (event.type == "loggedOut") notifications.clear(event.account)
                 model.onEvent(text)
             }
         }

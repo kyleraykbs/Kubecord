@@ -30,7 +30,12 @@ use crate::notify::{self, Notice, Seen};
 use crate::view;
 
 mod calls;
+mod accounts;
 mod chat;
+mod people;
+mod servers;
+#[cfg(test)]
+mod people_tests;
 
 /// How long changes gather before the interface hears of them, so a burst
 /// (READY, a busy channel) is drawn once.
@@ -52,8 +57,15 @@ mod changed {
     pub const TYPING: u32 = 1 << 5;
     pub const LOGIN: u32 = 1 << 6;
     pub const LISTS: u32 = SERVERS | CHANNELS | DMS;
-    pub const ALL: u32 = (1 << 7) - 1;
-    pub const NAMES: [(u32, &str); 7] = [
+    /// The member list on screen.
+    pub const MEMBERS: u32 = 1 << 7;
+    /// Friends, requests and those blocked.
+    pub const PEOPLE: u32 = 1 << 8;
+    /// The profile on screen.
+    pub const PROFILE: u32 = 1 << 9;
+    pub const INBOX: u32 = 1 << 10;
+    pub const ALL: u32 = (1 << 11) - 1;
+    pub const NAMES: [(u32, &str); 11] = [
         (SESSION, "session"),
         (SERVERS, "servers"),
         (CHANNELS, "channels"),
@@ -61,6 +73,10 @@ mod changed {
         (MESSAGES, "messages"),
         (TYPING, "typing"),
         (LOGIN, "login"),
+        (MEMBERS, "members"),
+        (PEOPLE, "people"),
+        (PROFILE, "profile"),
+        (INBOX, "inbox"),
     ];
 }
 
@@ -68,9 +84,6 @@ mod changed {
 #[derive(Deserialize)]
 #[serde(tag = "do", rename_all = "camelCase", rename_all_fields = "camelCase")]
 enum Request {
-    /// Signs in with the token kept from last time.
-    Resume { token: String, name: Option<String> },
-    LogOut,
     /// Whether the app is in front.
     Focus { focused: bool },
     /// The height of the app's window, in dp.
@@ -140,18 +153,31 @@ enum Request {
     Network { id: Option<String> },
     /// The phone was woken for the connection.
     Awake,
-    /// The channels with a notification up, once after a start.
-    Notified { channels: Vec<Snowflake> },
+    /// The channels of an account with a notification up, once after a start.
+    Notified { account: Option<String>, channels: Vec<Snowflake> },
     /// A reply written in a notification.
-    Reply { channel: Snowflake, text: String },
-    MarkRead { channel: Snowflake },
+    Reply { account: Option<String>, channel: Snowflake, text: String },
+    MarkRead { account: Option<String>, channel: Snowflake },
     /// The server a channel is in.
     ServerOf { channel: Snowflake },
 
     #[serde(untagged)]
+    Account(accounts::Request),
+    #[serde(untagged)]
+    People(people::Request),
+    #[serde(untagged)]
+    Server(servers::Request),
+    #[serde(untagged)]
     Call(calls::Request),
     #[serde(untagged)]
     Talk(chat::Request),
+}
+
+/// Where the tests' apps keep their files: one place for all of them, as
+/// starting an app sets it for the whole process.
+#[cfg(test)]
+fn test_folder() -> std::path::PathBuf {
+    std::env::temp_dir().join(format!("kc-android-tests-{}", std::process::id()))
 }
 
 fn yes() -> bool {
@@ -219,8 +245,12 @@ impl Default for SignIn {
 }
 
 struct Inner {
+    /// The account in front, and what Kotlin calls it.
     account: Option<AccountId>,
+    key: String,
     session: Option<Session>,
+    /// The others signed in.
+    parked: HashMap<AccountId, accounts::Side>,
     sign_in: SignIn,
     acks: HashMap<Snowflake, AckSlot>,
     /// Failed or unconfirmed sends, to try again: text and reply target.
@@ -238,6 +268,8 @@ struct Inner {
     seen: Seen,
     calls: calls::Calls,
     talk: chat::Talk,
+    people: people::People,
+    servers: servers::Servers,
 }
 
 struct Shared {
@@ -304,7 +336,9 @@ impl App {
         let shared = Arc::new(Shared {
             inner: Mutex::new(Inner {
                 account: None,
+                key: String::new(),
                 session: None,
+                parked: HashMap::new(),
                 sign_in: SignIn::default(),
                 acks: HashMap::new(),
                 unsent: HashMap::new(),
@@ -318,6 +352,8 @@ impl App {
                 seen: Seen::default(),
                 calls: Default::default(),
                 talk: Default::default(),
+                people: Default::default(),
+                servers: Default::default(),
             }),
             commands,
             runtime: runtime.handle().clone(),
@@ -409,6 +445,11 @@ fn keep_nothing() -> kc_app::logger::LoggerPrefs {
     }
 }
 
+/// The account's pinned DMs, in order.
+fn pins(state: &kc_state::State) -> Vec<Snowflake> {
+    state.my_id().map(kc_app::dm_pins::pinned).unwrap_or_default()
+}
+
 fn to_json(value: impl serde::Serialize) -> Value {
     serde_json::to_value(value).unwrap_or_default()
 }
@@ -437,8 +478,6 @@ impl Shared {
 
     fn request(self: &Arc<Self>, request: Request) -> Value {
         match request {
-            Request::Resume { token, name } => self.start_account(Token::new(token), None, name),
-            Request::LogOut => self.log_out(),
             Request::Focus { focused } => self.set_focused(focused),
             Request::Window { height } => self.lock().window_height = height,
 
@@ -469,7 +508,7 @@ impl Shared {
             Request::Channels { server } => {
                 return self.draw(|session| to_json(session.store.read(|state| view::channels(state, server))));
             }
-            Request::Dms => return self.draw(|session| to_json(session.store.read(view::dms))),
+            Request::Dms => return self.draw(|session| to_json(session.store.read(|state| view::dms(state, &pins(state))))),
             Request::OpenServer { server } => return self.open_server(server),
             Request::OpenChannel { channel } => self.open_channel(channel),
             Request::Reading { reading, shown } => self.set_reading(reading, shown),
@@ -503,10 +542,13 @@ impl Shared {
             }
             Request::Emojis => return self.draw(|session| to_json(view::emojis(session))),
             Request::Retry { channel, nonce } => {
-                let draft = self.lock().unsent.remove(&nonce);
+                let (account, draft) = {
+                    let mut inner = self.lock();
+                    (inner.account, inner.unsent.remove(&nonce))
+                };
                 self.drop_pending(channel, &nonce);
-                if let Some(draft) = draft {
-                    self.send_all(channel, vec![draft]);
+                if let (Some(account), Some(draft)) = (account, draft) {
+                    self.send_all(account, channel, vec![draft]);
                 }
             }
             Request::Discard { channel, nonce } => {
@@ -518,14 +560,20 @@ impl Shared {
 
             Request::Network { id } => self.set_network(id),
             Request::Awake => link::woke(),
-            Request::Notified { channels } => {
+            Request::Notified { account, channels } => {
+                let Some(account) = self.lock().named(account.as_deref()) else { return Value::Null };
                 for channel in channels {
-                    self.lock().notified.insert(channel);
-                    self.tell_read(channel);
+                    self.lock().aside(account, |inner| inner.notified.insert(channel));
+                    self.tell_read(account, channel);
                 }
             }
-            Request::Reply { channel, text } => self.reply(channel, text),
-            Request::MarkRead { channel } => self.mark_read(channel),
+            Request::Reply { account, channel, text } => self.reply(account, channel, text),
+            Request::MarkRead { account, channel } => {
+                let account = self.lock().named(account.as_deref());
+                if let Some(account) = account {
+                    self.mark_read(account, channel);
+                }
+            }
             Request::ServerOf { channel } => {
                 return self.draw(|session| {
                     to_json(session.store.read(|state| {
@@ -534,6 +582,9 @@ impl Shared {
                 });
             }
 
+            Request::Account(request) => return self.account_request(request),
+            Request::People(request) => return self.people_request(request),
+            Request::Server(request) => return self.server_request(request),
             Request::Call(request) => return self.call_request(request),
             Request::Talk(request) => return self.chat_request(request),
         }
@@ -761,56 +812,6 @@ impl Shared {
 
     // -- the account ---------------------------------------------------------
 
-    fn start_account(self: &Arc<Self>, token: Token, user_id: Option<Snowflake>, label: Option<String>) {
-        let id = session::account_id(&token);
-        let store = {
-            let mut inner = self.lock();
-            if inner.account == Some(id) {
-                return;
-            }
-            if let Some(account) = inner.account.take() {
-                self.command(Command::StopAccount { account });
-            }
-            let session = Session::new(Account {
-                user_id,
-                token: token.clone(),
-                label,
-            });
-            let store = session.store.clone();
-            inner.account = Some(id);
-            inner.session = Some(session);
-            inner.acks.clear();
-            inner.unsent.clear();
-            inner.talk = Default::default();
-            inner.seen = Seen::load(self.seen_file.clone());
-            store
-        };
-        self.forget_calls();
-        self.command(Command::StartAccount {
-            account: id,
-            token,
-            store,
-        });
-        self.mark(changed::ALL);
-    }
-
-    fn log_out(self: &Arc<Self>) {
-        self.forget_calls();
-        let mut inner = self.lock();
-        if let Some(account) = inner.account.take() {
-            self.command(Command::StopAccount { account });
-        }
-        inner.session = None;
-        inner.acks.clear();
-        inner.unsent.clear();
-        inner.talk = Default::default();
-        inner.notified.clear();
-        inner.told.clear();
-        inner.seen.forget();
-        kc_core::page::show_home();
-        self.mark(changed::ALL);
-    }
-
     fn session_state(&self) -> Value {
         let inner = self.lock();
         let Some(session) = &inner.session else {
@@ -822,12 +823,21 @@ impl Shared {
             .or_else(|| session.store.read(|state| state.me.clone()));
         json!({
             "signedIn": true,
+            "account": inner.key,
             "ready": matches!(session.connection, ConnState::Ready),
             // Discord no longer takes the token: sign in again.
             "signedOut": matches!(session.connection, ConnState::SignedOut),
             "connection": session.connection.label(),
             "name": me.as_ref().map(|me| me.display_name().to_owned()).or_else(|| session.account.label.clone()),
-            "avatar": me.map(|me| kc_http::cdn::user_avatar(me.id, me.avatar.as_deref(), 128)),
+            "avatar": me.as_ref().map(|me| kc_http::cdn::user_avatar(me.id, me.avatar.as_deref(), 128)),
+            "id": me.as_ref().map(|me| me.id.to_string()),
+            "username": me.map(|me| me.username),
+            "status": session.store.read(|state| state.status.clone().unwrap_or_else(|| "online".to_owned())),
+            "line": session.store.read(|state| state.custom_status.as_ref().map(|custom| crate::people::status(&custom.line()))),
+            // As picking an emoji gives it, to edit.
+            "emoji": session.store.read(|state| {
+                state.custom_status.as_ref().and_then(|custom| custom.line().emoji.as_ref().map(crate::people::emoji_key))
+            }),
         })
     }
 
@@ -855,7 +865,6 @@ impl Shared {
     fn event(self: &Arc<Self>, event: UiEvent) {
         match event {
             UiEvent::LoginSuccess { user, token, .. } => {
-                let name = user.display_name().to_owned();
                 {
                     let mut inner = self.lock();
                     // Cancelled while Discord was asked who this is.
@@ -864,8 +873,7 @@ impl Shared {
                     }
                     inner.sign_in = SignIn::default();
                 }
-                self.say(json!({"type": "signedIn", "token": token.expose(), "name": name}));
-                self.start_account(token, Some(user.id), Some(name));
+                self.signed_in(user, token);
             }
             UiEvent::LoginFailed { message } => {
                 self.lock().sign_in.busy = false;
@@ -874,17 +882,20 @@ impl Shared {
             UiEvent::Connected { account } => self.set_connection(account, ConnState::Connected),
             UiEvent::Resumed { account } => self.set_connection(account, ConnState::Ready),
             UiEvent::Ready { account, user } => {
-                if self.lock().account != Some(account) {
+                self.set_connection(account, ConnState::Ready);
+                let known = self.lock().aside(account, |inner| {
+                    if let (Some(user), Some(session)) = (user, &mut inner.session) {
+                        session.user = Some(user);
+                    }
+                });
+                if known.is_none() {
                     return;
                 }
-                self.set_connection(account, ConnState::Ready);
-                if let (Some(user), Some(session)) = (user, &mut self.lock().session) {
-                    session.user = Some(user);
-                }
                 self.after_ready(account);
-                self.tell_missed();
+                self.tell_missed(account);
                 self.ready.notify_waiters();
-                self.mark(changed::ALL & !changed::LOGIN);
+                let front = self.lock().account == Some(account);
+                self.mark(if front { changed::ALL & !changed::LOGIN } else { changed::SESSION });
             }
             UiEvent::GatewayClosed {
                 account,
@@ -893,9 +904,18 @@ impl Shared {
                 fatal,
             } => {
                 let signed_out = fatal && code == Some(4004);
-                if fatal && self.lock().account == Some(account) {
-                    let state = if signed_out { "signedOut" } else { "stopped" };
-                    self.say(json!({"type": "link", "state": state}));
+                if fatal {
+                    let (key, others) = {
+                        let inner = self.lock();
+                        (inner.key_of(account), inner.others_live(account))
+                    };
+                    // The connection is only over when no account has one.
+                    if !others {
+                        self.say(json!({"type": "link", "state": if signed_out { "signedOut" } else { "stopped" }}));
+                    }
+                    if signed_out {
+                        self.say(json!({"type": "tokenRefused", "account": key}));
+                    }
                 }
                 self.set_connection(
                     account,
@@ -905,13 +925,17 @@ impl Shared {
                         _ => ConnState::Disconnected,
                     },
                 );
+                self.ready.notify_waiters();
                 if fatal && !signed_out {
                     self.notice(format!("Discord closed the connection: {reason}"));
                 }
             }
             UiEvent::StoreEvent { account, event } => {
-                if self.lock().account == Some(account) {
-                    self.store_event(event);
+                let front = self.lock().account;
+                if front == Some(account) {
+                    self.store_event(account, event);
+                } else {
+                    self.event_aside(account, event);
                 }
             }
             UiEvent::Error { account, message } => {
@@ -934,19 +958,18 @@ impl Shared {
                 self.notice(message);
             }
             UiEvent::Interaction { account, name, data } => self.interaction_event(account, &name, &data),
-            // Video and the account features have no screen here yet.
+            UiEvent::AccountChange { account, change } => self.account_change(account, change),
             other => self.call_event(other),
         }
     }
 
     fn set_connection(&self, account: AccountId, connection: ConnState) {
-        let mut inner = self.lock();
-        if inner.account == Some(account)
-            && let Some(session) = &mut inner.session
-        {
-            session.connection = connection;
-            self.mark(changed::SESSION);
-        }
+        self.lock().aside(account, |inner| {
+            if let Some(session) = &mut inner.session {
+                session.connection = connection;
+                self.mark(changed::SESSION);
+            }
+        });
     }
 
     /// A new gateway session (not a resumed one, so after a while away) has
@@ -954,7 +977,16 @@ impl Shared {
     /// subscription comes back, and the open channel is loaded afresh (the
     /// others when they are next opened).
     fn after_ready(&self, account: AccountId) {
-        let mut inner = self.lock();
+        if let Some((me, _)) = self.owner(account) {
+            kc_app::safety::logged_in(me);
+        }
+        self.lock().aside(account, |inner| {
+            self.restore_channel(inner, account);
+            Self::members_again(inner);
+        });
+    }
+
+    fn restore_channel(&self, inner: &mut Inner, account: AccountId) {
         let limit = pages::initial_page(inner.window_height);
         let Some(session) = &mut inner.session else { return };
         session.subscribed_guilds.clear();
@@ -995,10 +1027,14 @@ impl Shared {
         }
     }
 
-    fn store_event(self: &Arc<Self>, event: StoreEvent) {
+    fn store_event(self: &Arc<Self>, account: AccountId, event: StoreEvent) {
         self.call_store_event(&event);
         if !matches!(event, StoreEvent::HistoryLoaded(_)) {
             self.chat_store_event(&event);
+        }
+        let people = self.people_event(&event);
+        if people != 0 {
+            self.mark(people);
         }
         let selected = self.draw_selected();
         let bits = match event {
@@ -1008,7 +1044,7 @@ impl Shared {
                 message_id,
             } => {
                 self.stopped_typing(channel_id, message_id);
-                self.notify(channel_id, message_id);
+                self.notify(account, channel_id, message_id);
                 if selected == Some(channel_id) {
                     self.read_open_channel();
                     changed::MESSAGES | changed::TYPING | changed::LISTS
@@ -1017,13 +1053,8 @@ impl Shared {
                 }
             }
             StoreEvent::MessageUpdated { channel_id, .. } | StoreEvent::MessageDeleted { channel_id, .. } => {
-                if let StoreEvent::MessageDeleted { message_id, .. } = event
-                    && self.lock().notified.contains(&channel_id)
-                {
-                    self.say(to_json(Notice::Deleted {
-                        channel: channel_id.to_string(),
-                        message: message_id.to_string(),
-                    }));
+                if let StoreEvent::MessageDeleted { message_id, .. } = event {
+                    self.tell_deleted(account, channel_id, message_id);
                 }
                 if selected != Some(channel_id) {
                     return;
@@ -1031,7 +1062,7 @@ impl Shared {
                 changed::MESSAGES
             }
             StoreEvent::HistoryLoaded(channel_id) => {
-                self.history_loaded(channel_id);
+                self.history_loaded(account, channel_id);
                 self.chat_store_event(&event);
                 if selected != Some(channel_id) {
                     return;
@@ -1061,8 +1092,8 @@ impl Shared {
             StoreEvent::GuildMembersUpdated(_) => changed::MESSAGES,
             StoreEvent::PresenceUpdated { guild_id: None, .. } | StoreEvent::RelationshipsUpdated => changed::DMS,
             StoreEvent::ReadStateUpdated(channel) => {
-                self.tell_read(channel);
-                changed::LISTS
+                self.tell_read(account, channel);
+                changed::LISTS | changed::INBOX
             }
             StoreEvent::SettingsUpdated
             | StoreEvent::GuildAdded(_)
@@ -1106,8 +1137,14 @@ impl Shared {
             Pulse::Connecting => "connecting",
             Pulse::Up => "connected",
             Pulse::Down => {
-                let mut inner = self.lock();
-                inner.seen.save();
+                // Which account's is not said: writing them all costs little.
+                let everyone: Vec<AccountId> = {
+                    let inner = self.lock();
+                    inner.account.into_iter().chain(inner.parked.keys().copied()).collect()
+                };
+                for account in everyone {
+                    self.lock().aside(account, |inner| inner.seen.save());
+                }
                 "down"
             }
         };
@@ -1123,46 +1160,67 @@ impl Shared {
         }
     }
 
+    /// An account's notice, saying whose it is.
+    fn tell_of(&self, account: AccountId, notice: Notice) {
+        let mut event = to_json(notice);
+        event["account"] = json!(self.lock().key_of(account));
+        self.say(event);
+    }
+
     /// Whether this channel's chat is on this phone's screen.
-    fn viewing(&self, channel: Snowflake) -> bool {
+    fn viewing(&self, account: AccountId, channel: Snowflake) -> bool {
         let inner = self.lock();
         let open = inner.session.as_ref().and_then(|session| session.selected_channel);
-        inner.focused && inner.shown && open == Some(channel)
+        inner.account == Some(account) && inner.focused && inner.shown && open == Some(channel)
     }
 
     /// A message arrived: tell the phone, if it should be told.
-    fn notify(&self, channel: Snowflake, message: Snowflake) {
-        let viewing = self.viewing(channel);
-        let mut inner = self.lock();
-        let Some(session) = &inner.session else { return };
-        let notice = session.store.read(|state| notify::message(state, channel, message, viewing));
-        // Pending messages have ids of their own making.
-        let real = session.store.read(|state| {
-            let message = state.messages.get(&channel)?.get(message)?;
-            Some(message.send_state == SendState::Sent)
+    fn notify(&self, account: AccountId, channel: Snowflake, message: Snowflake) {
+        let viewing = self.viewing(account, channel);
+        let notice = self.lock().aside(account, |inner| {
+            let session = inner.session.as_ref()?;
+            let notice = session.store.read(|state| notify::message(state, channel, message, viewing));
+            // Pending messages have ids of their own making.
+            let real = session.store.read(|state| {
+                let message = state.messages.get(&channel)?.get(message)?;
+                Some(message.send_state == SendState::Sent)
+            });
+            if real != Some(true) {
+                return None;
+            }
+            inner.seen.note(message, notice.is_some());
+            let notice = notice?;
+            if inner.told.contains(&message) {
+                return None;
+            }
+            inner.told.push_back(message);
+            if inner.told.len() > 64 {
+                inner.told.pop_front();
+            }
+            inner.notified.insert(channel);
+            Some(notice)
         });
-        if real != Some(true) {
-            return;
+        if let Some(notice) = notice.flatten() {
+            self.tell_of(account, notice);
         }
-        inner.seen.note(message, notice.is_some());
-        let Some(notice) = notice else { return };
-        if inner.told.contains(&message) {
-            return;
+    }
+
+    fn tell_deleted(&self, account: AccountId, channel: Snowflake, message: Snowflake) {
+        if self.lock().aside(account, |inner| inner.notified.contains(&channel)) == Some(true) {
+            self.tell_of(
+                account,
+                Notice::Deleted {
+                    channel: channel.to_string(),
+                    message: message.to_string(),
+                },
+            );
         }
-        inner.told.push_back(message);
-        if inner.told.len() > 64 {
-            inner.told.pop_front();
-        }
-        inner.notified.insert(channel);
-        drop(inner);
-        self.say(to_json(notice));
     }
 
     /// After a session that could not be resumed: what came in meanwhile.
-    fn tell_missed(&self) {
-        let missed = {
-            let mut inner = self.lock();
-            let Some(session) = &inner.session else { return };
+    fn tell_missed(&self, account: AccountId) {
+        let missed = self.lock().aside(account, |inner| {
+            let Some(session) = &inner.session else { return Vec::new() };
             let seen = inner.seen.newest();
             let (missed, newest) = session.store.read(|state| {
                 let newest = state.channels.values().filter_map(|channel| channel.last_message_id).max();
@@ -1180,64 +1238,70 @@ impl Shared {
                 inner.seen.note(newest, true);
             }
             missed
-        };
-        for notice in missed {
-            self.say(to_json(notice));
+        });
+        for notice in missed.unwrap_or_default() {
+            self.tell_of(account, notice);
         }
         // Kotlin answers with what it still shows, to clear what was read.
-        self.say(json!({"type": "synced"}));
+        let key = self.lock().key_of(account);
+        self.say(json!({"type": "synced", "account": key}));
     }
 
     /// A channel's read mark moved: its notification goes, or loses what
     /// was read.
-    fn tell_read(&self, channel: Snowflake) {
-        let up_to = {
-            let mut inner = self.lock();
+    fn tell_read(&self, account: AccountId, channel: Snowflake) {
+        let read = self.lock().aside(account, |inner| {
             if !inner.notified.contains(&channel) {
-                return;
+                return None;
             }
-            let Some(session) = &inner.session else { return };
-            let (read, newest) = session.store.read(|state| {
+            let (read, newest) = inner.session.as_ref()?.store.read(|state| {
                 let read = state.read_states.get(&channel).and_then(|read| read.last_message_id);
                 (read, state.last_message_id(channel))
             });
-            let Some(read) = read else { return };
-            if Some(read) >= newest {
+            if read.is_some() && read >= newest {
                 inner.notified.remove(&channel);
             }
             read
-        };
-        self.say_read(channel, up_to);
+        });
+        if let Some(up_to) = read.flatten() {
+            self.say_read(account, channel, up_to);
+        }
     }
 
-    fn say_read(&self, channel: Snowflake, up_to: Snowflake) {
-        self.say(to_json(Notice::Read {
-            channel: channel.to_string(),
-            up_to: up_to.to_string(),
-        }));
+    fn say_read(&self, account: AccountId, channel: Snowflake, up_to: Snowflake) {
+        self.tell_of(
+            account,
+            Notice::Read {
+                channel: channel.to_string(),
+                up_to: up_to.to_string(),
+            },
+        );
     }
 
     /// "Mark as read" on a notification, as the desktop's menu does it.
-    fn mark_read(&self, channel: Snowflake) {
-        let mut inner = self.lock();
-        let Some(session) = &inner.session else { return };
-        let (http, store) = (session.http.clone(), session.store.clone());
-        let Some(message_id) = store.read(|state| state.last_message_id(channel)) else { return };
-        store.mark_read(channel, message_id);
-        inner.notified.remove(&channel);
-        drop(inner);
-        self.command(Command::Ack {
-            http,
-            channel,
-            message_id,
+    fn mark_read(&self, account: AccountId, channel: Snowflake) {
+        let read = self.lock().aside(account, |inner| {
+            let session = inner.session.as_ref()?;
+            let (http, store) = (session.http.clone(), session.store.clone());
+            let message_id = store.read(|state| state.last_message_id(channel))?;
+            store.mark_read(channel, message_id);
+            inner.notified.remove(&channel);
+            self.command(Command::Ack {
+                http,
+                channel,
+                message_id,
+            });
+            Some(message_id)
         });
-        self.say_read(channel, message_id);
-        self.mark(changed::LISTS);
+        if let Some(message_id) = read.flatten() {
+            self.say_read(account, channel, message_id);
+            self.mark(changed::LISTS | changed::SESSION);
+        }
     }
 
     /// Sends a reply from a notification, which may have started the app:
     /// then it waits for the connection first.
-    fn reply(self: &Arc<Self>, channel: Snowflake, text: String) {
+    fn reply(self: &Arc<Self>, key: Option<String>, channel: Snowflake, text: String) {
         let shared = self.clone();
         self.runtime.spawn(async move {
             let known = tokio::time::timeout(REPLY_PATIENCE, async {
@@ -1246,21 +1310,32 @@ impl Shared {
                     tokio::pin!(ready);
                     // Counts from here on, so a READY just now is not missed.
                     ready.as_mut().enable();
-                    let found = shared.lock().session.as_ref().is_some_and(|session| {
-                        session.store.read(|state| state.channels.contains_key(&channel))
-                    });
-                    if found {
-                        return;
+                    let found = {
+                        let mut inner = shared.lock();
+                        inner.named(key.as_deref()).filter(|account| {
+                            let known = inner.aside(*account, |inner| {
+                                inner.session.as_ref().is_some_and(|session| {
+                                    session.store.read(|state| state.channels.contains_key(&channel))
+                                })
+                            });
+                            known == Some(true)
+                        })
+                    };
+                    if let Some(account) = found {
+                        return account;
                     }
                     ready.await;
                 }
             })
             .await;
-            if known.is_err() || !shared.send_plain(channel, &text) {
-                shared.say(to_json(Notice::Unsent {
+            let sent = known.is_ok_and(|account| shared.send_plain(account, channel, &text));
+            if !sent {
+                let mut event = to_json(Notice::Unsent {
                     channel: channel.to_string(),
                     text,
-                }));
+                });
+                event["account"] = json!(key.unwrap_or_default());
+                shared.say(event);
             }
         });
     }
@@ -1351,8 +1426,11 @@ impl Shared {
         self.mark(changed::MESSAGES | changed::TYPING);
     }
 
-    fn history_loaded(&self, channel: Snowflake) {
-        let mut inner = self.lock();
+    fn history_loaded(&self, account: AccountId, channel: Snowflake) {
+        self.lock().aside(account, |inner| Self::note_history(inner, channel));
+    }
+
+    fn note_history(inner: &mut Inner, channel: Snowflake) {
         let first_page = usize::from(pages::initial_page(inner.window_height));
         let Some(session) = &mut inner.session else { return };
         let count = session.store.read(|state| {
@@ -1396,15 +1474,19 @@ impl Shared {
             let result = http.messages(channel, page, Some(oldest)).await;
             {
                 let mut inner = shared.lock();
+                let known = account.and_then(|account| {
+                    inner.aside(account, |inner| {
+                        let history = inner.session.as_mut()?.history.entry(channel).or_default();
+                        history.loading = false;
+                        if let Ok(messages) = &result {
+                            history.reached_top = messages.len() < usize::from(page);
+                        }
+                        Some(())
+                    })
+                });
                 // Logged out meanwhile.
-                if inner.account != account {
+                if known.is_none() {
                     return;
-                }
-                let Some(session) = &mut inner.session else { return };
-                let history = session.history.entry(channel).or_default();
-                history.loading = false;
-                if let Ok(messages) = &result {
-                    history.reached_top = messages.len() < usize::from(page);
                 }
             }
             match result {
@@ -1436,7 +1518,7 @@ impl Shared {
         if !inner.focused || !inner.reading {
             return;
         }
-        let account = inner.account;
+        let Some(account) = inner.account else { return };
         let Some(session) = &inner.session else { return };
         let Some(channel) = session.selected_channel else { return };
         let (http, store) = (session.http.clone(), session.store.clone());
@@ -1452,7 +1534,10 @@ impl Shared {
         store.mark_read(channel, message_id);
         self.mark(changed::LISTS);
         if inner.notified.remove(&channel) {
-            self.say_read(channel, message_id);
+            let up_to = message_id.to_string();
+            let mut read = to_json(Notice::Read { channel: channel.to_string(), up_to });
+            read["account"] = json!(inner.key);
+            self.say(read);
         }
         let wait = match inner.acks.get_mut(&channel) {
             None => Duration::ZERO,
@@ -1484,22 +1569,20 @@ impl Shared {
         let shared = self.clone();
         self.runtime.spawn(async move {
             tokio::time::sleep(wait).await;
-            let mut inner = shared.lock();
-            if inner.account != account {
-                return;
-            }
-            let Some(slot) = inner.acks.get_mut(&channel) else { return };
-            slot.waiting = false;
-            let read = store.read(|state| state.read_states.get(&channel)?.last_message_id);
-            if let Some(message_id) = read.filter(|read| *read > slot.sent) {
-                slot.sent = message_id;
-                slot.sent_at = Instant::now();
-                shared.command(Command::Ack {
-                    http,
-                    channel,
-                    message_id,
-                });
-            }
+            shared.lock().aside(account, |inner| {
+                let Some(slot) = inner.acks.get_mut(&channel) else { return };
+                slot.waiting = false;
+                let read = store.read(|state| state.read_states.get(&channel)?.last_message_id);
+                if let Some(message_id) = read.filter(|read| *read > slot.sent) {
+                    slot.sent = message_id;
+                    slot.sent_at = Instant::now();
+                    shared.command(Command::Ack {
+                        http,
+                        channel,
+                        message_id,
+                    });
+                }
+            });
         });
     }
 
@@ -1543,22 +1626,24 @@ impl Shared {
 
     /// Sends messages one after another. If one is not taken, those after it
     /// are kept as not sent too, so they stay in order.
-    fn send_all(self: &Arc<Self>, channel: Snowflake, drafts: Vec<Draft>) {
+    fn send_all(self: &Arc<Self>, account: AccountId, channel: Snowflake, drafts: Vec<Draft>) {
         let mut drafts = drafts.into_iter();
         let Some(first) = drafts.next() else { return };
         // Shown before this returns.
-        let nonce = self.show_pending(channel, &first);
+        let nonce = self.show_pending(account, channel, &first);
         let shared = self.clone();
         self.runtime.spawn(async move {
-            let mut taken = shared.deliver(channel, first, nonce).await;
+            let mut taken = shared.deliver(account, channel, first, nonce).await;
             for draft in drafts {
-                let nonce = shared.show_pending(channel, &draft);
+                let nonce = shared.show_pending(account, channel, &draft);
                 if taken {
-                    taken = shared.deliver(channel, draft, nonce).await;
-                } else if let Some(nonce) = nonce
-                    && let Some(session) = &shared.lock().session
-                {
-                    session.store.set_send_state(channel, &nonce, SendState::Failed);
+                    taken = shared.deliver(account, channel, draft, nonce).await;
+                } else if let Some(nonce) = nonce {
+                    shared.lock().aside(account, |inner| {
+                        if let Some(session) = &inner.session {
+                            session.store.set_send_state(channel, &nonce, SendState::Failed);
+                        }
+                    });
                 }
             }
         });
@@ -1566,9 +1651,8 @@ impl Shared {
 
     /// Shows a message as being sent, under the web client's nonce. None
     /// when it cannot be: the channel shows older messages.
-    fn show_pending(&self, channel: Snowflake, draft: &Draft) -> Option<String> {
-        let mut inner = self.lock();
-        let store = inner.session.as_ref()?.store.clone();
+    fn show_pending(&self, account: AccountId, channel: Snowflake, draft: &Draft) -> Option<String> {
+        let store = self.lock().aside(account, |inner| inner.session.as_ref().map(|session| session.store.clone()))??;
         let me = store.read(|state| {
             let detached = state.messages.get(&channel).is_some_and(|buffer| buffer.is_detached());
             state.me.clone().filter(|_| !detached)
@@ -1589,20 +1673,19 @@ impl Shared {
                 .map(Box::new);
         }
         store.add_pending(channel, message);
-        inner.unsent.insert(nonce.clone(), draft.clone());
-        drop(inner);
+        self.lock().aside(account, |inner| inner.unsent.insert(nonce.clone(), draft.clone()));
         self.mark(changed::MESSAGES);
         Some(nonce)
     }
 
     /// The desktop's `dispatch_send`: the message shown under `nonce` is
     /// confirmed, or marked failed. Whether Discord took it.
-    async fn deliver(self: &Arc<Self>, channel: Snowflake, draft: Draft, nonce: Option<String>) -> bool {
-        let (account, http, store) = {
-            let inner = self.lock();
-            let Some(session) = &inner.session else { return false };
-            (inner.account, session.http.clone(), session.store.clone())
-        };
+    async fn deliver(self: &Arc<Self>, account: AccountId, channel: Snowflake, draft: Draft, nonce: Option<String>) -> bool {
+        // The one it was written on, whichever is in front by now.
+        let known = self.lock().aside(account, |inner| {
+            inner.session.as_ref().map(|session| (session.http.clone(), session.store.clone()))
+        });
+        let Some((http, store)) = known.flatten() else { return false };
         // A reply's reference names the server, as the web client's does.
         let guild_id = store.read(|state| state.channels.get(&channel)?.guild_id);
         let sent = async {
@@ -1617,11 +1700,11 @@ impl Shared {
             };
             http.send(channel, &outgoing).await.map_err(|error| match error.slowmode_wait() {
                 Some(wait) => {
-                    self.start_slowmode(channel, Duration::from_secs_f64(wait.max(1.0)));
+                    self.start_slowmode(account, channel, Duration::from_secs_f64(wait.max(1.0)));
                     format!("slowmode is on, you can send again in {} s", wait.max(1.0).ceil())
                 }
                 None => {
-                    self.clear_slowmode(channel);
+                    self.clear_slowmode(account, channel);
                     error.to_string()
                 }
             })
@@ -1630,7 +1713,7 @@ impl Shared {
             Ok(message) => {
                 draft.forget_files();
                 if let Some(nonce) = &nonce {
-                    self.lock().unsent.remove(nonce);
+                    self.lock().aside(account, |inner| inner.unsent.remove(nonce));
                 }
                 // Reconciled at once; the gateway's echo is idempotent.
                 if let Ok(value) = serde_json::to_value(&message) {
@@ -1643,14 +1726,12 @@ impl Shared {
         if let Some(nonce) = &nonce {
             store.set_send_state(channel, nonce, SendState::Failed);
         }
-        if self.lock().account != account {
+        // Logged out meanwhile.
+        if self.lock().aside(account, |_| ()).is_none() {
             return false;
         }
-        if !self.viewing(channel) {
-            self.say(to_json(Notice::Unsent {
-                channel: channel.to_string(),
-                text: draft.text,
-            }));
+        if !self.viewing(account, channel) {
+            self.tell_of(account, Notice::Unsent { channel: channel.to_string(), text: draft.text });
             return false;
         }
         if nonce.is_none() {

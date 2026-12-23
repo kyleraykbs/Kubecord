@@ -6,6 +6,8 @@ use gtk::prelude::*;
 use libadwaita as adw;
 use libadwaita::prelude::*;
 
+use kc_app::invites::invite_code;
+
 use crate::shell::AppState;
 
 impl AppState {
@@ -188,38 +190,5 @@ impl AppState {
                 Err(error) => app.set_status(&format!("Could not join that server: {error}")),
             },
         );
-    }
-}
-
-/// The invite code from whatever the user pasted: a bare code, or a
-/// `discord.gg/…` / `discord.com/invite/…` link (with or without scheme or
-/// trailing query).
-fn invite_code(input: &str) -> String {
-    let trimmed = input.trim();
-    let without_scheme = trimmed.split("://").last().unwrap_or(trimmed);
-    let path = without_scheme
-        .split(['?', '#'])
-        .next()
-        .unwrap_or(without_scheme);
-    path.rsplit('/')
-        .find(|segment| !segment.is_empty())
-        .unwrap_or("")
-        .to_owned()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn invite_codes_are_extracted_from_links() {
-        assert_eq!(invite_code("abc123"), "abc123");
-        assert_eq!(invite_code("  abc123 "), "abc123");
-        assert_eq!(invite_code("https://discord.gg/abc123"), "abc123");
-        assert_eq!(invite_code("discord.gg/abc123/"), "abc123");
-        assert_eq!(invite_code("https://discord.com/invite/abc123"), "abc123");
-        assert_eq!(invite_code("http://discordapp.com/invite/xyz?foo=1"), "xyz");
-        assert_eq!(invite_code(""), "");
-        assert_eq!(invite_code("   "), "");
     }
 }

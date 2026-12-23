@@ -13,11 +13,20 @@ val json = Json {
 @Immutable @Serializable
 data class SessionState(
     val signedIn: Boolean = false,
+    /** What the Rust side calls the account shown. */
+    val account: String = "",
     val ready: Boolean = false,
     val signedOut: Boolean = false,
     val connection: String = "",
     val name: String? = null,
     val avatar: String? = null,
+    val id: String? = null,
+    val username: String? = null,
+    /** Its own: online, idle, dnd or invisible. */
+    val status: String = "online",
+    val line: StatusText? = null,
+    /** Its emoji as [EmojiSheet] gives it. */
+    val emoji: String? = null,
 )
 
 @Immutable @Serializable
@@ -72,6 +81,10 @@ data class DmRow(
     val people: Int? = null,
     val unread: Boolean = false,
     val mentions: Int = 0,
+    /** The other person; none for a group. */
+    val user: String? = null,
+    val pinned: Boolean = false,
+    val muted: Boolean = false,
 )
 
 @Immutable @Serializable
@@ -171,6 +184,8 @@ data class Reply(val name: String, val text: String, /** While it exists. */ val
 data class MessageRow(
     val id: String,
     val key: String,
+    /** Who wrote it, where that is someone with a profile. */
+    val user: String? = null,
     val name: String,
     val color: Int? = null,
     val avatar: String,
@@ -263,7 +278,12 @@ data class Event(
     val sender: Sender? = null,
     val millis: Long = 0,
     val upTo: String = "",
+    /** The account it is about. */
+    val account: String = "",
 ) {
+    /** One conversation of one account. */
+    val place get() = if (account.isEmpty()) channel else "$account/$channel"
+
     // Holds the token once: never let it be printed.
     override fun toString() = "Event($type)"
 }

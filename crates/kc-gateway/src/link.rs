@@ -4,7 +4,9 @@
 //! what became of the network. The desktop uses none of it, and then nothing
 //! here changes what the gateway does.
 
-use std::sync::{LazyLock, OnceLock};
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{LazyLock, Mutex, OnceLock};
 use std::time::Duration;
 
 use tokio::sync::watch;
@@ -72,11 +74,63 @@ pub fn network_changed() {
     OUTSIDE.send_modify(|outside| outside.network += 1);
 }
 
-pub(crate) fn tell(pulse: Pulse) {
-    if let Some(hook) = HOOK.get() {
-        hook(pulse);
+/// Where one connection stands.
+#[derive(Default)]
+struct Each {
+    due: Option<Moment>,
+    quiet: bool,
+    up: bool,
+}
+
+/// The connections there are (one per account), told of as if they were
+/// one: the phone has one alarm, one wakelock and one state to show.
+#[derive(Default)]
+struct All(HashMap<u64, Each>);
+
+impl All {
+    /// What to say of `pulse` from connection `id`. With one connection,
+    /// just that.
+    fn merge(&mut self, id: u64, pulse: Pulse) -> Option<Pulse> {
+        let each = self.0.entry(id).or_default();
+        each.quiet = pulse == Pulse::Quiet;
+        match pulse {
+            Pulse::Due(wait) => each.due = Some(Moment::now() + wait),
+            Pulse::Up => each.up = true,
+            Pulse::Connecting | Pulse::Down => each.up = false,
+            Pulse::Quiet => {}
+        }
+        match pulse {
+            Pulse::Due(wait) => Some(Pulse::Due(self.first_but(id).map_or(wait, |other| other.min(wait)))),
+            Pulse::Up => self.0.values().all(|each| each.up).then_some(pulse),
+            Pulse::Quiet => self.0.values().all(|each| each.quiet).then_some(pulse),
+            Pulse::Connecting | Pulse::Down => Some(pulse),
+        }
+    }
+
+    /// How long until the first of the others has to run.
+    fn first_but(&self, id: u64) -> Option<Duration> {
+        self.0.iter().filter(|(other, _)| **other != id).filter_map(|(_, each)| each.due).min().map(Moment::until)
+    }
+
+    /// A connection is over for good: what holds for those left.
+    fn forget(&mut self, id: u64) -> Vec<Pulse> {
+        self.0.remove(&id);
+        if self.0.is_empty() {
+            return Vec::new();
+        }
+        let mut pulses: Vec<Pulse> = self.first_but(id).map(Pulse::Due).into_iter().collect();
+        if self.0.values().all(|each| each.up) {
+            pulses.push(Pulse::Up);
+        }
+        if self.0.values().all(|each| each.quiet) {
+            pulses.push(Pulse::Quiet);
+        }
+        pulses
     }
 }
+
+static ALL: LazyLock<Mutex<All>> = LazyLock::new(Mutex::default);
+static IDS: AtomicU64 = AtomicU64::new(0);
 
 /// What happened outside.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -88,6 +142,7 @@ pub(crate) enum News {
 
 /// One connection loop's view of the outside.
 pub(crate) struct Link {
+    id: u64,
     outside: watch::Receiver<Outside>,
     seen: Outside,
 }
@@ -96,7 +151,16 @@ impl Link {
     pub fn new() -> Self {
         let outside = OUTSIDE.subscribe();
         let seen = *outside.borrow();
-        Self { outside, seen }
+        Self { id: IDS.fetch_add(1, Ordering::Relaxed), outside, seen }
+    }
+
+    pub fn tell(&self, pulse: Pulse) {
+        let Some(hook) = HOOK.get() else { return };
+        // Held while it is told, so two connections' news stay in order.
+        let mut all = ALL.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(pulse) = all.merge(self.id, pulse) {
+            hook(pulse);
+        }
     }
 
     /// Waits for news. Safe to drop and call again.
@@ -135,10 +199,10 @@ impl Link {
         let start = Moment::now();
         let mut until = wait;
         let mut changed = false;
-        tell(Pulse::Due(wait));
+        self.tell(Pulse::Due(wait));
         // A short wait is not worth going to sleep for.
         if wait > Duration::from_secs(5) {
-            tell(Pulse::Quiet);
+            self.tell(Pulse::Quiet);
         }
         loop {
             let left = until.saturating_sub(start.elapsed());
@@ -159,7 +223,13 @@ impl Link {
     pub async fn online(&mut self) -> bool {
         let waited = !self.outside.borrow().online;
         if waited {
-            tell(Pulse::Quiet);
+            // Whatever was due has to wait for the network too.
+            if let Ok(mut all) = ALL.lock()
+                && let Some(each) = all.0.get_mut(&self.id)
+            {
+                each.due = None;
+            }
+            self.tell(Pulse::Quiet);
             if self.outside.wait_for(|outside| outside.online).await.is_err() {
                 std::future::pending::<()>().await;
             }
@@ -167,6 +237,16 @@ impl Link {
         // What led here is dealt with by the connection about to be made.
         self.seen = *self.outside.borrow();
         waited
+    }
+}
+
+impl Drop for Link {
+    fn drop(&mut self) {
+        let mut all = ALL.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let pulses = all.forget(self.id);
+        if let Some(hook) = HOOK.get() {
+            pulses.into_iter().for_each(hook);
+        }
     }
 }
 
@@ -235,7 +315,34 @@ mod tests {
         let seen = Outside { online: true, network: 0, woken: 0, back: 0 };
         let sender = watch::Sender::new(seen);
         let outside = sender.subscribe();
-        (sender, Link { outside, seen })
+        (sender, Link { id: u64::MAX, outside, seen })
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn several_connections_are_told_of_as_one() {
+        sleep_phone(Duration::ZERO);
+        let secs = Duration::from_secs;
+        let mut all = All::default();
+        // Alone, everything is passed on.
+        for pulse in [Pulse::Connecting, Pulse::Up, Pulse::Due(secs(40)), Pulse::Quiet, Pulse::Down] {
+            assert_eq!(all.merge(1, pulse), Some(pulse));
+        }
+        all.merge(1, Pulse::Up);
+        all.merge(1, Pulse::Due(secs(40)));
+        all.merge(1, Pulse::Quiet);
+        // The second one keeps the phone awake until it is done too, and
+        // the first beat due is the one it is woken for.
+        assert_eq!(all.merge(2, Pulse::Connecting), Some(Pulse::Connecting));
+        assert_eq!(all.merge(1, Pulse::Quiet), None);
+        assert_eq!(all.merge(2, Pulse::Up), Some(Pulse::Up));
+        assert_eq!(all.merge(2, Pulse::Due(secs(10))), Some(Pulse::Due(secs(10))));
+        assert_eq!(all.merge(2, Pulse::Quiet), Some(Pulse::Quiet));
+        assert_eq!(all.merge(1, Pulse::Due(secs(41))), Some(Pulse::Due(secs(10))));
+        assert_eq!(all.merge(2, Pulse::Down), Some(Pulse::Down));
+        assert_eq!(all.merge(1, Pulse::Up), None, "the other is not back yet");
+        // One logged out: the other goes on.
+        assert_eq!(all.forget(2), [Pulse::Due(secs(41)), Pulse::Up]);
+        assert_eq!(all.forget(1), []);
     }
 
     #[tokio::test(start_paused = true)]
