@@ -229,10 +229,15 @@ class ChatModel(
 
     // -- what a message's cards look up
 
-    suspend fun linked(link: Link, width: Int, scale: Float) =
-        find<LinkedMessage?>("linked", "channel" to link.channel, "message" to link.message, "width" to width, "scale" to scale).getOrNull()
+    /** [known]: only what was looked up before. */
+    suspend fun linked(link: Link, width: Int, scale: Float, known: Boolean = false) = find<LinkedMessage?>(
+        "linked", "channel" to link.channel, "message" to link.message, "width" to width, "scale" to scale, "known" to known,
+    ).getOrNull()
 
-    suspend fun invitation(code: String) = find<Invitation?>("invite", "code" to code)
+    suspend fun invitation(code: String, known: Boolean = false) = find<Invitation?>("invite", "code" to code, "known" to known)
+
+    /** The messages made ready to be shared are not needed any more. */
+    fun shareDone() = tell("shareDone")
 
     fun wave(message: MessageRow) = tell("wave", "channel" to channel(), "message" to message.id)
 

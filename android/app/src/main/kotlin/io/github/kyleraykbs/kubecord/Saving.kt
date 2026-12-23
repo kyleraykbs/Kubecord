@@ -79,8 +79,15 @@ class Saver(private val scope: CoroutineScope, private val tell: (String) -> Uni
     }
 
     fun share(context: Context, things: List<Savable>) = work(things, "share") {
-        val files = things.map { fetch(context, it) }
-        val uris = ArrayList(files.map { FileProvider.getUriForFile(context, "${context.packageName}.files", it) })
+        send(context, things.map { fetch(context, it) })
+    }
+
+    /** Puts files made here in the phone's own folders; where that is. */
+    suspend fun keep(context: Context, files: List<File>): String = withContext(Dispatchers.IO) { files.map { store(context, it) }.last() }
+
+    /** Hands files made here to another app. */
+    suspend fun send(context: Context, files: List<File>) {
+        val uris = ArrayList(files.map { address(context, it) })
         val types = files.map { typeOf(it.name) }.distinct()
         val send = if (uris.size == 1) Intent(Intent.ACTION_SEND).putExtra(Intent.EXTRA_STREAM, uris[0])
         else Intent(Intent.ACTION_SEND_MULTIPLE).putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
@@ -100,7 +107,7 @@ class Saver(private val scope: CoroutineScope, private val tell: (String) -> Uni
 
     /** A copy of its own, named as it should be. */
     private fun fetch(context: Context, thing: Savable): File {
-        val file = folder(context).resolve(UUID.randomUUID().toString()).apply { mkdirs() }.resolve("file")
+        val file = fresh(context).resolve("file")
         if (thing.url.startsWith("file://")) (LocalFiles.at(thing.url) ?: throw IOException("not ours")).copyTo(file)
         else if (!source(thing.url, file.path)) throw IOException("no answer")
         val named = file.resolveSibling(nameOf(thing.name, file))
@@ -141,6 +148,11 @@ class Saver(private val scope: CoroutineScope, private val tell: (String) -> Uni
         var source: (String, String) -> Boolean = { _, _ -> false }
 
         private fun folder(context: Context) = context.cacheDir.resolve("shared")
+
+        /** A new folder for one file that another app may be given. */
+        fun fresh(context: Context): File = folder(context).resolve(UUID.randomUUID().toString()).apply { mkdirs() }
+
+        fun address(context: Context, file: File): Uri = FileProvider.getUriForFile(context, "${context.packageName}.files", file)
 
         /** Copies made for other apps the last time. */
         fun clear(context: Context) {

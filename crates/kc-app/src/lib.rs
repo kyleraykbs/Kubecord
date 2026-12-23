@@ -40,5 +40,6 @@ pub mod search;
 pub mod server_order;
 pub mod server_settings;
 pub mod session;
+pub mod share;
 pub mod slash;
 pub mod volumes;

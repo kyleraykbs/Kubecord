@@ -29,7 +29,7 @@ import java.io.File
 
 /** False when GIFs are off, here or for the whole phone. */
 @Composable
-fun rememberMotionAllowed(): Boolean = remember { ValueAnimator.areAnimatorsEnabled() } && Prefs.playGifs
+fun rememberMotionAllowed(): Boolean = LocalExport.current == null && remember { ValueAnimator.areAnimatorsEnabled() } && Prefs.playGifs
 
 /** Draws a moving picture; Android's own decoder keeps the time. */
 private class MovingPainter(val drawable: AnimatedImageDrawable) : Painter(), Drawable.Callback {

@@ -102,6 +102,7 @@ fun MessageMenu(model: AppModel, row: MessageRow, close: () -> Unit) {
                         Choice("Save $what") { model.saver.save(context, things) }
                         Choice("Share $what") { model.saver.share(context, things) }
                     }
+                    if (row.sent == "sent" && chat != null) Choice("Share Messages…") { model.sharing.start(chat.id, row) }
                     if (here && chat?.canPin == true) Choice(if (row.pinned) "Unpin" else "Pin") { talk.pin(row, !row.pinned) }
                     if (here && commands.isNotEmpty()) Further("Apps", Step.Apps)
                     if (here && row.removable) Further("Remove Previews", Step.Previews)

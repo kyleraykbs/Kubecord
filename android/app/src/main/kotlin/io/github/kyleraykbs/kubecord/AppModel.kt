@@ -101,6 +101,9 @@ class AppModel(
     /** Saves and shares what is in messages. */
     val saver = Saver(scope, ::tellUser)
 
+    /** Choosing messages of the chat to share. */
+    val sharing = Sharing(scope, talk, saver, ::tellUser)
+
     /** Files picked that are over the limit, asked about one by one. */
     var tooLarge by mutableStateOf(emptyList<TooLarge>())
         private set
@@ -284,6 +287,7 @@ class AppModel(
     private fun closeAll() {
         voice.discard()
         player.close()
+        sharing.stop()
         tooLarge = emptyList()
         draftsOf = null
         wantedServer = null
@@ -349,6 +353,7 @@ class AppModel(
 
     fun openChannel(id: String) {
         if (channel != id) {
+            sharing.stop()
             talk.jumpTo = null
             chat = null
             typing = ""
@@ -362,6 +367,7 @@ class AppModel(
 
     fun showChat(shown: Boolean) {
         chatShown = shown && channel != null
+        if (!chatShown) sharing.stop()
         reading(atNewest)
     }
 
