@@ -3,6 +3,7 @@
 //! The gateway emits raw dispatch payloads; this crate turns them into the
 //! subset of Discord's object graph the client actually renders.
 
+pub mod calls;
 pub mod channel;
 pub mod guild;
 pub mod member_list;
@@ -19,6 +20,7 @@ pub mod state;
 pub mod time;
 pub mod user;
 
+pub use calls::{Call, RingAction, StartCall};
 pub use channel::{Channel, ChannelType, Overwrite};
 pub use guild::{
     Emoji, Guild, Member, SoundboardSound, StageInstance, Sticker, StickerPack, Presence, Relationship, Role, StatusEmoji, StatusLine, VoiceState,

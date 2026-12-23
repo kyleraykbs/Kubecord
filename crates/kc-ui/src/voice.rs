@@ -5,10 +5,12 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gtk::prelude::*;
+use libadwaita as adw;
+use libadwaita::prelude::*;
 
 use kc_core::Snowflake;
 use kc_http::cdn;
-use kc_state::Channel;
+use kc_state::{Channel, RingAction, StartCall};
 
 use crate::session::{AccountId, Command};
 use crate::shell::AppState;
@@ -229,6 +231,7 @@ impl AppState {
             account,
             guild_id: channel.guild_id,
             channel_id: channel.id,
+            ring: false,
         });
     }
 
@@ -253,15 +256,7 @@ impl AppState {
         let Some(channel) = channel else {
             return;
         };
-        let in_call = self
-            .with_session(|session| {
-                session
-                    .voice
-                    .as_ref()
-                    .is_some_and(|voice| voice.channel_id == channel.id)
-            })
-            .unwrap_or(false);
-        if in_call {
+        if self.in_call_of(channel.id) {
             self.leave_voice();
         } else {
             self.join_call(&channel);
@@ -381,47 +376,160 @@ impl AppState {
         );
     }
 
-    /// Joins the call in a DM or group DM and rings its other members. In a
-    /// guild voice channel, prefer [`join_voice_channel`].
+    fn in_call_of(&self, channel_id: Snowflake) -> bool {
+        self.with_session(|session| {
+            session
+                .voice
+                .as_ref()
+                .is_some_and(|voice| voice.channel_id == channel_id)
+        })
+        .unwrap_or(false)
+    }
+
+    /// Joins the call in a DM or group DM. Starting one rings the other
+    /// person, or asks first in a group. In a guild voice channel, prefer
+    /// [`join_voice_channel`].
     pub(crate) fn join_call(self: &Rc<Self>, channel: &Channel) {
-        let Some((account, http, _)) = self.active() else {
+        let Some((account, _, store)) = self.active() else {
+            return;
+        };
+        let start = store.read(|state| state.start_call(channel.id));
+        if start == StartCall::Ask && !self.in_call_of(channel.id) {
+            self.ask_how_to_call(account, &store, channel);
+        } else {
+            self.enter_call(channel, start == StartCall::Ring);
+        }
+    }
+
+    /// Asks whether starting a group's call rings everyone. Cancel has the
+    /// keyboard, so an Enter or Space meant for a message starts nothing.
+    fn ask_how_to_call(self: &Rc<Self>, account: AccountId, store: &kc_state::Store, channel: &Channel) {
+        if self.call_question.borrow().is_some() {
+            return;
+        }
+        let title = store.read(|state| state.channel_title(channel));
+        let dialog = adw::AlertDialog::new(
+            Some("Start a Call?"),
+            Some(&format!("You can ring everyone in {title}, or join without ringing anyone.")),
+        );
+        dialog.add_responses(&[
+            ("cancel", "Cancel"),
+            ("silent", "Join Silently"),
+            ("ring", "Call and Ring Everyone"),
+        ]);
+        dialog.set_response_appearance("ring", adw::ResponseAppearance::Suggested);
+        dialog.set_default_response(Some("cancel"));
+        dialog.set_close_response("cancel");
+        let channel_id = channel.id;
+        *self.call_question.borrow_mut() = Some((account, channel_id, dialog.clone()));
+        let app = self.clone();
+        let channel = channel.clone();
+        dialog.connect_response(None, move |dialog, response| {
+            app.call_question.borrow_mut().take_if(|(_, _, open)| open == dialog);
+            if response == "cancel" || !app.is_open(account, channel_id) {
+                return;
+            }
+            // Someone else may have started it this very moment.
+            let starting = app
+                .with_session(|session| session.store.read(|state| state.start_call(channel_id)))
+                .is_some_and(|start| start != StartCall::Join);
+            app.enter_call(&channel, starting && response == "ring");
+        });
+        dialog.present(Some(&self.window));
+    }
+
+    /// Whether that account and channel are what the window shows.
+    pub(crate) fn is_open(&self, account: AccountId, channel_id: Snowflake) -> bool {
+        self.model.borrow().active == Some(account)
+            && self.with_session(|session| session.selected_channel).flatten() == Some(channel_id)
+    }
+
+    /// Takes the question of [`Self::ask_how_to_call`] away once it no longer
+    /// is one: the call was started by someone else (the page then offers to
+    /// join it), or another channel or account is open.
+    pub(crate) fn review_call_question(&self) {
+        let Some((account, channel_id, dialog)) = self.call_question.borrow().clone() else {
+            return;
+        };
+        let stands = self.is_open(account, channel_id)
+            && !self.in_call_of(channel_id)
+            && self
+                .with_session(|session| session.store.read(|state| state.start_call(channel_id)))
+                == Some(StartCall::Ask);
+        if !stands {
+            self.call_question.borrow_mut().take();
+            dialog.force_close();
+        }
+    }
+
+    /// Connects to the call in a DM or group DM, ringing everyone or nobody.
+    fn enter_call(self: &Rc<Self>, channel: &Channel, ring: bool) {
+        let Some((account, _, _)) = self.active() else {
             return;
         };
         let channel_id = channel.id;
-        let already = self
-            .with_session(|session| {
-                session
-                    .voice
-                    .as_ref()
-                    .is_some_and(|voice| voice.channel_id == channel_id)
-            })
-            .unwrap_or(false);
-        if !already {
+        if !self.in_call_of(channel_id) {
             let _ = self.cmd_tx.try_send(Command::JoinVoice {
                 account,
                 guild_id: None,
                 channel_id,
+                ring,
             });
-            // Starting a call rings the others; answering or joining one
-            // already going does not.
-            let others_in_call = self
-                .with_session(|session| {
-                    let me = session.user.as_ref().map(|user| user.id);
-                    session.store.read(|state| {
-                        state.voice_states.values().any(|voice| {
-                            voice.guild_id.is_none()
-                                && voice.channel_id == Some(channel_id)
-                                && Some(voice.user_id) != me
-                        })
-                    })
-                })
-                .unwrap_or(false);
-            if !others_in_call {
-                self.spawn(async move { http.ring_call(channel_id).await }, |_, _| {});
+            if ring {
                 self.start_ring(channel_id, true);
             }
         }
         self.render_voice_view(channel_id);
+    }
+
+    /// Rings one person in a conversation's call, or stops ringing them,
+    /// from their menu.
+    pub(crate) fn ring_person(self: &Rc<Self>, channel_id: Snowflake, user_id: Snowflake, action: RingAction) {
+        let Some((_, http, store)) = self.active() else {
+            return;
+        };
+        // They may have answered while the menu was open.
+        if store.read(|state| state.ring_action(channel_id, user_id)) != Some(action) {
+            return;
+        }
+        let (alone, others_rung) = store.read(|state| {
+            (
+                state.start_call(channel_id) != StartCall::Join,
+                state.ringing(channel_id).iter().any(|user| *user != user_id),
+            )
+        });
+        match action {
+            RingAction::Ring => {
+                // As in the web client, the ring is heard until someone is there.
+                if alone && self.in_call_of(channel_id) {
+                    self.start_ring(channel_id, true);
+                }
+                self.spawn(
+                    async move { http.ring_person(channel_id, user_id).await },
+                    move |app, result| {
+                        if let Err(error) = result {
+                            if !others_rung && app.calling_channel() == Some(channel_id) {
+                                app.stop_ring(true);
+                                app.refresh_voice_view();
+                            }
+                            app.set_status(&format!("Could not ring them: {error}"));
+                        }
+                    },
+                );
+            }
+            RingAction::StopRinging => self.spawn(
+                async move { http.stop_ringing(channel_id, Some(&[user_id])).await },
+                move |app, result| match result {
+                    Ok(()) => {
+                        if !others_rung && app.calling_channel() == Some(channel_id) {
+                            app.stop_ring(true);
+                            app.refresh_voice_view();
+                        }
+                    }
+                    Err(error) => app.set_status(&format!("Could not stop ringing them: {error}")),
+                },
+            ),
+        }
     }
 
     /// Shows the call in a channel: a tile for each person and each stream.
@@ -498,19 +606,23 @@ impl AppState {
     /// Lays the call out. With nothing enlarged, every tile sits in a grid
     /// that fills the room; with one enlarged, it takes the room and the
     /// rest line up small beneath it.
-    /// A "Ringing …" banner naming the people we are calling who have not
-    /// answered yet, or `None` when we are not ringing anyone in this channel.
+    /// A "Ringing …" banner naming the people being rung who have not
+    /// answered yet, or `None` when nobody is.
     fn ringing_banner(
         self: &Rc<Self>,
         channel_id: Option<Snowflake>,
         people: &[Participant],
     ) -> Option<gtk::Widget> {
-        let channel_id = channel_id.filter(|id| self.calling_channel() == Some(*id))?;
+        let channel_id = channel_id?;
+        // Everyone, until Discord says who is rung in a call just started.
+        let calling = self.calling_channel() == Some(channel_id);
         let names: Vec<String> = self.with_session(|session| {
             session.store.read(|state| {
+                let ringing = state.ringing(channel_id);
                 let recipients = state.channels.get(&channel_id)?.recipients.clone()?;
                 let names = recipients
                     .iter()
+                    .filter(|user| ringing.contains(&user.id) || (calling && ringing.is_empty()))
                     .filter(|user| !people.iter().any(|person| person.id == user.id))
                     .map(|user| state.display_name(None, user))
                     .collect::<Vec<_>>();
@@ -1658,7 +1770,8 @@ impl AppState {
                 .flatten();
             if let Some(channel) = channel {
                 app.open_channel(channel.clone());
-                app.join_call(&channel);
+                // Answering never rings, even if the caller just hung up.
+                app.enter_call(&channel, false);
             }
         });
         popover.popup();

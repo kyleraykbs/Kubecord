@@ -215,6 +215,7 @@ pub enum VoiceCommand {
     Join {
         guild_id: Option<Snowflake>,
         channel_id: Snowflake,
+        ring: bool,
     },
     Leave,
     SetMute(bool),
@@ -420,6 +421,8 @@ pub enum Command {
         account: AccountId,
         guild_id: Option<Snowflake>,
         channel_id: Snowflake,
+        /// Ring everyone in the DM or group DM, once the call exists.
+        ring: bool,
     },
     LeaveVoice {
         account: AccountId,
@@ -766,12 +769,14 @@ async fn run_command(command: Command, ui: async_channel::Sender<UiEvent>) {
             account,
             guild_id,
             channel_id,
+            ring,
         } => {
             forward_voice(
                 account,
                 VoiceCommand::Join {
                     guild_id,
                     channel_id,
+                    ring,
                 },
                 ui,
             )
@@ -978,6 +983,7 @@ fn spawn_account(
         }
         // The calls the web client makes on every start, once READY is in.
         let startup_http = kc_http::HttpClient::new(token.clone());
+        let rest = startup_http.clone();
         let mut startup_sent = false;
         let (handle, mut gateway_rx, gateway_task) = Gateway::new(token).start();
         handle.set_focused(crate::focus::window_focused());
@@ -992,6 +998,7 @@ fn spawn_account(
             self_user_id: None,
             gateway_session: None,
             pending_join: None,
+            pending_ring: None,
             session_id: None,
             server_token: None,
             endpoint: None,
@@ -1191,14 +1198,10 @@ fn spawn_account(
                                 "CALL_CREATE" | "CALL_UPDATE" => {
                                     let channel_id: Option<Snowflake> =
                                         serde_json::from_value(data["channel_id"].clone()).ok();
-                                    let ringing: Vec<Snowflake> = data["ringing"]
-                                        .as_array()
-                                        .map(|list| {
-                                            list.iter()
-                                                .filter_map(|v| serde_json::from_value(v.clone()).ok())
-                                                .collect()
-                                        })
-                                        .unwrap_or_default();
+                                    let ringing = kc_state::calls::ringing_in(&data);
+                                    if name == "CALL_CREATE" {
+                                        ring_if_due(&mut voice, &store, &rest);
+                                    }
                                     if let (Some(channel_id), Some(me)) =
                                         (channel_id, voice.self_user_id)
                                     {
@@ -1297,6 +1300,8 @@ fn spawn_account(
                 command = voice_rx.recv() => {
                     let Some(command) = command else { break };
                     apply_voice_command(&mut voice, command, account, &ui, &control_tx).await;
+                    // Into a call that exists already: no CALL_CREATE comes.
+                    ring_if_due(&mut voice, &store, &rest);
                 }
                 control = control_rx.recv() => {
                     let Some(control) = control else { break };
@@ -1319,6 +1324,24 @@ fn spawn_account(
     });
 }
 
+/// Takes the ring that waited for its call, once Discord has told of it.
+fn due_ring(voice: &mut VoiceRuntime, store: &Store) -> Option<Snowflake> {
+    voice
+        .pending_ring
+        .take_if(|channel| store.read(|state| state.calls.contains_key(channel)))
+}
+
+fn ring_if_due(voice: &mut VoiceRuntime, store: &Store, http: &HttpClient) {
+    if let Some(channel_id) = due_ring(voice, store) {
+        let http = http.clone();
+        tokio::spawn(async move {
+            if let Err(error) = http.ring_call(channel_id).await {
+                tracing::warn!(%error, "could not ring the call");
+            }
+        });
+    }
+}
+
 /// Live voice state for one account, owned by its account loop.
 struct VoiceRuntime {
     /// The call is ending because it could not be kept (for the "call
@@ -1330,6 +1353,9 @@ struct VoiceRuntime {
     /// another one is a call on another device.
     gateway_session: Option<String>,
     pending_join: Option<(Option<Snowflake>, Snowflake)>,
+    /// The DM or group DM to ring everyone in once Discord says its call
+    /// exists (the web client's order: join, `CALL_CREATE`, then the ring).
+    pending_ring: Option<Snowflake>,
     session_id: Option<String>,
     server_token: Option<String>,
     endpoint: Option<String>,
@@ -3262,10 +3288,12 @@ async fn apply_voice_command(
         VoiceCommand::Join {
             guild_id,
             channel_id,
+            ring,
         } => {
             if voice.connection.is_some() || voice.pending_join.is_some() {
                 teardown_voice(voice, account, ui, true, "joining another channel").await;
             }
+            voice.pending_ring = ring.then_some(channel_id);
             voice.pending_join = Some((guild_id, channel_id));
             voice.session_id = None;
             voice.server_token = None;
@@ -3288,6 +3316,7 @@ async fn apply_voice_command(
             voice
                 .handle
                 .update_voice_state(guild_id, None, voice.muted, voice.deafened, false);
+            voice.pending_ring = None;
             if voice.connection.is_some() || voice.pending_join.is_some() {
                 teardown_voice(voice, account, ui, true, "left").await;
             }
@@ -3926,6 +3955,7 @@ async fn teardown_voice(
         drop(connection.audio);
     }
     voice.pending_join = None;
+    voice.pending_ring = None;
     voice.session_id = None;
     voice.server_token = None;
     voice.endpoint = None;
@@ -4068,6 +4098,7 @@ mod tests {
             self_user_id: Some(Snowflake(1)),
             gateway_session: None,
             pending_join: Some((Some(Snowflake(5)), Snowflake(12))),
+            pending_ring: None,
             session_id: None,
             server_token: None,
             endpoint: None,
@@ -4266,6 +4297,7 @@ mod tests {
             VoiceCommand::Join {
                 guild_id: Some(Snowflake(5)),
                 channel_id: Snowflake(12),
+                ring: false,
             },
             0,
             &ui_tx,
@@ -4716,5 +4748,39 @@ mod tests {
         assert!(voice.connection.is_some());
         own_state(&mut voice, &ui_tx, Some("12"), "fresh").await;
         assert_eq!(voice.session_id.as_deref(), Some("fresh"));
+    }
+
+    #[tokio::test]
+    async fn everyone_is_rung_once_the_call_exists() {
+        let (ui_tx, _ui_rx) = async_channel::unbounded();
+        let (control_tx, _control_rx) = mpsc::unbounded_channel();
+        let (handle, mut sent) = GatewayHandle::detached();
+        let mut voice = runtime(handle);
+        voice.pending_join = None;
+        let store = Store::new();
+        let join = |ring| VoiceCommand::Join { guild_id: None, channel_id: Snowflake(40), ring };
+        let created = serde_json::json!({"channel_id": "40", "ongoing_rings": {}, "voice_states": []});
+        let ended = serde_json::json!({"channel_id": "40"});
+
+        apply_voice_command(&mut voice, join(true), 1, &ui_tx, &control_tx).await;
+        let joined = std::iter::from_fn(|| sent.try_recv().ok()).find(|sent| sent["op"] == 4).unwrap();
+        assert_eq!(joined["d"]["channel_id"], "40");
+        assert_eq!(due_ring(&mut voice, &store), None, "no call to ring in yet");
+        store.apply("CALL_CREATE", &created);
+        assert_eq!(due_ring(&mut voice, &store), Some(Snowflake(40)));
+        assert_eq!(due_ring(&mut voice, &store), None, "only once");
+
+        // Joining silently rings nobody.
+        store.apply("CALL_DELETE", &ended);
+        apply_voice_command(&mut voice, join(false), 1, &ui_tx, &control_tx).await;
+        store.apply("CALL_CREATE", &created);
+        assert_eq!(due_ring(&mut voice, &store), None);
+
+        // Nor does a call given up before it was there.
+        store.apply("CALL_DELETE", &ended);
+        apply_voice_command(&mut voice, join(true), 1, &ui_tx, &control_tx).await;
+        apply_voice_command(&mut voice, VoiceCommand::Leave, 1, &ui_tx, &control_tx).await;
+        store.apply("CALL_CREATE", &created);
+        assert_eq!(due_ring(&mut voice, &store), None);
     }
 }

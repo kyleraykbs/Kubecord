@@ -1779,3 +1779,11 @@ Demos: `KUBECORD_DEMO=places-…` (list at the top of `demo.rs`).
   - theirs with a channel while we are in a call → `taken_over`: the call, stream and watching end here and nothing is sent (a leave or stream delete could end what the other device just started), and the status line says why;
   - theirs with no channel (it left), or while we join or rejoin → ignored.
 - Covered by the `another_device…` tests. Not seen against Discord yet.
+
+## Ringing people, and asking before a group call (2026-12-22)
+
+- The rules are the web client's, read from its scripts in the captures (`kc_state::calls`: `start_call`, `ring_action`): Ring / Stop Ringing is in a person's menu only while a call is going on in that DM or group (you need not be in it), and only for friends; nobody else can be rung one by one. `State.calls` keeps who is rung (`ongoing_rings`, as the web client reads it).
+- Ringing everyone waits for `CALL_CREATE` (`VoiceRuntime::pending_ring`), as the web client does. It used to go out with the join. Hanging up before that drops it.
+- Every way to start a call goes through `AppState::join_call`; in a group it asks (`ask_how_to_call`), with Cancel holding the keyboard. `review_call_question` closes the question when someone else starts the call or another channel or account opens. Answering a call never rings.
+- `KUBECORD_DEMO=group-call|group-call-checks|group-ring|group-ring-stop`. Not tried in a real call.
+- Known gap: for a DM with someone who is not a friend, the web client asks `GET /channels/{id}/call` first; this does not.

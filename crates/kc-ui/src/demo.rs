@@ -92,7 +92,10 @@
 //!   `group-full` (nine ticked), `group-add` (adding to the group DM),
 //!   `group-menu` (its right-click menu, saved like the user menu),
 //!   `group-members` (the open group with its member list), `group-rename`,
-//!   `group-leave`.
+//!   `group-leave`, `group-call` (the question before a group's call),
+//!   `group-call-checks` (when that question goes away, and what has the
+//!   keyboard; prints FAULT), `group-ring` and `group-ring-stop` (Ada's menu
+//!   in the group's call, before and while she is rung).
 //! - `dm-hover` (both DM rows drawn as hovered, showing their ×),
 //!   `dm-leave` (the group's × clicked: the confirmation), `dm-deleted`
 //!   (the open DM is closed elsewhere: CHANNEL_DELETE arrives).
@@ -510,6 +513,14 @@ pub(crate) fn fake_audit_log() -> Option<Value> {
                  "options": {"channel_id": "601", "count": "1"}}
             ]
         })
+    })
+}
+
+/// A call in a DM or group DM with one person in it, as Discord tells of it.
+fn demo_call(channel: Snowflake, person: u64, rings: Value) -> Value {
+    json!({
+        "channel_id": channel.to_string(), "ongoing_rings": rings,
+        "voice_states": [{"channel_id": channel.to_string(), "user_id": person.to_string()}]
     })
 }
 
@@ -3833,6 +3844,31 @@ impl AppState {
             "group-add" => self.group_dm_dialog(Some(group)),
             "group-rename" => self.rename_group_dialog(group),
             "group-leave" => self.confirm_leave_group(group),
+            "group-call" => self.toggle_dm_call(),
+            "group-call-checks" => self.demo_call_question(group),
+            "group-ring" | "group-ring-stop" => {
+                let Some((_, _, store)) = self.active() else { return };
+                let rings = if mode == "group-ring" { json!({}) } else { json!({ADA.to_string(): {}}) };
+                store.apply("CALL_CREATE", &demo_call(group, ME, rings));
+                self.show_members.set(true);
+                self.render_members();
+                self.refresh_voice_view();
+                let anchor: gtk::Widget = self.window.clone().upcast();
+                let text = if mode == "group-ring" { "Ring" } else { "Stop Ringing" };
+                for (user, expected) in [(GRACE, false), (ME, false), (ADA, true)] {
+                    let Some(menu) = self.show_user_menu(Snowflake::new(user), &anchor, 420.0, 120.0) else {
+                        continue;
+                    };
+                    let offered = descendants::<gtk::Label>(menu.upcast_ref()).iter().any(|label| label.text() == text);
+                    let fault = if offered == expected { "" } else { "FAULT " };
+                    eprintln!("demo: {fault}{text} offered for {user}: {offered}");
+                    if user == ADA {
+                        save_menu(menu);
+                    } else {
+                        menu.popdown();
+                    }
+                }
+            }
             "group-members" => {
                 self.show_members.set(true);
                 self.render_members();
@@ -3852,6 +3888,53 @@ impl AppState {
             }
             _ => {}
         }
+    }
+
+    /// See `group-call-checks`.
+    fn demo_call_question(self: &Rc<Self>, group: Snowflake) {
+        use adw::prelude::AdwApplicationWindowExt;
+        let Some((account, _, store)) = self.active() else { return };
+        let app = self.clone();
+        glib::spawn_future_local(async move {
+            let wait = |ms| glib::timeout_future(Duration::from_millis(ms));
+            let say = |what: &str, right: bool| {
+                eprintln!("demo: {}{what}", if right { "" } else { "FAULT " });
+            };
+            let shown = || app.window.visible_dialog().is_some_and(|dialog| dialog.is::<adw::AlertDialog>());
+            app.composer.grab_focus();
+            app.toggle_dm_call();
+            wait(1000).await;
+            let focus = gtk::prelude::GtkWindowExt::focus(&app.window);
+            let text = focus.as_ref().map(|widget| descendants::<gtk::Label>(widget));
+            let text = text.and_then(|labels| labels.first().map(|label| label.text().to_string()));
+            say(&format!("the question opens, keyboard on {text:?}"), shown() && text.as_deref() == Some("Cancel"));
+            // What Enter and Space do there.
+            if let Some(focus) = focus {
+                focus.activate();
+            }
+            wait(1000).await;
+            say("Enter cancels it", !shown() && app.call_question.borrow().is_none());
+
+            app.toggle_dm_call();
+            wait(600).await;
+            store.apply("CALL_CREATE", &demo_call(group, GRACE, json!({})));
+            app.handle_store_event(account, kc_state::StoreEvent::VoiceStateUpdated { guild_id: None, user_id: Snowflake::new(GRACE) });
+            wait(1000).await;
+            say("someone else's call takes it away", !shown());
+            store.apply("CALL_DELETE", &json!({"channel_id": group.to_string()}));
+            app.refresh_voice_view();
+
+            app.toggle_dm_call();
+            wait(600).await;
+            if let Some(dm) = store.read(|state| state.channels.get(&Snowflake::new(DM)).cloned()) {
+                app.open_channel(dm.clone());
+                wait(1000).await;
+                say("another channel takes it away", !shown());
+                app.join_call(&dm);
+                wait(600).await;
+                say("a one-to-one call does not ask", !shown());
+            }
+        });
     }
 
     fn demo_moderation(self: &Rc<Self>, mode: &str) {

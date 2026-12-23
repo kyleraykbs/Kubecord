@@ -1613,6 +1613,7 @@ impl AppState {
         step("voice-panel", &|| self.render_voice_panel());
         step("typing", &|| self.render_typing());
         step("connection", &|| self.update_connection());
+        self.review_call_question();
     }
 
     /// Records an account's connection coming back, and shows it if active.
@@ -2082,6 +2083,9 @@ impl AppState {
                 // banner.
                 if !anyone && self.calling_channel() == Some(channel_id) {
                     self.call_stopped_ringing();
+                }
+                // The banner names who is rung.
+                if self.is_open(account, channel_id) {
                     self.refresh_voice_view();
                 }
                 if ringing {
@@ -2453,6 +2457,7 @@ impl AppState {
                 self.queue_sidebar();
                 self.render_voice_panel();
                 self.refresh_voice_view();
+                self.review_call_question();
             }
             StoreEvent::ReadStateUpdated(_) => self.queue_sidebar(),
             StoreEvent::SettingsUpdated => {
