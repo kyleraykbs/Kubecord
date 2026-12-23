@@ -1,0 +1,15 @@
+[package]
+name = "kc-audio"
+description = "A call's sound between the devices and the network: gate, Opus, buffering and mixing"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+kc-voice.workspace = true
+opus2.workspace = true
+parking_lot.workspace = true
+thiserror.workspace = true
+tracing.workspace = true

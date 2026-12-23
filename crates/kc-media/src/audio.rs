@@ -17,6 +17,8 @@ use crate::processing::{CAPTURE_CAPS, GateAction, VoiceGate};
 use crate::receive::{ReceiveStats, RemoteAudio};
 use crate::share_audio::{AudioShare, Linker, VirtualOutput};
 
+pub use kc_audio::send::{Sending, set_channel_bitrate, set_sending};
+use kc_audio::send::Microphone;
 use kc_voice::VoiceHandle;
 
 const SAMPLE_RATE: u32 = 48_000;
@@ -454,117 +456,17 @@ pub struct VoiceAudio {
     _capture: Capture,
 }
 
-/// How the microphone is sent: settings for a weak connection.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Sending {
-    /// Bitrate in kbps; 0 follows the voice channel's own, as Discord does.
-    pub bitrate_kbps: u32,
-    /// How much loss the encoder plans for, in percent: it puts that much
-    /// recovery data in each packet, so listeners can rebuild packets that
-    /// never arrive. 0 turns the recovery data off.
-    pub loss_percent: u32,
-}
-
-impl Sending {
-    pub const DEFAULT: Self = Self {
-        bitrate_kbps: 0,
-        loss_percent: 10,
-    };
-}
-
-static SENDING: parking_lot::RwLock<Sending> = parking_lot::RwLock::new(Sending::DEFAULT);
-/// The voice channel's bitrate, in bits per second.
-static CHANNEL_BITRATE: AtomicU32 = AtomicU32::new(64_000);
-
-/// Sets how the microphone is sent; a call follows from its next frame.
-pub fn set_sending(sending: Sending) {
-    *SENDING.write() = sending;
-}
-
-/// The bitrate of the voice channel being joined (bits per second).
-pub fn set_channel_bitrate(bits: u32) {
-    CHANNEL_BITRATE.store(bits, Ordering::Relaxed);
-}
-
-/// The encoder settings now: bitrate (bits per second) and loss percent.
-fn sending_now() -> (i32, i32) {
-    let sending = *SENDING.read();
-    let bits = match sending.bitrate_kbps {
-        0 => CHANNEL_BITRATE.load(Ordering::Relaxed),
-        kbps => kbps * 1000,
-    };
-    (bits.clamp(8_000, 384_000) as i32, sending.loss_percent.min(100) as i32)
-}
-
 impl VoiceAudio {
     /// `on_speaking` is called, from the capture thread, when the local user
     /// starts or stops speaking.
     pub fn start(voice: VoiceHandle, on_speaking: impl Fn(bool) + Send + 'static) -> Result<Self> {
         let remote = RemoteAudio::start()?;
-        let encoder = Arc::new(Mutex::new(
-            Encoder::new(SAMPLE_RATE, Channels::Stereo, Application::Voip)
-                .map_err(|error| Error::Message(format!("opus encoder: {error}")))?,
-        ));
-        // Set from the Sending settings on the first frame, and again when
-        // they change.
-        let mut applied: Option<(i32, i32)> = None;
-
-        let mic_enabled = Arc::new(AtomicBool::new(true));
-        let capture_enabled = mic_enabled.clone();
-        let first_packet = Arc::new(AtomicBool::new(true));
-        let mut gate = VoiceGate::default();
-        // Whether the local ring shows speech.
-        let mut speaking = false;
-        let capture = Capture::start(move |mut frame| {
-            crate::devices::apply_gain(&mut frame, crate::devices::input_gain());
-            // The input sensitivity decides which frames go out. A pause
-            // ends with silence frames and the speaking flag off, as the
-            // official clients do; the next loud frame turns it on again.
-            let level = crate::processing::level_db(&frame);
+        let mut microphone = Microphone::new(voice, on_speaking)?;
+        let mic_enabled = microphone.enabled();
+        let capture = Capture::start(move |frame| {
             let sensitivity = crate::processing::current().sensitivity();
-            let enabled = capture_enabled.load(Ordering::Relaxed);
-            let action = gate.feed(level, sensitivity, enabled);
-            crate::processing::report_level(
-                level,
-                action == GateAction::Send,
-                crate::processing::shown_threshold(&gate, sensitivity),
-            );
-            match action {
-                GateAction::Send => {}
-                GateAction::Skip => {
-                    voice.skip_audio(20);
-                    return;
-                }
-                GateAction::EndSpeech => {
-                    voice.end_talk_burst(20);
-                    if std::mem::take(&mut speaking) {
-                        on_speaking(false);
-                    }
-                    return;
-                }
-            }
-            if !std::mem::replace(&mut speaking, true) {
-                on_speaking(true);
-            }
-            let mut encoder = encoder.lock();
-            let wanted = sending_now();
-            if applied != Some(wanted) {
-                let (bits, loss) = wanted;
-                let _ = encoder.set_bitrate(opus2::Bitrate::Bits(bits));
-                let _ = encoder.set_inband_fec(loss > 0);
-                let _ = encoder.set_packet_loss_perc(loss);
-                tracing::info!(bits, loss, "microphone encoder set");
-                applied = Some(wanted);
-            }
-            match encoder.encode_vec(&frame, 4000) {
-                Ok(packet) => {
-                    if first_packet.swap(false, Ordering::Relaxed) {
-                        tracing::info!(bytes = packet.len(), "first microphone opus frame");
-                    }
-                    voice.send_audio(packet, 20)
-                }
-                Err(error) => debug!(%error, "opus encode failed"),
-            }
+            let heard = microphone.frame(frame, sensitivity);
+            crate::processing::report_level(heard.level_db, heard.sent, heard.threshold_db);
         })?;
 
         Ok(Self {

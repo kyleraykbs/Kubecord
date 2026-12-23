@@ -13,6 +13,7 @@ glib.workspace = true
 gstreamer.workspace = true
 gstreamer-app.workspace = true
 gstreamer-video.workspace = true
+kc-audio.workspace = true
 kc-core.workspace = true
 kc-voice.workspace = true
 libc = "0.2"

@@ -1,4 +1,4 @@
-//! No sound or video devices: everything that would open one says so, and
+//! No cameras, screens or video: everything that would open one says so, and
 //! what cannot exist without one cannot be made.
 
 /// What has no value: a capture that never starts.
@@ -26,63 +26,22 @@ impl std::error::Error for Error {}
 pub type Result<T> = std::result::Result<T, Error>;
 pub type PickerParent = Never;
 
-pub mod audio {
-    use kc_voice::VoiceHandle;
+/// The sound sent with a shared screen.
+pub struct ScreenAudio(Never);
 
-    use super::{Error, Never, Result, receive::ReceiveStats, share_audio::AudioShare};
-
-    /// A call's microphone and speakers.
-    pub struct VoiceAudio(Never);
-
-    impl VoiceAudio {
-        pub fn start(_voice: VoiceHandle, _on_speaking: impl Fn(bool) + Send + 'static) -> Result<Self> {
-            Err(Error::Unavailable)
-        }
-        pub fn set_volume(&self, _user_id: u64, _volume: f32) {
-            match self.0 {}
-        }
-        pub fn set_mic_enabled(&self, _enabled: bool) {
-            match self.0 {}
-        }
-        pub fn set_deafened(&self, _deafened: bool) {
-            match self.0 {}
-        }
-        pub fn push_remote(&self, _user_id: u64, _ssrc: u32, _sequence: u16, _timestamp: u32, _opus: &[u8]) {
-            match self.0 {}
-        }
-        pub fn log_receive_trouble(&self) {
-            match self.0 {}
-        }
-        pub fn remove_remote(&self, _user_id: u64) {
-            match self.0 {}
-        }
-        pub fn receive_stats(&self) -> ReceiveStats {
-            match self.0 {}
-        }
+impl ScreenAudio {
+    pub fn start(
+        _voice: kc_voice::VoiceHandle,
+        _bitrate: i32,
+        _delay_ms: u64,
+        _share: share_audio::AudioShare,
+        _gain: f32,
+    ) -> Result<Self> {
+        Err(Error::Unavailable)
     }
-
-    /// The sound sent with a shared screen.
-    pub struct ScreenAudio(Never);
-
-    impl ScreenAudio {
-        pub fn start(
-            _voice: VoiceHandle,
-            _bitrate: i32,
-            _delay_ms: u64,
-            _share: AudioShare,
-            _gain: f32,
-        ) -> Result<Self> {
-            Err(Error::Unavailable)
-        }
-        pub fn set_gain(&self, _gain: f32) {
-            match self.0 {}
-        }
+    pub fn set_gain(&self, _gain: f32) {
+        match self.0 {}
     }
-}
-
-pub mod receive {
-    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-    pub struct ReceiveStats;
 }
 
 pub mod decode {
