@@ -600,7 +600,24 @@ fn guard_mjpeg(pipeline: &gst::Pipeline) {
 
 /// A camera pipeline; `source` ends in raw video.
 fn camera_description(source: &str, settings: &VideoSettings, hardware: bool) -> String {
-    format!("{source} ! {}", pipeline_downstream(settings, hardware))
+    format!(
+        "{source}{} ! {}",
+        through_rgb(settings),
+        pipeline_downstream(settings, hardware)
+    )
+}
+
+/// videoconvert (seen in 1.28.8) leaves full range as it is when only the
+/// range differs, as between a decoded MJPEG and bt601. From RGB it gets it
+/// right. Scaled first, so little is converted; bt709 needs none of this.
+fn through_rgb(settings: &VideoSettings) -> String {
+    let (width, height) = (settings.width, settings.height);
+    match limited_range(height) {
+        "bt601" => format!(
+            " ! videoconvert ! videoscale ! capsfilter caps=video/x-raw,format=BGRx,width={width},height={height}"
+        ),
+        _ => String::new(),
+    }
 }
 
 fn pipeline_description(source: &str, settings: &VideoSettings, hardware: bool) -> String {
@@ -1541,29 +1558,55 @@ mod tests {
     #[cfg(not(windows))]
     #[test]
     fn full_range_video_is_converted_to_limited_range() {
-        // Black is 0 in full range (what MJPEG decodes to) and 16 in the
-        // limited range decoders expect.
+        // Full range (what MJPEG decodes to) has black at 0 and white at
+        // 255; the limited range decoders expect, at 16 and 235. Made from
+        // RGB: videotestsrc draws limited range whatever its caps say.
         gst::init().unwrap();
-        let pipeline = gst::parse::launch(&format!(
-            "videotestsrc num-buffers=1 pattern=black \
-             ! video/x-raw,format=I420,width=64,height=48,colorimetry=1:4:0:0 \
-             ! videoconvert ! video/x-raw,format=I420,colorimetry={} \
-             ! appsink name=sink sync=false",
-            limited_range(48)
-        ))
-        .unwrap()
-        .downcast::<gst::Pipeline>()
-        .unwrap();
-        let sink = pipeline
-            .by_name("sink")
-            .unwrap()
-            .downcast::<gstreamer_app::AppSink>()
-            .unwrap();
-        pipeline.set_state(gst::State::Playing).unwrap();
-        let sample = sink.pull_sample().unwrap();
-        let luma = sample.buffer().unwrap().map_readable().unwrap().as_slice()[0];
-        pipeline.set_state(gst::State::Null).unwrap();
-        assert_eq!(luma, 16);
+        for height in [360, 480, 720] {
+            let settings = VideoSettings {
+                width: height * 16 / 9 / 2 * 2,
+                height,
+                ..VideoSettings::default()
+            };
+            for (pattern, full, limited) in [("black", 0, 16), ("white", 255, 235)] {
+                let luma = |after: &str| {
+                    let pipeline = gst::parse::launch(&format!(
+                        "videotestsrc num-buffers=1 pattern={pattern} \
+                         ! video/x-raw,format=RGB,width=1280,height=720 ! videoconvert \
+                         ! video/x-raw,format=I420,colorimetry=1:4:0:0{after} \
+                         ! appsink name=sink sync=false"
+                    ))
+                    .unwrap()
+                    .downcast::<gst::Pipeline>()
+                    .unwrap();
+                    let sink = pipeline
+                        .by_name("sink")
+                        .unwrap()
+                        .downcast::<gstreamer_app::AppSink>()
+                        .unwrap();
+                    pipeline.set_state(gst::State::Playing).unwrap();
+                    let sample = sink.pull_sample().unwrap();
+                    let map = sample.buffer().unwrap().map_readable().unwrap();
+                    // The middle: scaling may leave borders.
+                    let middle =
+                        (settings.width * settings.height / 2 + settings.width / 2) as usize;
+                    let luma = i32::from(map.as_slice()[middle]);
+                    drop(map);
+                    pipeline.set_state(gst::State::Null).unwrap();
+                    luma
+                };
+                assert_eq!(luma(""), full);
+                let sent = luma(&format!(
+                    "{} ! videoconvert ! videoscale \
+                     ! video/x-raw,format=I420,width={},height={height},colorimetry={}",
+                    through_rgb(&settings),
+                    settings.width,
+                    limited_range(height)
+                ));
+                // Between two standards it rounds a little.
+                assert!((sent - limited).abs() <= 2, "{height} {pattern}: {sent}");
+            }
+        }
     }
 
     /// With true black: GStreamer 1.28.8 on Linux leaves it at 0, which the
