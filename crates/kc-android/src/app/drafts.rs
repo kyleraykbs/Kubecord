@@ -33,10 +33,14 @@ impl Shared {
     }
 
     /// Files what a channel's message box holds, and writes it down shortly.
-    pub(super) fn keep_draft(self: &Arc<Self>, channel: Snowflake, draft: Draft) {
+    pub(super) fn keep_draft(self: &Arc<Self>, account: Option<String>, channel: Snowflake, draft: Draft) {
         {
             let mut inner = self.lock();
-            let Some(owner) = owner(&inner) else { return };
+            let Some(owner) = account.or_else(|| owner(&inner)) else { return };
+            // Logged out meanwhile: nothing more of it is kept.
+            if !inner.everyone().any(|(_, key, _)| accounts::stored_key(key) == owner) {
+                return;
+            }
             let changed = inner.kept.drafts.get_or_insert_with(Drafts::read).store(&owner, channel, draft);
             if !changed || std::mem::replace(&mut inner.kept.saving, true) {
                 return;

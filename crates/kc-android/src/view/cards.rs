@@ -223,7 +223,7 @@ pub fn invited(state: &State, code: &str, invite: &Invite) -> Invited {
         icon: guild.and_then(|guild| guild.icon.as_deref()).map(|hash| cdn::guild_icon(id, hash, 128)),
         online: invite.approximate_presence_count,
         members: invite.approximate_member_count,
-        since: id.timestamp(),
+        since: guild.map_or(0, |guild| guild.id.timestamp()),
         joined: state.guilds.contains_key(&id),
     }
 }

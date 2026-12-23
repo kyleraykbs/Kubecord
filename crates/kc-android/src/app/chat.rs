@@ -46,6 +46,8 @@ pub(super) enum Request {
     /// What was typed and not sent, in every channel.
     Drafts,
     KeepDraft {
+        /// Whose it is, as `drafts` said: a switch may come between.
+        account: Option<String>,
         channel: Snowflake,
         #[serde(flatten)]
         draft: kc_app::drafts::Draft,
@@ -247,7 +249,7 @@ impl Shared {
         match request {
             Request::Complete { before } => return self.complete(&before),
             Request::Drafts => return self.drafts(),
-            Request::KeepDraft { channel, draft } => self.keep_draft(channel, draft),
+            Request::KeepDraft { account, channel, draft } => self.keep_draft(account, channel, draft),
             Request::CommandFile { option, file } => {
                 let talk = &mut self.lock().talk;
                 talk.chosen.retain(|(known, shown, _)| !(*known == option && *shown == file.name));

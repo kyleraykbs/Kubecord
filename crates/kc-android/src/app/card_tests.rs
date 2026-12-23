@@ -107,6 +107,11 @@ fn drafts_are_kept_for_the_account_until_it_logs_out() {
     assert_eq!(kept["drafts"]["20"]["text"], "half a tho");
     phone.app.shared.lock().key = "7304".into();
     assert_eq!(phone.ask(json!({"do": "drafts"}))["drafts"], json!({}));
+    // Typed just before the switch: still the first one's. For one logged out: nobody's.
+    phone.ask(json!({"do": "keepDraft", "account": "7304", "channel": "10", "text": "mine", "tokens": []}));
+    phone.ask(json!({"do": "keepDraft", "account": "gone", "channel": "10", "text": "no", "tokens": []}));
+    assert_eq!(phone.ask(json!({"do": "drafts"}))["drafts"]["10"]["text"], "mine");
+    phone.app.shared.forget_drafts("7304");
     phone.app.shared.forget_drafts("7303");
     phone.app.shared.lock().key = "7303".into();
     assert_eq!(phone.ask(json!({"do": "drafts"}))["drafts"], json!({}));
