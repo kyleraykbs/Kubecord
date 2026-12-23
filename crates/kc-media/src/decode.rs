@@ -25,6 +25,20 @@ struct Feed {
     decoder: Option<gst_app::AppSrc>,
     /// Frames since the latest keyframe, kept until a decoder attaches.
     pending: Vec<Vec<u8>>,
+    /// Sees each frame the decoder gets.
+    #[cfg(windows)]
+    watcher: Option<Box<dyn Fn(&gst::Buffer) + Send>>,
+}
+
+impl Feed {
+    fn give(&self, decoder: &gst_app::AppSrc, frame: Vec<u8>) {
+        let buffer = gst::Buffer::from_mut_slice(frame);
+        #[cfg(windows)]
+        if let Some(watcher) = &self.watcher {
+            watcher(&buffer);
+        }
+        let _ = decoder.push_buffer(buffer);
+    }
 }
 
 /// Where received video frames go. Cheap to share between threads.
@@ -63,7 +77,7 @@ impl VideoFeed {
         };
         match &feed.decoder {
             Some(decoder) => {
-                let _ = decoder.push_buffer(gst::Buffer::from_mut_slice(frame));
+                feed.give(decoder, frame);
             }
             None => {
                 if keyframe || feed.pending.len() >= MAX_PENDING_FRAMES {
@@ -92,19 +106,43 @@ impl VideoFeed {
         }
     }
 
-    fn attach(&self, decoder: gst_app::AppSrc) {
+    /// Has `watcher` see each frame given to a decoder.
+    #[cfg(windows)]
+    pub(crate) fn watch(&self, watcher: impl Fn(&gst::Buffer) + Send + 'static) {
+        if let Ok(mut feed) = self.feed.lock() {
+            feed.watcher = Some(Box::new(watcher));
+        }
+    }
+
+    /// Puts `decoder` in the place of the one attached, after the frames
+    /// `again` returns; none is missed in between.
+    #[cfg(windows)]
+    pub(crate) fn replace(&self, decoder: gst_app::AppSrc, again: impl FnOnce() -> Vec<gst::Buffer>) {
+        if let Ok(mut feed) = self.feed.lock() {
+            for buffer in again() {
+                let _ = decoder.push_buffer(buffer);
+            }
+            feed.decoder = Some(decoder);
+        }
+    }
+
+    pub(crate) fn attach(&self, decoder: gst_app::AppSrc) {
         let Ok(mut feed) = self.feed.lock() else {
             return;
         };
-        for frame in feed.pending.drain(..) {
-            let _ = decoder.push_buffer(gst::Buffer::from_mut_slice(frame));
+        for frame in std::mem::take(&mut feed.pending) {
+            feed.give(&decoder, frame);
         }
         feed.decoder = Some(decoder);
     }
 
-    fn detach(&self) {
+    pub(crate) fn detach(&self) {
         if let Ok(mut feed) = self.feed.lock() {
             feed.decoder = None;
+            #[cfg(windows)]
+            {
+                feed.watcher = None;
+            }
         }
     }
 }
@@ -114,13 +152,23 @@ pub struct VideoDecoder {
     pipeline: gst::Pipeline,
     feed: Arc<VideoFeed>,
     decoded: Arc<AtomicU64>,
+    /// The graphics card's decoder, in front of `pipeline`.
+    #[cfg(windows)]
+    _front: Option<crate::windows::decoders::Front>,
 }
 
 impl VideoDecoder {
     /// Starts decoding `feed` into `sink`, an element that accepts raw
     /// video. Frames are shown as they arrive, not held to a clock.
     pub fn start(feed: Arc<VideoFeed>, sink: &gst::Element) -> Result<Self> {
-        gst::init().map_err(|error| Error::Message(format!("gstreamer init: {error}")))?;
+        crate::init()?;
+        #[cfg(windows)]
+        if let Some(decoder) = crate::windows::decoders::hardware() {
+            match Self::start_on_card(feed.clone(), sink, &decoder) {
+                Ok(started) => return Ok(started),
+                Err(error) => tracing::warn!(%error, "decoding on the processor instead"),
+            }
+        }
         let make = |factory: &str| {
             gst::ElementFactory::make(factory)
                 .build()
@@ -181,12 +229,42 @@ impl VideoDecoder {
             pipeline,
             feed,
             decoded,
+            #[cfg(windows)]
+            _front: None,
+        })
+    }
+
+    /// The same with the graphics card's `decoder`; `sink` is untouched if
+    /// it cannot start.
+    #[cfg(windows)]
+    fn start_on_card(feed: Arc<VideoFeed>, sink: &gst::Element, decoder: &str) -> Result<Self> {
+        let failed = |error: &dyn std::fmt::Display| Error::Message(format!("video decoder: {error}"));
+        let pipeline = gst::Pipeline::new();
+        let shown = gst_app::AppSrc::builder().format(gst::Format::Time).is_live(true).build();
+        let decoded = Arc::new(AtomicU64::new(0));
+        let front = crate::windows::decoders::Front::start(feed.clone(), decoder, shown.clone(), decoded.clone())?;
+        pipeline.add_many([shown.upcast_ref(), sink]).map_err(|error| failed(&error))?;
+        let started = shown
+            .link(sink)
+            .map_err(|error| failed(&error))
+            .and_then(|()| pipeline.set_state(gst::State::Playing).map_err(|error| failed(&error)));
+        if let Err(error) = started {
+            let _ = pipeline.set_state(gst::State::Null);
+            let _ = pipeline.remove(sink);
+            return Err(error);
+        }
+        tracing::info!(decoder, "decoding on the graphics card");
+        Ok(Self {
+            pipeline,
+            feed,
+            decoded,
+            _front: Some(front),
         })
     }
 
     /// Decodes without showing anything, for diagnostics.
     pub fn start_headless(feed: Arc<VideoFeed>) -> Result<Self> {
-        gst::init().map_err(|error| Error::Message(format!("gstreamer init: {error}")))?;
+        crate::init()?;
         let sink = gst::ElementFactory::make("fakesink")
             .property("sync", false)
             .build()
@@ -213,7 +291,7 @@ impl Drop for VideoDecoder {
 /// Encodes a moving test picture into H.264 frames (Annex-B, one access
 /// unit each, a keyframe every `keyframe_interval` frames). For diagnostics.
 pub fn test_pattern(frames: u32, keyframe_interval: u32) -> Result<Vec<Vec<u8>>> {
-    gst::init().map_err(|error| Error::Message(format!("gstreamer init: {error}")))?;
+    crate::init()?;
     let description = format!(
         "videotestsrc num-buffers={frames} pattern=ball ! \
          video/x-raw,width=1280,height=720,framerate=30/1 ! \

@@ -29,6 +29,7 @@ impl LoopingVideo {
         path: &Path,
         on_ready: impl FnOnce(gdk::Paintable) + 'static,
     ) -> Option<Rc<Self>> {
+        kc_media::init().ok()?;
         let sink = gst::ElementFactory::make("gtk4paintablesink")
             .build()
             .ok()?;

@@ -5,7 +5,8 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use webview2_com::Microsoft::Web::WebView2::Win32::{
-    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL, CreateCoreWebView2EnvironmentWithOptions, ICoreWebView2,
+    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL, CreateCoreWebView2EnvironmentWithOptions,
+    GetAvailableCoreWebView2BrowserVersionString, ICoreWebView2,
     ICoreWebView2Controller, ICoreWebView2Environment, ICoreWebView2Environment10, ICoreWebView2Settings2,
 };
 use webview2_com::{
@@ -204,6 +205,41 @@ impl WebWindow {
     pub(crate) fn close(&self) {
         close(self.0);
     }
+}
+
+/// Where Microsoft gives WebView2 away; most PCs have it already.
+const DOWNLOAD: &str = "https://go.microsoft.com/fwlink/p/?LinkId=2124703";
+
+/// Whether this PC lacks WebView2; if so, says where to get it. `what`
+/// needs it.
+pub(crate) fn missing(app: &Rc<crate::shell::AppState>, what: &str) -> bool {
+    use libadwaita as adw;
+    use libadwaita::prelude::*;
+    let mut version = PWSTR::null();
+    // SAFETY: `version` is written to; what it points to then is ours, and
+    // freed by CoTaskMemPWSTR.
+    let found = unsafe { GetAvailableCoreWebView2BrowserVersionString(PCWSTR::null(), &mut version) };
+    let version = CoTaskMemPWSTR::from(version).to_string();
+    if found.is_ok() && !version.is_empty() {
+        return false;
+    }
+    tracing::warn!(what, "WebView2 is not on this computer");
+    let dialog = adw::AlertDialog::new(
+        Some("One Part Is Missing"),
+        Some(&format!(
+            "{what} need Microsoft's WebView2, which is not on this PC. It is free. Install it, then try again."
+        )),
+    );
+    dialog.add_responses(&[("close", "Close"), ("get", "Download from Microsoft")]);
+    dialog.set_response_appearance("get", adw::ResponseAppearance::Suggested);
+    dialog.set_default_response(Some("get"));
+    dialog.set_close_response("close");
+    let window = app.window.clone();
+    dialog.connect_response(Some("get"), move |_, _| {
+        crate::widgets::open_uri(Some(window.upcast_ref()), DOWNLOAD);
+    });
+    dialog.present(Some(&app.window));
+    true
 }
 
 fn failed() -> windows::core::Error {

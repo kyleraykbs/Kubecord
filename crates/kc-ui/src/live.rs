@@ -19,7 +19,7 @@ impl LiveVideo {
     /// Starts decoding `feed`. Must run on the GTK thread: the picture the
     /// decoder draws into belongs to it.
     pub(crate) fn start(feed: Arc<VideoFeed>) -> Option<Self> {
-        if let Err(error) = gst::init() {
+        if let Err(error) = kc_media::init() {
             tracing::warn!(%error, "gstreamer unavailable for live video");
             return None;
         }

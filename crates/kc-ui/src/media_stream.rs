@@ -150,6 +150,7 @@ mod imp {
 
     impl UriStream {
         pub fn build(&self, obj: &super::UriStream, uris: &[String]) -> Option<()> {
+            kc_media::init().ok()?;
             let pipeline = gst::Pipeline::new();
             let sink = gst::ElementFactory::make("gtk4paintablesink").build().ok()?;
             let paintable = sink.property::<gdk::Paintable>("paintable");

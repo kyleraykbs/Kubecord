@@ -104,6 +104,9 @@ impl AppState {
         rqdata: Option<&str>,
         solved: Solved,
     ) {
+        if crate::platform::web_view_missing(self, "Captchas") {
+            return solved(self, None);
+        }
         let dark = libadwaita::StyleManager::default().is_dark();
         let app = self.clone();
         let solved = std::cell::RefCell::new(Some(solved));

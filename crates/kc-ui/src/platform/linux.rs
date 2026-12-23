@@ -28,6 +28,11 @@ pub(crate) fn another_is_running() -> bool {
     false
 }
 
+/// Runs `play`: sound and video are ready from the start.
+pub(crate) fn when_media_ready(play: impl FnOnce() + 'static) {
+    play();
+}
+
 /// Nothing to set up.
 pub(crate) fn install(_: &Rc<AppState>) {}
 

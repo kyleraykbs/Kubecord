@@ -584,7 +584,7 @@ impl Output {
         mut next_frame: impl FnMut() -> Vec<i16> + Send + 'static,
         echo_probe: bool,
     ) -> Result<Self> {
-        gst::init().map_err(|error| Error::Message(format!("gstreamer init: {error}")))?;
+        crate::init()?;
 
         // A short device buffer keeps the delay low; the jitter buffer, not
         // the sink, is what absorbs network timing.

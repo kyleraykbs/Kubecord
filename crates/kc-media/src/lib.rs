@@ -13,7 +13,7 @@ pub mod mjpeg;
 #[cfg(target_os = "linux")]
 pub mod portal;
 #[cfg(windows)]
-pub use windows::{diagnose, portal};
+pub use windows::{diagnose, portal, startup};
 pub mod processing;
 pub mod receive;
 #[cfg(target_os = "linux")]
@@ -35,5 +35,8 @@ pub use error::{Error, Result};
 
 /// Initialises GStreamer once for the process.
 pub fn init() -> Result<()> {
+    #[cfg(windows)]
+    return windows::startup::init();
+    #[cfg(not(windows))]
     gstreamer::init().map_err(|error| Error::Message(format!("gstreamer init: {error}")))
 }

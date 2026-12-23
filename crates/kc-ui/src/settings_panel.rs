@@ -1932,6 +1932,18 @@ impl AppState {
             }
         });
         size.add_suffix(&open);
+        #[cfg(windows)]
+        {
+            let copy = gtk::Button::with_label("Copy to Desktop");
+            copy.set_valign(gtk::Align::Center);
+            copy.set_tooltip_text(Some("Makes \"Kubecord log.txt\", to send to somebody who helps you"));
+            let app = self.clone();
+            copy.connect_clicked(move |_| match crate::logging::copy_to_desktop() {
+                Ok(_) => app.tell("\"Kubecord log.txt\" is on your desktop.", 5),
+                Err(error) => app.tell(&format!("Could not copy the log: {error}"), 5),
+            });
+            size.add_suffix(&copy);
+        }
         group.add(&size);
         page.append(&group);
         page

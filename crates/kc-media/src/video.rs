@@ -442,7 +442,7 @@ fn keyframe_distance(settings: &VideoSettings) -> u32 {
 }
 
 fn hardware_available() -> bool {
-    gst::init().is_ok() && gst::ElementFactory::find("vah264enc").is_some()
+    crate::init().is_ok() && gst::ElementFactory::find("vah264enc").is_some()
 }
 
 /// The most frames `vah264enc` takes between keyframes. Asked for more, it
@@ -717,7 +717,7 @@ enum PipeWireProperty {
 /// the plugin registry was loading; camera pipelines use v4l2 and were not
 /// affected.
 pub fn preload_pipewire() -> Result<()> {
-    gst::init().map_err(|error| Error::Message(format!("gstreamer init: {error}")))?;
+    crate::init()?;
     let source = if cfg!(windows) { "d3d11screencapturesrc" } else { "pipewiresrc" };
     gst::ElementFactory::make(source)
         .build()
@@ -741,7 +741,7 @@ impl VideoSource {
         mut on_frame: impl FnMut(EncodedFrame) + Send + 'static,
         configure: impl Fn(&gst::Pipeline) -> Result<()>,
     ) -> Result<Self> {
-        gst::init().map_err(|error| Error::Message(format!("gstreamer init: {error}")))?;
+        crate::init()?;
         let element = gst::parse::launch(description)
             .map_err(|error| Error::Message(format!("video pipeline: {error}")))?;
         let pipeline = element
@@ -1273,7 +1273,7 @@ impl VideoSource {
         settings: VideoSettings,
         on_frame: impl FnMut(EncodedFrame) + Send + 'static,
     ) -> Result<Self> {
-        gst::init().map_err(|error| Error::Message(format!("gstreamer init: {error}")))?;
+        crate::init()?;
         tracing::debug!(
             node_id = portal.node_id,
             fd = portal.fd(),
@@ -1424,6 +1424,8 @@ impl VideoSource {
 #[cfg(windows)]
 #[path = "windows/video.rs"]
 mod windows;
+#[cfg(windows)]
+pub(crate) use windows::{HARDWARE_ENCODERS, error_of, there, try_encoder};
 
 impl Drop for VideoSource {
     fn drop(&mut self) {
@@ -1451,7 +1453,7 @@ pub struct DecodedFrame {
 
 impl VideoDecoder {
     pub fn start(mut on_frame: impl FnMut(DecodedFrame) + Send + 'static) -> Result<Self> {
-        gst::init().map_err(|error| Error::Message(format!("gstreamer init: {error}")))?;
+        crate::init()?;
         let element = gst::parse::launch(
             "appsrc name=src is-live=true format=time do-timestamp=true \
              ! h264parse ! avdec_h264 ! videoconvert \

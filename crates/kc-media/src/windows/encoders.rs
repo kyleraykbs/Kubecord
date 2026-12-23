@@ -9,7 +9,7 @@ use super::*;
 
 /// Best first. The last is whatever encoder the card's driver registers
 /// with Windows itself.
-const HARDWARE: [&str; 4] = ["nvd3d11h264enc", "amfh264enc", "qsvh264enc", "mfh264enc"];
+pub(crate) const HARDWARE: [&str; 4] = ["nvd3d11h264enc", "amfh264enc", "qsvh264enc", "mfh264enc"];
 
 const TRIAL_WAIT: Duration = Duration::from_secs(4);
 
@@ -94,6 +94,14 @@ fn set(encoder: &gst::Element, name: &str, value: &str) -> std::result::Result<(
 pub(super) fn hardware() -> Option<&'static str> {
     static WORKING: OnceLock<Option<&'static str>> = OnceLock::new();
     *WORKING.get_or_init(|| {
+        // Tried at the start, away from this process (see `startup`).
+        if crate::windows::startup::tried_for_sure(HARDWARE[0]).is_some() {
+            let working = HARDWARE
+                .into_iter()
+                .find(|element| crate::windows::startup::tried_for_sure(element) == Some(true));
+            tracing::info!(encoder = working.unwrap_or("x264enc, on the processor"), "encoder chosen");
+            return working;
+        }
         let working = HARDWARE.into_iter().find(|element| match trial(element) {
             Ok(took) => {
                 tracing::info!(element, first_frame_ms = took.as_millis(), "hardware encoder works");
@@ -113,14 +121,20 @@ pub(super) fn hardware() -> Option<&'static str> {
 
 /// Encodes a moving test picture; how long the first frame took, or what
 /// is wrong with the encoder.
-pub(super) fn trial(element: &str) -> std::result::Result<Duration, String> {
+pub(crate) fn trial(element: &str) -> std::result::Result<Duration, String> {
+    there(element)?;
+    let settings = VideoSettings::default();
+    trial_of(element, &settings)
+}
+
+/// Whether this computer has `element`, or why it is of no use.
+pub(crate) fn there(element: &str) -> std::result::Result<(), String> {
     let factory = gst::ElementFactory::find(element).ok_or("not on this computer")?;
     // Media Foundation's software encoder is no better than x264.
     if element == "mfh264enc" && !factory.metadata("klass").is_some_and(|class| class.contains("Hardware")) {
         return Err("only Windows' software encoder is there".to_owned());
     }
-    let settings = VideoSettings::default();
-    trial_of(element, &settings)
+    Ok(())
 }
 
 pub(super) fn trial_of(encoder: &str, settings: &VideoSettings) -> std::result::Result<Duration, String> {
@@ -175,7 +189,7 @@ fn judge(pipeline: &gst::Pipeline, sink: &gstreamer_app::AppSink) -> std::result
 }
 
 /// The error `pipeline` reported, if it did.
-pub(super) fn error_of(pipeline: &gst::Pipeline) -> Option<String> {
+pub(crate) fn error_of(pipeline: &gst::Pipeline) -> Option<String> {
     let message = pipeline
         .bus()?
         .timed_pop_filtered(gst::ClockTime::from_mseconds(200), &[gst::MessageType::Error])?;

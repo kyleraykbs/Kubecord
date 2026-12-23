@@ -343,7 +343,18 @@ fn local_video_poster(picture: &gtk::Picture, uri: &str) {
     let Some(path) = crate::images::local_path(uri).filter(|path| path.exists()) else {
         return;
     };
-    let media = gtk::MediaFile::for_filename(&path);
+    let picture = picture.downgrade();
+    crate::platform::when_media_ready(move || {
+        if let Some(picture) = picture.upgrade()
+            && kc_media::init().is_ok()
+        {
+            poster_of(&picture, &path);
+        }
+    });
+}
+
+fn poster_of(picture: &gtk::Picture, path: &std::path::Path) {
+    let media = gtk::MediaFile::for_filename(path);
     media.set_muted(true);
     // The media file keeps itself (through this handler) until a frame or
     // an error arrives; then the cycle is broken.
@@ -1725,16 +1736,22 @@ impl AppState {
             else {
                 return;
             };
-            let shown = picture.downgrade();
-            let player = LoopingVideo::new(&path, move |paintable| {
-                if let Some(picture) = shown.upgrade() {
-                    picture.set_paintable(Some(&paintable));
+            let (app, picture) = (Rc::downgrade(&app), picture.downgrade());
+            crate::platform::when_media_ready(move || {
+                let (Some(app), Some(picture)) = (app.upgrade(), picture.upgrade()) else {
+                    return;
+                };
+                let shown = picture.downgrade();
+                let player = LoopingVideo::new(&path, move |paintable| {
+                    if let Some(picture) = shown.upgrade() {
+                        picture.set_paintable(Some(&paintable));
+                    }
+                });
+                match player {
+                    Some(player) => app.register_player(picture.upcast_ref(), player),
+                    None => tracing::debug!("gif playback unavailable; showing the still"),
                 }
             });
-            match player {
-                Some(player) => app.register_player(picture.upcast_ref(), player),
-                None => tracing::debug!("gif playback unavailable; showing the still"),
-            }
         });
     }
 

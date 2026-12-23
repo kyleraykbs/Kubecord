@@ -52,10 +52,9 @@ pub fn run() -> glib::ExitCode {
     if !beside && crate::platform::another_is_running() {
         return glib::ExitCode::SUCCESS;
     }
-    // The first start tries every plugin, graphics drivers included: if one
-    // hangs, this is the last line of the log.
     #[cfg(windows)]
-    tracing::info!("reading the media plugins");
+    kc_media::startup::start();
+    #[cfg(not(windows))]
     match kc_media::video::preload_pipewire() {
         Ok(()) => tracing::info!("gstreamer screen capture plugin preloaded"),
         Err(error) => tracing::warn!(%error, "could not preload the screen capture plugin"),

@@ -92,10 +92,16 @@ impl AppState {
             };
             match path {
                 Some(path) => {
-                    let media = gtk::MediaFile::for_filename(&path);
-                    video.set_media_stream(Some(&media));
-                    media.play();
-                    stack.set_visible_child_name("video");
+                    let app = app.clone();
+                    crate::platform::when_media_ready(move || {
+                        if let Err(error) = kc_media::init() {
+                            return app.tell(&format!("Could not play that video: {error}"), 5);
+                        }
+                        let media = gtk::MediaFile::for_filename(&path);
+                        video.set_media_stream(Some(&media));
+                        media.play();
+                        stack.set_visible_child_name("video");
+                    });
                 }
                 None => app.tell("Could not load that video.", 5),
             }
@@ -156,7 +162,7 @@ impl AppState {
             let cover = cover.clone();
             let restore = restore.clone();
             let link = link.clone();
-            move |uris: Vec<String>| {
+            let start = move |uris: Vec<String>| {
                 let Some(frame) = frame.upgrade() else {
                     return;
                 };
@@ -169,7 +175,8 @@ impl AppState {
                     return;
                 };
                 app.show_inline_stream(&frame, cover.clone(), stream, link.clone());
-            }
+            };
+            move |uris: Vec<String>| crate::platform::when_media_ready(move || start(uris))
         };
 
         match source {

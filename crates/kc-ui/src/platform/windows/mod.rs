@@ -18,7 +18,7 @@ use crate::shell::AppState;
 pub(crate) use captcha::show_captcha;
 pub(crate) use instance::another_is_running;
 pub(crate) use toasts::{Notification, notify, withdraw};
-pub(crate) use webview::{Events, Setup, WebWindow};
+pub(crate) use webview::{Events, Setup, WebWindow, missing as web_view_missing};
 
 /// Windows draws no second title bar, so there is nothing to work around.
 pub(crate) const HAS_KDE_WORKAROUND: bool = false;
@@ -36,11 +36,36 @@ pub(crate) async fn picker_parent(_: &adw::ApplicationWindow) -> Option<kc_media
 /// [`another_is_running`] does it instead.
 pub(crate) const UNIQUE: gio::ApplicationFlags = gio::ApplicationFlags::NON_UNIQUE;
 
+/// Runs `play` once sound and video are ready, or cannot be: now, usually.
+/// The first start takes a while (see `kc_media::startup`).
+pub(crate) fn when_media_ready(play: impl FnOnce() + 'static) {
+    if !kc_media::startup::pending() {
+        return play();
+    }
+    let mut play = Some(play);
+    gtk::glib::timeout_add_local(std::time::Duration::from_millis(100), move || {
+        if kc_media::startup::pending() {
+            return gtk::glib::ControlFlow::Continue;
+        }
+        if let Some(play) = play.take() {
+            play();
+        }
+        gtk::glib::ControlFlow::Break
+    });
+}
+
 /// Sets up what needs the window.
 pub(crate) fn install(app: &Rc<AppState>) {
     picker::install(app);
     instance::present_when_asked(app);
     toasts::register();
+    app.window.connect_map(|_| {
+        static ONCE: std::sync::Once = std::sync::Once::new();
+        ONCE.call_once(|| {
+            let after_ms = kc_media::startup::running_for().as_millis() as u64;
+            tracing::info!(after_ms, media_pending = kc_media::startup::pending(), "the window is up");
+        });
+    });
     kc_media::diagnose::log_computer();
     if std::env::var("KUBECORD_DEMO").is_ok_and(|demo| demo == "captcha") {
         gtk::glib::timeout_add_seconds_local_once(3, captcha::demo);

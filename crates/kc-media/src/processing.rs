@@ -141,7 +141,7 @@ impl Drop for EchoProbeGuard {
 /// Whether the echo probe element can be made (gst-plugins-bad's webrtc
 /// DSP plugin is installed).
 pub(crate) fn echo_probe_available() -> bool {
-    gst::init().is_ok() && gst::ElementFactory::find("webrtcechoprobe").is_some()
+    crate::init().is_ok() && gst::ElementFactory::find("webrtcechoprobe").is_some()
 }
 
 // -- pipeline -------------------------------------------------------------

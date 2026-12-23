@@ -62,9 +62,29 @@ Section
   WriteRegStr HKCU "${UNINSTALL}" "UninstallString" '"$INSTDIR\uninstall.exe"'
   WriteRegDWORD HKCU "${UNINSTALL}" "NoModify" 1
   WriteRegDWORD HKCU "${UNINSTALL}" "NoRepair" 1
+
+  ; Captchas and Activities need WebView2: with Windows 11, and with most
+  ; of Windows 10.
+  !define WEBVIEW "Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"
+  ReadRegStr $1 HKLM "SOFTWARE\WOW6432Node\${WEBVIEW}" "pv"
+  StrCmp $1 "" 0 webview
+  ReadRegStr $1 HKLM "SOFTWARE\${WEBVIEW}" "pv"
+  StrCmp $1 "" 0 webview
+  ReadRegStr $1 HKCU "Software\${WEBVIEW}" "pv"
+  StrCmp $1 "" 0 webview
+  MessageBox MB_YESNO|MB_ICONINFORMATION "Kubecord is installed.$\r$\n$\r$\nOne free part from Microsoft, WebView2, is not on this PC. Kubecord runs without it, but cannot show captchas, which Discord may ask for when you log in.$\r$\n$\r$\nDownload it from Microsoft now?" /SD IDNO IDNO webview
+  ExecShell "open" "https://go.microsoft.com/fwlink/p/?LinkId=2124703"
+  webview:
 SectionEnd
 
-; Accounts and settings stay, as they would for an update.
+Function .onInstSuccess
+  IfSilent end
+  MessageBox MB_YESNO|MB_ICONQUESTION "Kubecord is installed, and is in the Start menu. Open it now?" IDNO end
+  Exec '"$INSTDIR\bin\kubecord.exe"'
+  end:
+FunctionEnd
+
+; Asks about the account and settings; silently, they stay.
 Section "Uninstall"
   Call un.CheckClosed
   !insertmacro RemoveProgram
@@ -73,4 +93,9 @@ Section "Uninstall"
   Delete "$SMPROGRAMS\Kubecord.lnk"
   DeleteRegKey HKCU "Software\Kubecord"
   DeleteRegKey HKCU "${UNINSTALL}"
+  DeleteRegKey HKCU "Software\Classes\AppUserModelId\io.github.kyleraykbs.Kubecord"
+  MessageBox MB_YESNO|MB_ICONQUESTION "Remove your Kubecord login, settings and saved messages from this PC too?$\r$\n$\r$\nChoose No to keep them for the next time you install it." /SD IDNO IDNO keep
+  RMDir /r "$APPDATA\kubecord"
+  RMDir /r "$LOCALAPPDATA\kubecord"
+  keep:
 SectionEnd

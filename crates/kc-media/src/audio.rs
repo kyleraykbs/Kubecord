@@ -226,7 +226,7 @@ struct Running {
 
 /// Parses `line`, lets `configure` adjust it, and starts it.
 fn launch(line: &str, configure: impl FnOnce(&gst::Pipeline)) -> Result<Running> {
-    gst::init().map_err(|error| Error::Message(format!("gstreamer init: {error}")))?;
+    crate::init()?;
     let element = gst::parse::launch(line)
         .map_err(|error| Error::Message(format!("capture pipeline: {error}")))?;
     let pipeline = element

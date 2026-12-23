@@ -25,6 +25,9 @@ impl Shown {
         application_id: Snowflake,
         frame: Rc<RefCell<Weak<Frame>>>,
     ) -> Option<Self> {
+        if crate::platform::web_view_missing(app, "Activities") {
+            return None;
+        }
         let inspector = app.capture.borrow().activity_inspector;
         let setup = Setup {
             title: name.to_owned(),

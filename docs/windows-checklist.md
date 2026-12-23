@@ -1,70 +1,144 @@
-# Trying Kubecord on a real Windows PC
+# Trying Kubecord on Windows
 
-So far Kubecord for Windows has only run under Wine. This list finds out what
-works for real. It takes about 20 minutes and needs a second person (or a second
-device with another account) in a voice channel.
+Thank you for testing! Kubecord is an app for Discord. Discord did not make it
+and has nothing to do with it. Nobody has run it on a real Windows PC before you, so some things
+will probably break. Finding out which is the point.
 
-**When something fails, note its number and send the log:** paste
-`%LOCALAPPDATA%\kubecord\cache` into Explorer's address bar and take
-`kubecord.log`. It names the PC's graphics cards and which microphone, screen
-capture and encoder paths worked or why they failed. It is meant to hold no
-messages or passwords, but look through it before you share it.
+You need Windows 10 or 11, about half an hour, and someone to call.
 
-## Start
+## Before you start: your Discord account
 
-1. Run `Kubecord-Setup.exe`. Windows will probably warn about an unknown
-   publisher: More info, then Run anyway. (Or unpack the zip and start
-   `bin\kubecord.exe`.)
-2. The first start takes some seconds longer than later ones. If no window comes
-   within a minute, end `gst-plugin-scanner.exe` in Task Manager, and send the log.
-   Otherwise the window opens and text looks sharp. Resize it, maximize it, snap it to a side.
-3. Log in. If a captcha comes up, it shows in a window of its own and logging in
-   goes on after it.
-4. Close Kubecord and open it again: still logged in.
-5. Open it a second time while it runs: the open window comes to the front.
+**Discord's terms do not allow apps like this one.** Discord could limit or close
+an account that uses one. We don't know how likely that is, and nobody can promise it
+won't happen. You choose: use your own account, or make a spare one just for
+this test. If losing your account would hurt, use a spare one.
 
-## Chat
+Your login stays on your PC, locked to your Windows user.
 
-6. Send a message, a picture from a file, one pasted from the Snipping Tool, and
-   one dragged in from Explorer.
-7. A GIF moves, a video plays with sound, a link opens in the browser.
-8. Settings, Notifications, send a test. A notification shows. Have someone
-   message you while Kubecord is behind another window: clicking the notification
-   opens that chat.
+## 1. Install and open
 
-## Calls
+1. Double-click `Kubecord-Setup.exe`.
+2. Windows will probably show a blue box: **"Windows protected your PC"**. It does
+   that for every program that has not paid for a certificate. Click **More info**,
+   check that the file is `Kubecord-Setup.exe`, then click **Run anyway**. If your
+   browser or antivirus stops the file, tell your friend instead of forcing it.
+3. Click **Install**. It should not ask for an administrator.
+4. If it says WebView2 is missing, click **Yes**, run the file that downloads, and
+   carry on.
+5. Click **Yes** to open Kubecord.
 
-9. Join a voice channel. You hear each other.
-10. In Settings, change the microphone and the output during the call. Both switch
-    without leaving.
-    If nobody hears you at all, look in Windows' Settings, Privacy, Microphone:
-    desktop apps must be allowed to use it.
-11. Talk while the other person plays through speakers: no echo. Turn noise
-    suppression on and off.
-12. Play a soundboard sound: the other person hears it.
-13. Choose a headset in Settings, then unplug it during the call: the sound moves
-    to the default device. Plug it in again: it moves back within a second or so.
+**You should see** a window within about ten seconds. The very first time, sound and
+video can take up to a minute more to get ready.
 
-## Webcam
+## 2. Log in
 
-14. Turn the camera on. The preview moves and the other person sees it.
-15. Change its quality during the call. With two cameras, switch between them.
+1. Log in with your email and password, or the way it offers.
+2. If a small window with a puzzle opens, solve it.
+3. Close Kubecord and open it again from the Start menu.
 
-## Screen share
+**You should see** your servers and messages, and still be logged in the second time.
 
-16. Share a screen. The picker shows small pictures of screens and windows. The
-    other person sees it move smoothly, mouse pointer included.
-17. Share a window and cover it with another: only the shared one shows.
-18. While sharing, change the resolution, framerate (60) and bitrate.
-19. Sound "Desktop": play music. The other person hears it, and does not hear
-    themselves.
-20. Sound of one program: only that program is heard.
-21. In the stream settings, turn "Use Software Encoder (x264)" off and share
-    again. The other person must still see a picture. The log says which encoder
-    ran: look for `capture running`.
-22. Watch someone else's stream and camera, also full screen.
+## 3. A voice call
 
-## Activities
+1. Join a voice channel with your friend and talk.
+2. In Settings, under **Voice**, pick another microphone or speaker while you talk.
+3. Unplug your headset, wait a few seconds, plug it back in.
 
-23. Start an Activity in a voice channel. It opens in its own window, loads and
-    reacts to clicks. Closing it leaves the Activity.
+**You should** hear each other without an echo, and the call should carry on each time.
+If nobody hears you: open Windows Settings, search for **microphone privacy**, and
+allow desktop apps to use the microphone.
+
+## 4. Your webcam
+
+1. Turn your camera on in the call.
+
+**You should see** yourself, and your friend should see you moving smoothly.
+
+## 5. Screen share, both ways
+
+1. Share your whole screen. Play a video with sound while you share.
+2. Stop, then share only one window.
+3. Now have your friend share their screen, and watch it for a minute.
+
+**You should see** small pictures of your screens and windows to choose from. Your
+friend should see your screen move smoothly and hear the video, but not hear their
+own voice coming back. Their screen should look sharp and smooth to you.
+
+## 6. The rest, if you still have time
+
+- Send a picture: from a file, by pasting a screenshot, and by dragging it in.
+- Look at a GIF and play a video.
+- Put another window in front and have your friend write to you. A notification
+  should pop up, and clicking it should open that chat.
+- Click a link. It should open in your browser.
+- Start an Activity (a game) in the voice channel.
+- Play a soundboard sound.
+
+## When something goes wrong
+
+Write down the number of the step and what you saw. A screenshot helps. Then send
+the log, a text file that says what the app was doing:
+
+- **If Kubecord opens:** go to Settings, **Advanced**, scroll to **Log File**, and click
+  **Copy to Desktop**. Send the file `Kubecord log.txt` from your desktop.
+- **If it does not open:** press the Windows key and R together, paste
+  `%LOCALAPPDATA%\kubecord\cache` and press Enter. Send `kubecord.log` and
+  `kubecord.log.1` from that folder.
+
+Send the log **before** you open Kubecord twice more: it keeps only the last two runs.
+
+The log is made to leave out passwords, login keys, messages, your email address,
+your Discord name and your Windows user name. It does hold the names of your graphics
+card and Discord's numbers for channels and people. Send it only to your friend.
+
+## Removing it
+
+Open Windows Settings, Apps, find Kubecord and click **Uninstall**. It asks whether to
+remove your login, settings and saved messages too: click **Yes** to leave nothing
+behind. To be extra sure the login is dead, change your Discord password: that logs
+out every device.
+
+---
+
+# For Kyle
+
+Your friend can skip this part.
+
+## What the log answers
+
+| Line | Meaning |
+| --- | --- |
+| `the window is up after_ms=` | how long the window took |
+| `the media plugins are read took_ms=` | first start and after updates only |
+| `a media plugin hung and was stopped` | a driver or plugin hung; it gets one more try |
+| `a media plugin is left out` | it hung or crashed; tried again after a week or an update |
+| `the graphics card's works` / `is not used` | each hardware encoder and the decoder, with the reason |
+| `sound device in use` | the microphone and output, and whether the chosen one is missing |
+| `capture running` | how the screen or camera is captured, and the encoder |
+| `decoding on the graphics card` | a watched stream or camera uses the hardware decoder |
+| `the graphics card's decoder failed` | it switched to the processor during the call |
+
+To try hardware encoding, turn **Use Software Encoder (x264)** off in the stream
+settings and share again.
+
+## Which browser WebView2 says it is
+
+Kubecord tells Discord it is Chrome on Windows. Captchas and Activities run in WebView2,
+which is built from Edge. Kubecord sets its user agent to the same Chrome, but
+WebView2 may still name Edge in its client hints. To find out, on the real PC:
+
+1. In Settings turn **Web Inspector** on, start an Activity, and choose **Web
+   Inspector** from the menu of its window.
+2. In the **Network** tab tick **Preserve log**, then choose **Reload with Mods** from
+   the menu.
+3. Click the first request to `<numbers>.discordsays.com`. Under **Request Headers**
+   write down exactly: `user-agent`, `sec-ch-ua`, `sec-ch-ua-mobile`,
+   `sec-ch-ua-platform` and `accept-language`. Leave out `cookie` and everything
+   after `?` in the address: they hold keys.
+4. In the **Console** tab run this and copy what it prints:
+   `JSON.stringify([navigator.userAgent, navigator.userAgentData?.brands, navigator.userAgentData?.platform, navigator.languages])`
+5. Do the same in stock Chrome on that PC with any https page, to compare.
+
+It is a mismatch if `sec-ch-ua` or `brands` names "Microsoft Edge" or "Microsoft Edge
+WebView2" while the user agent says only Chrome, or if the version numbers differ.
+The captcha window has no inspector, but uses the same settings.

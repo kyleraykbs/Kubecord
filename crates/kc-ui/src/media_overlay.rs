@@ -671,36 +671,42 @@ impl MediaOverlay {
             glib::ControlFlow::Continue
         });
 
-        match crate::media_stream::UriStream::new(std::slice::from_ref(&item.url)) {
-            Some(stream) => {
-                video.set_media_stream(Some(&stream));
-                let shown = spinner.downgrade();
-                stream.connect_prepared_notify(move |stream| {
-                    if stream.is_prepared()
-                        && let Some(spinner) = shown.upgrade()
-                    {
-                        spinner.set_visible(false);
-                    }
-                });
-                let weak = Rc::downgrade(app);
-                let shown = spinner.downgrade();
-                stream.connect_error_notify(move |stream| {
-                    if let Some(error) = stream.error() {
-                        if let Some(spinner) = shown.upgrade() {
+        let (url, app, player) = (item.url.clone(), app.clone(), video.downgrade());
+        crate::platform::when_media_ready(move || {
+            let Some(video) = player.upgrade() else {
+                return;
+            };
+            match crate::media_stream::UriStream::new(&[url]) {
+                Some(stream) => {
+                    video.set_media_stream(Some(&stream));
+                    let shown = spinner.downgrade();
+                    stream.connect_prepared_notify(move |stream| {
+                        if stream.is_prepared()
+                            && let Some(spinner) = shown.upgrade()
+                        {
                             spinner.set_visible(false);
                         }
-                        if let Some(app) = weak.upgrade() {
-                            app.tell(&format!("Could not play the video: {}", error.message()), 6);
+                    });
+                    let weak = Rc::downgrade(&app);
+                    let shown = spinner.downgrade();
+                    stream.connect_error_notify(move |stream| {
+                        if let Some(error) = stream.error() {
+                            if let Some(spinner) = shown.upgrade() {
+                                spinner.set_visible(false);
+                            }
+                            if let Some(app) = weak.upgrade() {
+                                app.tell(&format!("Could not play the video: {}", error.message()), 6);
+                            }
                         }
-                    }
-                });
-                stream.play();
+                    });
+                    stream.play();
+                }
+                None => {
+                    spinner.set_visible(false);
+                    app.tell("This video cannot be played here.", 5);
+                }
             }
-            None => {
-                spinner.set_visible(false);
-                app.tell("This video cannot be played here.", 5);
-            }
-        }
+        });
         Stage::Video { frame, video }
     }
 

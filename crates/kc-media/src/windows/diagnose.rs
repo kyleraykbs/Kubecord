@@ -7,7 +7,8 @@ use std::sync::{Mutex, Once};
 use gstreamer as gst;
 use gstreamer::prelude::*;
 use windows::Wdk::System::SystemServices::RtlGetVersion;
-use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE, IDXGIFactory1};
+use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE, IDXGIDevice, IDXGIFactory1};
+use windows::core::Interface;
 use windows::Win32::System::SystemInformation::OSVERSIONINFOW;
 
 /// GStreamer's parts whose errors are kept, by the start of their name:
@@ -38,7 +39,8 @@ fn build() -> u32 {
     version.dwBuildNumber
 }
 
-fn cards() -> Vec<String> {
+/// The graphics cards and the version of their drivers.
+pub(crate) fn cards_and_drivers() -> Vec<String> {
     // SAFETY: plain calls on objects owned here.
     unsafe {
         let Ok(factory) = CreateDXGIFactory1::<IDXGIFactory1>() else {
@@ -46,11 +48,18 @@ fn cards() -> Vec<String> {
         };
         (0..)
             .map_while(|index| factory.EnumAdapters1(index).ok())
-            .filter_map(|adapter| adapter.GetDesc1().ok())
-            .filter(|card| card.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32 == 0)
-            .map(|card| {
+            .filter_map(|adapter| Some((adapter.GetDesc1().ok()?, adapter)))
+            .filter(|(card, _)| card.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32 == 0)
+            .map(|(card, adapter)| {
                 let end = card.Description.iter().position(|unit| *unit == 0).unwrap_or(card.Description.len());
-                String::from_utf16_lossy(&card.Description[..end])
+                let name = String::from_utf16_lossy(&card.Description[..end]);
+                match adapter.CheckInterfaceSupport(&IDXGIDevice::IID) {
+                    Ok(version) => {
+                        let part = |index: u32| (version >> (index * 16)) & 0xffff;
+                        format!("{name} (driver {}.{}.{}.{})", part(3), part(2), part(1), part(0))
+                    }
+                    Err(_) => name,
+                }
             })
             .collect()
     }
@@ -62,7 +71,7 @@ fn report() {
     }
     keep_errors();
     let build = build();
-    tracing::info!(build, cards = ?cards(), gstreamer = %gst::version_string(), "this computer");
+    tracing::info!(build, cards = ?cards_and_drivers(), gstreamer = %gst::version_string(), "this computer");
     let there = |element: &str| gst::ElementFactory::find(element).is_some();
     let window_capture = gst::ElementFactory::make("d3d11screencapturesrc")
         .build()

@@ -8,6 +8,8 @@ use crate::elements::quoted;
 #[path = "encoders.rs"]
 mod encoders;
 
+pub(crate) use encoders::{HARDWARE as HARDWARE_ENCODERS, error_of, there, trial as try_encoder};
+
 /// From the encoder to the frames that are sent.
 const PARSED: &str = "! h264parse config-interval=-1 \
      ! capsfilter caps=video/x-h264,profile=constrained-baseline,stream-format=byte-stream,alignment=au";

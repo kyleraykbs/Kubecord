@@ -121,3 +121,11 @@ mod windows;
 
 pub use app::{build_app, run};
 pub(crate) use kc_app::rich;
+
+/// Settles which media plugins are used and does a helper's work if this
+/// process is one (see `kc_media::startup`). First thing in `main`.
+#[cfg(windows)]
+pub fn media_helper() -> bool {
+    kc_media::startup::prepare();
+    kc_media::startup::helper()
+}

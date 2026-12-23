@@ -95,6 +95,10 @@ pub fn known() -> (Vec<AudioDevice>, Vec<AudioDevice>) {
     let lists = match cached {
         Some(lists) => lists,
         None => {
+            // Not remembered: they are there a moment later.
+            if crate::init().is_err() {
+                return Default::default();
+            }
             let lists = (inputs(), outputs());
             if let Ok(mut known) = KNOWN.write() {
                 *known = Some(lists.clone());
@@ -128,7 +132,7 @@ pub fn outputs() -> Vec<AudioDevice> {
 }
 
 fn enumerate(classes: &str) -> Vec<AudioDevice> {
-    if gst::init().is_err() {
+    if crate::init().is_err() {
         return Vec::new();
     }
     // The PulseAudio provider lists exactly what pulsesrc and pulsesink can
