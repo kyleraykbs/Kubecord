@@ -2,6 +2,7 @@
 
 pub mod audio;
 pub mod decode;
+pub mod decoders;
 pub mod delay;
 pub mod devices;
 mod elements;

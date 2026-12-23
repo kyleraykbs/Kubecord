@@ -8,7 +8,7 @@ use crate::elements::quoted;
 #[path = "encoders.rs"]
 mod encoders;
 
-pub(crate) use encoders::{HARDWARE as HARDWARE_ENCODERS, error_of, there, trial as try_encoder};
+pub(crate) use encoders::{HARDWARE as HARDWARE_ENCODERS, there, trial as try_encoder};
 
 /// From the encoder to the frames that are sent.
 const PARSED: &str = "! h264parse config-interval=-1 \
@@ -93,7 +93,7 @@ impl Grab {
         let result = if shown {
             Ok(started.elapsed())
         } else {
-            Err(encoders::error_of(&pipeline).unwrap_or_else(|| "no picture in 3 s".to_owned()))
+            Err(crate::decoders::error_of(&pipeline).unwrap_or_else(|| "no picture in 3 s".to_owned()))
         };
         let _ = pipeline.set_state(gst::State::Null);
         result

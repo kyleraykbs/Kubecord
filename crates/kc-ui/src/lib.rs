@@ -130,3 +130,9 @@ pub fn media_helper() -> bool {
     kc_media::startup::prepare();
     kc_media::startup::helper()
 }
+
+/// Tries a graphics card's decoder if this process was started for that.
+#[cfg(target_os = "linux")]
+pub fn decoder_trial() -> bool {
+    kc_media::decoders::helper()
+}

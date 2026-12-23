@@ -3,6 +3,10 @@
 
 fn main() -> glib::ExitCode {
     #[cfg(target_os = "linux")]
+    if kc_ui::decoder_trial() {
+        return glib::ExitCode::SUCCESS;
+    }
+    #[cfg(target_os = "linux")]
     use_freedesktop_notifications();
     #[cfg(windows)]
     if kc_ui::media_helper() {

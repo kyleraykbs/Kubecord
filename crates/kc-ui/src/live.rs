@@ -68,8 +68,232 @@ impl LiveVideo {
         (self.feed.stats(), self.decoder.decoded())
     }
 
+    /// Whether the graphics card decodes it.
+    #[cfg(test)]
+    fn on_card(&self) -> bool {
+        self.decoder.on_card()
+    }
+
     /// Frames received and frames decoded so far.
     pub(crate) fn progress(&self) -> (u64, u64) {
         (self.feed.pushed(), self.decoder.decoded())
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    use std::sync::Mutex;
+    use std::time::{Duration, Instant};
+
+    use gtk::prelude::*;
+
+    use super::*;
+
+    /// The frames of what `source` (a launch line) makes, as Discord sends
+    /// them.
+    fn frames(source: &str) -> Vec<Vec<u8>> {
+        kc_media::init().unwrap();
+        let pipeline = gst::parse::launch(&format!(
+            "{source} ! h264parse config-interval=-1 ! video/x-h264,stream-format=byte-stream,alignment=au \
+             ! fakesink name=out sync=false signal-handoffs=true"
+        ))
+        .unwrap()
+        .downcast::<gst::Pipeline>()
+        .unwrap();
+        let made: Arc<Mutex<Vec<Vec<u8>>>> = Arc::default();
+        let into = made.clone();
+        pipeline.by_name("out").unwrap().connect("handoff", false, move |values| {
+            let buffer = values[1].get::<gst::Buffer>().unwrap();
+            into.lock().unwrap().push(buffer.map_readable().unwrap().to_vec());
+            None
+        });
+        pipeline.set_state(gst::State::Playing).unwrap();
+        let ended = pipeline
+            .bus()
+            .unwrap()
+            .timed_pop_filtered(gst::ClockTime::from_seconds(120), &[gst::MessageType::Eos, gst::MessageType::Error]);
+        assert!(matches!(ended.unwrap().view(), gst::MessageView::Eos(_)));
+        pipeline.set_state(gst::State::Null).unwrap();
+        std::mem::take(&mut made.lock().unwrap())
+    }
+
+    fn bars(width: u32, height: u32, count: u32) -> Vec<Vec<u8>> {
+        let matrix = if height >= 720 { "bt709" } else { "bt601" };
+        frames(&format!(
+            "videotestsrc num-buffers={count} pattern=smpte \
+             ! video/x-raw,format=I420,width={width},height={height},framerate=30/1,colorimetry={matrix} \
+             ! x264enc tune=zerolatency speed-preset=veryfast bitrate=8000 key-int-max=30 \
+             ! video/x-h264,profile=constrained-baseline"
+        ))
+    }
+
+    fn turn(for_ms: u64) {
+        let until = Instant::now() + Duration::from_millis(for_ms);
+        while Instant::now() < until {
+            glib::MainContext::default().iteration(false);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    fn window(child: &gtk::Picture, width: i32, height: i32) -> gtk::Window {
+        let window = gtk::Window::builder().default_width(width).default_height(height).child(child).build();
+        window.present();
+        turn(300);
+        window
+    }
+
+    /// The pixels `video` shows, as RGBA.
+    fn seen(video: &LiveVideo, window: &gtk::Window) -> (i32, i32, Vec<u8>) {
+        let (width, height) = (video.paintable.intrinsic_width(), video.paintable.intrinsic_height());
+        let snapshot = gtk::Snapshot::new();
+        video.paintable.snapshot(&snapshot, f64::from(width), f64::from(height));
+        let node = snapshot.to_node().expect("a picture");
+        let area = gtk::graphene::Rect::new(0.0, 0.0, width as f32, height as f32);
+        let texture = window.renderer().unwrap().render_texture(node, Some(&area));
+        let mut download = gdk::TextureDownloader::new(&texture);
+        download.set_format(gdk::MemoryFormat::R8g8b8a8);
+        let (bytes, stride) = download.download_bytes();
+        assert_eq!(stride, width as usize * 4);
+        (width, height, bytes.to_vec())
+    }
+
+    fn known_decoders() -> Vec<String> {
+        std::env::var("KC_DECODERS").map(|names| names.split(',').map(str::to_owned).collect()).unwrap_or_default()
+    }
+
+    /// Each decoder of KC_DECODERS shows what the processor's does, through
+    /// size changes in one stream: `KC_RENDERER=gl KC_DECODERS=vah264dec
+    /// cargo test -p kc-ui live:: -- --ignored`.
+    #[gtk::test]
+    #[ignore = "needs a graphics card"]
+    fn the_card_shows_the_same_picture() {
+        let picture = gtk::Picture::new();
+        let window = window(&picture, 640, 360);
+        let sizes = [(1280, 720), (1920, 1080), (854, 480), (606, 1080), (1366, 768), (322, 182), (2560, 1440), (640, 360)];
+        let streams: Vec<_> = sizes.iter().map(|&(width, height)| bars(width, height, 6)).collect();
+        let show = |decoder: &[&str]| {
+            kc_media::decoders::use_only(decoder);
+            let feed = Arc::new(VideoFeed::default());
+            let video = LiveVideo::start(feed.clone()).unwrap();
+            picture.set_paintable(Some(&video.paintable));
+            let mut pictures = Vec::new();
+            for stream in &streams {
+                for frame in stream {
+                    feed.push(frame.clone(), kc_media::video::is_keyframe(frame));
+                    turn(20);
+                }
+                turn(200);
+                pictures.push(seen(&video, &window));
+            }
+            assert_eq!(video.progress().0, video.progress().1, "{decoder:?}: every frame at once");
+            (pictures, video.on_card())
+        };
+        let (expected, _) = show(&[]);
+        // The processor's are the bars: red and blue at the right.
+        for (width, height, pixels) in &expected {
+            let at = |bar: i32| {
+                let start = ((height / 4 * width + width * (2 * bar + 1) / 14) * 4) as usize;
+                [pixels[start], pixels[start + 1], pixels[start + 2]]
+            };
+            assert!(matches!(at(5), [(150..), 0..40, 0..40]) && matches!(at(6), [0..40, 0..40, (150..)]), "{:?} {:?}", at(5), at(6));
+        }
+        for decoder in known_decoders() {
+            let (got, on_card) = show(&[&decoder]);
+            assert!(on_card, "{decoder} fell back");
+            for ((size, expected), got) in sizes.iter().zip(&expected).zip(&got) {
+                assert_eq!((expected.0, expected.1), (size.0 as i32, size.1 as i32));
+                assert_eq!((got.0, got.1), (expected.0, expected.1), "{decoder}");
+                let off = |range: std::ops::Range<usize>| {
+                    let far: Vec<u8> =
+                        expected.2[range.clone()].iter().zip(&got.2[range]).map(|(a, b)| a.abs_diff(*b)).collect();
+                    let mean = far.iter().map(|&far| f64::from(far)).sum::<f64>() / far.len() as f64;
+                    (mean, far.iter().filter(|&&far| far > 24).count() as f64 / far.len() as f64)
+                };
+                let row = size.0 as usize * 4;
+                let (whole, last_rows) = (off(0..expected.2.len()), off(expected.2.len() - 2 * row..expected.2.len()));
+                eprintln!("{decoder} {size:?}: off by {whole:?}, last rows {last_rows:?}");
+                assert!(whole.0 < 2.0 && whole.1 < 0.02, "{decoder} {size:?} {whole:?}");
+                assert!(last_rows.0 < 3.0 && last_rows.1 < 0.03, "{decoder} {size:?} {last_rows:?}");
+            }
+        }
+        kc_media::decoders::use_only(&[]);
+    }
+
+    /// What showing KC_BENCH (an H.264 file, played at 60 a second) costs.
+    #[gtk::test]
+    #[ignore = "a measurement"]
+    fn cost_of_a_stream() {
+        let all = frames(&format!("filesrc location={}", std::env::var("KC_BENCH").unwrap()));
+        let decoders = known_decoders();
+        kc_media::decoders::use_only(&decoders.iter().map(String::as_str).collect::<Vec<_>>());
+        let picture = gtk::Picture::new();
+        let window = window(&picture, 1600, 900);
+        eprintln!("drawing with {}", window.renderer().unwrap().type_());
+        let feed = Arc::new(VideoFeed::default());
+        let began = Instant::now();
+        let video = LiveVideo::start(feed.clone()).unwrap();
+        let started_ms = began.elapsed().as_secs_f32() * 1000.0;
+        picture.set_paintable(Some(&video.paintable));
+        // When each frame went in: the picture shown is the one last decoded.
+        let pushed: Arc<Mutex<Vec<Instant>>> = Arc::default();
+        let delays: Rc<RefCell<Vec<f32>>> = Rc::default();
+        let (last, into) = (pushed.clone(), delays.clone());
+        let decoded = video.decoder.counter();
+        video.paintable.connect_invalidate_contents(move |_| {
+            let made = decoded.load(std::sync::atomic::Ordering::Relaxed) as usize;
+            if let Some(at) = made.checked_sub(1).and_then(|last_made| last.lock().unwrap().get(last_made).copied()) {
+                into.borrow_mut().push(at.elapsed().as_secs_f32() * 1000.0);
+            }
+        });
+        let used = || {
+            // SAFETY: an all-zero rusage is valid, and the call fills it.
+            let usage = unsafe {
+                let mut usage: libc::rusage = std::mem::zeroed();
+                libc::getrusage(libc::RUSAGE_SELF, &mut usage);
+                usage
+            };
+            let time = |time: libc::timeval| time.tv_sec as f64 + time.tv_usec as f64 / 1e6;
+            time(usage.ru_utime) + time(usage.ru_stime)
+        };
+        let into = feed.clone();
+        let pusher = std::thread::spawn(move || {
+            let began = Instant::now();
+            for (index, frame) in all.into_iter().enumerate() {
+                let due = Duration::from_micros(index as u64 * 16_667);
+                std::thread::sleep(due.saturating_sub(began.elapsed()));
+                let keyframe = kc_media::video::is_keyframe(&frame);
+                pushed.lock().unwrap().push(Instant::now());
+                into.push(frame, keyframe);
+            }
+        });
+        let ran = Instant::now();
+        let mut first = None;
+        let mut from = None;
+        while !pusher.is_finished() {
+            glib::MainContext::default().iteration(false);
+            std::thread::sleep(Duration::from_micros(300));
+            if first.is_none() && !delays.borrow().is_empty() {
+                first = Some(ran.elapsed().as_secs_f32() * 1000.0);
+            }
+            if from.is_none() && ran.elapsed() > Duration::from_secs(2) {
+                from = Some((used(), Instant::now()));
+            }
+        }
+        let (before, at) = from.unwrap();
+        let percent = (used() - before) / at.elapsed().as_secs_f64() * 100.0;
+        let mut delays = delays.borrow().clone();
+        let shown = delays.len();
+        delays.sort_by(f32::total_cmp);
+        println!(
+            "{decoders:?} on_card={} processor={percent:.1}% start={started_ms:.1}ms first={first:.1?}ms \
+             delay median={:.2} p95={:.2} worst={:.2} ms shown={shown} stats={:?}",
+            video.on_card(),
+            delays[shown / 2],
+            delays[shown * 95 / 100],
+            delays[shown - 1],
+            video.progress(),
+        );
     }
 }

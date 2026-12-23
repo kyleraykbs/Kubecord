@@ -30,6 +30,7 @@ pub fn build_app() -> adw::Application {
     // of) an instance that is already open.
     let flags = if std::env::var_os("KUBECORD_SCREENSHOT").is_some()
         || std::env::var_os("KUBECORD_DEMO").is_some()
+        || std::env::var_os("KUBECORD_VIDEO_DEMO").is_some()
         || std::env::var_os("KUBECORD_ACTIVITY").is_some()
         || std::env::var_os("KUBECORD_ACTIVITY_JOIN").is_some()
     {
@@ -46,7 +47,7 @@ pub fn build_app() -> adw::Application {
 /// Runs the GTK main loop with a background Tokio runtime.
 pub fn run() -> glib::ExitCode {
     // A demo or screenshot runs beside an open Kubecord.
-    let beside = ["KUBECORD_SCREENSHOT", "KUBECORD_DEMO", "KUBECORD_ACTIVITY", "KUBECORD_ACTIVITY_JOIN"]
+    let beside = ["KUBECORD_SCREENSHOT", "KUBECORD_DEMO", "KUBECORD_VIDEO_DEMO", "KUBECORD_ACTIVITY", "KUBECORD_ACTIVITY_JOIN"]
         .iter()
         .any(|name| std::env::var_os(name).is_some());
     if !beside && crate::platform::another_is_running() {
@@ -59,6 +60,8 @@ pub fn run() -> glib::ExitCode {
         Ok(()) => tracing::info!("gstreamer screen capture plugin preloaded"),
         Err(error) => tracing::warn!(%error, "could not preload the screen capture plugin"),
     }
+    #[cfg(target_os = "linux")]
+    kc_media::decoders::try_later();
     // A watchdog on a plain OS thread, to compare against the main-loop one.
     // If both stall together the whole process was starved of CPU (heavy
     // encode/decode); if only the main-loop watchdog stalls, the main thread
