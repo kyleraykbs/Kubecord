@@ -244,7 +244,7 @@ fun CaptchaView(captcha: Captcha, answered: (String?) -> Unit) {
         Column(Modifier.systemBarsPadding().imePadding()) {
             Row(Modifier.fillMaxWidth().padding(4.dp), verticalAlignment = Alignment.CenterVertically) {
                 IconButton({ answered(null) }) { Icon(painterResource(R.drawable.close), "Close") }
-                Text("Discord wants a captcha before it signs you in.", Modifier.padding(horizontal = 8.dp))
+                Text("Discord wants to make sure you're human.", Modifier.padding(horizontal = 8.dp))
             }
             Problem(problem)
             AndroidView(

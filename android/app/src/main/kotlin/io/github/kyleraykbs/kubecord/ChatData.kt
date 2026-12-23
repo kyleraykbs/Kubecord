@@ -151,3 +151,94 @@ data class FormField(
     val max: Int = 4000,
     val choices: List<Choice> = emptyList(),
 )
+
+/** What was typed and not sent, and what each completed part is sent as. */
+@Serializable
+data class Draft(val text: String, val tokens: List<List<String>> = emptyList())
+
+@Serializable
+data class Drafts(val account: String, val drafts: Map<String, Draft> = emptyMap())
+
+@Immutable @Serializable
+data class Link(val channel: String, val message: String)
+
+@Immutable @Serializable
+data class MediaLink(val url: String, val name: String, val video: Boolean = false)
+
+@Immutable @Serializable
+data class Version(val text: List<Span> = emptyList(), val millis: Long = 0)
+
+@Immutable @Serializable
+data class Game(val name: String, val icon: String? = null)
+
+/** The message a link leads to; [instead] of text, what it holds. */
+@Immutable @Serializable
+data class Linked(
+    val channel: String,
+    val message: String,
+    val name: String,
+    val color: Int? = null,
+    val avatar: String,
+    val millis: Long = 0,
+    val text: List<Span> = emptyList(),
+    val instead: String? = null,
+    val picture: Picture? = null,
+    val place: String = "",
+)
+
+/** The server an invite leads to, made at [since]. */
+@Immutable @Serializable
+data class Invitation(
+    val code: String,
+    val server: String,
+    val name: String,
+    val icon: String? = null,
+    val online: Int = 0,
+    val members: Int = 0,
+    val since: Long = 0,
+    val joined: Boolean = false,
+)
+
+@Immutable @Serializable
+data class Reactor(val name: String, val username: String, val avatar: String)
+
+@Immutable @Serializable
+data class Reactors(val people: List<Reactor> = emptyList(), val more: Int = 0)
+
+/** A stretch of code in one colour. */
+@Immutable @Serializable
+data class CodeRun(val text: String, val color: Int, val bold: Boolean = false, val italic: Boolean = false)
+
+@Serializable
+data class KeepPair(val text: String, val media: String)
+
+@Serializable
+data class LogKinds(val viewed: Boolean, val notifying: Boolean, val other: Boolean, val pinned: Boolean)
+
+/** kc-app's `LoggerPrefs`, by its own names. */
+@Serializable
+data class LogPrefs(
+    val viewed: KeepPair,
+    val notifying: KeepPair,
+    val other: KeepPair,
+    @SerialName("pinned_servers") val pinnedServers: KeepPair,
+    @SerialName("pinned_dms") val pinnedDms: KeepPair,
+    @SerialName("pinned_people") val pinnedPeople: KeepPair,
+    @SerialName("per_message_mb") val perMessage: Int,
+    @SerialName("week_cap_mb") val week: Int,
+    @SerialName("month_cap_mb") val month: Int,
+    @SerialName("year_cap_mb") val year: Int,
+    val collect: LogKinds,
+)
+
+@Serializable
+data class LogKeep(val key: String, val label: String)
+
+@Serializable
+data class LogState(
+    val prefs: LogPrefs,
+    val keeps: List<LogKeep>,
+    val messages: Long = 0,
+    val deleted: Long = 0,
+    val bytes: Long = 0,
+)

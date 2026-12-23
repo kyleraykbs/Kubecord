@@ -26,6 +26,8 @@ object Prefs {
     var playGifs by switch("play-gifs", true)
     /** Whether others see that you are typing. */
     var showTyping by switch("show-typing", true)
+    /** Whether trackers are taken off the links you send. */
+    var cleanLinks by switch("clean-links", true)
 
     fun load(context: Context) {
         val opened = context.getSharedPreferences("settings", Context.MODE_PRIVATE)

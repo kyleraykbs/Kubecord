@@ -165,6 +165,27 @@ pub async fn fetch_to_save(url: &str) -> Result<Vec<u8>> {
     fetch_up_to(url, MAX_SAVE_BYTES).await
 }
 
+/// [`fetch_to_save`], written to `path` as it arrives rather than held in
+/// memory (a phone has little).
+pub async fn save(url: &str, path: &std::path::Path) -> Result<()> {
+    use futures_util::StreamExt as _;
+    use std::io::Write as _;
+    let response = CLIENT.get(url).send().await?.error_for_status()?;
+    let disk = |error: std::io::Error| crate::Error::Other(error.to_string());
+    let mut file = std::fs::File::create(path).map_err(disk)?;
+    let mut total = 0;
+    let mut body = response.bytes_stream();
+    while let Some(piece) = body.next().await {
+        let piece = piece?;
+        total += piece.len();
+        if total > MAX_SAVE_BYTES {
+            return Err(crate::Error::TooLarge);
+        }
+        file.write_all(&piece).map_err(disk)?;
+    }
+    Ok(())
+}
+
 async fn fetch_up_to(url: &str, most: usize) -> Result<Vec<u8>> {
     let response = CLIENT.get(url).send().await?.error_for_status()?;
     if response

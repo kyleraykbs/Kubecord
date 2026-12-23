@@ -92,6 +92,16 @@ class AppModel(
     /** Voice channels and calls. */
     val calls = CallModel(scope, order, bridge)
 
+    /** The voice message being recorded. */
+    val voice = VoiceRecorder(scope, calls)
+
+    /** Saves and shares what is in messages. */
+    val saver = Saver(scope, ::say)
+
+    /** Files picked that are over the limit, asked about one by one. */
+    var tooLarge by mutableStateOf(emptyList<TooLarge>())
+        private set
+
     private val noticeQueue = Channel<String>(Channel.BUFFERED)
     val notices = noticeQueue.receiveAsFlow()
 
@@ -131,15 +141,25 @@ class AppModel(
                 "captcha" -> captcha = Captcha(event.page, event.userAgent)
                 "notice" -> noticeQueue.send(event.text)
                 "signedIn" -> captcha = null
+                "joined" -> {
+                    joined = event.server
+                    openJoined()
+                }
                 // A refused command, or a message that was not sent.
-                "restore" -> if (drafts[event.channel].isNullOrEmpty()) drafts[event.channel] = event.text
+                "restore" -> if (drafts[event.channel].isNullOrEmpty()) {
+                    drafts[event.channel] = event.text
+                    keepDraft(event.channel)
+                }
             }
         }
     }
 
     private suspend fun refresh(what: List<String>) {
         for (part in what) when (part) {
-            "session" -> read<SessionState>("session")?.let { session = it }
+            "session" -> read<SessionState>("session")?.let {
+                session = it
+                loadDrafts()
+            }
             "login" -> read<LoginState>("login")?.let { login = it }
             "servers" -> servers = read<List<RailItem>>("servers").orEmpty()
             "dms" -> dms = read<List<DmRow>>("dms").orEmpty()
@@ -148,7 +168,27 @@ class AppModel(
             "typing" -> typing = read<String>("typingLine").orEmpty()
         }
         if ("servers" in what || "session" in what) openWanted()
+        if ("servers" in what) openJoined()
     }
+
+    /** Whose drafts are here. */
+    private var draftsOf: String? = null
+
+    /** What was typed before the app was last closed. */
+    private suspend fun loadDrafts() {
+        if (!session.signedIn || draftsOf != null) return
+        val kept = read<Drafts>("drafts") ?: return
+        if (draftsOf != null) return
+        draftsOf = kept.account
+        for ((channel, draft) in kept.drafts) {
+            if (!drafts[channel].isNullOrEmpty()) continue
+            drafts[channel] = draft.text
+            draft.tokens.forEach { talk.note(channel, it[0], it[1]) }
+        }
+    }
+
+    private fun keepDraft(channel: String) =
+        tell("keepDraft", "channel" to channel, "text" to drafts[channel].orEmpty(), "tokens" to talk.tokensFor(channel))
 
     private suspend inline fun <reified T : Any> read(what: String, vararg fields: Pair<String, Any?>): T? =
         withContext(order) { json.decodeFromString(serializer<T?>(), bridge.ask(what, *fields)) }
@@ -193,6 +233,9 @@ class AppModel(
 
     private fun closeAll() {
         wanted = null
+        joined = null
+        voice.discard()
+        tooLarge = emptyList()
         server = null
         calls.watch(null)
         channel = null
@@ -201,6 +244,7 @@ class AppModel(
         settingsShown = false
         channels = emptyList()
         drafts.clear()
+        draftsOf = null
         replies.clear()
         for (files in uploads.values) files.forEach { it.file.delete() }
         uploads.clear()
@@ -269,6 +313,22 @@ class AppModel(
         reading(atNewest)
     }
 
+    /** A server just joined, to open once it is there. */
+    private var joined: String? = null
+
+    private fun openJoined() {
+        val server = servers.flatMap { it.servers }.firstOrNull { it.id == joined } ?: return
+        joined = null
+        goToServer(server.id)
+    }
+
+    /** Shows a server's channels, in place of the chat. */
+    fun goToServer(id: String) {
+        val server = servers.flatMap { it.servers }.firstOrNull { it.id == id } ?: return
+        showServer(server)
+        showChat(false)
+    }
+
     /** From a notification, which may have started the app. */
     fun openFromOutside(id: String) {
         wanted = id
@@ -326,6 +386,7 @@ class AppModel(
             return
         }
         drafts[open] = text
+        keepDraft(open)
         // As the web client: nothing while the text starts with a slash.
         if (Prefs.showTyping && text.isNotBlank() && !text.startsWith("/")) tell("typing")
     }
@@ -342,11 +403,12 @@ class AppModel(
         val ping = talk.ping
         talk.ping = true
         drafts.remove(open)
+        keepDraft(open)
         uploads.remove(open)
         scope.launch {
             val sent = read<Boolean>(
                 "send", "channel" to open, "text" to text, "replyTo" to reply?.id,
-                "tokens" to tokens, "mention" to ping, "files" to JSONArray(files.map(Upload::toJson)),
+                "tokens" to tokens, "mention" to ping, "clean" to Prefs.cleanLinks, "files" to JSONArray(files.map(Upload::toJson)),
             ) == true
             // Not sent (too long, say): the text goes back unless something
             // new was typed.
@@ -354,6 +416,7 @@ class AppModel(
                 if (drafts[open].isNullOrEmpty()) {
                     drafts[open] = text
                     if (kept != null) talk.tokens[open] = kept
+                    keepDraft(open)
                 }
                 if (reply != null) replies.putIfAbsent(open, reply)
                 if (files.isNotEmpty()) uploads[open] = files + uploads[open].orEmpty()
@@ -367,7 +430,7 @@ class AppModel(
         if (text.isBlank()) return
         editing = null
         scope.launch {
-            val taken = read<Boolean>("edit", "channel" to open, "message" to message.id, "text" to text, "tokens" to talk.tokensFor(EDIT)) == true
+            val taken = read<Boolean>("edit", "channel" to open, "message" to message.id, "text" to text, "tokens" to talk.tokensFor(EDIT), "clean" to Prefs.cleanLinks) == true
             if (!taken && editing == null && channel == open) {
                 editing = message
                 editText = text
@@ -422,9 +485,48 @@ class AppModel(
                 }
                 withContext(Dispatchers.IO) { Upload.copy(app, uri, limit) }
                     .onSuccess { uploads[open] = uploads[open].orEmpty() + it }
-                    .onFailure { noticeQueue.send((it as? TooLarge)?.message ?: "That file could not be read") }
+                    .onFailure {
+                        if (it is TooLarge) tooLarge = tooLarge + it.also { large -> large.channel = open }
+                        else noticeQueue.send("That file could not be read")
+                    }
             }
         }
+    }
+
+    /** What to do with the first of [tooLarge] is decided: [fitted] goes
+     * with the message in its place. */
+    fun answerTooLarge(large: TooLarge, fitted: Upload? = null) {
+        tooLarge = tooLarge - large
+        if (fitted != null) uploads[large.channel] = uploads[large.channel].orEmpty() + fitted
+    }
+
+    /** Sends the recording; it stays to be tried again when that fails. */
+    fun sendVoice() {
+        val reply = voice.replyTo
+        scope.launch {
+            val clip = voice.finish() ?: return@launch
+            if (clip.millis < VoiceRecorder.SHORTEST) {
+                voice.discard()
+                return@launch noticeQueue.send("Too short to send")
+            }
+            voice.sending = true
+            talk.find<Boolean>(
+                "sendVoice", "channel" to clip.channel, "path" to clip.file.path, "seconds" to clip.millis / 1000.0,
+                "levels" to JSONArray(clip.levels.map { it.toDouble() }), "replyTo" to reply?.id,
+            ).onSuccess { voice.discard() }.onFailure {
+                voice.sending = false
+                noticeQueue.send("Could not send the voice message: ${it.message}")
+            }
+        }
+    }
+
+    /** Starts recording for the open channel; the reply being written goes
+     * with it. */
+    fun record(context: Context) {
+        val open = channel ?: return
+        if (calls.call != null) return say("You can record once the call has ended.")
+        if (voice.start(context.applicationContext, open, replies[open])) replies.remove(open)
+        else say("The microphone could not be used")
     }
 
     fun detach(upload: Upload) {

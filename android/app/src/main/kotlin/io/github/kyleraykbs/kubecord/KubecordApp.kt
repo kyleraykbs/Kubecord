@@ -15,6 +15,7 @@ open class KubecordApp : Application() {
     protected open fun startCore(config: String) {
         Media.source = Core::media
         RemoteFile.source = Core::mediaPart
+        Saver.source = Core::save
         LivePictures.source = CallVideo::next
         CallVideo.use(calls.capture)
         Core.start(config, ::onEvent)
@@ -37,6 +38,8 @@ open class KubecordApp : Application() {
         super.onCreate()
         Prefs.load(this)
         Upload.clear(this)
+        Saver.clear(this)
+        VoiceRecorder.clear(this)
         Media.cacheIn(cacheDir.resolve("media"))
         tokens = TokenStore(this)
         notifications = Notifications(this, bridge)
