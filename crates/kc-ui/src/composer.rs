@@ -368,6 +368,12 @@ impl AppState {
         // than their paths), and pasting an image attaches it.
         let app = self.clone();
         self.composer.connect_paste_clipboard(move |view| {
+            let copied = crate::platform::copied_files();
+            if !copied.is_empty() {
+                view.stop_signal_emission_by_name("paste-clipboard");
+                app.attach_files(copied.iter().map(gtk::gio::File::for_path).collect());
+                return;
+            }
             let clipboard = view.clipboard();
             let formats = clipboard.formats();
             if formats.contains_type(gtk::gdk::FileList::static_type()) {
@@ -3590,11 +3596,11 @@ pub(crate) fn is_picture(name: &str, bytes: &[u8]) -> bool {
     upload_kind(name, bytes) == UploadKind::Picture
 }
 
-/// Pastes the clipboard's text into `view` at the cursor, over any
-/// selection, as GTK's own paste would.
 /// Whether the clipboard holds something the message box attaches.
 fn pastes_as_upload(formats: &gtk::gdk::ContentFormats) -> bool {
-    formats.contains_type(gtk::gdk::FileList::static_type()) || formats.contains_type(gtk::gdk::Texture::static_type())
+    formats.contains_type(gtk::gdk::FileList::static_type())
+        || formats.contains_type(gtk::gdk::Texture::static_type())
+        || crate::platform::has_copied_files()
 }
 
 /// Makes Paste in `view`'s right-click menu work for pictures and files.
@@ -3633,6 +3639,8 @@ fn paste_what_is_not_text(view: &gtk::TextView) {
     });
 }
 
+/// Pastes the clipboard's text into `view` at the cursor, over any
+/// selection, as GTK's own paste would.
 fn paste_text(view: &gtk::TextView) {
     let view = view.clone();
     view.clipboard().read_text_async(gtk::gio::Cancellable::NONE, move |result| {
