@@ -2144,10 +2144,12 @@ name = "kc-android"
 version = "2.1.1"
 dependencies = [
  "async-channel",
+ "emojis",
  "jni",
  "kc-app",
  "kc-audio",
  "kc-core",
+ "kc-gateway",
  "kc-http",
  "kc-state",
  "serde",

@@ -1504,12 +1504,10 @@ impl AppState {
 }
 
 impl AppState {
-    /// The ringing card for a call to us, centred over the window as in
-    /// Discord: who is calling, Decline and Accept.
+    /// The ringing card for a call to us, over the top of the window: who is
+    /// calling, Decline and Accept. It never takes the keyboard. As a dialog
+    /// with Accept focused, it had whoever was typing join the call.
     pub(crate) fn show_incoming_call(self: &Rc<Self>, channel_id: Snowflake) {
-        use libadwaita as adw;
-        use libadwaita::prelude::*;
-
         if self
             .incoming_call
             .borrow()
@@ -1519,7 +1517,7 @@ impl AppState {
             return;
         }
         if let Some((_, old)) = self.incoming_call.borrow_mut().take() {
-            old.close();
+            take_down(&old);
         }
         let Some(caller) = self
             .with_session(|session| {
@@ -1552,11 +1550,17 @@ impl AppState {
         };
         let (name, avatar_url) = caller;
 
-        let dialog = adw::Dialog::new();
-        dialog.set_title("Incoming Call");
-        dialog.set_content_width(300);
+        // Not autohide: that is what takes the keyboard (and a click
+        // elsewhere would close it). A popover is above dialogs too.
+        let popover = gtk::Popover::new();
+        popover.set_autohide(false);
+        popover.set_has_arrow(false);
+        popover.set_position(gtk::PositionType::Bottom);
+        popover.set_parent(&self.window);
+        popover.set_pointing_to(Some(&gtk::gdk::Rectangle::new(self.window.width() / 2, 48, 1, 1)));
         let card = gtk::Box::new(gtk::Orientation::Vertical, 6);
-        card.set_margin_top(28);
+        card.set_size_request(260, -1);
+        card.set_margin_top(20);
         card.set_margin_bottom(24);
         card.set_margin_start(24);
         card.set_margin_end(24);
@@ -1586,8 +1590,22 @@ impl AppState {
         buttons.append(&decline);
         buttons.append(&accept);
         card.append(&buttons);
-        dialog.set_child(Some(&card));
-        dialog.set_focus(Some(&accept));
+        let hide = gtk::Button::from_icon_name("window-close-symbolic");
+        hide.set_tooltip_text(Some("Hide without answering"));
+        hide.add_css_class("flat");
+        hide.add_css_class("circular");
+        hide.set_halign(gtk::Align::End);
+        hide.set_valign(gtk::Align::Start);
+        for button in [&decline, &accept, &hide] {
+            // Only a click answers.
+            button.set_focusable(false);
+        }
+        let layers = gtk::Overlay::new();
+        layers.set_child(Some(&card));
+        layers.add_overlay(&hide);
+        popover.set_child(Some(&layers));
+        let app = self.clone();
+        hide.connect_clicked(move |_| app.dismiss_incoming_call(channel_id));
 
         let app = self.clone();
         decline.connect_clicked(move |_| {
@@ -1625,19 +1643,8 @@ impl AppState {
                 app.join_call(&channel);
             }
         });
-        // Closed any other way (Escape, a click outside), the card just goes.
-        let app = Rc::downgrade(self);
-        dialog.connect_closed(move |closed| {
-            if let Some(app) = app.upgrade() {
-                let mut current = app.incoming_call.borrow_mut();
-                if current.as_ref().is_some_and(|(_, dialog)| dialog == closed) {
-                    current.take();
-                    app.stop_ring(false);
-                }
-            }
-        });
-        dialog.present(Some(&self.window));
-        *self.incoming_call.borrow_mut() = Some((channel_id, dialog));
+        popover.popup();
+        *self.incoming_call.borrow_mut() = Some((channel_id, popover));
         if !self.do_not_disturb() {
             self.start_ring(channel_id, false);
         }
@@ -1645,25 +1652,30 @@ impl AppState {
 
     /// Takes the ringing card for `channel_id` away, if it shows.
     pub(crate) fn dismiss_incoming_call(&self, channel_id: Snowflake) {
-        use libadwaita::prelude::*;
-
         self.withdraw_call_notification(channel_id);
         self.stop_ring(false);
-        let dialog = {
+        let card = {
             let mut current = self.incoming_call.borrow_mut();
             if current
                 .as_ref()
                 .is_some_and(|(ringing, _)| *ringing == channel_id)
             {
-                current.take().map(|(_, dialog)| dialog)
+                current.take().map(|(_, card)| card)
             } else {
                 None
             }
         };
-        if let Some(dialog) = dialog {
-            dialog.close();
+        if let Some(card) = card {
+            take_down(&card);
         }
     }
+}
+
+/// Closes a ringing card for good, after its button's click has run.
+fn take_down(card: &gtk::Popover) {
+    card.popdown();
+    let card = card.clone();
+    gtk::glib::idle_add_local_once(move || card.unparent());
 }
 
 #[cfg(test)]

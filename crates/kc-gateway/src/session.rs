@@ -32,6 +32,40 @@ const AFTER_READY: Duration = Duration::from_millis(600);
 /// one has to answer once the network under it changed.
 const OPENING: Duration = Duration::from_secs(30);
 const STILL_THERE: Duration = Duration::from_secs(15);
+/// The waits between attempts, doubling from the first to the last.
+const FIRST_WAIT: Duration = Duration::from_secs(1);
+const LAST_WAIT: Duration = Duration::from_secs(30);
+
+/// How long to wait before the next connection, given how the last one
+/// ended. `backoff` is the wait that is due by itself.
+fn wait_after(outcome: Outcome, established: bool, backoff: &mut Duration) -> Duration {
+    // A connection that got as far as READY or RESUMED was healthy: the next
+    // drop starts the backoff over.
+    if established {
+        *backoff = FIRST_WAIT;
+    }
+    // Discord answered, so it can be reached: only the old session is gone.
+    // A new one may be asked for after 1 to 5 s (Discord's documentation;
+    // the Chrome captures hold no refused resume). If that is refused too,
+    // the backoff grows again.
+    if matches!(outcome, Outcome::ResumeRefused) {
+        *backoff = FIRST_WAIT * 2;
+        return Duration::from_secs(1) + Duration::from_secs(4).mul_f64(random_fraction());
+    }
+    let wait = *backoff;
+    *backoff = (wait * 2).min(LAST_WAIT);
+    wait
+}
+
+/// What an invalid session (op 9) means for the connection it came on.
+fn invalid_session(resumable: bool, resuming: bool, established: bool) -> Outcome {
+    if !resumable && resuming && !established {
+        Outcome::ResumeRefused
+    } else {
+        Outcome::Reconnect { resumable }
+    }
+}
+
 /// The member-list range the web client asks for first: the top hundred
 /// rows, and only those until the list is scrolled (Chrome captures,
 /// 2026-11-23).
@@ -208,6 +242,8 @@ pub enum GatewayEvent {
     Reconnect,
     /// Session is not resumable (op 9).
     InvalidSession { resumable: bool },
+    /// The connection is gone; another follows by itself.
+    Dropped,
     /// Discord closed the socket. When `fatal` (bad token, invalid
     /// intents, ...) the loop stops; otherwise it reconnects by itself.
     Closed {
@@ -220,6 +256,8 @@ pub enum GatewayEvent {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Outcome {
     Reconnect { resumable: bool },
+    /// Discord answered, but the old session cannot be resumed.
+    ResumeRefused,
     Fatal,
 }
 
@@ -563,12 +601,12 @@ impl Gateway {
             identifies: 0,
             presence: None,
         };
-        let mut backoff_ms = 1_000u64;
+        let mut backoff = FIRST_WAIT;
         let mut link = Link::new();
 
         loop {
             if link.online().await {
-                backoff_ms = 1_000;
+                backoff = FIRST_WAIT;
             }
             link::tell(Pulse::Connecting);
             let mut established = false;
@@ -576,26 +614,24 @@ impl Gateway {
                 .connect_once(&mut session, &events, &mut commands, &mut established, &mut link)
                 .await;
             link::tell(Pulse::Down);
-            // A connection that got as far as READY or RESUMED was healthy:
-            // the next drop starts the backoff over.
-            if established {
-                backoff_ms = 1_000;
-            }
-            match outcome {
+            let resumable = match outcome {
                 Outcome::Fatal => {
                     info!("gateway stopped after fatal close");
                     return;
                 }
-                Outcome::Reconnect { resumable } => {
-                    if !resumable {
-                        session.id = None;
-                        session.resume_url = None;
-                        session.seq = None;
-                    }
-                    warn!(backoff_ms, resumable, "gateway reconnecting");
-                    let another_network = link.rest(Duration::from_millis(backoff_ms)).await;
-                    backoff_ms = if another_network { 1_000 } else { (backoff_ms * 2).min(30_000) };
-                }
+                Outcome::ResumeRefused => false,
+                Outcome::Reconnect { resumable } => resumable,
+            };
+            let _ = events.send(GatewayEvent::Dropped);
+            if !resumable {
+                session.id = None;
+                session.resume_url = None;
+                session.seq = None;
+            }
+            let wait = wait_after(outcome, established, &mut backoff);
+            warn!(wait_ms = wait.as_millis() as u64, resumable, "gateway reconnecting");
+            if link.rest(wait).await {
+                backoff = FIRST_WAIT;
             }
         }
     }
@@ -608,6 +644,7 @@ impl Gateway {
         established: &mut bool,
         link: &mut Link,
     ) -> Outcome {
+        let resuming = session.id.is_some();
         let url = match (&session.id, &session.resume_url) {
             (Some(_), Some(resume)) => gateway_url(resume),
             _ => gateway_url(DEFAULT_GATEWAY),
@@ -791,6 +828,7 @@ impl Gateway {
                     return Outcome::Reconnect { resumable: true };
                 }
                 news = link.news() => match news {
+                    News::Back => {}
                     // Asleep, the timers above stood still.
                     News::Woken => {
                         if answer_by.is_some_and(|by| by.until().is_zero()) {
@@ -870,6 +908,7 @@ impl Gateway {
                                     if name == "RESUMED" {
                                         *established = true;
                                         link::tell(Pulse::Up);
+                                        link::tell(Pulse::Quiet);
                                         info!(seq = ?session.seq, "gateway resumed");
                                         let _ = events.send(GatewayEvent::Resumed);
                                     }
@@ -896,7 +935,7 @@ impl Gateway {
                                     let resumable = value["d"].as_bool().unwrap_or(false);
                                     warn!(resumable, "gateway invalidated the session");
                                     let _ = events.send(GatewayEvent::InvalidSession { resumable });
-                                    return Outcome::Reconnect { resumable };
+                                    return invalid_session(resumable, resuming, *established);
                                 }
                                 10 => {}
                                 11 => {
@@ -1241,6 +1280,32 @@ mod tests {
         assert_eq!(pending.len(), 2, "{pending:?}");
         let keys: Vec<_> = pending[0]["d"]["subscriptions"].as_object().unwrap().keys().cloned().collect();
         assert_eq!(keys, ["1", "2"]);
+    }
+
+    #[test]
+    fn a_refused_resume_starts_the_backoff_over() {
+        // Grown over drops before it.
+        let mut backoff = LAST_WAIT;
+        let outcome = invalid_session(false, true, false);
+        assert!(matches!(outcome, Outcome::ResumeRefused));
+        for _ in 0..50 {
+            let wait = wait_after(outcome, false, &mut backoff);
+            assert!((1.0..=5.0).contains(&wait.as_secs_f64()), "{wait:?}");
+        }
+        assert_eq!(backoff, FIRST_WAIT * 2);
+    }
+
+    #[test]
+    fn a_refused_identify_keeps_backing_off() {
+        let mut backoff = FIRST_WAIT * 2;
+        let waits: Vec<u64> = (0..6)
+            .map(|_| wait_after(invalid_session(false, false, false), false, &mut backoff).as_secs())
+            .collect();
+        assert_eq!(waits, [2, 4, 8, 16, 30, 30]);
+        // "Try the resume again" does not start it over either.
+        assert_eq!(wait_after(invalid_session(true, true, false), false, &mut backoff), LAST_WAIT);
+        // Once a connection was healthy, it does.
+        assert_eq!(wait_after(Outcome::Reconnect { resumable: true }, true, &mut backoff), FIRST_WAIT);
     }
 
     #[test]

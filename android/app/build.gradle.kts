@@ -63,6 +63,13 @@ android {
             applicationIdSuffix = ".calltest"
             matchingFallbacks += "debug"
         }
+        // Beside the real app on a phone, with a made-up core (src/probe):
+        // tries the service and its alarms without an account.
+        create("probe") {
+            initWith(getByName("debug"))
+            applicationIdSuffix = ".probe"
+            matchingFallbacks += "debug"
+        }
     }
     testBuildType = "calltest"
     sourceSets["main"].jniLibs.srcDir(rustOut)

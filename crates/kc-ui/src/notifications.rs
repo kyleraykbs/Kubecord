@@ -100,28 +100,6 @@ pub(crate) fn title_for(author: &str, channel: Option<&str>, place: Option<&str>
     }
 }
 
-/// What the notification says when the text is hidden or empty.
-pub(crate) fn body_without_text(reason: NotifyReason, message: &Message, preview: bool) -> String {
-    if preview {
-        if !message.attachments.is_empty() {
-            return "Sent an attachment".to_owned();
-        }
-        if !message.sticker_items.is_empty() {
-            return "Sent a sticker".to_owned();
-        }
-        if !message.embeds.is_empty() {
-            return "Sent a link".to_owned();
-        }
-    }
-    match reason {
-        NotifyReason::Mention => "Mentioned you",
-        NotifyReason::RoleMention => "Mentioned a role you have",
-        NotifyReason::Everyone => "Mentioned everyone",
-        NotifyReason::DirectMessage | NotifyReason::Message => "New message",
-    }
-    .to_owned()
-}
-
 /// Builds the notification for a message, if it should notify.
 pub(crate) fn prepare(
     state: &State,
@@ -170,7 +148,7 @@ pub(crate) fn prepare(
         String::new()
     };
     let body = if text.is_empty() {
-        body_without_text(reason, message, prefs.notify_preview)
+        reason.without_text(message, prefs.notify_preview).to_owned()
     } else {
         text
     };
@@ -605,18 +583,16 @@ mod tests {
             {"id": "5", "filename": "a.png", "size": 1, "url": "u", "proxy_url": "p"}
         ]}));
         assert_eq!(
-            body_without_text(NotifyReason::Message, &file, true),
+            NotifyReason::Message.without_text(&file, true),
             "Sent an attachment"
         );
         // With previews off, nothing about the content is told.
         assert_eq!(
-            body_without_text(NotifyReason::Mention, &file, false),
+            NotifyReason::Mention.without_text(&file, false),
             "Mentioned you"
         );
         assert_eq!(
-            body_without_text(
-                NotifyReason::DirectMessage,
-                &message(serde_json::json!({})),
+            NotifyReason::DirectMessage.without_text(&message(serde_json::json!({})),
                 true
             ),
             "New message"

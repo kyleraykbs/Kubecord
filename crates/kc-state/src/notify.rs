@@ -30,6 +30,28 @@ impl NotifyReason {
     pub fn is_mention(self) -> bool {
         matches!(self, Self::Mention | Self::RoleMention | Self::Everyone)
     }
+
+    /// What a notification says when the message has no text, or its text is
+    /// not to be shown (`preview` off).
+    pub fn without_text(self, message: &Message, preview: bool) -> &'static str {
+        if preview {
+            if !message.attachments.is_empty() {
+                return "Sent an attachment";
+            }
+            if !message.sticker_items.is_empty() {
+                return "Sent a sticker";
+            }
+            if !message.embeds.is_empty() {
+                return "Sent a link";
+            }
+        }
+        match self {
+            Self::Mention => "Mentioned you",
+            Self::RoleMention => "Mentioned a role you have",
+            Self::Everyone => "Mentioned everyone",
+            Self::DirectMessage | Self::Message => "New message",
+        }
+    }
 }
 
 /// The user's own notification choices (kubecord's settings).
@@ -186,6 +208,21 @@ impl State {
         channel
             .guild_id
             .is_some_and(|guild_id| self.guild_muted(guild_id))
+    }
+
+    /// The facts [`decide`] needs about messages that arrived while there was
+    /// no connection: all that is known is that the channel counts mentions
+    /// (in a DM: any message).
+    pub fn missed_facts(&self, channel_id: Snowflake) -> MessageFacts {
+        let direct = self.channels.get(&channel_id).is_some_and(|channel| channel.guild_id.is_none());
+        MessageFacts {
+            direct,
+            mentions_me: !direct,
+            level: self.notification_level(channel_id),
+            muted: self.muted_anywhere(channel_id),
+            do_not_disturb: self.status.as_deref() == Some("dnd"),
+            ..MessageFacts::default()
+        }
     }
 
     /// The facts [`decide`] needs about a message in the store. `viewing`
