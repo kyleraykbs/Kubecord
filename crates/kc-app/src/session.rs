@@ -158,6 +158,10 @@ pub struct History {
     pub loading: bool,
     /// The first message of the channel has been loaded.
     pub reached_top: bool,
+    /// The oldest message shown when that was found. With a newer one
+    /// oldest again (the window dropped its far end, or was loaded anew)
+    /// there is more to load after all.
+    pub top: Option<Snowflake>,
     /// The first page could not be fetched.
     pub failed: bool,
 }

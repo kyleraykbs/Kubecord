@@ -2,6 +2,7 @@
 
 pub mod audio;
 pub mod decode;
+mod denoise;
 pub mod delay;
 pub mod devices;
 pub mod error;
