@@ -1772,3 +1772,10 @@ Demos: `KUBECORD_DEMO=places-…` (list at the top of `demo.rs`).
 - In ScreensTest: sheets and dialogs are windows of their own, so `picture()`
   does not show them, and changes made off the main thread need a wait on
   something drawn, not on the model.
+
+## A call taken over by another device (2026-12-22)
+
+- Discord allows one call per account. When another device of ours joined one, `handle_voice_state` took that device's voice session for our own and tried to keep the connection. Now each own voice state is compared with this connection's gateway session (`VoiceRuntime::gateway_session`, from READY):
+  - theirs with a channel while we are in a call → `taken_over`: the call, stream and watching end here and nothing is sent (a leave or stream delete could end what the other device just started), and the status line says why;
+  - theirs with no channel (it left), or while we join or rejoin → ignored.
+- Covered by the `another_device…` tests. Not seen against Discord yet.
