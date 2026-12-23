@@ -25,7 +25,15 @@ class MadeUpApp : KubecordApp() {
     val asked = CopyOnWriteArrayList<JSONObject>()
     var config = JSONObject()
 
-    override val bridge = Bridge { asked += JSONObject(it); "null" }
+    override val bridge = Bridge { request ->
+        val request = JSONObject(request).also { asked += it }
+        when (request.getString("do")) {
+            "call" -> call
+            "camera" -> "true"
+            else -> "null"
+        }
+    }
+    var call = "null"
     override fun startCore(config: String) {
         this.config = JSONObject(config)
     }
@@ -109,6 +117,42 @@ class ServiceTest {
         shadowOf(Looper.getMainLooper()).idle()
         assertNull(ringing())
         assertTrue(app.asked.none { it.getString("do") == "acceptCall" })
+    }
+
+    /** Another device took it over: nothing of it is left, and it is said. */
+    @Test
+    fun aCallThatEndsWithTheAppClosedSaysWhy() {
+        shadowOf(app).grantPermissions(Manifest.permission.POST_NOTIFICATIONS, Manifest.permission.RECORD_AUDIO, Manifest.permission.CAMERA)
+        val system = app.getSystemService(NotificationManager::class.java)
+        fun up(id: Int) = system.activeNotifications.firstOrNull { it.id == id }?.notification
+        fun changed(call: String, until: () -> Boolean) {
+            app.call = call
+            app.happen("""{"type": "callsChanged"}""")
+            val end = System.currentTimeMillis() + 5000
+            while (!until() && System.currentTimeMillis() < end) {
+                shadowOf(Looper.getMainLooper()).idle()
+                Thread.sleep(5)
+            }
+        }
+        changed("""{"channel": "14", "title": "Potting Shed", "state": "connected"}""") { shadowOf(app).peekNextStartedService() != null }
+        assertEquals(CallService::class.java.name, started)
+        // Not started: its recorder needs the Rust side. It goes with the service.
+        val service = Robolectric.buildService(CallService::class.java).create()
+        app.calls.capture.startCamera()
+        assertTrue(app.calls.capture.cameraOn)
+
+        app.happen("""{"type": "callEnded", "text": "You're in a call on another device now, so it ended here."}""")
+        changed("null") { shadowOf(service.get()).isStoppedBySelf }
+        assertTrue(shadowOf(service.get()).isStoppedBySelf)
+        assertEquals(false, app.calls.capture.cameraOn)
+        service.destroy()
+        assertNull(CallService.running)
+        val said = up(CallCenter.ENDED_ID)!!
+        assertEquals("You're in a call on another device now, so it ended here.", said.extras.getString("android.text"))
+        assertEquals("it makes no sound", NotificationManager.IMPORTANCE_LOW, system.getNotificationChannel(said.channelId).importance)
+        // The next call puts it away.
+        changed("""{"channel": "14", "title": "Potting Shed", "state": "connecting"}""") { up(CallCenter.ENDED_ID) == null }
+        assertNull(up(CallCenter.ENDED_ID))
     }
 
     @Test

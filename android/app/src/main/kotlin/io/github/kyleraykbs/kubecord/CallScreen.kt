@@ -99,7 +99,9 @@ fun CallScreen(
     if (ring != null) {
         RingScreen(ring, calls.call != null, { accept(ring.channel) }, { calls.decline(ring.channel) })
     } else {
-        calls.call?.let { InCall(calls, sound, it, stage, close, openChat) } ?: Box(Modifier.fillMaxSize())
+        calls.call?.let { InCall(calls, sound, it, stage, close, openChat) } ?: Box(Modifier.fillMaxSize().systemBarsPadding().padding(24.dp), Alignment.Center) {
+            calls.ended?.let { Text(it, style = MaterialTheme.typography.titleMedium, textAlign = TextAlign.Center) }
+        }
     }
 }
 

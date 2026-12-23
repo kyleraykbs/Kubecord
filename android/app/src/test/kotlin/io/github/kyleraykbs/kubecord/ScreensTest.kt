@@ -168,6 +168,16 @@ class ScreensTest {
     }
 
     @Test
+    fun theCallScreenSaysWhyItEnded() {
+        val model = model()
+        val sound = CallSoundChoice(RuntimeEnvironment.getApplication())
+        compose.setContent { KubecordTheme { Surface { CallScreen(model.calls, sound, {}, {}) } } }
+        model.onEvent("""{"type": "callEnded", "text": "You're in a call on another device now, so it ended here."}""")
+        compose.waitUntilAtLeastOneExists(hasText("another device", substring = true))
+        picture("call-ended")
+    }
+
+    @Test
     fun aCallOfTheOtherAccount() {
         val model = model()
         call = ELSEWHERE

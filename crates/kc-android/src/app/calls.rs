@@ -891,7 +891,9 @@ impl Shared {
                     self.leave_call();
                 }
                 if failed || !self.in_call() {
-                    self.notice(message);
+                    // Why it ended, said just after it did. An event of its
+                    // own: the app may not be on screen.
+                    self.say(json!({"type": "callEnded", "text": message}));
                 }
             }
             UiEvent::CallRinging {
@@ -922,7 +924,17 @@ impl Shared {
     /// for the account in front, whose lists show calls, and the call's own.
     pub(super) fn call_store_event(self: &Arc<Self>, account: AccountId, event: &StoreEvent) {
         let mine = {
-            let inner = self.lock();
+            let mut inner = self.lock();
+            // We are in the call that rings: answered on another device.
+            if let (StoreEvent::VoiceStateUpdated { .. }, Some((rung, channel))) = (event, inner.calls.ringing)
+                && rung == account
+                && inner.aside(account, |inner| inner.session.as_ref().is_some_and(|session| session.store.read(|state| {
+                    let me = state.my_id();
+                    state.voice_states.values().any(|voice| Some(voice.user_id) == me && voice.channel_id == Some(channel))
+                }))) == Some(true)
+            {
+                self.stop_ringing(&mut inner.calls, account, channel);
+            }
             let mine = inner.calls.account == Some(account);
             if !mine && inner.account != Some(account) {
                 return;

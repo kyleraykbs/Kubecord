@@ -1732,6 +1732,11 @@ No stage channels. Video is under "Video on Android" below.
   focus, which would put the call on hold. Clips (GIFs) are silent.
 - **Accept** is a slide on the call screen, and on the notification a tap
   that counts only 0.8 s after it appeared (`mayAccept`).
+- **Why a call ended by itself** (another device took it over, say) comes as a
+  `VoiceError` just after `VoiceLeft` and goes to Kotlin as `callEnded`: said
+  on the call screen for 4 s, else in the app, else in a silent notification.
+  The phone has no sound for a call's end. A ring stops by `CallRinging`, or
+  when our own voice state is in the channel that rings.
 - Ringing is a notification with the phone's ringtone and `FLAG_INSISTENT`;
   over the lock screen by full-screen intent, which Android 14 lets one turn
   off. Without the notification permission there is only a card in the app,

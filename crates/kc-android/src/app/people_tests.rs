@@ -668,3 +668,46 @@ fn joining_from_the_account_shown_leaves_the_call_on_the_other() {
     let call = phone.call();
     assert_eq!((&call["state"], &call["accountName"]), (&json!("connected"), &json!("Sky")));
 }
+
+#[test]
+fn a_call_taken_over_by_another_device_ends_here_and_says_so() {
+    const WHY: &str = "You're in a call on another device now, so it ended here.";
+    // Whether or not its account is the one shown.
+    for (me, back) in [(1028, false), (1029, true)] {
+        let (phone, _) = Phone::in_call_elsewhere(me);
+        if back {
+            phone.ask(json!({"do": "switchAccount", "account": "first"}));
+        }
+        phone.event(UiEvent::StreamStarted { account: ME });
+        phone.event(UiEvent::StreamStopped { account: ME });
+        phone.event(UiEvent::VoiceLeft { account: ME, lost: false });
+        phone.event(UiEvent::VoiceError { account: ME, message: WHY.into() });
+        assert_eq!(phone.told("callEnded")["text"], WHY);
+        assert_eq!((phone.call(), phone.sent()), (Value::Null, vec![]), "Discord is told nothing");
+    }
+}
+
+#[test]
+fn a_ring_answered_on_another_device_stops_here() {
+    let phone = Phone::new(1030, vec![]);
+    let second = phone.with_second();
+    let ring = |ringing| UiEvent::CallRinging { account: second, channel_id: THEIRS, ringing, anyone: ringing };
+    phone.event(ring(true));
+    phone.event(ring(false));
+    assert_eq!(phone.told("ringStopped")["channel"], "90");
+    // Or our being in it is heard of first.
+    phone.event(ring(true));
+    let store = phone.app.shared.lock().parked[&second].session.store.clone();
+    let joins = |user: &str| {
+        store.apply("VOICE_STATE_UPDATE", &json!({
+            "user_id": user, "guild_id": null, "channel_id": "90", "session_id": "elsewhere",
+        }));
+        let event = StoreEvent::VoiceStateUpdated { guild_id: None, user_id: Snowflake(user.parse().unwrap()) };
+        phone.event(UiEvent::StoreEvent { account: second, event });
+    };
+    joins("2");
+    assert_eq!(phone.count("ringStopped"), 1, "that is who calls");
+    joins("60");
+    assert_eq!(phone.count("ringStopped"), 2);
+    assert_eq!((phone.call(), phone.sent()), (Value::Null, vec![]));
+}

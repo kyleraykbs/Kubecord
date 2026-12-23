@@ -26,7 +26,7 @@ class Captcha(val page: String, val userAgent: String)
 class AppModel(
     private val tokens: TokenStore,
     /** Whether a screen is up: without one, nothing is read for it. */
-    private var inFront: Boolean = true,
+    inFront: Boolean = true,
     private val onLogOut: () -> Unit = {},
     private val bridge: Bridge = Core,
 ) : Core.Listener {
@@ -91,6 +91,9 @@ class AppModel(
 
     /** Voice channels and calls. */
     val calls = CallModel(scope, order, bridge)
+
+    var inFront = inFront
+        private set
 
     private val noticeQueue = Channel<String>(Channel.BUFFERED)
 

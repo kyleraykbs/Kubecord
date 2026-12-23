@@ -131,6 +131,13 @@ class CallModel(private val scope: CoroutineScope, private val order: CoroutineD
     /** The phone's side of calls: told when [call] or [ring] changed. */
     var onChange: () -> Unit = {}
 
+    /** Why the last call ended by itself, for the call screen. */
+    var ended by mutableStateOf<String?>(null)
+        private set
+
+    /** Told why, as no screen may be up. */
+    var onEnded: (String) -> Unit = {}
+
     /** Told when our camera did not start. */
     var onCameraFailed: () -> Unit = {}
 
@@ -144,6 +151,12 @@ class CallModel(private val scope: CoroutineScope, private val order: CoroutineD
     fun onEvent(type: String, event: String): Boolean {
         when (type) {
             "callTrouble" -> json.decodeFromString<Trouble>(event).let { scope.launch { trouble = it.text } }
+            "callEnded" -> json.decodeFromString<Trouble>(event).let {
+                scope.launch {
+                    ended = it.text
+                    onEnded(it.text)
+                }
+            }
             "cameraFailed" -> scope.launch { onCameraFailed() }
             "callsChanged" -> scope.launch { refresh() }
             "ring" -> json.decodeFromString<Ring>(event).let { scope.launch { ringing(it) } }
@@ -180,6 +193,7 @@ class CallModel(private val scope: CoroutineScope, private val order: CoroutineD
         }
         LivePictures.keep(now?.people.orEmpty().flatMap { listOfNotNull(it.camera, it.stream) }.toSet())
         val changed = now != call
+        if (call == null && now != null) ended = null
         call = now
         server?.let { readPeople(it) }
         dmCalls = read<Set<String>>("dmCalls").orEmpty()

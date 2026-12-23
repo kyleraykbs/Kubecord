@@ -54,13 +54,13 @@ class CallActivity : ComponentActivity() {
                 val calls = model.calls
                 val over = calls.call == null && calls.ring == null
                 var seen by remember { mutableStateOf(false) }
-                LaunchedEffect(over) {
+                LaunchedEffect(over, calls.ended) {
                     if (!over) {
                         seen = true
                         return@LaunchedEffect
                     }
                     // Joining takes a moment to show; hanging up does not.
-                    delay(if (seen) 300 else 3000)
+                    delay(if (calls.ended != null) 4000 else if (seen) 300 else 3000)
                     finish()
                 }
                 WindowShape(calls)
@@ -109,6 +109,16 @@ class CallActivity : ComponentActivity() {
             if (Build.VERSION.SDK_INT >= 31) params.setAutoEnterEnabled(leave).setSeamlessResizeEnabled(true)
             runCatching { setPictureInPictureParams(params.build()) }
         }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        center.screenUp = true
+    }
+
+    override fun onStop() {
+        super.onStop()
+        center.screenUp = false
     }
 
     override fun onUserLeaveHint() {

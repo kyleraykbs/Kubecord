@@ -62,6 +62,7 @@ class CallCenter(private val app: Application, val model: AppModel) {
             ),
         )
         calls.onChange = ::changed
+        calls.onEnded = ::ended
         calls.onCameraFailed = capture::endCamera
         instance = this
     }
@@ -86,9 +87,33 @@ class CallCenter(private val app: Application, val model: AppModel) {
                 } }
             }
         }
+        if (inCall) NotificationManagerCompat.from(app).cancel(ENDED_ID)
         capture.callChanged()
         val service = CallService.running
         if (service != null) service.update() else if (calls.call != null) startService()
+    }
+
+    /** The call screen is on, and says itself why a call ended. */
+    var screenUp = false
+
+    /** A call ended by itself, taken over by another device say. */
+    private fun ended(why: String) {
+        if (screenUp) return
+        if (model.inFront) return model.tellUser(why)
+        if (!mayNotify) return
+        val open = Intent(app, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+        @Suppress("MissingPermission")
+        NotificationManagerCompat.from(app).notify(
+            ENDED_ID,
+            NotificationCompat.Builder(app, ONGOING)
+                .setSmallIcon(R.drawable.call_end)
+                .setContentTitle("Call Ended")
+                .setContentText(why)
+                .setStyle(NotificationCompat.BigTextStyle().bigText(why))
+                .setContentIntent(PendingIntent.getActivity(app, ENDED_ID, open, PendingIntent.FLAG_IMMUTABLE))
+                .setAutoCancel(true)
+                .build(),
+        )
     }
 
     private fun startService() {
@@ -170,6 +195,7 @@ class CallCenter(private val app: Application, val model: AppModel) {
         const val ONGOING = "call"
         const val RING_ID = 0x4341
         const val CALL_ID = 0x4342
+        const val ENDED_ID = 0x4343
         const val CHANNEL = "channel"
         const val DECLINE = "decline"
         const val LEAVE = "leave"
