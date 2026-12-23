@@ -15,7 +15,9 @@ messages or passwords, but look through it before you share it.
 1. Run `Kubecord-Setup.exe`. Windows will probably warn about an unknown
    publisher: More info, then Run anyway. (Or unpack the zip and start
    `bin\kubecord.exe`.)
-2. The window opens and text looks sharp. Resize it, maximize it, snap it to a side.
+2. The first start takes some seconds longer than later ones. If no window comes
+   within a minute, end `gst-plugin-scanner.exe` in Task Manager, and send the log.
+   Otherwise the window opens and text looks sharp. Resize it, maximize it, snap it to a side.
 3. Log in. If a captcha comes up, it shows in a window of its own and logging in
    goes on after it.
 4. Close Kubecord and open it again: still logged in.
