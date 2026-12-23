@@ -218,6 +218,7 @@
                   abiVersions = [ "arm64-v8a" ];
                 }).androidsdk;
               sdkRoot = "${sdk}/libexec/android-sdk";
+              ndkBin = "${sdkRoot}/ndk-bundle/toolchains/llvm/prebuilt/linux-x86_64/bin";
             in
             androidPkgs.mkShell {
               packages = [
@@ -226,7 +227,6 @@
                   targets = [ "aarch64-linux-android" ];
                 })
                 sdk
-                androidPkgs.cargo-ndk
                 androidPkgs.gradle
                 androidPkgs.jdk21
                 # BoringSSL and Opus are built from source for the phone.
@@ -239,8 +239,19 @@
               ANDROID_NDK_HOME = "${sdkRoot}/ndk-bundle";
               ANDROID_NDK_ROOT = "${sdkRoot}/ndk-bundle";
               LIBCLANG_PATH = "${androidPkgs.llvmPackages.libclang.lib}/lib";
-              # The NDK's headers want the Android version in the target, which
-              # bindgen leaves out (29: Android 10, the oldest supported).
+              # What cargo-ndk would set, but for bindgen's target: the NDK's
+              # headers want the Android version in it, which cargo-ndk leaves
+              # out (29: Android 10, the oldest supported).
+              CARGO_BUILD_TARGET = "aarch64-linux-android";
+              CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER = "${ndkBin}/aarch64-linux-android29-clang";
+              # Plain clang with the target as a flag: the per-version wrappers
+              # disagree with the compiler the NDK's CMake toolchain picks, and
+              # BoringSSL's second configure then loses its settings.
+              CC_aarch64_linux_android = "${ndkBin}/clang";
+              CXX_aarch64_linux_android = "${ndkBin}/clang++";
+              CFLAGS_aarch64_linux_android = "--target=aarch64-linux-android29";
+              CXXFLAGS_aarch64_linux_android = "--target=aarch64-linux-android29";
+              AR_aarch64_linux_android = "${ndkBin}/llvm-ar";
               BINDGEN_EXTRA_CLANG_ARGS_aarch64_linux_android = "--target=aarch64-linux-android29";
               JAVA_HOME = "${androidPkgs.jdk21}";
               # Gradle's own copy of aapt2 is not built for NixOS.

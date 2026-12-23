@@ -1590,3 +1590,16 @@ Demos: `KUBECORD_DEMO=places-…` (list at the top of `demo.rs`).
   none and the card just settles. The icon is larger than the card (room to
   lean) and the hotspot moves with it. `KUBECORD_DEMO=wobble` shows it; a real
   drag has to be tried by hand.
+
+## Building for Android (2026-12-22)
+
+- `CARGO_TARGET_DIR=target-agents/android nix develop .#android -c cargo build
+  -p kc-core -p kc-state -p kc-http -p kc-gateway -p kc-voice` builds the core
+  crates for arm64 (the shell sets the target). kc-media and kc-ui do not
+  build there (GStreamer, portals, GTK).
+- Not cargo-ndk: it gives bindgen a target without the Android version, which
+  the NDK's headers refuse, and overrides ours. CC must be the NDK's plain
+  `clang` with `--target` in CFLAGS, not the `…29-clang` wrapper: BoringSSL is
+  configured twice and the wrapper makes CMake drop its cache in between.
+- After changing any of that, delete `build/btls-sys-*` in the target folder
+  (`cargo clean -p btls-sys` leaves half of it, and the copy then fails).
