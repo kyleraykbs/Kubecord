@@ -12,41 +12,61 @@ import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
 /**
- * The saved login, encrypted with a key that never leaves the phone's
- * Keystore. Nothing here is ever logged.
+ * The saved logins, each encrypted on its own with a key that never leaves
+ * the phone's Keystore. Nothing here is ever logged.
  */
 class TokenStore(context: Context) {
-    class Saved(val token: String, val name: String?)
+    /** [account] is what the Rust side calls it. */
+    class Saved(val account: String, val token: String, val name: String?)
 
     private val store = context.getSharedPreferences("login", Context.MODE_PRIVATE)
 
-    /** Whether there is a login, without opening it. */
-    val saved: Boolean get() = store.contains("token")
+    /** The accounts with a login, without opening any. */
+    val accounts: List<String>
+        get() = store.all.keys.mapNotNull {
+            // The one from before there could be several keeps its place.
+            if (it == "token") FIRST else it.removePrefix("token.").takeIf { rest -> rest != it }
+        }.sorted()
 
-    fun save(token: String, name: String?) {
+    /** Whether there is a login, without opening it. */
+    val saved: Boolean get() = accounts.isNotEmpty()
+
+    /** The account shown. */
+    var front: String
+        get() = store.getString("front", null)?.takeIf { it in accounts } ?: accounts.firstOrNull().orEmpty()
+        set(account) = store.edit { putString("front", account) }
+
+    fun name(account: String): String? = store.getString(place("name", account), null)
+
+    fun save(account: String, token: String, name: String?) {
         val cipher = Cipher.getInstance(TRANSFORMATION).apply { init(Cipher.ENCRYPT_MODE, key()) }
         val sealed = cipher.iv + cipher.doFinal(token.toByteArray())
         store.edit {
-            putString("token", Base64.encodeToString(sealed, Base64.NO_WRAP))
-            putString("name", name)
+            putString(place("token", account), Base64.encodeToString(sealed, Base64.NO_WRAP))
+            putString(place("name", account), name)
+            putString("front", account)
         }
     }
 
-    /** The login, or nothing when there is none or its key is gone. */
-    fun load(): Saved? {
-        val sealed = store.getString("token", null) ?: return null
-        return runCatching {
-            val bytes = Base64.decode(sealed, Base64.NO_WRAP)
-            val cipher = Cipher.getInstance(TRANSFORMATION)
-            cipher.init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(TAG_BITS, bytes, 0, IV_BYTES))
-            Saved(String(cipher.doFinal(bytes, IV_BYTES, bytes.size - IV_BYTES)), store.getString("name", null))
-        }.getOrElse {
-            clear()
-            null
-        }
+    /** The logins, the one shown first; without those whose key is gone. */
+    fun load(): List<Saved> = accounts.sortedByDescending { it == front }.mapNotNull(::open)
+
+    private fun open(account: String): Saved? = runCatching {
+        val bytes = Base64.decode(store.getString(place("token", account), null)!!, Base64.NO_WRAP)
+        val cipher = Cipher.getInstance(TRANSFORMATION)
+        cipher.init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(TAG_BITS, bytes, 0, IV_BYTES))
+        Saved(account, String(cipher.doFinal(bytes, IV_BYTES, bytes.size - IV_BYTES)), name(account))
+    }.getOrElse {
+        remove(account)
+        null
     }
 
-    fun clear() = store.edit { clear() }
+    fun remove(account: String) = store.edit {
+        remove(place("token", account))
+        remove(place("name", account))
+    }
+
+    private fun place(what: String, account: String) = if (account == FIRST) what else "$what.$account"
 
     private fun key(): SecretKey {
         val keys = KeyStore.getInstance(KEYSTORE).apply { load(null) }
@@ -64,6 +84,8 @@ class TokenStore(context: Context) {
     }
 
     private companion object {
+        /** As in `crates/kc-android/src/app/accounts.rs`. */
+        const val FIRST = "main"
         const val KEYSTORE = "AndroidKeyStore"
         const val ALIAS = "login"
         const val TRANSFORMATION = "AES/GCM/NoPadding"

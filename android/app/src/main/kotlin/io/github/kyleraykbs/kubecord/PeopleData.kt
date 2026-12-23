@@ -11,6 +11,21 @@ data class StatusText(val text: String = "", val emoji: String? = null, val pict
     val empty get() = text.isEmpty() && emoji == null && picture == null
 }
 
+/** Someone signed in on this phone. */
+@Immutable @Serializable
+data class AccountRow(
+    val key: String = "",
+    /** The one shown. */
+    val front: Boolean = false,
+    val name: String? = null,
+    val username: String? = null,
+    val avatar: String? = null,
+    /** Discord no longer takes its login. */
+    val signedOut: Boolean = false,
+    val unread: Boolean = false,
+    val mentions: Int = 0,
+)
+
 /** A heading ([header] alone) or a member. */
 @Immutable @Serializable
 data class MemberRow(

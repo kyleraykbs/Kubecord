@@ -36,7 +36,7 @@ import org.json.JSONArray
  * One notification per conversation, showing what the Rust side tells of
  * (which messages notify is decided there, by the desktop's rules).
  */
-class Notifications(private val context: Context, private val bridge: Bridge) {
+class Notifications(private val context: Context, private val bridge: Bridge, private val tokens: TokenStore) {
     /** One line of a conversation; no [sender]: you wrote it. */
     private class Line(val id: String?, val text: String, val millis: Long, val sender: Person?)
 
@@ -63,6 +63,10 @@ class Notifications(private val context: Context, private val bridge: Bridge) {
                     "Channels set to notify for every message",
                 ),
                 channel(
+                    REMOVALS, NotificationManagerCompat.IMPORTANCE_DEFAULT, "Removals",
+                    "When a friend, group or server removes you",
+                ),
+                channel(
                     CONNECTED, NotificationManagerCompat.IMPORTANCE_MIN, "Connection",
                     "Shown while Kubecord listens for messages",
                 ),
@@ -82,12 +86,16 @@ class Notifications(private val context: Context, private val bridge: Bridge) {
                 add(event, Line(event.message, event.text, event.millis, person))
             }
             "missed" -> add(event, Line(null, event.text, event.millis, Person.Builder().setName(event.title).build()))
-            "read" -> drop(event.channel) { it.sender == null || it.millis <= sentAt(event.upTo) }
-            "deleted" -> drop(event.channel) { it.id == event.message }
-            "unsent" -> unsent(event.channel, event.text)
+            "read" -> drop(event.place) { it.sender == null || it.millis <= sentAt(event.upTo) }
+            "deleted" -> drop(event.place) { it.id == event.message }
+            "unsent" -> unsent(event.place, event.text)
             // A fresh session: what is still up may have been read elsewhere.
-            "synced" -> bridge.ask("notified", "channels" to JSONArray(up().map { it.tag }))
-            "link" -> if (event.state == "signedOut") loggedOut()
+            "synced" -> bridge.ask(
+                "notified", "account" to event.account,
+                "channels" to JSONArray(up().map { it.tag }.filter { accountOf(it) == event.account || accountOf(it).isEmpty() }.map(::channelOf)),
+            )
+            "removal" -> removal(event)
+            "tokenRefused" -> loggedOut(event.account)
         }
     }
 
@@ -132,19 +140,20 @@ class Notifications(private val context: Context, private val bridge: Bridge) {
     }
 
     private fun add(event: Event, line: Line) {
-        val old = conversation(event.channel)
+        val old = conversation(event.place)
         // A mention among a server's messages keeps the notification loud.
         val kind = if (old?.kind == "mention") "mention" else event.kind
         val conversation = Conversation(kind, event.title, event.group, event.picture?.let(::picture))
         old?.lines?.filterTo(conversation.lines) { line.id == null || it.id != line.id }
         conversation.lines += line
         while (conversation.lines.size > MOST_LINES) conversation.lines.removeAt(0)
-        shown[event.channel] = conversation
-        post(event.channel, conversation, alert = true)
+        shown[event.place] = conversation
+        post(event.place, conversation, alert = true)
     }
 
     private fun drop(channel: String, gone: (Line) -> Boolean) {
-        val conversation = conversation(channel) ?: return
+        // One from before the app was updated has no account in its name.
+        val conversation = conversation(channel) ?: return manager.cancel(channelOf(channel), MESSAGES_ID)
         if (!conversation.lines.removeAll(gone)) return
         if (conversation.lines.none { it.sender != null }) cancel(channel) else post(channel, conversation, alert = false)
     }
@@ -169,11 +178,11 @@ class Notifications(private val context: Context, private val bridge: Bridge) {
             it.lines += Line(null, text, System.currentTimeMillis(), null)
             post(channel, it, alert = false)
         }
-        bridge.ask("reply", "channel" to channel, "text" to text)
+        bridge.ask("reply", "account" to accountOf(channel), "channel" to channelOf(channel), "text" to text)
     }
 
     fun markRead(channel: String) = later {
-        bridge.ask("markRead", "channel" to channel)
+        bridge.ask("markRead", "account" to accountOf(channel), "channel" to channelOf(channel))
         cancel(channel)
     }
 
@@ -215,7 +224,7 @@ class Notifications(private val context: Context, private val bridge: Bridge) {
         notify(
             channel, MESSAGES_ID,
             NotificationCompat.Builder(context, kind).setSmallIcon(R.drawable.notification)
-                .setStyle(style).setLargeIcon(conversation.icon)
+                .setStyle(style).setLargeIcon(conversation.icon).setSubText(whose(accountOf(channel)))
                 .setCategory(NotificationCompat.CATEGORY_MESSAGE)
                 .setWhen(last.millis).setShowWhen(true)
                 .setShortcutId(channel).setLocusId(LocusIdCompat(channel))
@@ -265,21 +274,46 @@ class Notifications(private val context: Context, private val bridge: Bridge) {
         if (system.activeNotifications.any { it.id == CONNECTED_ID }) notify(null, CONNECTED_ID, connected(state))
     }
 
+    /** Whose it is, where that is not plain. */
+    private fun whose(account: String) = if (tokens.accounts.size > 1) tokens.name(account) else null
+
     /** Discord no longer takes the login: otherwise it would just go quiet. */
-    private fun loggedOut() = notify(
-        null, LOGGED_OUT_ID,
-        NotificationCompat.Builder(context, DMS).setSmallIcon(R.drawable.notification)
-            .setContentTitle("You were logged out").setContentText("Log in again to get your messages on this phone.")
+    private fun loggedOut(account: String) {
+        val name = whose(account)
+        notify(
+            account, LOGGED_OUT_ID,
+            NotificationCompat.Builder(context, DMS).setSmallIcon(R.drawable.notification)
+                .setContentTitle(if (name == null) "You were logged out" else "$name was logged out")
+                .setContentText("Log in again to get your messages on this phone.")
+                .setContentIntent(open(null)).setAutoCancel(true).build(),
+        )
+    }
+
+    /** Someone ended a friendship, or a server or group dropped the account. */
+    private fun removal(event: Event) = notify(
+        "${event.account}/${event.title}", REMOVAL_ID,
+        NotificationCompat.Builder(context, REMOVALS).setSmallIcon(R.drawable.notification)
+            .setContentTitle(event.title).setContentText(event.text)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(event.text))
+            .setLargeIcon(event.picture?.let(::picture)).setSubText(whose(event.account))
             .setContentIntent(open(null)).setAutoCancel(true).build(),
     )
 
-    /** Logging out leaves nothing behind. */
-    fun clear() = later {
-        for (channel in shown.keys + up().map { it.tag }) manager.cancel(channel, MESSAGES_ID)
-        shown.clear()
-        manager.cancel(GROUP_ID)
-        manager.cancel(LOGGED_OUT_ID)
-        ShortcutManagerCompat.removeAllDynamicShortcuts(context)
+    /** Logging out leaves nothing behind: of one account, or of all. */
+    fun clear(account: String? = null) = later {
+        val gone = (shown.keys + up().map { it.tag }).filter { account == null || accountOf(it) == account }
+        for (place in gone) {
+            manager.cancel(place, MESSAGES_ID)
+            shown.remove(place)
+        }
+        ShortcutManagerCompat.removeDynamicShortcuts(context, gone)
+        for (other in system.activeNotifications) {
+            val of = other.tag ?: continue
+            if (other.id != LOGGED_OUT_ID && other.id != REMOVAL_ID) continue
+            if (account == null || of.substringBefore('/') == account) manager.cancel(other.tag, other.id)
+        }
+        if (account == null) ShortcutManagerCompat.removeAllDynamicShortcuts(context)
+        if (account == null || up().none { it.tag !in gone }) manager.cancel(GROUP_ID)
     }
 
     @SuppressLint("MissingPermission") // Asked here.
@@ -319,11 +353,13 @@ class Notifications(private val context: Context, private val bridge: Bridge) {
         const val DMS = "dms"
         const val MENTIONS = "mentions"
         const val SERVERS = "servers"
+        const val REMOVALS = "removals"
         const val CONNECTED = "connected"
         const val CONNECTED_ID = 1
         const val MESSAGES_ID = 2
         const val GROUP_ID = 3
         const val LOGGED_OUT_ID = 4
+        const val REMOVAL_ID = 5
         const val ACTION_REPLY = "reply"
         const val ACTION_READ = "read"
         const val ACTION_DISMISSED = "dismissed"
@@ -335,6 +371,10 @@ class Notifications(private val context: Context, private val bridge: Bridge) {
         private const val PICTURE_WAIT_MS = 1_500L
         private const val HOLD_MS = 30_000L
         private const val DISCORD_EPOCH = 1_420_070_400_000L
+
+        /** The two halves of [Event.place]. */
+        fun accountOf(place: String) = place.substringBefore('/', "")
+        fun channelOf(place: String) = place.substringAfter('/')
 
         /** When a message was sent is part of its id. */
         fun sentAt(id: String) = (id.toULongOrNull() ?: 0uL).shr(22).toLong() + DISCORD_EPOCH

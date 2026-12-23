@@ -809,13 +809,13 @@ impl Shared {
                 });
                 let found = removals::after_login(me, now, &related, |_| true);
                 for (title, text, icon) in removals::notices(&found) {
-                    self.tell_removal(me, &title, &text, icon);
+                    self.tell_removal(account, &title, &text, icon);
                 }
             }
             AccountChange::Removed(removal) => {
                 removals::dropped(me, &removal, true);
                 let Removal { icon, .. } = &removal;
-                self.tell_removal(me, &removals::headline(&removal), &removals::details(&removal), icon.clone());
+                self.tell_removal(account, &removals::headline(&removal), &removals::details(&removal), icon.clone());
             }
             AccountChange::Changed => {
                 if std::mem::replace(&mut self.lock().people.snapshot_due, true) {
@@ -832,15 +832,19 @@ impl Shared {
         }
     }
 
-    fn tell_removal(&self, me: Snowflake, title: &str, text: &str, icon: Option<String>) {
-        self.say(json!({"type": "removal", "account": me.to_string(), "title": title, "text": text, "picture": icon}));
+    fn tell_removal(&self, account: AccountId, title: &str, text: &str, icon: Option<String>) {
+        let key = self.lock().key_of(account);
+        self.say(json!({"type": "removal", "account": key, "title": title, "text": text, "picture": icon}));
     }
 
     /// A signed-in account's user id and store.
     pub(super) fn owner(&self, account: AccountId) -> Option<(Snowflake, Store)> {
-        let inner = self.lock();
-        let session = inner.session.as_ref().filter(|_| inner.account == Some(account))?;
-        let me = session.store.read(|state| state.my_id()).or(session.account.user_id)?;
-        Some((me, session.store.clone()))
+        self.lock()
+            .aside(account, |inner| {
+                let session = inner.session.as_ref()?;
+                let me = session.store.read(|state| state.my_id()).or(session.account.user_id)?;
+                Some((me, session.store.clone()))
+            })
+            .flatten()
     }
 }

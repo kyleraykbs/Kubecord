@@ -68,6 +68,8 @@ class PeopleModel(
         private set
     var asked by mutableStateOf<Asked?>(null)
 
+    var accounts by mutableStateOf(emptyList<AccountRow>())
+        private set
     var members by mutableStateOf<Members?>(null)
         private set
     var profile by mutableStateOf<Profile?>(null)
@@ -199,7 +201,7 @@ class PeopleModel(
         val wanted = when (what) {
             "members" -> pages.any { it is Page.MemberList }
             "profile" -> sheet == Sheet.Person
-            "people" -> true
+            "people", "session" -> true
             "inbox" -> Page.Inbox in pages
             "channels", "dms", "servers" -> sheet != null || Page.Inbox in pages
             else -> false
@@ -207,7 +209,7 @@ class PeopleModel(
         if (!wanted || !due.add(what)) return
         scope.launch {
             // What the user just did shows at once.
-            if (what == "members" || what == "people") delay(GATHER)
+            if (what in SLOWER) delay(GATHER)
             due -= what
             when (what) {
                 "members" -> pages.lastOrNull { it is Page.MemberList }?.let { load(it) }
@@ -216,6 +218,7 @@ class PeopleModel(
                     load(Page.FriendList)
                     if (Page.Requests in pages) load(Page.Requests)
                 }
+                "session" -> accounts = read<List<AccountRow>>("accounts").orEmpty()
                 "inbox" -> load(Page.Inbox)
                 else -> {
                     sheet?.let { readMenus(it) }
@@ -355,6 +358,8 @@ class PeopleModel(
 
     private companion object {
         val EVENTS = setOf("openChannel", "openServer", "myBio", "invite", "invited")
+
+        val SLOWER = setOf("members", "people", "session")
 
         /** Presences come in bursts. */
         const val GATHER = 300L

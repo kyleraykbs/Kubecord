@@ -74,7 +74,8 @@ fun LoginScreen(model: AppModel) {
     }
     // Discord's login page "opens" once the password form shows.
     LaunchedEffect(form) { if (form == Form.Password) model.openLogin() }
-    BackHandler(form != Form.Password) {
+    BackHandler(form != Form.Password || model.addingAccount) {
+        if (form == Form.Password) return@BackHandler model.addAccount(false)
         useToken = false
         model.cancelLogin()
     }

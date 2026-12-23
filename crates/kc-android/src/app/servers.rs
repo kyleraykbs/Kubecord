@@ -267,14 +267,18 @@ impl Shared {
     /// Marks servers read, here at once and on Discord in one bulk ack.
     fn read_servers(self: &Arc<Self>, servers: &[Snowflake]) {
         let now = Snowflake::from_unix_millis(kc_state::time::unix_millis_now(), 0);
-        let Some(store) = self.lock().session.as_ref().map(|session| session.store.clone()) else { return };
+        let (account, store) = {
+            let inner = self.lock();
+            let (Some(account), Some(session)) = (inner.account, &inner.session) else { return };
+            (account, session.store.clone())
+        };
         let acks = store.read(|state| state.guild_read_acks(servers, now));
         if acks.is_empty() {
             return;
         }
         for (channel, message) in &acks {
             store.mark_read(*channel, *message);
-            self.tell_read(*channel);
+            self.tell_read(account, *channel);
         }
         self.mark(changed::LISTS | changed::INBOX);
         self.act("Could not mark as read", move |http| async move { http.ack_bulk(&acks).await });

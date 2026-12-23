@@ -13,6 +13,8 @@ val json = Json {
 @Immutable @Serializable
 data class SessionState(
     val signedIn: Boolean = false,
+    /** What the Rust side calls the account shown. */
+    val account: String = "",
     val ready: Boolean = false,
     val signedOut: Boolean = false,
     val connection: String = "",
@@ -246,7 +248,12 @@ data class Event(
     val sender: Sender? = null,
     val millis: Long = 0,
     val upTo: String = "",
+    /** The account it is about. */
+    val account: String = "",
 ) {
+    /** One conversation of one account. */
+    val place get() = if (account.isEmpty()) channel else "$account/$channel"
+
     // Holds the token once: never let it be printed.
     override fun toString() = "Event($type)"
 }

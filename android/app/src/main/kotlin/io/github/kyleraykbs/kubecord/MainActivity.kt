@@ -78,6 +78,7 @@ private fun Root(model: AppModel) {
                     label = "signed in",
                 ) { if (it) HomeScreen(model) else LoginScreen(model) }
             }
+            if (model.addingAccount) Surface(Modifier.fillMaxSize()) { LoginScreen(model) }
             SnackbarHost(
                 notices,
                 Modifier.align(Alignment.BottomCenter).navigationBarsPadding().imePadding(),

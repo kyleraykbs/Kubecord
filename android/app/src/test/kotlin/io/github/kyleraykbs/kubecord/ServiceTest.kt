@@ -91,6 +91,17 @@ class ServiceTest {
     }
 
     @Test
+    fun loggingOutOfOneKeepsTheOther() {
+        logIn()
+        app.getSharedPreferences("login", 0).edit().putString("token.60", "y").commit()
+        app.happen("""{"type": "loggedOut", "account": "main"}""")
+        assertNull(shadowOf(app).nextStoppedService)
+        assertEquals("60", app.tokens.front)
+        app.happen("""{"type": "loggedOut", "account": "60"}""")
+        assertEquals(ConnectionService::class.java.name, shadowOf(app).nextStoppedService.component!!.className)
+    }
+
+    @Test
     fun beingLoggedOutByDiscordStopsIt() {
         app.happen("""{"type": "link", "state": "signedOut"}""")
         assertEquals(ConnectionService::class.java.name, shadowOf(app).nextStoppedService.component!!.className)

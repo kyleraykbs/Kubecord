@@ -321,3 +321,125 @@ fn being_removed_is_told_unless_it_was_ones_own_doing() {
     phone.ask(json!({"do": "clearRemovals"}));
     assert_eq!(phone.ask(json!({"do": "removals"})), json!([]));
 }
+
+// -- several accounts --------------------------------------------------------
+
+impl Phone {
+    /// A second account beside the first: `Sky` (user 60, key "second"),
+    /// with a DM with Ann.
+    fn with_second(&self) -> AccountId {
+        let id = 2;
+        let session = Session::new(Account { user_id: None, token: Token::new("another-made-up"), label: None });
+        session.store.apply("READY", &json!({
+            "v": 9, "session_id": "t", "user": {"id": "60", "username": "sky", "global_name": "Sky"},
+            "users": [{"id": "2", "username": "ann", "global_name": "Ann"}],
+            "private_channels": [{"id": "90", "type": 1, "recipients": [{"id": "2", "username": "ann", "global_name": "Ann"}]}],
+            "guilds": [],
+        }));
+        let mut inner = self.app.shared.lock();
+        inner.key = "first".into();
+        inner.park();
+        inner.account = Some(id);
+        inner.key = "second".into();
+        inner.session = Some(session);
+        inner.park();
+        inner.unpark(ME);
+        id
+    }
+
+    fn write_to_second(&self, id: AccountId, message: u64) {
+        let store = self.app.shared.lock().parked[&id].session.store.clone();
+        store.apply("MESSAGE_CREATE", &json!({
+            "id": (message << 22).to_string(), "channel_id": "90", "type": 0, "content": "are you there?",
+            "timestamp": "2026-12-22T10:00:00.000000+00:00",
+            "author": {"id": "2", "username": "ann", "global_name": "Ann"},
+        }));
+        self.app.shared.event(UiEvent::StoreEvent {
+            account: id,
+            event: StoreEvent::MessageAdded { channel_id: Snowflake(90), message_id: Snowflake(message << 22) },
+        });
+    }
+}
+
+#[test]
+fn an_account_aside_still_notifies_and_says_whose_it_is() {
+    let phone = Phone::new(1010, vec![]);
+    let second = phone.with_second();
+    phone.write_to_second(second, 5_000);
+    let told = phone.told("message");
+    assert_eq!((&told["account"], &told["channel"], &told["title"]), (&json!("second"), &json!("90"), &json!("Ann")));
+    let accounts = phone.ask(json!({"do": "accounts"}));
+    assert_eq!((&accounts[0]["name"], &accounts[0]["front"]), (&json!("Robin"), &json!(true)));
+    assert_eq!((&accounts[1]["name"], &accounts[1]["front"], &accounts[1]["mentions"]), (&json!("Sky"), &json!(false), &json!(1)));
+    // Reading it from the notification reads it on that account, and leaves
+    // the one in front alone.
+    phone.ask(json!({"do": "markRead", "account": "second", "channel": "90"}));
+    assert_eq!(phone.told("read")["account"], "second");
+    assert_eq!(phone.ask(json!({"do": "accounts"}))[1]["mentions"], 0);
+    assert_eq!(phone.ask(json!({"do": "session"}))["name"], "Robin");
+}
+
+#[test]
+fn switching_shows_the_other_account_and_keeps_the_first() {
+    let phone = Phone::new(1011, vec![]);
+    phone.with_second();
+    phone.ask(json!({"do": "switchAccount", "account": "second"}));
+    assert_eq!(phone.told("switched")["account"], "second");
+    assert_eq!(phone.ask(json!({"do": "session"}))["name"], "Sky");
+    assert_eq!(phone.ask(json!({"do": "dms"}))[0]["id"], "90");
+    phone.ask(json!({"do": "switchAccount", "account": "first"}));
+    assert_eq!(phone.ask(json!({"do": "dms"})).as_array().unwrap().len(), 2);
+    // Not in the middle of a call.
+    phone.app.shared.event(UiEvent::VoiceJoined { account: ME, channel_id: Snowflake(10) });
+    phone.ask(json!({"do": "switchAccount", "account": "second"}));
+    assert_eq!(phone.ask(json!({"do": "session"}))["name"], "Robin");
+    assert_eq!(phone.told("notice")["text"], "Leave the call first to switch accounts");
+}
+
+#[test]
+fn logging_out_of_one_leaves_the_other() {
+    let phone = Phone::new(1012, vec![]);
+    phone.with_second();
+    phone.ask(json!({"do": "logOut", "account": "first"}));
+    assert_eq!(phone.told("loggedOut")["account"], "first");
+    assert_eq!(phone.ask(json!({"do": "session"}))["name"], "Sky");
+    phone.ask(json!({"do": "logOut"}));
+    assert_eq!(phone.ask(json!({"do": "session"})), json!({"signedIn": false}));
+}
+
+#[test]
+fn a_refused_token_stops_the_connection_only_when_it_is_the_last() {
+    let phone = Phone::new(1013, vec![]);
+    let second = phone.with_second();
+    let refused = |account| UiEvent::GatewayClosed { account, code: Some(4004), reason: String::new(), fatal: true };
+    phone.app.shared.event(refused(second));
+    assert_eq!(phone.told("tokenRefused")["account"], "second");
+    assert!(phone.said.lock().unwrap().iter().all(|said| said["type"] != "link"));
+    phone.app.shared.event(refused(ME));
+    assert_eq!(phone.told("link")["state"], "signedOut");
+}
+
+#[test]
+fn a_call_on_the_other_account_rings_and_answering_goes_there() {
+    let phone = Phone::new(1014, vec![]);
+    let second = phone.with_second();
+    phone.app.shared.event(UiEvent::CallRinging { account: second, channel_id: Snowflake(90), ringing: true, anyone: true });
+    let ring = phone.told("ring");
+    assert_eq!((&ring["account"], &ring["name"]), (&json!("second"), &json!("Ann")));
+    phone.ask(json!({"do": "acceptCall", "channel": "90"}));
+    assert_eq!(phone.told("openChannel")["channel"], "90");
+    assert_eq!(phone.ask(json!({"do": "session"}))["name"], "Sky");
+    assert_eq!(phone.ask(json!({"do": "call"}))["state"], "connecting");
+}
+
+#[test]
+fn signing_in_again_takes_the_old_logins_place() {
+    let phone = Phone::new(1015, vec![]);
+    phone.with_second();
+    let sky: kc_state::User = serde_json::from_value(json!({"id": "60", "username": "sky", "global_name": "Sky"})).unwrap();
+    phone.app.shared.signed_in(sky, Token::new("a-new-made-up-one"));
+    assert_eq!(phone.told("signedIn")["account"], "second");
+    let accounts = phone.ask(json!({"do": "accounts"}));
+    assert_eq!(accounts.as_array().unwrap().len(), 2);
+    assert_eq!((&accounts[1]["key"], &accounts[1]["front"]), (&json!("second"), &json!(true)));
+}

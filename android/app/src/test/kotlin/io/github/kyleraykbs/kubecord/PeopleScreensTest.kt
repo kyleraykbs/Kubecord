@@ -177,11 +177,33 @@ class PeopleScreensTest {
     fun ownStatusAndProfile() {
         sheet { YouView(model) }
         compose.waitUntilAtLeastOneExists(hasText("in the shed"))
+        compose.waitUntilAtLeastOneExists(hasText("Sky"))
         picture("people-you")
         compose.onNodeWithText("Do Not Disturb").performClick()
         assertEquals("dnd", wait("setStatus").getString("status"))
         compose.onNodeWithText("Clear").performClick()
         assertEquals("", wait("setCustomStatus").getString("text"))
+        compose.onNodeWithText("Sky").performClick()
+        assertEquals("60", wait("switchAccount").getString("account"))
+        compose.onNodeWithContentDescription("Log Out of Robin").performClick()
+        compose.waitUntilAtLeastOneExists(hasText("Log out of Robin?"))
+        assertTrue("logging out asks first", asked.none { it.getString("do") == "logOut" })
+    }
+
+    /** A tapped notification of the other account: it is switched to, and its conversation opens. */
+    @Test
+    fun aNotificationOfTheOtherAccount() {
+        home()
+        compose.runOnIdle { model.openFromOutside("60/77") }
+        assertEquals("60", wait("switchAccount").getString("account"))
+        compose.waitForIdle()
+        assertTrue("not in this account", asked.none { it.getString("do") == "openChannel" })
+        answers["session"] = PEOPLE.getValue("session").replace("\"main\"", "\"60\"")
+        answers["chat"] = """{"id": "77", "title": "Pat"}"""
+        model.onEvent("""{"type": "switched", "account": "60"}""")
+        changed("session", "servers")
+        compose.waitUntilAtLeastOneExists(hasText("#Pat"))
+        assertEquals("77", wait("openChannel").getString("channel"))
     }
 
     @Test
@@ -281,7 +303,8 @@ class PeopleScreensTest {
         const val LEE = """{"id": "6", "name": "lee", "username": "lee77", "avatar": "", "status": "offline"}"""
         const val LOOK = """"avatar": "", "full": "", "color": 3066993"""
         val PEOPLE = mapOf(
-            "session" to """{"signedIn": true, "ready": true, "connection": "Connected", "name": "Robin", "id": "1", "username": "robin.b",
+            "accounts" to """[{"key": "main", "front": true, "name": "Robin", "username": "robin.b"}, {"key": "60", "name": "Sky", "username": "sky", "mentions": 3}]""",
+            "session" to """{"signedIn": true, "account": "main", "ready": true, "connection": "Connected", "name": "Robin", "id": "1", "username": "robin.b",
                 "status": "online", "line": {"text": "in the shed", "emoji": "🐝"}, "emoji": "🐝"}""",
             "servers" to """[{"servers": [{"id": "5", "name": "Garden", "unread": true}]}]""",
             "dms" to """[{"id": "10", "name": "Ann", "status": "online-mobile", "user": "2", "unread": true, "mentions": 1},

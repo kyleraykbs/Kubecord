@@ -17,6 +17,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -62,9 +63,48 @@ fun YouView(model: AppModel) {
             RadioRow(statusName(status), session.status == status) { people.setStatus(status) }
         }
         HorizontalDivider(Modifier.padding(vertical = 8.dp))
+        Accounts(model)
+        HorizontalDivider(Modifier.padding(vertical = 8.dp))
         SheetRow("Edit Profile") { people.open(Page.EditProfile()) }
         session.id?.let { me -> SheetRow("View Profile") { people.openProfile(me, null, own = true) } }
         SheetRow("Removals", detail = "Friends, servers and groups that removed you") { people.open(Page.Removals) }
+    }
+}
+
+/** Everyone signed in: a tap shows theirs, holding logs them out. */
+@Composable
+private fun Accounts(model: AppModel) {
+    var leaving by remember { mutableStateOf<AccountRow?>(null) }
+    Column(Modifier.padding(horizontal = 16.dp)) {
+        for (account in model.people.accounts) PersonRow(
+            account.name ?: "Account", account.avatar,
+            detail = if (account.signedOut) "Logged out by Discord" else account.username,
+            hold = { leaving = account },
+            click = {
+                if (!account.front) {
+                    model.people.closeSheet()
+                    model.switchTo(account.key)
+                }
+            },
+            end = {
+                Badge(if (account.front) 0 else account.mentions)
+                if (account.front) Icon(painterResource(R.drawable.check), "Shown", Modifier.size(20.dp))
+                IconButton({ leaving = account }) {
+                    Icon(painterResource(R.drawable.log_out), "Log Out of ${account.name}", Modifier.size(20.dp))
+                }
+            },
+        )
+    }
+    SheetRow("Add an Account", icon = R.drawable.add) { model.addAccount(true) }
+    leaving?.let {
+        Confirm(
+            "Log out of ${it.name ?: "this account"}?",
+            "This removes the saved login from this phone. You will need to log in again to use it.",
+            "Log Out", close = { leaving = null },
+        ) {
+            model.people.closeSheet()
+            model.logOut(it.key)
+        }
     }
 }
 

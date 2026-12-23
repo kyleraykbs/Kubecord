@@ -94,6 +94,7 @@ class AppModel(
 
     /** A channel to open once it is known. */
     private var wanted: String? = null
+    private var wantedAccount = ""
     private var wantedServer: String? = null
     private var atNewest = false
 
@@ -103,7 +104,11 @@ class AppModel(
     fun resume() {
         scope.launch {
             withContext(order) {
-                tokens.load()?.let { bridge.ask("resume", "token" to it.token, "name" to it.name) }
+                tokens.load().forEachIndexed { index, login ->
+                    bridge.ask(
+                        "resume", "token" to login.token, "name" to login.name, "key" to login.account, "front" to (index == 0),
+                    )
+                }
             }
             refresh(listOf("session"))
             started = true
@@ -115,13 +120,21 @@ class AppModel(
         val event = json.decodeFromString<Event>(event)
         if (calls.onEvent(event.type, text) || people.onEvent(event.type, text)) return
         // Saved at once, even if the app is about to be closed.
-        if (event.type == "signedIn") tokens.save(event.token, event.name)
+        when (event.type) {
+            "signedIn" -> tokens.save(event.account, event.token, event.name)
+            "switched" -> tokens.front = event.account
+            "loggedOut" -> forget(event.account)
+        }
         scope.launch {
             when (event.type) {
                 "changed" -> if (inFront) refresh(event.what) else missed += event.what
                 "captcha" -> captcha = Captcha(event.page, event.userAgent)
                 "notice" -> noticeQueue.send(event.text)
-                "signedIn" -> captcha = null
+                "signedIn" -> {
+                    captcha = null
+                    addingAccount = false
+                }
+                "switched" -> closeAll()
             }
         }
     }
@@ -179,16 +192,35 @@ class AppModel(
         tell("loginCaptcha", "key" to key)
     }
 
-    /** Forgets the login on this phone. */
-    fun logOut() {
-        tokens.clear()
-        onLogOut()
-        closeAll()
-        tell("logOut")
+    /** Forgets an account's login on this phone; the one shown unless said. */
+    fun logOut(account: String = session.account) {
+        forget(account)
+        if (account == session.account) {
+            wanted = null
+            closeAll()
+        }
+        tell("logOut", "account" to account)
+    }
+
+    private fun forget(account: String) {
+        val before = tokens.saved
+        tokens.remove(account)
+        if (before && !tokens.saved) onLogOut()
+    }
+
+    fun switchTo(account: String) = tell("switchAccount", "account" to account)
+
+    /** The login screen is up to add an account. */
+    var addingAccount by mutableStateOf(false)
+        private set
+
+    fun addAccount(adding: Boolean) {
+        people.closeSheet()
+        if (!adding && addingAccount) cancelLogin()
+        addingAccount = adding
     }
 
     private fun closeAll() {
-        wanted = null
         wantedServer = null
         people.closeAll()
         server = null
@@ -246,13 +278,16 @@ class AppModel(
     }
 
     /** From a notification, which may have started the app. */
-    fun openFromOutside(id: String) {
-        wanted = id
+    fun openFromOutside(place: String) {
+        wanted = place.substringAfter('/')
+        wantedAccount = place.substringBefore('/', "")
+        if (wantedAccount.isNotEmpty() && wantedAccount != session.account) switchTo(wantedAccount)
         scope.launch { openWanted() }
     }
 
     private suspend fun openWanted() {
         val id = wanted ?: return
+        if (wantedAccount.isNotEmpty() && wantedAccount != session.account) return
         // Not known before Discord has sent the account: tried again then.
         read<Chat>("chat", "channel" to id, "width" to chatWidth, "scale" to chatScale) ?: return
         val inServer = read<String>("serverOf", "channel" to id)
