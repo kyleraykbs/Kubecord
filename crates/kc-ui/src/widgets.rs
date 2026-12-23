@@ -99,6 +99,18 @@ pub(crate) fn near_the_end(scroll: &gtk::ScrolledWindow, more: impl Fn() + 'stat
     adjustment.connect_changed(look);
 }
 
+/// Says that the list `list` is in has rows left after being filled: looks
+/// again once they are laid out. A list shorter than its window (a tall
+/// screen) changes nothing about its scrolling as it grows, so nothing else
+/// would tell [`near_the_end`].
+pub(crate) fn has_more_rows(list: &impl IsA<gtk::Widget>) {
+    let Some(scroll) = list.ancestor(gtk::ScrolledWindow::static_type()).and_downcast::<gtk::ScrolledWindow>() else {
+        return;
+    };
+    let adjustment = scroll.vadjustment();
+    after_next_paint(&scroll, move || adjustment.emit_by_name::<()>("changed", &[]));
+}
+
 /// Asks for a redraw coalesced with any already asked for: true only for
 /// the first ask since the last [`run_queued`], so many asks in a row (a
 /// presence for every friend at login) schedule one redraw.
@@ -597,5 +609,48 @@ mod click_feedback_tests {
         let flag = ran.clone();
         after_next_paint(&gtk::Button::new(), move || flag.set(true));
         assert!(ran.get());
+    }
+
+    /// On a screen taller than a list's first rows there is nothing to
+    /// scroll: it has to go on by itself until the window is full.
+    #[gtk::test]
+    fn a_tall_window_gets_all_its_rows() {
+        if !gtk::is_initialized() || gtk::gdk::Display::default().is_none() {
+            return;
+        }
+        fn fill(list: &gtk::Box, shown: &Cell<usize>, total: usize) {
+            while list.observe_children().n_items() < shown.get().min(total) as u32 {
+                let row = gtk::Label::new(Some("row"));
+                row.set_size_request(-1, 20);
+                list.append(&row);
+            }
+            if shown.get() < total {
+                has_more_rows(list);
+            }
+        }
+        // 10 rows of 20 px at a time: all 45, then no more than are near.
+        for (total, least, most) in [(45, 45, 45), (2000, 80, 160)] {
+            let list = gtk::Box::new(gtk::Orientation::Vertical, 0);
+            let scroll = gtk::ScrolledWindow::builder().child(&list).build();
+            let window = gtk::Window::builder().default_width(200).default_height(1000).child(&scroll).build();
+            let shown = Rc::new(Cell::new(10));
+            let (rows, limit) = (list.clone(), shown.clone());
+            near_the_end(&scroll, move || {
+                if limit.get() < total {
+                    limit.set(limit.get() + 10);
+                    fill(&rows, &limit, total);
+                }
+            });
+            fill(&list, &shown, total);
+            window.present();
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(3);
+            while std::time::Instant::now() < until {
+                while glib::MainContext::default().iteration(false) {}
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            let count = list.observe_children().n_items();
+            assert!((least..=most).contains(&count), "{count} of {total} rows");
+            window.destroy();
+        }
     }
 }

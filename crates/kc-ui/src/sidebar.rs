@@ -234,6 +234,10 @@ impl AppState {
 
         if dm_mode || guild_id.is_none() {
             self.render_dm_list(selected, batched);
+            let list = self.dm_rows.borrow();
+            if list.limit < list.total {
+                crate::widgets::has_more_rows(&self.channel_box);
+            }
         } else if let Some(guild_id) = guild_id {
             self.render_guild_channels(guild_id, selected);
         }
