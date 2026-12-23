@@ -108,6 +108,7 @@ class CallModel(private val scope: CoroutineScope, private val order: CoroutineD
     /** An event of the Rust side; false when it is not about calls. */
     fun onEvent(type: String, event: String): Boolean {
         when (type) {
+            "callsChanged" -> scope.launch { refresh() }
             "ring" -> json.decodeFromString<Ring>(event).let { scope.launch { ringing(it) } }
             "ringStopped" -> json.decodeFromString<RingStopped>(event).let { scope.launch { stopped(it.channel) } }
             "speaking" -> json.decodeFromString<Speaking>(event).let {
@@ -130,7 +131,7 @@ class CallModel(private val scope: CoroutineScope, private val order: CoroutineD
         onChange()
     }
 
-    suspend fun refresh() {
+    private suspend fun refresh() {
         val now = read<Call>("call")
         if (now == null) speaking.clear()
         val changed = now != call

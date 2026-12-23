@@ -102,7 +102,6 @@ class AppModel(private val tokens: TokenStore, private val bridge: Bridge = Core
             "dms" -> dms = read<List<DmRow>>("dms").orEmpty()
             "channels" -> readChannels()
             "messages" -> readChat()
-            "calls" -> calls.refresh()
             "typing" -> typing = read<String>("typingLine").orEmpty()
         }
     }

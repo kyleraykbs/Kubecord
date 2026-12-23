@@ -130,7 +130,7 @@ class ScreensTest {
         val model = model()
         call = CALL
         show(model)
-        model.onEvent("""{"type": "changed", "what": ["calls"]}""")
+        model.onEvent("""{"type": "callsChanged"}""")
         compose.waitUntilAtLeastOneExists(hasText("Potting Shed"))
         picture("dms-in-call")
         compose.runOnIdle { model.showServer(Server("5", "Garden Club")) }
@@ -146,7 +146,7 @@ class ScreensTest {
     fun inACall() {
         val model = model()
         call = CALL
-        model.onEvent("""{"type": "changed", "what": ["calls"]}""")
+        model.onEvent("""{"type": "callsChanged"}""")
         model.onEvent("""{"type": "speaking", "user": "2", "speaking": true}""")
         val sound = CallSoundChoice(RuntimeEnvironment.getApplication())
         compose.setContent { KubecordTheme { Surface { CallScreen(model.calls, sound, {}, {}) } } }

@@ -75,7 +75,7 @@ class CallOnPhoneTest {
             CallCenter(app, model)
         }
         val center = CallCenter.instance!!
-        val changed = """{"type": "changed", "what": ["calls"]}"""
+        val changed = """{"type": "callsChanged"}"""
         val before = manager.mode
         CallSound.loopback(true, false)
         call = """{"channel": "14", "title": "Potting Shed", "server": "Garden Club", "state": "connected"}"""

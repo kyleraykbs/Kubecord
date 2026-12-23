@@ -643,7 +643,9 @@ impl Shared {
             }
             tokio::time::sleep(GATHER).await;
             shared.lock().calls.telling = false;
-            shared.say(json!({"type": "changed", "what": ["calls"]}));
+            // An event of its own: the call goes on, and ends, also when
+            // no screen is up to read what else changed.
+            shared.say(json!({"type": "callsChanged"}));
         });
     }
 }
