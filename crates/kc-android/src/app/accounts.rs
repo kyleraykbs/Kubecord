@@ -257,6 +257,7 @@ impl Shared {
             inner.unpark(account);
             inner.people = Default::default();
             inner.servers = Default::default();
+            inner.admin.leave();
             inner.reading = false;
             inner.shown = false;
             if let Some(session) = &mut inner.session {
@@ -331,6 +332,7 @@ impl Shared {
                     let mut inner = self.lock();
                     inner.people = Default::default();
                     inner.servers = Default::default();
+                    inner.admin.leave();
                 }
                 kc_core::page::show_home();
                 self.mark(changed::ALL);

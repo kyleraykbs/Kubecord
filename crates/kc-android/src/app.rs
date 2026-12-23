@@ -31,6 +31,7 @@ use crate::view;
 
 mod calls;
 mod accounts;
+mod admin;
 mod people;
 mod servers;
 #[cfg(test)]
@@ -65,8 +66,10 @@ mod changed {
     /// The profile on screen.
     pub const PROFILE: u32 = 1 << 9;
     pub const INBOX: u32 = 1 << 10;
-    pub const ALL: u32 = (1 << 11) - 1;
-    pub const NAMES: [(u32, &str); 11] = [
+    /// A server's or channel's settings on screen.
+    pub const ADMIN: u32 = 1 << 11;
+    pub const ALL: u32 = (1 << 12) - 1;
+    pub const NAMES: [(u32, &str); 12] = [
         (SESSION, "session"),
         (SERVERS, "servers"),
         (CHANNELS, "channels"),
@@ -78,6 +81,7 @@ mod changed {
         (PEOPLE, "people"),
         (PROFILE, "profile"),
         (INBOX, "inbox"),
+        (ADMIN, "admin"),
     ];
 }
 
@@ -155,6 +159,8 @@ enum Request {
     People(people::Request),
     #[serde(untagged)]
     Server(servers::Request),
+    #[serde(untagged)]
+    Admin(admin::Request),
     #[serde(untagged)]
     Call(calls::Request),
 }
@@ -243,6 +249,7 @@ struct Inner {
     calls: calls::Calls,
     people: people::People,
     servers: servers::Servers,
+    admin: admin::Admin,
 }
 
 struct Shared {
@@ -326,6 +333,7 @@ impl App {
                 calls: Default::default(),
                 people: Default::default(),
                 servers: Default::default(),
+                admin: Default::default(),
             }),
             commands,
             runtime: runtime.handle().clone(),
@@ -478,7 +486,8 @@ impl Shared {
             Request::Session => return self.session_state(),
             Request::Servers => return self.draw(|session| to_json(session.store.read(view::servers))),
             Request::Channels { server } => {
-                return self.draw(|session| to_json(session.store.read(|state| view::channels(state, server))));
+                let hidden = self.lock().admin.show_hidden;
+                return self.draw(|session| to_json(session.store.read(|state| view::channels(state, server, hidden))));
             }
             Request::Dms => return self.draw(|session| to_json(session.store.read(|state| view::dms(state, &pins(state))))),
             Request::OpenServer { server } => return self.open_server(server),
@@ -554,6 +563,7 @@ impl Shared {
             Request::Account(request) => return self.account_request(request),
             Request::People(request) => return self.people_request(request),
             Request::Server(request) => return self.server_request(request),
+            Request::Admin(request) => return self.admin_request(request),
             Request::Call(request) => return self.call_request(request),
         }
         Value::Null
@@ -997,6 +1007,7 @@ impl Shared {
 
     fn store_event(self: &Arc<Self>, account: AccountId, event: StoreEvent) {
         self.call_store_event(&event);
+        self.admin_event(&event);
         let people = self.people_event(&event);
         if people != 0 {
             self.mark(people);

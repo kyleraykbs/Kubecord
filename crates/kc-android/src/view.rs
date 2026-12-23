@@ -81,6 +81,8 @@ pub struct ChannelRow {
     pub kind: &'static str,
     /// Whether the phone can open it: it shows text channels so far.
     pub opens: bool,
+    /// The account may not view it.
+    pub hidden: bool,
     pub unread: bool,
     pub mentions: u32,
     pub muted: bool,
@@ -113,9 +115,10 @@ pub fn opens(kind: ChannelType) -> bool {
     ) || kind.is_thread()
 }
 
-pub fn channels(state: &State, guild: Snowflake) -> Vec<Section> {
+/// With `hidden`, also those the account may not view.
+pub fn channels(state: &State, guild: Snowflake, hidden: bool) -> Vec<Section> {
     state
-        .channel_tree(guild)
+        .channel_tree_with_hidden(guild, hidden)
         .into_iter()
         .map(|section| Section {
             id: section.category.as_ref().map(|category| category.id.to_string()),
@@ -128,6 +131,7 @@ pub fn channels(state: &State, guild: Snowflake) -> Vec<Section> {
                     name: state.channel_title(channel),
                     kind: kind_name(channel.kind),
                     opens: opens(channel.kind),
+                    hidden: hidden && !channel.kind.is_thread() && !state.can(channel.id, permissions::VIEW_CHANNEL),
                     unread: state.unread(channel.id),
                     mentions: state.mention_count(channel.id),
                     muted: state.is_muted(channel.id),

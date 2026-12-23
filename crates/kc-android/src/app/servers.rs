@@ -40,7 +40,11 @@ pub(super) enum Request {
         #[serde(default)]
         anyway: bool,
     },
-    CreateServer { name: String },
+    CreateServer {
+        name: String,
+        #[serde(default)]
+        community: bool,
+    },
 
     /// The inbox opens or its tab changes.
     InboxTab { mentions: Option<bool> },
@@ -142,7 +146,7 @@ impl Shared {
             Request::CreateInvite { channel, age, uses } => self.create_invite(channel, age, uses),
             Request::LookUpInvite { text } => self.look_up_invite(&text),
             Request::JoinServer { anyway } => return self.join_server(anyway),
-            Request::CreateServer { name } => {
+            Request::CreateServer { name, community } => {
                 let name = name.trim().to_owned();
                 if name.is_empty() {
                     return Value::Null;
@@ -151,6 +155,9 @@ impl Shared {
                 self.act("Could not create the server", move |http| async move {
                     let server = http.create_guild(&name, None).await?;
                     shared.say(json!({"type": "openServer", "server": server.to_string()}));
+                    if community {
+                        shared.community_when_ready(server);
+                    }
                     Ok(())
                 });
             }
@@ -216,6 +223,9 @@ impl Shared {
                     "icon": guild.icon.as_deref().map(|hash| kc_http::cdn::guild_icon(server, hash, 128)),
                     "owner": guild.owner_id.is_some() && guild.owner_id == state.my_id(),
                     "canInvite": !invites::channels(state, server, None).is_empty(),
+                    "settings": !kc_app::server_settings::pages(state, server).is_empty(),
+                    "channels": state.can_in_guild(server, permissions::MANAGE_CHANNELS),
+                    "me": state.my_id().map(|me| me.to_string()),
                     "unread": state.unread_guilds().contains(&server),
                     "muted": now(|settings| settings.mute.muted),
                     "suppressEveryone": now(|settings| settings.suppress_everyone),
@@ -246,6 +256,9 @@ impl Shared {
                     "canInvite": known.guild_id.is_some()
                         && !known.kind.is_category()
                         && state.can(channel, permissions::CREATE_INSTANT_INVITE),
+                    "manage": known.guild_id.is_some() && state.can(channel, permissions::MANAGE_CHANNELS),
+                    "roles": known.guild_id.is_some() && state.can(channel, permissions::MANAGE_ROLES),
+                    "me": state.my_id().map(|me| me.to_string()),
                     "server": known.guild_id.map(|guild| guild.to_string()),
                 })
             })
