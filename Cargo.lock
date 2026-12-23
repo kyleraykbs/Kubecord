@@ -2152,6 +2152,7 @@ dependencies = [
  "kc-gateway",
  "kc-http",
  "kc-state",
+ "libc",
  "serde",
  "serde_json",
  "tokio",

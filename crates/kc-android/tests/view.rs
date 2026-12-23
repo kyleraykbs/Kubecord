@@ -89,10 +89,46 @@ fn text_keeps_its_styles_and_names_its_mentions() {
 }
 
 #[test]
-fn a_poll_says_it_cannot_be_shown() {
+fn a_poll_shows_its_answers_and_votes() {
     let session = session();
-    say(&session, 1, 2, json!({"content": ""}));
-    assert_eq!(chat(&session)["messages"][0]["unsupported"], true);
+    say(&session, 1, 2, json!({"content": "", "poll": {
+        "question": {"text": "Roses?"}, "allow_multiselect": false,
+        "answers": [{"answer_id": 1, "poll_media": {"text": "Yes", "emoji": {"name": "🌹"}}}, {"answer_id": 2, "poll_media": {"text": "No"}}],
+        "results": {"is_finalized": true, "answer_counts": [{"id": 1, "count": 2, "me_voted": true}, {"id": 2, "count": 1}]},
+    }}));
+    let row = &chat(&session)["messages"][0];
+    assert_eq!(row["unsupported"], false);
+    let poll = &row["poll"];
+    assert_eq!((&poll["question"], &poll["votes"], &poll["closed"]), (&json!("Roses?"), &json!("3 votes"), &json!(true)));
+    assert_eq!(poll["answers"][0], json!({"id": 1, "text": "Yes", "emoji": {"text": "🌹", "url": null},
+        "votes": "2 votes", "percent": 67, "mine": true, "won": true}));
+}
+
+#[test]
+fn an_apps_layout_keeps_its_shape() {
+    let session = session();
+    say(&session, 1, 2, json!({"content": "", "components": [
+        {"type": 17, "accent_color": 255, "components": [
+            {"type": 9, "components": [{"type": 10, "content": "**Plants**"}], "accessory": {"type": 11, "media": {"url": "https://x.test/a.png"}}},
+            {"type": 14, "divider": true, "spacing": 2},
+            {"type": 12, "items": [{"media": {"url": "https://x.test/b.png", "width": 400, "height": 300, "content_type": "image/png"}, "spoiler": true}]},
+        ]},
+        {"type": 1, "components": [
+            {"type": 2, "style": 4, "label": "Pull", "custom_id": "pull"},
+            {"type": 3, "custom_id": "pick", "max_values": 2, "options": [{"label": "Rose", "value": "r", "default": true}, {"label": "Fern", "value": "f"}]},
+        ]},
+    ]}));
+    let row = &chat(&session)["messages"][0];
+    assert_eq!(row["unsupported"], false);
+    let card = &row["parts"][0];
+    assert_eq!((&card["kind"], &card["color"]), (&json!("container"), &json!(255)));
+    assert_eq!(card["parts"][0]["accessory"]["kind"], "thumbnail");
+    assert_eq!(card["parts"][0]["parts"][0]["text"][0]["text"], "Plants");
+    assert_eq!((&card["parts"][1]["line"], &card["parts"][1]["large"]), (&json!(true), &json!(true)));
+    assert_eq!(card["parts"][2]["pictures"][0]["spoiler"], true);
+    let buttons = &row["parts"][1]["parts"];
+    assert_eq!((&buttons[0]["style"], &buttons[0]["id"]), (&json!("danger"), &json!("pull")));
+    assert_eq!((&buttons[1]["label"], &buttons[1]["max"], &buttons[1]["choices"][1]["value"]), (&json!("Rose"), &json!(2), &json!("f")));
 }
 
 #[test]
