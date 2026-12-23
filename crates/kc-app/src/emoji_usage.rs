@@ -11,8 +11,8 @@
 //! `❤` and `❤️` count as one) and `custom:<id>` for server emoji (so a
 //! rename keeps its count).
 
-use std::cell::RefCell;
 use std::collections::HashMap;
+use std::sync::{Mutex, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use kc_core::Snowflake;
@@ -32,21 +32,16 @@ struct Use {
 
 /// An emoji from the usage record.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum Used {
+pub enum Used {
     Standard(String),
     Custom(Snowflake),
 }
 
-thread_local! {
-    /// Loaded from disk on first use.
-    static USAGE: RefCell<Option<HashMap<String, Use>>> = const { RefCell::new(None) };
-}
+/// Loaded from disk on first use.
+static USAGE: Mutex<Option<HashMap<String, Use>>> = Mutex::new(None);
 
 fn with<R>(f: impl FnOnce(&mut HashMap<String, Use>) -> R) -> R {
-    USAGE.with_borrow_mut(|usage| {
-        let usage = usage.get_or_insert_with(load);
-        f(usage)
-    })
+    f(USAGE.lock().unwrap_or_else(PoisonError::into_inner).get_or_insert_with(load))
 }
 
 fn load() -> HashMap<String, Use> {
@@ -77,12 +72,12 @@ fn save(usage: &HashMap<String, Use>) {
 }
 
 /// The usage key of a standard emoji.
-pub(crate) fn standard_key(emoji: &str) -> String {
+pub fn standard_key(emoji: &str) -> String {
     emojis::get(emoji).map_or_else(|| emoji.to_owned(), |found| found.as_str().to_owned())
 }
 
 /// The usage key of a server emoji.
-pub(crate) fn custom_key(id: Snowflake) -> String {
+pub fn custom_key(id: Snowflake) -> String {
     format!("custom:{id}")
 }
 
@@ -133,10 +128,10 @@ fn keys_in(content: &str) -> Vec<String> {
             .skip(1)
             .find(|(_, c)| matches!(c, '`' | '<'))
             .map_or(rest.len(), |(index, _)| index);
-        for segment in crate::discord_emoji::split_with(&rest[..next], &|candidate| {
+        for segment in crate::emoji_text::split_with(&rest[..next], &|candidate| {
             emojis::get(candidate).is_some()
         }) {
-            if let crate::discord_emoji::Segment::Emoji(emoji) = segment {
+            if let crate::emoji_text::Segment::Emoji(emoji) = segment {
                 keys.push(standard_key(&emoji));
             }
         }
@@ -167,17 +162,17 @@ fn record_keys(keys: Vec<String>) {
 }
 
 /// Counts the emoji in a message just sent.
-pub(crate) fn record_message(content: &str) {
+pub fn record_message(content: &str) {
     record_keys(keys_in(content));
 }
 
 /// Counts a reaction just added (`emoji` as the API takes it).
-pub(crate) fn record_reaction(emoji: &str) {
+pub fn record_reaction(emoji: &str) {
     record_keys(vec![reaction_key(emoji)]);
 }
 
 /// A sort key putting the most used first (then the most recently used).
-pub(crate) fn rank(key: &str) -> std::cmp::Reverse<(u32, u64)> {
+pub fn rank(key: &str) -> std::cmp::Reverse<(u32, u64)> {
     with(|usage| {
         let entry = usage.get(key).copied().unwrap_or_default();
         std::cmp::Reverse((entry.count, entry.last))
@@ -185,7 +180,7 @@ pub(crate) fn rank(key: &str) -> std::cmp::Reverse<(u32, u64)> {
 }
 
 /// Every emoji used, most used first.
-pub(crate) fn most_used() -> Vec<Used> {
+pub fn most_used() -> Vec<Used> {
     let mut entries: Vec<(String, Use)> =
         with(|usage| usage.iter().map(|(key, entry)| (key.clone(), *entry)).collect());
     entries.sort_by(|(a_key, a), (b_key, b)| {

@@ -9,6 +9,7 @@ repository.workspace = true
 
 [dependencies]
 async-channel = "2"
+emojis = "0.9"
 kc-audio.workspace = true
 kc-core.workspace = true
 kc-gateway.workspace = true
@@ -17,6 +18,7 @@ kc-media = { workspace = true, optional = true }
 kc-state.workspace = true
 kc-video.workspace = true
 kc-voice.workspace = true
+regex = "1"
 rusqlite = { version = "0.43.0", features = ["bundled"] }
 serde.workspace = true
 serde_json.workspace = true

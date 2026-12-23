@@ -2153,6 +2153,7 @@ dependencies = [
  "kc-http",
  "kc-state",
  "kc-video",
+ "libc",
  "serde",
  "serde_json",
  "tokio",
@@ -2165,6 +2166,7 @@ name = "kc-app"
 version = "2.1.1"
 dependencies = [
  "async-channel",
+ "emojis",
  "kc-audio",
  "kc-core",
  "kc-gateway",
@@ -2173,6 +2175,7 @@ dependencies = [
  "kc-state",
  "kc-video",
  "kc-voice",
+ "regex",
  "rusqlite",
  "serde",
  "serde_json",

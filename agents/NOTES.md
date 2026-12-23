@@ -1846,8 +1846,33 @@ not yet in a real one.
   (emoji, stickers), unless the phone is set to remove animations.
 - Picked files are copied to `cache/uploads`, sent by path, and removed once
   sent or given up. A retry sends them again.
-- Editing shows Discord's own text (`<@id>` for a mention), unlike the desktop.
 - `kc_app::links` has the link rules both apps share.
 - In ScreensTest: sheets and dialogs are windows of their own, so `picture()`
   does not show them, and changes made off the main thread need a wait on
   something drawn, not on the model.
+
+## Android: everything in a conversation (2026-12-22)
+
+- **Shared with the desktop, in kc-app:** `compose.rs` (what a word completes
+  to, tokens, splitting), `slash.rs`, `search.rs`, `forward.rs`, `polls.rs`,
+  `components.rs`, `forms.rs`, `message_links.rs`, `link_tracking.rs`,
+  `emoji_usage.rs`, `emoji_text.rs`. Fix a rule there, not in one app.
+- **kc-android/src/app/chat.rs** answers the phone's requests about them
+  (`Request::Talk`), `view/parts.rs` has what is drawn: polls, apps' layouts,
+  forums, found messages. `ChatData.kt` mirrors it field for field.
+- **What Discord has to answer** goes through `later`: the phone sends a
+  `ticket`, an `answer` event brings it back. `ChatModel.find` hides that.
+- **Tokens.** The message box shows `@Ann`; `ChatModel.tokens` keeps that it
+  stands for `<@2>`, per channel, and `send`/`edit` hand them over. An edit
+  starts from `editText`, which does the reverse. `<:wave:5>` contains
+  `:wave:`, so "is that name already in the text" looks at the text without
+  the raw forms.
+- The box is a `TextFieldState`; it and `AppModel.drafts` follow each other in
+  `Composer`, with the last text handed over telling whose change it was.
+- A **forum** lists the posts the store has and asks for nothing: the desktop
+  has no forum view and no capture covers one. Making posts and threads, and
+  marking unread, are left out for the same reason.
+- A jump into older messages leaves the chat `detached`: scrolling down loads
+  newer ones, nothing is marked read, and the arrow goes to the present.
+- Sheets are windows of their own, so `ChatTest` draws what they hold
+  (`Pins`, `NewPoll`, `Form`, `Pickers`) without the sheet.

@@ -83,6 +83,12 @@ class AppModel(
     var editText by mutableStateOf("")
         private set
 
+    /** The conversation's pickers, polls, apps, search and so on. */
+    val talk = ChatModel(scope, order, bridge) { channel }
+
+    /** What is in the message box. */
+    val writing get() = if (editing != null) editText else channel?.let { drafts[it] }.orEmpty()
+
     /** Voice channels and calls. */
     val calls = CallModel(scope, order, bridge)
 
@@ -97,7 +103,11 @@ class AppModel(
     private var atNewest = false
 
     private var chatWidth = 300
-    private var chatScale = 3f
+    var chatScale = 3f
+        private set
+
+    /** The room for a message found elsewhere: it is on a card. */
+    val foundWidth get() = chatWidth - 24
 
     fun resume() {
         scope.launch {
@@ -112,7 +122,7 @@ class AppModel(
     override fun onEvent(event: String) {
         val text = event
         val event = json.decodeFromString<Event>(event)
-        if (calls.onEvent(event.type, text)) return
+        if (calls.onEvent(event.type, text) || talk.onEvent(event.type, text)) return
         // Saved at once, even if the app is about to be closed.
         if (event.type == "signedIn") tokens.save(event.token, event.name)
         scope.launch {
@@ -121,6 +131,8 @@ class AppModel(
                 "captcha" -> captcha = Captcha(event.page, event.userAgent)
                 "notice" -> noticeQueue.send(event.text)
                 "signedIn" -> captcha = null
+                // A refused command, or a message that was not sent.
+                "restore" -> if (drafts[event.channel].isNullOrEmpty()) drafts[event.channel] = event.text
             }
         }
     }
@@ -193,26 +205,55 @@ class AppModel(
         for (files in uploads.values) files.forEach { it.file.delete() }
         uploads.clear()
         editing = null
+        forum = null
+        talk.forget()
     }
 
     // -- moving around
 
     fun showDms() {
         server = null
+        forum = null
         calls.watch(null)
     }
 
     fun showServer(open: Server) {
         if (server?.id == open.id) return
         server = open
+        forum = null
         channels = emptyList()
         tell("openServer", "server" to open.id)
         calls.watch(open.id)
         scope.launch { readChannels() }
     }
 
+    /** The forum whose posts are listed. */
+    var forum by mutableStateOf<String?>(null)
+        private set
+
+    fun showForum(id: String?) {
+        forum = id
+    }
+
+    /** Shows a message, in whichever channel it is. */
+    fun goTo(inChannel: String, message: String) {
+        scope.launch {
+            if (inChannel != channel) {
+                wanted = inChannel
+                openWanted()
+                if (channel != inChannel) {
+                    wanted = null
+                    return@launch noticeQueue.send("That channel isn't available.")
+                }
+            }
+            chatShown = true
+            talk.jump(inChannel, message)
+        }
+    }
+
     fun openChannel(id: String) {
         if (channel != id) {
+            talk.jumpTo = null
             chat = null
             typing = ""
             editing = null
@@ -296,17 +337,24 @@ class AppModel(
         val files = uploads[open].orEmpty()
         if (text.isBlank() && files.isEmpty()) return
         val reply = replies.remove(open)
+        val tokens = talk.tokensFor(open)
+        val kept = talk.tokens.remove(open)
+        val ping = talk.ping
+        talk.ping = true
         drafts.remove(open)
         uploads.remove(open)
         scope.launch {
             val sent = read<Boolean>(
                 "send", "channel" to open, "text" to text, "replyTo" to reply?.id,
-                "files" to JSONArray(files.map(Upload::toJson)),
+                "tokens" to tokens, "mention" to ping, "files" to JSONArray(files.map(Upload::toJson)),
             ) == true
             // Not sent (too long, say): the text goes back unless something
             // new was typed.
             if (!sent) {
-                if (drafts[open].isNullOrEmpty()) drafts[open] = text
+                if (drafts[open].isNullOrEmpty()) {
+                    drafts[open] = text
+                    if (kept != null) talk.tokens[open] = kept
+                }
                 if (reply != null) replies.putIfAbsent(open, reply)
                 if (files.isNotEmpty()) uploads[open] = files + uploads[open].orEmpty()
             }
@@ -319,7 +367,7 @@ class AppModel(
         if (text.isBlank()) return
         editing = null
         scope.launch {
-            val taken = read<Boolean>("edit", "channel" to open, "message" to message.id, "text" to text) == true
+            val taken = read<Boolean>("edit", "channel" to open, "message" to message.id, "text" to text, "tokens" to talk.tokensFor(EDIT)) == true
             if (!taken && editing == null && channel == open) {
                 editing = message
                 editText = text
@@ -328,9 +376,24 @@ class AppModel(
     }
 
     fun edit(message: MessageRow?) {
-        editing = message
-        editText = message?.raw.orEmpty()
+        talk.tokens.remove(EDIT)
+        if (message == null) {
+            editing = null
+            return
+        }
+        val open = channel
+        scope.launch {
+            // With names where Discord's text has ids.
+            val shown = read<EditText>("editText", "channel" to open, "message" to message.id)
+            if (channel != open) return@launch
+            shown?.tokens?.forEach { talk.note(EDIT, it[0], it[1]) }
+            editText = shown?.text ?: message.raw.orEmpty()
+            editing = message
+        }
     }
+
+    /** Where what is completed in the message box is noted. */
+    val tokenKey get() = if (editing != null) EDIT else channel.orEmpty()
 
     fun delete(message: MessageRow) {
         if (editing?.id == message.id) editing = null
@@ -340,6 +403,10 @@ class AppModel(
     /** [inline]: by tapping a reaction that is there. */
     fun react(message: MessageRow, emoji: String, add: Boolean, inline: Boolean) =
         tell("react", "channel" to channel, "message" to message.id, "emoji" to emoji, "add" to add, "inline" to inline)
+
+    fun say(text: String) {
+        scope.launch { noticeQueue.send(text) }
+    }
 
     suspend fun emojis(): List<EmojiGroup> = read<List<EmojiGroup>>("emojis").orEmpty()
 
@@ -369,9 +436,14 @@ class AppModel(
     fun reply(message: MessageRow?) {
         val open = channel ?: return
         editing = null
+        talk.ping = true
         if (message == null) replies.remove(open) else replies[open] = message
     }
 
     fun retry(message: MessageRow) = tell("retry", "channel" to channel, "nonce" to message.nonce)
     fun discard(message: MessageRow) = tell("discard", "channel" to channel, "nonce" to message.nonce)
+
+    companion object {
+        private const val EDIT = "edit"
+    }
 }

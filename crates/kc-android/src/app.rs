@@ -30,6 +30,7 @@ use crate::notify::{self, Notice, Seen};
 use crate::view;
 
 mod calls;
+mod chat;
 
 /// How long changes gather before the interface hears of them, so a burst
 /// (READY, a busy channel) is drawn once.
@@ -40,8 +41,6 @@ const TYPING_TIMEOUT: Duration = Duration::from_secs(10);
 const ACK_DELAY: Duration = Duration::from_secs(3);
 /// How long a reply from a notification waits for the connection.
 const REPLY_PATIENCE: Duration = Duration::from_secs(20);
-/// The longest message Discord takes without Nitro.
-const LONGEST: usize = 2000;
 
 /// What changed, as bits; the names go to Kotlin.
 mod changed {
@@ -105,10 +104,23 @@ enum Request {
         channel: Snowflake,
         text: String,
         reply_to: Option<Snowflake>,
+        /// Whether a reply pings who it answers.
+        #[serde(default = "yes")]
+        mention: bool,
+        /// What was completed in the text: what it shows, and what that is
+        /// sent as.
+        #[serde(default)]
+        tokens: Vec<(String, String)>,
         #[serde(default)]
         files: Vec<Upload>,
     },
-    Edit { channel: Snowflake, message: Snowflake, text: String },
+    Edit {
+        channel: Snowflake,
+        message: Snowflake,
+        text: String,
+        #[serde(default)]
+        tokens: Vec<(String, String)>,
+    },
     Delete { channel: Snowflake, message: Snowflake },
     React {
         channel: Snowflake,
@@ -138,6 +150,12 @@ enum Request {
 
     #[serde(untagged)]
     Call(calls::Request),
+    #[serde(untagged)]
+    Talk(chat::Request),
+}
+
+fn yes() -> bool {
+    true
 }
 
 /// A file picked to send, copied where only this app can read it. The copy
@@ -157,6 +175,7 @@ struct Upload {
 struct Draft {
     text: String,
     reply_to: Option<Snowflake>,
+    mention: bool,
     files: Vec<Upload>,
 }
 
@@ -218,6 +237,7 @@ struct Inner {
     told: VecDeque<Snowflake>,
     seen: Seen,
     calls: calls::Calls,
+    talk: chat::Talk,
 }
 
 struct Shared {
@@ -297,6 +317,7 @@ impl App {
                 told: VecDeque::new(),
                 seen: Seen::default(),
                 calls: Default::default(),
+                talk: Default::default(),
             }),
             commands,
             runtime: runtime.handle().clone(),
@@ -452,26 +473,26 @@ impl Shared {
             Request::OpenServer { server } => return self.open_server(server),
             Request::OpenChannel { channel } => self.open_channel(channel),
             Request::Reading { reading, shown } => self.set_reading(reading, shown),
-            Request::Chat { channel, width, scale } => {
-                return self.draw(|session| {
-                    let channel = session.store.read(|state| state.channels.get(&channel).cloned());
-                    channel.map_or(Value::Null, |channel| {
-                        to_json(view::chat(session, &channel, width, scale))
-                    })
-                });
-            }
+            Request::Chat { channel, width, scale } => return self.chat_view(channel, width, scale),
             Request::Older { channel } => self.load_older(channel),
             Request::Typing => self.send_typing(),
             Request::TypingLine => return self.typing_line(),
-            Request::Send { channel, text, reply_to, files } => {
-                return Value::Bool(self.send(channel, Draft { text, reply_to, files }));
+            Request::Send { channel, text, reply_to, mention, tokens, files } => {
+                let draft = Draft { text: String::new(), reply_to, mention, files };
+                return Value::Bool(self.send_typed(channel, text, tokens, draft));
             }
-            Request::Edit { channel, message, text } => return Value::Bool(self.edit(channel, message, &text)),
+            Request::Edit { channel, message, text, tokens } => {
+                let text = self.edited_text(&text, tokens);
+                return Value::Bool(text.is_some_and(|text| self.edit(channel, message, text)));
+            }
             Request::Delete { channel, message } => self.act("Could not delete the message", move |http| async move {
                 http.delete_message(channel, message).await
             }),
             Request::React { channel, message, emoji, add, inline } => {
                 let place = if inline { "Message Inline Button" } else { "Message Reaction Picker" };
+                if add {
+                    kc_app::emoji_usage::record_reaction(&emoji);
+                }
                 self.act("Reaction failed", move |http| async move {
                     if add {
                         http.add_reaction(channel, message, &emoji, place).await
@@ -485,7 +506,7 @@ impl Shared {
                 let draft = self.lock().unsent.remove(&nonce);
                 self.drop_pending(channel, &nonce);
                 if let Some(draft) = draft {
-                    self.send(channel, draft);
+                    self.send_all(channel, vec![draft]);
                 }
             }
             Request::Discard { channel, nonce } => {
@@ -514,6 +535,7 @@ impl Shared {
             }
 
             Request::Call(request) => return self.call_request(request),
+            Request::Talk(request) => return self.chat_request(request),
         }
         Value::Null
     }
@@ -759,6 +781,7 @@ impl Shared {
             inner.session = Some(session);
             inner.acks.clear();
             inner.unsent.clear();
+            inner.talk = Default::default();
             inner.seen = Seen::load(self.seen_file.clone());
             store
         };
@@ -780,6 +803,7 @@ impl Shared {
         inner.session = None;
         inner.acks.clear();
         inner.unsent.clear();
+        inner.talk = Default::default();
         inner.notified.clear();
         inner.told.clear();
         inner.seen.forget();
@@ -909,6 +933,7 @@ impl Shared {
                 self.mark(changed::MESSAGES);
                 self.notice(message);
             }
+            UiEvent::Interaction { account, name, data } => self.interaction_event(account, &name, &data),
             // Video and the account features have no screen here yet.
             other => self.call_event(other),
         }
@@ -972,6 +997,9 @@ impl Shared {
 
     fn store_event(self: &Arc<Self>, event: StoreEvent) {
         self.call_store_event(&event);
+        if !matches!(event, StoreEvent::HistoryLoaded(_)) {
+            self.chat_store_event(&event);
+        }
         let selected = self.draw_selected();
         let bits = match event {
             StoreEvent::Ready => changed::ALL & !changed::LOGIN,
@@ -1004,6 +1032,7 @@ impl Shared {
             }
             StoreEvent::HistoryLoaded(channel_id) => {
                 self.history_loaded(channel_id);
+                self.chat_store_event(&event);
                 if selected != Some(channel_id) {
                     return;
                 }
@@ -1227,7 +1256,7 @@ impl Shared {
                 }
             })
             .await;
-            if known.is_err() || !shared.send(channel, Draft { text: text.clone(), reply_to: None, files: Vec::new() }) {
+            if known.is_err() || !shared.send_plain(channel, &text) {
                 shared.say(to_json(Notice::Unsent {
                     channel: channel.to_string(),
                     text,
@@ -1264,6 +1293,7 @@ impl Shared {
 
     /// The desktop's `open_channel`, request for request.
     fn open_channel(self: &Arc<Self>, id: Snowflake) {
+        self.note_unread(id);
         {
             let mut inner = self.lock();
             let limit = pages::initial_page(inner.window_height);
@@ -1511,112 +1541,128 @@ impl Shared {
         Value::String(view::typing_text(&names))
     }
 
-    /// The desktop's `dispatch_send`: shown at once under the web client's
-    /// nonce, then confirmed or marked failed. False when nothing was sent
-    /// (the text stays in the message box).
-    fn send(self: &Arc<Self>, channel: Snowflake, draft: Draft) -> bool {
-        let content = draft.text.trim().to_owned();
-        let reply_to = draft.reply_to;
-        if content.is_empty() && draft.files.is_empty() || self.too_long(&content) {
-            return false;
-        }
-        let mut inner = self.lock();
-        let account = inner.account;
-        let Some(session) = &inner.session else { return false };
-        let (http, store) = (session.http.clone(), session.store.clone());
-        let nonce = store.read(|state| state.me.clone()).map(|me| {
-            let nonce = kc_http::HttpClient::new_nonce();
-            let id = Snowflake(nonce.parse().unwrap_or_default());
-            let mut message = Message::pending(id, channel, me, content.clone(), nonce.clone());
-            message.attachments = pending_attachments(&draft.files);
-            if let Some(target) = reply_to {
-                message.kind = Message::REPLY;
-                message.message_reference = Some(kc_state::MessageReference {
-                    message_id: Some(target),
-                    channel_id: Some(channel),
-                    guild_id: None,
-                });
-                message.referenced_message = store
-                    .read(|state| state.messages.get(&channel)?.get(target).cloned())
-                    .map(Box::new);
-            }
-            store.add_pending(channel, message);
-            nonce
-        });
-        if let Some(nonce) = &nonce {
-            inner.unsent.insert(nonce.clone(), draft.clone());
-        }
-        drop(inner);
-        self.mark(changed::MESSAGES);
-
-        // A reply's reference names the server, as the web client's does.
-        let guild_id = store.read(|state| state.channels.get(&channel)?.guild_id);
+    /// Sends messages one after another. If one is not taken, those after it
+    /// are kept as not sent too, so they stay in order.
+    fn send_all(self: &Arc<Self>, channel: Snowflake, drafts: Vec<Draft>) {
+        let mut drafts = drafts.into_iter();
+        let Some(first) = drafts.next() else { return };
+        // Shown before this returns.
+        let nonce = self.show_pending(channel, &first);
         let shared = self.clone();
         self.runtime.spawn(async move {
-            let sent = async {
-                let outgoing = Outgoing {
-                    content,
-                    reply_to,
-                    mention_reply: true,
-                    attachments: upload(&http, channel, &draft.files).await?,
-                    nonce: nonce.clone(),
-                    guild_id,
-                    ..Outgoing::default()
-                };
-                http.send(channel, &outgoing).await.map_err(|error| match error.slowmode_wait() {
-                    Some(wait) => {
-                        format!("slowmode is on, you can send again in {} s", wait.max(1.0).ceil())
-                    }
-                    None => error.to_string(),
-                })
-            };
-            match sent.await {
-                Ok(message) => {
-                    draft.forget_files();
-                    if let Some(nonce) = &nonce {
-                        shared.lock().unsent.remove(nonce);
-                    }
-                    // Reconciled at once; the gateway's echo is idempotent.
-                    if let Ok(value) = serde_json::to_value(&message) {
-                        store.apply("MESSAGE_CREATE", &value);
-                    }
-                }
-                Err(error) => {
-                    if let Some(nonce) = &nonce {
-                        store.set_send_state(channel, nonce, SendState::Failed);
-                    }
-                    if shared.lock().account != account {
-                        return;
-                    }
-                    if !shared.viewing(channel) {
-                        shared.say(to_json(Notice::Unsent {
-                            channel: channel.to_string(),
-                            text: draft.text,
-                        }));
-                    } else {
-                        shared.notice(format!("Message not sent: {error}"));
-                    }
+            let mut taken = shared.deliver(channel, first, nonce).await;
+            for draft in drafts {
+                let nonce = shared.show_pending(channel, &draft);
+                if taken {
+                    taken = shared.deliver(channel, draft, nonce).await;
+                } else if let Some(nonce) = nonce
+                    && let Some(session) = &shared.lock().session
+                {
+                    session.store.set_send_state(channel, &nonce, SendState::Failed);
                 }
             }
         });
-        true
     }
 
-    fn too_long(&self, content: &str) -> bool {
-        let length = content.chars().count();
-        if length > LONGEST {
-            self.notice(format!("That message is {} characters too long", length - LONGEST));
+    /// Shows a message as being sent, under the web client's nonce. None
+    /// when it cannot be: the channel shows older messages.
+    fn show_pending(&self, channel: Snowflake, draft: &Draft) -> Option<String> {
+        let mut inner = self.lock();
+        let store = inner.session.as_ref()?.store.clone();
+        let me = store.read(|state| {
+            let detached = state.messages.get(&channel).is_some_and(|buffer| buffer.is_detached());
+            state.me.clone().filter(|_| !detached)
+        })?;
+        let nonce = kc_http::HttpClient::new_nonce();
+        let id = Snowflake(nonce.parse().unwrap_or_default());
+        let mut message = Message::pending(id, channel, me, draft.text.clone(), nonce.clone());
+        message.attachments = pending_attachments(&draft.files);
+        if let Some(target) = draft.reply_to {
+            message.kind = Message::REPLY;
+            message.message_reference = Some(kc_state::MessageReference {
+                message_id: Some(target),
+                channel_id: Some(channel),
+                guild_id: None,
+            });
+            message.referenced_message = store
+                .read(|state| state.messages.get(&channel)?.get(target).cloned())
+                .map(Box::new);
         }
-        length > LONGEST
+        store.add_pending(channel, message);
+        inner.unsent.insert(nonce.clone(), draft.clone());
+        drop(inner);
+        self.mark(changed::MESSAGES);
+        Some(nonce)
+    }
+
+    /// The desktop's `dispatch_send`: the message shown under `nonce` is
+    /// confirmed, or marked failed. Whether Discord took it.
+    async fn deliver(self: &Arc<Self>, channel: Snowflake, draft: Draft, nonce: Option<String>) -> bool {
+        let (account, http, store) = {
+            let inner = self.lock();
+            let Some(session) = &inner.session else { return false };
+            (inner.account, session.http.clone(), session.store.clone())
+        };
+        // A reply's reference names the server, as the web client's does.
+        let guild_id = store.read(|state| state.channels.get(&channel)?.guild_id);
+        let sent = async {
+            let outgoing = Outgoing {
+                content: draft.text.clone(),
+                reply_to: draft.reply_to,
+                mention_reply: draft.mention,
+                attachments: upload(&http, channel, &draft.files).await?,
+                nonce: nonce.clone(),
+                guild_id,
+                ..Outgoing::default()
+            };
+            http.send(channel, &outgoing).await.map_err(|error| match error.slowmode_wait() {
+                Some(wait) => {
+                    self.start_slowmode(channel, Duration::from_secs_f64(wait.max(1.0)));
+                    format!("slowmode is on, you can send again in {} s", wait.max(1.0).ceil())
+                }
+                None => {
+                    self.clear_slowmode(channel);
+                    error.to_string()
+                }
+            })
+        };
+        let error = match sent.await {
+            Ok(message) => {
+                draft.forget_files();
+                if let Some(nonce) = &nonce {
+                    self.lock().unsent.remove(nonce);
+                }
+                // Reconciled at once; the gateway's echo is idempotent.
+                if let Ok(value) = serde_json::to_value(&message) {
+                    store.apply("MESSAGE_CREATE", &value);
+                }
+                return true;
+            }
+            Err(error) => error,
+        };
+        if let Some(nonce) = &nonce {
+            store.set_send_state(channel, nonce, SendState::Failed);
+        }
+        if self.lock().account != account {
+            return false;
+        }
+        if !self.viewing(channel) {
+            self.say(to_json(Notice::Unsent {
+                channel: channel.to_string(),
+                text: draft.text,
+            }));
+            return false;
+        }
+        if nonce.is_none() {
+            self.say(json!({"type": "restore", "channel": channel.to_string(), "text": draft.text}));
+        }
+        self.notice(format!("Could not send: {error}"));
+        false
     }
 
     /// Changes a message's text. False when it cannot be sent as it is (the
     /// text stays in the message box).
-    fn edit(self: &Arc<Self>, channel: Snowflake, id: Snowflake, text: &str) -> bool {
-        let content = text.trim().to_owned();
-        if content.is_empty() || self.too_long(&content) {
-            return false;
-        }
+    fn edit(self: &Arc<Self>, channel: Snowflake, id: Snowflake, content: String) -> bool {
         let known = self.draw(|session| {
             session.store.read(|state| {
                 let Some(message) = state.messages.get(&channel).and_then(|buffer| buffer.get(id)) else {
