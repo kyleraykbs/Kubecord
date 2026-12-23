@@ -180,6 +180,10 @@ fn test_folder() -> std::path::PathBuf {
     std::env::temp_dir().join(format!("kc-android-tests-{}", std::process::id()))
 }
 
+/// Held by a test that sets volumes: they are in one file for all of them.
+#[cfg(test)]
+static VOLUMES: Mutex<()> = Mutex::new(());
+
 fn yes() -> bool {
     true
 }
@@ -275,6 +279,9 @@ struct Inner {
 struct Shared {
     inner: Mutex<Inner>,
     commands: async_channel::Sender<Command>,
+    /// What was asked of which account's call.
+    #[cfg(test)]
+    sent: Mutex<Vec<(AccountId, &'static str)>>,
     runtime: tokio::runtime::Handle,
     tell: Box<dyn Fn(&str) + Send + Sync>,
     dirty: AtomicU32,
@@ -356,6 +363,8 @@ impl App {
                 servers: Default::default(),
             }),
             commands,
+            #[cfg(test)]
+            sent: Mutex::default(),
             runtime: runtime.handle().clone(),
             tell: Box::new(tell),
             dirty: AtomicU32::new(0),
@@ -473,6 +482,8 @@ impl Shared {
     }
 
     fn command(&self, command: Command) {
+        #[cfg(test)]
+        self.sent.lock().unwrap().extend(calls::told_to(&command));
         let _ = self.commands.try_send(command);
     }
 
@@ -905,6 +916,7 @@ impl Shared {
             } => {
                 let signed_out = fatal && code == Some(4004);
                 if fatal {
+                    self.end_calls_of(account, false);
                     let (key, others) = {
                         let inner = self.lock();
                         (inner.key_of(account), inner.others_live(account))
@@ -1028,7 +1040,7 @@ impl Shared {
     }
 
     fn store_event(self: &Arc<Self>, account: AccountId, event: StoreEvent) {
-        self.call_store_event(&event);
+        self.call_store_event(account, &event);
         if !matches!(event, StoreEvent::HistoryLoaded(_)) {
             self.chat_store_event(&event);
         }
