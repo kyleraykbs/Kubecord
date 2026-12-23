@@ -1,6 +1,7 @@
 //! Windows: Kubecord's own screen picker, toasts from the system, and a
 //! named event that keeps it to one instance.
 
+mod captcha;
 mod instance;
 mod picker;
 mod toasts;
@@ -13,6 +14,7 @@ use libadwaita as adw;
 
 use crate::shell::AppState;
 
+pub(crate) use captcha::show_captcha;
 pub(crate) use instance::another_is_running;
 pub(crate) use toasts::{Notification, notify, withdraw};
 

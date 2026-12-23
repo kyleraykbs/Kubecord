@@ -18,7 +18,7 @@ use crate::video_setup::spawn_local;
 pub(crate) const TEST_SITEKEY: &str = "10000000-ffff-ffff-ffff-000000000001";
 
 /// Whether this build can show captchas.
-pub(crate) const AVAILABLE: bool = cfg!(feature = "captcha");
+pub(crate) const AVAILABLE: bool = cfg!(any(windows, feature = "captcha"));
 
 /// Gets the captcha's answer, or `None` when it was closed unsolved.
 pub(crate) type Solved = Box<dyn FnOnce(&Rc<AppState>, Option<String>)>;
@@ -83,7 +83,7 @@ impl AppState {
 
     /// Without the captcha view there is nothing to show; the caller falls
     /// back to the browser.
-    #[cfg(not(feature = "captcha"))]
+    #[cfg(not(any(windows, feature = "captcha")))]
     pub(crate) fn solve_captcha(
         self: &Rc<Self>,
         _prompt: &str,
@@ -94,9 +94,30 @@ impl AppState {
         solved(self, None);
     }
 
+    /// Shows the captcha in WebView2; `solved` gets the answer, or `None`
+    /// when its window is closed first.
+    #[cfg(windows)]
+    pub(crate) fn solve_captcha(
+        self: &Rc<Self>,
+        prompt: &str,
+        sitekey: &str,
+        rqdata: Option<&str>,
+        solved: Solved,
+    ) {
+        let dark = libadwaita::StyleManager::default().is_dark();
+        let app = self.clone();
+        let solved = std::cell::RefCell::new(Some(solved));
+        crate::platform::show_captcha(prompt, kc_app::captcha::captcha_page(sitekey, rqdata, dark), move |answer| {
+            let solved = solved.borrow_mut().take();
+            if let Some(solved) = solved {
+                solved(&app, answer);
+            }
+        });
+    }
+
     /// Shows the captcha in a dialog; `solved` gets the answer, or `None`
     /// when the dialog is closed first.
-    #[cfg(feature = "captcha")]
+    #[cfg(all(not(windows), feature = "captcha"))]
     pub(crate) fn solve_captcha(
         self: &Rc<Self>,
         prompt: &str,
