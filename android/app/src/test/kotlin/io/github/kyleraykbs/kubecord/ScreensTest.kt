@@ -38,7 +38,7 @@ class ScreensTest {
     private var signedIn = true
     private var login = """{"busy": false}"""
 
-    private fun model() = AppModel(TokenStore(RuntimeEnvironment.getApplication())) { request ->
+    private fun model() = AppModel(TokenStore(RuntimeEnvironment.getApplication()), bridge = { request ->
         val request = JSONObject(request)
         asked += request
         when (request.getString("do")) {
@@ -52,7 +52,7 @@ class ScreensTest {
             "send" -> "true"
             else -> "null"
         }
-    }
+    })
 
     private fun show(model: AppModel) {
         model.onEvent("""{"type": "changed", "what": ["session", "login", "servers", "dms"]}""")

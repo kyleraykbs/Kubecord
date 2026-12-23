@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" xmlns:tools="http://schemas.android.com/tools">
+    <application android:name=".ProbeApp" android:label="Kubecord Probe" tools:replace="android:name,android:label">
+        <!-- Started by adb: `am broadcast -n <id>/….ProbeReceiver -a start`. -->
+        <receiver android:name=".ProbeReceiver" android:exported="true" android:permission="android.permission.DUMP" />
+    </application>
+</manifest>

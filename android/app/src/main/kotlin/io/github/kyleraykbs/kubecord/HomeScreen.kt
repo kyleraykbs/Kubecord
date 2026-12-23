@@ -278,6 +278,7 @@ private fun ListTitle(text: String) {
 private fun DmList(model: AppModel) {
     Column {
         ListTitle("Direct Messages")
+        SetupCard()
         if (model.dms.isEmpty()) return@Column Waiting(model, "No conversations yet")
         LazyColumn(contentPadding = PaddingValues(horizontal = 8.dp)) {
             items(model.dms, { it.id }) { dm ->

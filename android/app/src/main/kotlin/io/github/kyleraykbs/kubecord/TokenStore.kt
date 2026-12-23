@@ -18,12 +18,15 @@ import javax.crypto.spec.GCMParameterSpec
 class TokenStore(context: Context) {
     class Saved(val token: String, val name: String?)
 
-    private val saved = context.getSharedPreferences("login", Context.MODE_PRIVATE)
+    private val store = context.getSharedPreferences("login", Context.MODE_PRIVATE)
+
+    /** Whether there is a login, without opening it. */
+    val saved: Boolean get() = store.contains("token")
 
     fun save(token: String, name: String?) {
         val cipher = Cipher.getInstance(TRANSFORMATION).apply { init(Cipher.ENCRYPT_MODE, key()) }
         val sealed = cipher.iv + cipher.doFinal(token.toByteArray())
-        saved.edit {
+        store.edit {
             putString("token", Base64.encodeToString(sealed, Base64.NO_WRAP))
             putString("name", name)
         }
@@ -31,19 +34,19 @@ class TokenStore(context: Context) {
 
     /** The login, or nothing when there is none or its key is gone. */
     fun load(): Saved? {
-        val sealed = saved.getString("token", null) ?: return null
+        val sealed = store.getString("token", null) ?: return null
         return runCatching {
             val bytes = Base64.decode(sealed, Base64.NO_WRAP)
             val cipher = Cipher.getInstance(TRANSFORMATION)
             cipher.init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(TAG_BITS, bytes, 0, IV_BYTES))
-            Saved(String(cipher.doFinal(bytes, IV_BYTES, bytes.size - IV_BYTES)), saved.getString("name", null))
+            Saved(String(cipher.doFinal(bytes, IV_BYTES, bytes.size - IV_BYTES)), store.getString("name", null))
         }.getOrElse {
             clear()
             null
         }
     }
 
-    fun clear() = saved.edit { clear() }
+    fun clear() = store.edit { clear() }
 
     private fun key(): SecretKey {
         val keys = KeyStore.getInstance(KEYSTORE).apply { load(null) }
