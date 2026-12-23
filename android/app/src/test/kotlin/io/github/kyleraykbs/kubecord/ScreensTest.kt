@@ -160,6 +160,69 @@ class ScreensTest {
         compose.waitUntil { asked("deafen").single().getBoolean("deafened") }
     }
 
+    /** Ann shares her screen, and nothing of anyone's starts by itself. */
+    private fun withAStream(): AppModel {
+        val app = RuntimeEnvironment.getApplication()
+        val model = model()
+        val center = CallCenter(app, model)
+        call = STREAMING
+        model.onEvent("""{"type": "callsChanged"}""")
+        compose.setContent { KubecordTheme { Surface { CallScreen(model.calls, center.sound, {}, {}) } } }
+        compose.waitUntilAtLeastOneExists(hasText("Watch Stream"))
+        assertTrue(listOf("watch", "camera", "share").all { asked(it).isEmpty() })
+        return model
+    }
+
+    @Test
+    fun aStreamIsWatchedOnlyWhenOpened() {
+        val model = withAStream()
+        picture("call-stream")
+        compose.onNodeWithText("Watch Stream").performClick()
+        compose.waitUntil { asked("watch").singleOrNull()?.getString("user") == "2" }
+        call = STREAMING.replace("\"share\": \"off\"", "\"share\": \"off\", \"watching\": \"2\"")
+        model.onEvent("""{"type": "callsChanged"}""")
+        compose.waitUntilAtLeastOneExists(hasText("Ann's Stream"), 5000)
+        picture("call-stream-open")
+        compose.onNodeWithContentDescription("Stop Watching").performClick()
+        compose.waitUntil { asked("stopWatching").size == 1 }
+    }
+
+    @Test
+    @Config(qualifiers = "w892dp-h412dp-land-420dpi")
+    fun aCallOnItsSide() {
+        withAStream()
+        picture("call-wide")
+    }
+
+    @Test
+    fun theCameraNeedsItsPermission() {
+        val model = withAStream()
+        compose.onNodeWithContentDescription("Turn Camera On").performClick()
+        compose.waitForIdle()
+        assertTrue(asked("camera").isEmpty())
+        shadowOf(RuntimeEnvironment.getApplication()).grantPermissions(android.Manifest.permission.CAMERA)
+        compose.onNodeWithContentDescription("Turn Camera On").performClick()
+        compose.waitUntil { asked("camera").singleOrNull()?.getJSONObject("quality")?.getInt("height") == 720 }
+        // The Rust side answered that it will not be tried: off again.
+        compose.waitUntilAtLeastOneExists(hasContentDescription("Turn Camera On"))
+        model.onEvent("""{"type": "callTrouble", "text": "The camera did not start: it is in use"}""")
+        compose.waitUntilAtLeastOneExists(hasText("The camera did not start: it is in use"))
+        picture("call-trouble")
+    }
+
+    @Test
+    fun choosingAVideoQuality() {
+        CallCenter(RuntimeEnvironment.getApplication(), model())
+        compose.setContent { KubecordTheme { Surface { VideoQualitySettings() } } }
+        picture("video-quality")
+        compose.onAllNodesWithText("1080p")[1].performClick()
+        compose.runOnIdle {
+            val choices = VideoChoices(RuntimeEnvironment.getApplication())
+            assertTrue(choices.share == VideoQuality(1080, 30) && choices.camera == VideoQuality())
+        }
+        assertTrue("nothing is shared", asked("tuneShare").isEmpty())
+    }
+
     @Test
     fun choosingTheSound() {
         val phone = SoundDevice("Phone", "Phone", SoundKind.Phone, emptyList())
@@ -291,6 +354,8 @@ class ScreensTest {
         const val CALL = """{"channel": "14", "title": "Potting Shed", "server": "Garden Club", "state": "connected", "since": 1766390000000,
             "people": [{"id": "2", "name": "Ann"}, {"id": "1", "name": "Robin", "me": true},
                 {"id": "3", "name": "Sam", "muted": true, "deafened": true, "serverMuted": true}]}"""
+        const val STREAMING = """{"channel": "14", "title": "Potting Shed", "server": "Garden Club", "state": "connected", "share": "off",
+            "people": [{"id": "2", "name": "Ann", "streaming": true}, {"id": "1", "name": "Robin", "me": true}, {"id": "3", "name": "Sam"}]}"""
         const val EMOJIS = """[{"name": "Garden Club", "emojis": [{"key": "bee:5", "name": "bee", "url": "bee"}]},
             {"name": "Nature", "emojis": [{"key": "🌹", "name": "rose"}, {"key": "🌵", "name": "cactus"}]}]"""
         const val SERVERS = """[

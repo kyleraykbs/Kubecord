@@ -1,20 +1,27 @@
 package io.github.kyleraykbs.kubecord
 
 import android.Manifest
+import android.app.PictureInPictureParams
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.content.res.Configuration
+import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
+import android.util.Rational
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.material3.Surface
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.Lifecycle
 import kotlinx.coroutines.delay
 
 /**
@@ -26,6 +33,7 @@ class CallActivity : ComponentActivity() {
     private val center get() = (application as KubecordApp).calls
     private var shownAt = 0L
     private var accepting: String? = null
+    private val stage = CallStage()
 
     private val microphone = registerForActivityResult(ActivityResultContracts.RequestPermission()) {
         // Without the microphone the call can still be heard.
@@ -52,9 +60,56 @@ class CallActivity : ComponentActivity() {
                     delay(if (seen) 300 else 3000)
                     finish()
                 }
-                Surface { CallScreen(calls, center.sound, ::accept, ::finish) }
+                WindowShape(calls)
+                Surface { CallScreen(calls, center.sound, ::accept, ::minimise, stage) }
             }
         }
+    }
+
+    /** Back to the app: with something to watch, in a small window over it. */
+    private fun minimise() {
+        if (!shrink()) finish()
+    }
+
+    private fun shrink(): Boolean =
+        model.calls.ring == null && !center.capture.asking && stage.forWindow(model.calls.call, model.calls.speaking.keys) != null &&
+            packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE) &&
+            runCatching { enterPictureInPictureMode(PictureInPictureParams.Builder().build()) }.getOrDefault(false)
+
+    /** Keeps Android told of the small window's shape, and whether leaving the app makes one. */
+    @Composable
+    private fun WindowShape(calls: CallModel) {
+        val tile = stage.forWindow(calls.call, calls.speaking.keys)
+        val shape = LivePictures[tile?.video]?.shape?.takeIf { it > 0f }
+        val leave = tile != null && calls.ring == null && !center.capture.asking
+        LaunchedEffect(shape, leave) {
+            if (!packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)) return@LaunchedEffect
+            val params = PictureInPictureParams.Builder()
+            // Android takes no window narrower or wider than this.
+            shape?.let { params.setAspectRatio(Rational((it.coerceIn(0.42f, 2.38f) * 1000).toInt(), 1000)) }
+            if (Build.VERSION.SDK_INT >= 31) params.setAutoEnterEnabled(leave).setSeamlessResizeEnabled(true)
+            runCatching { setPictureInPictureParams(params.build()) }
+        }
+    }
+
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        if (Build.VERSION.SDK_INT < 31) shrink()
+    }
+
+    override fun onPictureInPictureModeChanged(isInPictureInPictureMode: Boolean, newConfig: Configuration) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        stage.small = isInPictureInPictureMode
+        // Closed, not opened again: the call goes on, the stream does not.
+        if (!isInPictureInPictureMode && lifecycle.currentState == Lifecycle.State.CREATED) {
+            model.calls.stopWatching()
+            finish()
+        }
+    }
+
+    override fun onDestroy() {
+        if (isFinishing) model.calls.stopWatching()
+        super.onDestroy()
     }
 
     override fun onNewIntent(intent: Intent) {

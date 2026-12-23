@@ -10,7 +10,6 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -27,7 +26,8 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.displayCutoutPadding
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -37,9 +37,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.systemBarsPadding
-import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -67,6 +64,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
@@ -86,18 +84,20 @@ import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-private val Green = Color(0xFF3BA55D)
+internal val Green = Color(0xFF3BA55D)
 private val Red = Color(0xFFDA373C)
 
 /** Someone calling, else the call. */
 @Composable
-fun CallScreen(calls: CallModel, sound: CallSoundChoice, accept: (String) -> Unit, close: () -> Unit) {
+fun CallScreen(
+    calls: CallModel, sound: CallSoundChoice, accept: (String) -> Unit, close: () -> Unit, stage: CallStage = remember { CallStage() },
+) {
     val ring = calls.ring
     // Keeps showing the call while its last frame fades.
     if (ring != null) {
         RingScreen(ring, { accept(ring.channel) }, { calls.decline(ring.channel) })
     } else {
-        calls.call?.let { InCall(calls, sound, it, close) } ?: Box(Modifier.fillMaxSize())
+        calls.call?.let { InCall(calls, sound, it, stage, close) } ?: Box(Modifier.fillMaxSize())
     }
 }
 
@@ -164,43 +164,91 @@ fun SlideToAccept(accept: () -> Unit) {
 // -- in a call ---------------------------------------------------------------
 
 @Composable
-private fun InCall(calls: CallModel, sound: CallSoundChoice, call: Call, close: () -> Unit) {
+private fun InCall(calls: CallModel, sound: CallSoundChoice, call: Call, stage: CallStage, close: () -> Unit) {
+    val capture = CallCenter.instance?.capture
     var picking by remember { mutableStateOf(false) }
     var chosen by remember { mutableStateOf<String?>(null) }
-    Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
-        Row(Modifier.fillMaxWidth().padding(end = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-            IconButton(close) { Icon(painterResource(R.drawable.down), "Minimise") }
-            Column(Modifier.weight(1f)) {
-                Text(call.title, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Status(calls, call)
+    val mirrorMe = capture?.choices?.front == true
+    val full = tiles(call).find { it.key == stage.focus && (it.video != null || (it.stream && call.watching != null)) }
+    // A stream asked for takes a moment to be ours; one that ended is closed.
+    LaunchedEffect(stage.focus, full == null) {
+        if (stage.focus != null && full == null) {
+            delay(1500)
+            stage.close(calls)
+        }
+    }
+    if (stage.small) return SmallTile(call, stage.forWindow(call, calls.speaking.keys), false)
+
+    val controls: @Composable () -> Unit = {
+        RoundButton(if (call.muted) R.drawable.mic_off else R.drawable.mic, if (call.muted) "Unmute" else "Mute", call.muted) {
+            // While deafened the microphone is off anyway.
+            if (call.deafened) calls.deafen(false) else calls.mute(!call.muted)
+        }
+        RoundButton(
+            if (call.deafened) R.drawable.headphones_off else R.drawable.headphones, if (call.deafened) "Undeafen" else "Deafen", call.deafened,
+        ) { calls.deafen(!call.deafened) }
+        if (capture != null) {
+            CameraButton(capture, call, calls::trouble)
+            ShareButton(capture, call, calls::trouble)
+        }
+        RoundButton(R.drawable.voice_channel, "Microphone and Output", false) { picking = true }
+        RoundButton(R.drawable.call_end, "Leave Call", true, Red, Color.White) { calls.leave() }
+    }
+    val row: @Composable () -> Unit = {
+        Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 16.dp), Arrangement.SpaceEvenly, Alignment.CenterVertically) { controls() }
+    }
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        if (full != null) {
+            FullTile(calls, full, mirrorMe && full.person.me, { stage.close(calls) }, { chosen = full.person.id }, row)
+        } else {
+            val header: @Composable () -> Unit = {
+                Row(Modifier.fillMaxWidth().padding(end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(close) { Icon(painterResource(R.drawable.down), "Minimise") }
+                    Column(Modifier.weight(1f)) {
+                        Text(call.title, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Status(calls, call)
+                    }
+                    if (capture?.cameraOn == true) IconButton(capture::switchCamera) {
+                        Icon(painterResource(R.drawable.camera_switch), if (mirrorMe) "Use Back Camera" else "Use Front Camera")
+                    }
+                }
+            }
+            val grid: @Composable (Modifier) -> Unit = { TileGrid(calls, call, stage, mirrorMe, it) { person -> chosen = person.id } }
+            if (maxWidth > maxHeight && maxHeight < 500.dp) {
+                // On its side a phone has no height to spare.
+                Row(Modifier.fillMaxSize().systemBarsPadding().displayCutoutPadding()) {
+                    Column(Modifier.weight(1f)) {
+                        header()
+                        grid(Modifier.weight(1f).fillMaxWidth())
+                    }
+                    Column(Modifier.fillMaxHeight().padding(horizontal = 12.dp), Arrangement.SpaceEvenly, Alignment.CenterHorizontally) { controls() }
+                }
+            } else {
+                Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
+                    header()
+                    grid(Modifier.weight(1f).fillMaxWidth())
+                    row()
+                }
             }
         }
-        // Few are shown large, many small.
-        val columns = if (call.people.size <= 2) 1 else if (call.people.size <= 8) 2 else 3
-        LazyVerticalGrid(
-            GridCells.Fixed(columns), Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(12.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp), horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            items(call.people, { it.id }) { person ->
-                PersonCard(person, person.id in calls.speaking, columns, Modifier.animateItem()) { if (!person.me) chosen = person.id }
-            }
-        }
-        Row(
-            Modifier.fillMaxWidth().padding(20.dp), Arrangement.SpaceEvenly, Alignment.CenterVertically,
-        ) {
-            RoundButton(if (call.muted) R.drawable.mic_off else R.drawable.mic, if (call.muted) "Unmute" else "Mute", call.muted) {
-                // While deafened the microphone is off anyway.
-                if (call.deafened) calls.deafen(false) else calls.mute(!call.muted)
-            }
-            RoundButton(
-                if (call.deafened) R.drawable.headphones_off else R.drawable.headphones, if (call.deafened) "Undeafen" else "Deafen", call.deafened,
-            ) { calls.deafen(!call.deafened) }
-            RoundButton(R.drawable.voice_channel, "Microphone and Output", false) { picking = true }
-            RoundButton(R.drawable.call_end, "Leave Call", true, Red, Color.White) { calls.leave() }
-        }
+        Trouble(calls, Modifier.align(Alignment.TopCenter))
     }
     if (picking) SoundSheet(calls, sound) { picking = false }
     call.people.find { it.id == chosen }?.let { person -> PersonSheet(calls, person) { chosen = null } }
+}
+
+/** Something about the call did not work: said here for a moment. */
+@Composable
+private fun Trouble(calls: CallModel, modifier: Modifier) {
+    val text = calls.trouble ?: return
+    LaunchedEffect(text) {
+        delay(6000)
+        calls.trouble(null)
+    }
+    Surface(
+        modifier.statusBarsPadding().padding(top = 64.dp, start = 16.dp, end = 16.dp).pressable { calls.trouble(null) }, RoundedCornerShape(16.dp),
+        MaterialTheme.colorScheme.inverseSurface, shadowElevation = 6.dp,
+    ) { Text(text, Modifier.padding(16.dp, 12.dp)) }
 }
 
 /** The state, or how long the call has been going. */
@@ -229,29 +277,9 @@ fun lasting(seconds: Long): String {
     return if (left < 3600) "${left / 60}:$rest" else "${left / 3600}:${"%02d".format(left / 60 % 60)}:$rest"
 }
 
-@Composable
-private fun PersonCard(person: CallPerson, speaking: Boolean, columns: Int, modifier: Modifier, click: () -> Unit) {
-    val ring by animateDpAsState(if (speaking) 3.dp else 0.dp, Motion.quick(), label = "speaking")
-    val shape = RoundedCornerShape(20.dp)
-    Box(
-        modifier.fillMaxWidth().aspectRatio(if (columns == 1) 1.5f else 1.1f).pressable(!person.me, onClick = click)
-            .clip(shape).background(MaterialTheme.colorScheme.surfaceContainerHigh)
-            .then(if (ring > 0.2.dp) Modifier.border(ring, Green, shape) else Modifier),
-        Alignment.Center,
-    ) {
-        Face(person.avatar, person.name, Modifier.size(if (columns == 1) 96.dp else if (columns == 2) 72.dp else 48.dp).clip(CircleShape), 24)
-        Row(
-            Modifier.align(Alignment.BottomStart).padding(10.dp), Arrangement.spacedBy(4.dp), Alignment.CenterVertically,
-        ) {
-            Switches(person)
-            Text(person.name, style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        }
-    }
-}
-
 /** Muted and deafened, red when a moderator did it. */
 @Composable
-private fun Switches(person: CallPerson) {
+internal fun Switches(person: CallPerson) {
     val quiet = MaterialTheme.colorScheme.onSurfaceVariant
     if (person.muted) Icon(painterResource(R.drawable.mic_off), "Muted", Modifier.size(16.dp), if (person.serverMuted) Red else quiet)
     if (person.deafened) {
@@ -260,16 +288,17 @@ private fun Switches(person: CallPerson) {
 }
 
 @Composable
-private fun RoundButton(
+internal fun RoundButton(
     icon: Int,
     label: String,
     on: Boolean,
     fill: Color = MaterialTheme.colorScheme.inverseSurface,
     ink: Color = MaterialTheme.colorScheme.inverseOnSurface,
+    enabled: Boolean = true,
     click: () -> Unit,
 ) {
     Box(
-        Modifier.size(60.dp).pressable(sink = 0.88f, onClick = click).clip(CircleShape)
+        Modifier.size(52.dp).alpha(if (enabled) 1f else 0.5f).pressable(enabled, sink = 0.88f, onClick = click).clip(CircleShape)
             .background(if (on) fill else MaterialTheme.colorScheme.surfaceContainerHighest),
         Alignment.Center,
     ) { Icon(painterResource(icon), label, tint = if (on) ink else MaterialTheme.colorScheme.onSurface) }
@@ -284,18 +313,19 @@ private fun PersonSheet(calls: CallModel, person: CallPerson, close: () -> Unit)
                 Face(person.avatar, person.name, Modifier.size(44.dp).clip(CircleShape))
                 Text(person.name, style = MaterialTheme.typography.titleLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
-            VolumeSlider(person.volume) { calls.setVolume(person.id, it) }
+            VolumeSlider("Volume", person.volume) { calls.setVolume(person.id, it) }
+            if (person.streaming) VolumeSlider("Stream Volume", person.streamVolume) { calls.setStreamVolume(person.id, it) }
         }
     }
 }
 
 /** 0 to 200 %, in steps of 5. */
 @Composable
-private fun VolumeSlider(volume: Float, set: (Float) -> Unit) {
+internal fun VolumeSlider(title: String, volume: Float, ink: Color = Color.Unspecified, set: (Float) -> Unit) {
     var shown by remember { mutableFloatStateOf(volume) }
     Row(Modifier.fillMaxWidth()) {
-        Text("Volume", Modifier.weight(1f), style = MaterialTheme.typography.labelLarge)
-        Text("${(shown * 100).roundToInt()} %", style = MaterialTheme.typography.labelLarge)
+        Text(title, Modifier.weight(1f), ink, style = MaterialTheme.typography.labelLarge)
+        Text("${(shown * 100).roundToInt()} %", color = ink, style = MaterialTheme.typography.labelLarge)
     }
     Slider(
         shown,

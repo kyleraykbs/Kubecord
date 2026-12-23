@@ -50,7 +50,8 @@ pub(super) enum Request {
     Deafen { deafened: bool },
     /// `volume` is a slider's position: 1 is normal.
     UserVolume { user: Snowflake, volume: f64 },
-    /// Turns the camera on. Only ever asked for by the person.
+    /// Turns the camera on. Only ever asked for by the person. Answers
+    /// whether it will be tried, as `Share` does.
     Camera { quality: Quality },
     CameraOff,
     /// Shares the screen Android just let us have, with what the other apps
@@ -384,12 +385,20 @@ impl Shared {
                 changed
             }, |account| Command::SetDeafen { account, deafened }),
             Request::UserVolume { user, volume } => self.set_user_volume(user, volume),
-            Request::Camera { quality } => self.start_camera(quality),
-            // The desktop shows it off at once too, and lets it stop.
-            Request::CameraOff => self.set_voice_flags(|voice| std::mem::replace(&mut voice.camera, false), |account| {
-                Command::SetCamera { account, camera: false }
-            }),
-            Request::Share { quality, sound } => self.start_share(quality, sound),
+            Request::Camera { quality } => return json!(self.start_camera(quality)),
+            Request::CameraOff => {
+                // Also when it is only starting: the session does one after
+                // the other.
+                let mut inner = self.lock();
+                let account = inner.account;
+                let voice = inner.session.as_mut().and_then(|session| session.voice.as_mut());
+                if let (Some(account), Some(voice)) = (account, voice) {
+                    voice.camera = false;
+                    self.command(Command::SetCamera { account, camera: false });
+                    self.calls_changed();
+                }
+            }
+            Request::Share { quality, sound } => return json!(self.start_share(quality, sound)),
             Request::TuneShare { quality, sound } => {
                 let inner = self.lock();
                 if let (Some(account), Share::Starting | Share::Live) = (inner.account, inner.calls.share) {
@@ -609,42 +618,46 @@ impl Shared {
     fn sharing_call(&self, inner: &super::Inner) -> Option<AccountId> {
         let session = inner.session.as_ref()?;
         let Some(voice) = &session.voice else {
-            self.notice("Join a call first");
+            self.trouble("Join a call first");
             return None;
         };
         let allowed = session
             .store
             .read(|state| state.channels.get(&voice.channel_id).is_some_and(|channel| may_share(state, channel)));
         if !allowed {
-            self.notice("You do not have permission to share video here");
+            self.trouble("You do not have permission to share video here");
             return None;
         }
         inner.account
     }
 
-    fn start_camera(self: &Arc<Self>, quality: Quality) {
+    fn start_camera(self: &Arc<Self>, quality: Quality) -> bool {
         let inner = self.lock();
-        let (Some(account), Some(access)) = (self.sharing_call(&inner), media::phone_camera()) else { return };
+        let (Some(account), Some(access)) = (self.sharing_call(&inner), media::phone_camera()) else { return false };
         self.command(Command::SetCameraDevice {
             account,
             access,
             node_id: 0,
             settings: quality.settings(),
         });
+        true
     }
 
-    fn start_share(self: &Arc<Self>, quality: Quality, sound: bool) {
+    fn start_share(self: &Arc<Self>, quality: Quality, sound: bool) -> bool {
         let mut inner = self.lock();
-        let Some(account) = self.sharing_call(&inner) else { return };
+        let Some(account) = self.sharing_call(&inner) else { return false };
         if inner.calls.share != Share::Off {
-            return;
+            return false;
         }
         let settings = quality.settings();
         // Taken now, not when Discord answers: Android gave us the screen
         // for this one share.
         let capture = match media::phone_screen(&settings) {
             Ok(capture) => capture,
-            Err(error) => return self.notice(format!("Could not share the screen: {error}")),
+            Err(error) => {
+                self.trouble(&format!("Could not share the screen: {error}"));
+                return false;
+            }
         };
         inner.calls.share = Share::Starting;
         self.command(Command::StartStream {
@@ -657,6 +670,7 @@ impl Shared {
             audio: sound.then_some(AudioShare::Desktop),
         });
         self.calls_changed();
+        true
     }
 
     fn stop_share(self: &Arc<Self>) {
@@ -760,12 +774,16 @@ impl Shared {
             }
             // About our camera, not the connection (session.rs words it so).
             UiEvent::VoiceError { account, message } if current == Some(account) && message.starts_with("camera: ") => {
-                self.notice(message.replacen("camera: ", "The camera did not start: ", 1));
+                self.trouble(&message.replacen("camera: ", "The camera did not start: ", 1));
             }
             UiEvent::CameraStarted { account } if current == Some(account) => {
                 self.own_voice(|voice, _| voice.camera = true);
             }
-            UiEvent::CameraStopped { account } | UiEvent::CameraFailed { account } if current == Some(account) => {
+            UiEvent::CameraFailed { account } if current == Some(account) => {
+                self.say(json!({"type": "cameraFailed"}));
+                self.own_voice(|voice, _| voice.camera = false);
+            }
+            UiEvent::CameraStopped { account } if current == Some(account) => {
                 self.own_voice(|voice, _| voice.camera = false);
             }
             UiEvent::StreamStarted { account } if current == Some(account) => {
@@ -785,7 +803,7 @@ impl Shared {
                     voice.streaming = false;
                     calls.share = Share::Off;
                 });
-                self.notice(message);
+                self.trouble(&message);
             }
             UiEvent::StreamPreview { account, key, jpeg } if current == Some(account) => {
                 return self.send_still(key, jpeg);
@@ -886,6 +904,11 @@ impl Shared {
         }
         self.lock().calls = Calls::default();
         self.calls_changed();
+    }
+
+    /// Something about our video, said on the call's own screen.
+    fn trouble(&self, text: &str) {
+        self.say(json!({"type": "callTrouble", "text": text}));
     }
 
     fn own_voice(&self, change: impl FnOnce(&mut VoiceUiState, &mut Calls)) {
@@ -1224,7 +1247,7 @@ mod tests {
         phone.event(UiEvent::VoiceError { account: ME, message: "camera: it is in use".into() });
         phone.event(UiEvent::CameraFailed { account: ME });
         assert_eq!(phone.state(), "connected");
-        assert_eq!(phone.said("notice"), 1);
+        assert_eq!((phone.said("callTrouble"), phone.said("cameraFailed")), (1, 1));
 
         phone.event(UiEvent::StreamStarted { account: ME });
         assert_eq!(phone.call()["share"], "live");

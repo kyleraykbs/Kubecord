@@ -91,23 +91,27 @@ class CallService : Service() {
         if (center?.mayNotify == true) NotificationManagerCompat.from(this).notify(CallCenter.CALL_ID, notification())
     }
 
-    private fun foreground() {
-        val types = if (center?.sound?.microphoneAllowed == true) {
-            listOf(MICROPHONE or PLAYBACK, PLAYBACK)
-        } else {
-            listOf(PLAYBACK)
-        }
+    /**
+     * Tells Android what the call uses now; before the camera opens or the
+     * screen is taken. False when not all of it was allowed.
+     */
+    fun foreground(): Boolean {
+        val capture = center?.capture
+        val sound = if (center?.sound?.microphoneAllowed == true) MICROPHONE or PLAYBACK else PLAYBACK
+        val video = (if (capture?.cameraOn == true) CAMERA else 0) or (if (capture?.screenOn == true) SCREEN else 0)
+        val types = listOf(sound or video, sound, PLAYBACK).distinct()
         for (type in types) {
             try {
                 ServiceCompat.startForeground(this, CallCenter.CALL_ID, notification(), type)
                 microphone = type and MICROPHONE != 0
-                return
+                return type == types[0]
             } catch (error: RuntimeException) {
                 // The microphone is refused to an app not on screen; hearing
                 // the others is not.
                 Log.w("kubecord", "foreground type $type refused: $error")
             }
         }
+        return false
     }
 
     private fun notification(): Notification {
@@ -134,6 +138,11 @@ class CallService : Service() {
                 if (call.muted) R.drawable.mic_off else R.drawable.mic, if (call.muted) "Unmute" else "Mute",
                 center.act(CallCenter.MUTE, call.channel),
             )
+            .apply {
+                if (center.capture.screenOn) {
+                    addAction(R.drawable.screen_share, "Stop Sharing", center.act(CallCenter.STOP_SHARE, call.channel))
+                }
+            }
             .setShowWhen(since != null)
             .setUsesChronometer(since != null)
             .apply { since?.let(::setWhen) }
@@ -142,6 +151,8 @@ class CallService : Service() {
 
     companion object {
         private const val MICROPHONE = ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+        private const val CAMERA = ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA
+        private const val SCREEN = ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
         private const val PLAYBACK = ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
 
         var running: CallService? = null

@@ -15,6 +15,8 @@ open class KubecordApp : Application() {
     protected open fun startCore(config: String) {
         Media.source = Core::media
         RemoteFile.source = Core::mediaPart
+        LivePictures.source = CallVideo::next
+        CallVideo.use(calls.capture)
         Core.start(config, ::onEvent)
     }
 
