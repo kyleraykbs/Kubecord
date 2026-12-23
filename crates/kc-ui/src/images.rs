@@ -15,8 +15,10 @@ use gtk::gdk;
 use gtk::prelude::*;
 use libadwaita as adw;
 
-/// Textures kept in memory before the least recently loaded are released.
-const MEMORY_ENTRIES: usize = 1500;
+/// How much of pictures (decoded) is kept in memory for showing again; the
+/// least recently used go first. One on screen stays loaded all the same:
+/// its widget holds it. By size: by number, 1500 of them could be over 1 GB.
+const MEMORY_BYTES: usize = 96 * 1024 * 1024;
 /// Disk cache entries untouched for this long are deleted at startup.
 const DISK_MAX_AGE: Duration = Duration::from_secs(14 * 24 * 60 * 60);
 /// A URL that failed is not requested again for this long. Media posted a
@@ -31,11 +33,55 @@ const MAX_CONCURRENT_FILES: usize = 6;
 type Callback = Box<dyn FnOnce(&gdk::Texture)>;
 type FileCallback = Box<dyn FnOnce(Option<PathBuf>)>;
 
+/// Things kept up to a total size, the least recently used dropped first.
+struct Kept<T> {
+    most: usize,
+    size: usize,
+    turn: u64,
+    entries: HashMap<String, (T, usize, u64)>,
+}
+
+impl<T: Clone> Kept<T> {
+    fn new(most: usize) -> Self {
+        Self { most, size: 0, turn: 0, entries: HashMap::new() }
+    }
+
+    fn get(&mut self, key: &str) -> Option<T> {
+        self.turn += 1;
+        let (value, _, used) = self.entries.get_mut(key)?;
+        *used = self.turn;
+        Some(value.clone())
+    }
+
+    fn put(&mut self, key: &str, value: T, size: usize) {
+        self.turn += 1;
+        if let Some((_, old, _)) = self.entries.insert(key.to_owned(), (value, size, self.turn)) {
+            self.size -= old;
+        }
+        self.size += size;
+        if self.size <= self.most {
+            return;
+        }
+        // A tenth more than needed, so not every picture after this one
+        // sorts them again.
+        let mut oldest: Vec<(u64, String)> =
+            self.entries.iter().map(|(key, (_, _, used))| (*used, key.clone())).collect();
+        oldest.sort_unstable();
+        for (_, key) in oldest {
+            if self.size <= self.most / 10 * 9 {
+                break;
+            }
+            if let Some((_, size, _)) = self.entries.remove(&key) {
+                self.size -= size;
+            }
+        }
+    }
+}
+
 struct Inner {
     runtime: Arc<tokio::runtime::Runtime>,
     directory: Option<PathBuf>,
-    memory: RefCell<HashMap<String, gdk::Texture>>,
-    order: RefCell<VecDeque<String>>,
+    memory: RefCell<Kept<gdk::Texture>>,
     waiting: RefCell<HashMap<String, Vec<Callback>>>,
     failed: RefCell<HashMap<String, Instant>>,
     /// Downloads to a file (for video playback) in flight, by URL.
@@ -70,8 +116,7 @@ impl ImageCache {
         let inner = Rc::new(Inner {
             runtime,
             directory,
-            memory: RefCell::new(HashMap::new()),
-            order: RefCell::new(VecDeque::new()),
+            memory: RefCell::new(Kept::new(MEMORY_BYTES)),
             waiting: RefCell::new(HashMap::new()),
             failed: RefCell::new(HashMap::new()),
             results,
@@ -127,8 +172,9 @@ impl ImageCache {
     /// Calls `callback` with the image at `url`, immediately when cached.
     /// A URL that failed is retried only after [`RETRY_AFTER`].
     pub fn load(&self, url: &str, callback: impl FnOnce(&gdk::Texture) + 'static) {
-        if let Some(texture) = self.inner.memory.borrow().get(url) {
-            callback(texture);
+        let kept = self.inner.memory.borrow_mut().get(url);
+        if let Some(texture) = kept {
+            callback(&texture);
             return;
         }
         if self
@@ -339,16 +385,8 @@ impl Inner {
     }
 
     fn remember(&self, url: &str, texture: &gdk::Texture) {
-        let mut memory = self.memory.borrow_mut();
-        let mut order = self.order.borrow_mut();
-        if memory.insert(url.to_owned(), texture.clone()).is_none() {
-            order.push_back(url.to_owned());
-        }
-        while order.len() > MEMORY_ENTRIES {
-            if let Some(old) = order.pop_front() {
-                memory.remove(&old);
-            }
-        }
+        let size = texture.width().max(0) as usize * texture.height().max(0) as usize * 4;
+        self.memory.borrow_mut().put(url, texture.clone(), size);
     }
 }
 
@@ -467,6 +505,24 @@ fn prune(directory: &std::path::Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pictures_are_kept_by_size_the_least_used_going_first() {
+        let mut kept = Kept::new(100);
+        for key in ["a", "b", "c"] {
+            kept.put(key, key, 30);
+        }
+        assert_eq!(kept.get("a"), Some("a"));
+        kept.put("d", "d", 30);
+        // Over the limit: the oldest goes, not the one just used.
+        assert_eq!((kept.get("b"), kept.get("a"), kept.get("d")), (None, Some("a"), Some("d")));
+        assert_eq!(kept.size, 90);
+        // The same one again counts once; one too big for it all is not kept.
+        kept.put("d", "d", 30);
+        assert_eq!(kept.size, 90);
+        kept.put("huge", "huge", 500);
+        assert_eq!((kept.size, kept.entries.len()), (0, 0));
+    }
 
     /// Encodes a small RGBA image so the test does not depend on a fixture.
     fn sample_webp() -> Vec<u8> {

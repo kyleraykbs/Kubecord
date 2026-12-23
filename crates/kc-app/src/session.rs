@@ -1558,9 +1558,10 @@ struct StreamConnection {
     frames: FrameTap,
 }
 
-/// How soon after a Go Live is ready its first preview is taken; the web
-/// client sends one two or three seconds in.
-const PREVIEW_FIRST: Duration = Duration::from_secs(3);
+/// How soon after a Go Live is ready its first preview is taken. The web
+/// client sends one two or three seconds in; until then others see
+/// Discord's placeholder, so ours goes as soon as there is a picture.
+const PREVIEW_FIRST: Duration = Duration::from_millis(300);
 /// How often the preview is replaced while the stream runs.
 const PREVIEW_EVERY: Duration = Duration::from_secs(300);
 /// The next try after a still could not be had (no capture yet, say).
