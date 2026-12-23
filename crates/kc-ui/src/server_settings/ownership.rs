@@ -8,47 +8,15 @@ use gtk::prelude::*;
 use libadwaita as adw;
 use libadwaita::prelude::*;
 
+use kc_app::server_settings::{CommunitySetup, MODERATION};
 use kc_core::Snowflake;
 use kc_http::{CommunityChange, RoleEdit};
-use kc_state::{ChannelType, permissions};
+use kc_state::ChannelType;
 
 use super::{Panel, boxed_list, page_box, section_title, wrapped};
 use crate::shell::AppState;
 use crate::video_setup::spawn_local;
 use crate::widgets::clear_box;
-
-/// What Discord's Enable Community takes away from @everyone when asked.
-const MODERATION: u64 = permissions::ADMINISTRATOR
-    | permissions::KICK_MEMBERS
-    | permissions::BAN_MEMBERS
-    | permissions::MANAGE_CHANNELS
-    | permissions::MANAGE_GUILD
-    | permissions::MANAGE_ROLES
-    | permissions::MANAGE_MESSAGES
-    | permissions::MANAGE_WEBHOOKS
-    | permissions::MANAGE_GUILD_EXPRESSIONS
-    | permissions::MENTION_EVERYONE
-    | permissions::MODERATE_MEMBERS;
-
-/// How a server becomes a Community server.
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct CommunitySetup {
-    /// `None`: Discord makes a new channel.
-    pub rules: Option<Snowflake>,
-    pub updates: Option<Snowflake>,
-    pub mentions_only: bool,
-    pub strip_everyone: bool,
-}
-
-impl CommunitySetup {
-    /// What a new server gets: new channels and Discord's recommendations.
-    pub(crate) const RECOMMENDED: Self = Self {
-        rules: None,
-        updates: None,
-        mentions_only: true,
-        strip_everyone: true,
-    };
-}
 
 /// A server's text channels, `(id, "#name")`, in sidebar order.
 fn text_channels(app: &AppState, guild: Snowflake) -> Vec<(Snowflake, String)> {
@@ -603,16 +571,5 @@ impl AppState {
 fn clear_box_list(list: &gtk::ListBox) {
     while let Some(row) = list.first_child() {
         list.remove(&row);
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn moderation_permissions_are_what_enable_community_strips() {
-        let everyone = permissions::VIEW_CHANNEL | permissions::SEND_MESSAGES | permissions::MENTION_EVERYONE | permissions::ADMINISTRATOR;
-        assert_eq!(everyone & !MODERATION, permissions::VIEW_CHANNEL | permissions::SEND_MESSAGES);
     }
 }

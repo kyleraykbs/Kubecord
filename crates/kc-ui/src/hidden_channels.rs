@@ -13,35 +13,10 @@ use gtk::prelude::*;
 use libadwaita as adw;
 use libadwaita::prelude::*;
 
+use kc_app::permissions::hidden;
 use kc_core::Snowflake;
-use kc_state::permissions::{self, VIEW_CHANNEL};
-use kc_state::{Channel, ChannelType, Overwrite, State};
 
 use crate::shell::AppState;
-
-/// Someone, or a role, with a say in who views the channel.
-struct Viewer {
-    name: String,
-    /// A role's colour (zero for none); `None` for a member.
-    color: Option<u32>,
-    avatar: Option<String>,
-}
-
-/// What the panel shows, read from the store at once.
-struct Panel {
-    name: String,
-    /// Discord withheld its name (and topic): it says only that it exists.
-    withheld: bool,
-    kind: &'static str,
-    category: Option<String>,
-    topic: Option<String>,
-    nsfw: bool,
-    slowmode: u32,
-    /// Why the account cannot view it.
-    why: String,
-    allowed: Vec<Viewer>,
-    denied: Vec<Viewer>,
-}
 
 impl AppState {
     /// Whether Settings → Features → Show Hidden Channels is on.
@@ -54,7 +29,7 @@ impl AppState {
         let panel = self
             .with_session(|session| {
                 let me = session.user.as_ref().map(|user| user.id)?;
-                session.store.read(|state| build(state, channel, me))
+                session.store.read(|state| hidden(state, channel, me))
             })
             .flatten();
         let Some(panel) = panel else {
@@ -162,76 +137,3 @@ pub(crate) fn lock_icon() -> &'static str {
     crate::widgets::first_icon(&["changes-prevent-symbolic", "system-lock-screen-symbolic"])
 }
 
-fn build(state: &State, channel_id: Snowflake, me: Snowflake) -> Option<Panel> {
-    let channel = state.channels.get(&channel_id)?;
-    let guild_id = channel.guild_id?;
-    let guild = state.guilds.get(&guild_id)?;
-    let roles: Vec<Snowflake> = state
-        .member(guild_id, me)
-        .map(|member| member.roles.clone())
-        .unwrap_or_default();
-    let decision = permissions::explain(guild, Some(&channel.permission_overwrites), me, &roles, VIEW_CHANNEL);
-    let viewer = |overwrite: &Overwrite| -> Viewer {
-        if overwrite.kind == Overwrite::MEMBER {
-            let user = state.users.get(&overwrite.id);
-            Viewer {
-                name: user
-                    .map(|user| state.display_name(Some(guild_id), user))
-                    .unwrap_or_else(|| format!("Someone ({})", overwrite.id)),
-                color: None,
-                avatar: user.map(|user| kc_http::cdn::user_avatar(user.id, user.avatar.as_deref(), 56)),
-            }
-        } else {
-            Viewer {
-                name: crate::permissions_view::role_name(state, guild_id, overwrite.id),
-                color: Some(
-                    guild
-                        .roles
-                        .iter()
-                        .find(|role| role.id == overwrite.id)
-                        .map_or(0, |role| role.color),
-                ),
-                avatar: None,
-            }
-        }
-    };
-    let pick = |bits: fn(&Overwrite) -> u64| -> Vec<Viewer> {
-        let mut list: Vec<&Overwrite> = channel
-            .permission_overwrites
-            .iter()
-            .filter(|overwrite| bits(overwrite) & VIEW_CHANNEL != 0)
-            .collect();
-        // Roles first, as Discord lists them, then members.
-        list.sort_by_key(|overwrite| overwrite.kind);
-        list.into_iter().map(viewer).collect()
-    };
-    Some(Panel {
-        name: channel.display_name(),
-        withheld: channel.name_withheld(),
-        kind: kind_name(channel),
-        category: channel
-            .parent_id
-            .and_then(|parent| state.channels.get(&parent))
-            .map(Channel::display_name),
-        topic: channel.topic.clone(),
-        nsfw: channel.nsfw.unwrap_or(false),
-        slowmode: channel.rate_limit_per_user.unwrap_or(0),
-        why: crate::permissions_view::why(state, guild_id, "you", &decision),
-        allowed: pick(|overwrite| overwrite.allow),
-        denied: pick(|overwrite| overwrite.deny),
-    })
-}
-
-fn kind_name(channel: &Channel) -> &'static str {
-    match channel.kind {
-        ChannelType::GuildText => "Text channel",
-        ChannelType::GuildVoice => "Voice channel",
-        ChannelType::GuildAnnouncement => "Announcement channel",
-        ChannelType::GuildStageVoice => "Stage channel",
-        ChannelType::GuildForum => "Forum channel",
-        ChannelType::GuildMedia => "Media channel",
-        ChannelType::GuildDirectory => "Directory channel",
-        ChannelType::GuildCategory => "Category",
-        _ => "Channel",
-    }
-}

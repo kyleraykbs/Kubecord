@@ -13,26 +13,11 @@ use gtk::prelude::*;
 use libadwaita as adw;
 use libadwaita::prelude::*;
 
+use kc_app::server_settings::mfa_methods;
 use kc_http::Error;
 
 use crate::shell::AppState;
 use crate::video_setup::spawn_local;
-
-/// The ways to answer we offer, in Discord's names, with what to call them.
-const METHODS: [(&str, &str); 3] = [
-    ("totp", "Authenticator Code"),
-    ("backup", "Backup Code"),
-    ("password", "Password"),
-];
-
-/// The methods we offer out of what Discord accepts (in our order).
-fn offered(accepted: &[String]) -> Vec<(&'static str, &'static str)> {
-    METHODS
-        .iter()
-        .copied()
-        .filter(|(method, _)| accepted.iter().any(|accepted| accepted == method))
-        .collect()
-}
 
 impl AppState {
     /// Runs `request`; if Discord asks for two-factor, asks for the code,
@@ -48,7 +33,7 @@ impl AppState {
         Fut: Future<Output = kc_http::Result<T>> + Send + 'static,
     {
         spawn_local(self, request(None), move |app, result| match result {
-            Err(Error::Mfa { ticket, methods }) if !offered(&methods).is_empty() => {
+            Err(Error::Mfa { ticket, methods }) if !mfa_methods(&methods).is_empty() => {
                 app.ask_mfa(what, ticket, methods, request, done);
             }
             other => done(app, other),
@@ -67,7 +52,7 @@ impl AppState {
         F: Fn(Option<String>) -> Fut + 'static,
         Fut: Future<Output = kc_http::Result<T>> + Send + 'static,
     {
-        let choices = offered(&methods);
+        let choices = mfa_methods(&methods);
         let dialog = adw::AlertDialog::new(
             Some("Confirm It's You"),
             Some(&format!("Discord wants your two-factor code to {what}.")),
@@ -134,17 +119,5 @@ impl AppState {
         });
         dialog.present(Some(&self.window));
         focus.grab_focus();
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn only_methods_discord_accepts_are_offered() {
-        let accepted = vec!["webauthn".to_owned(), "password".to_owned(), "totp".to_owned()];
-        assert_eq!(offered(&accepted), vec![("totp", "Authenticator Code"), ("password", "Password")]);
-        assert!(offered(&["webauthn".to_owned()]).is_empty());
     }
 }

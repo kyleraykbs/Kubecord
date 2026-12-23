@@ -9,6 +9,7 @@ use gtk::prelude::*;
 use libadwaita as adw;
 use libadwaita::prelude::*;
 
+use kc_app::server_settings::{EMOJI_BYTES, SOUND_BYTES, STICKER_BYTES, emoji_name};
 use kc_core::Snowflake;
 use kc_http::cdn;
 use kc_state::Sticker;
@@ -17,26 +18,6 @@ use super::{Panel, boxed_list, page_box, placeholder_row, section_title, wrapped
 use crate::shell::AppState;
 use crate::video_setup::spawn_local;
 use crate::widgets::clear_box;
-
-/// Discord's limits.
-const EMOJI_BYTES: usize = 256 * 1024;
-const STICKER_BYTES: usize = 512 * 1024;
-const SOUND_BYTES: usize = 512 * 1024;
-
-/// An emoji name Discord takes from a file name: letters, digits and
-/// underscores, 2 to 32 of them.
-pub(super) fn emoji_name(file_name: &str) -> String {
-    let stem = file_name.rsplit_once('.').map_or(file_name, |(stem, _)| stem);
-    let mut name: String = stem
-        .chars()
-        .map(|c| if c.is_ascii_alphanumeric() || c == '_' { c } else { '_' })
-        .take(32)
-        .collect();
-    while name.len() < 2 {
-        name.push('_');
-    }
-    name
-}
 
 fn file_name(path: &std::path::Path) -> String {
     path.file_name().map_or_else(|| "file".to_owned(), |name| name.to_string_lossy().into_owned())
@@ -705,18 +686,5 @@ impl AppState {
             target.close();
         });
         dialog.present(Some(&parent));
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn emoji_names_come_from_file_names() {
-        assert_eq!(emoji_name("party parrot.gif"), "party_parrot");
-        assert_eq!(emoji_name("a.png"), "a_");
-        assert_eq!(emoji_name("très-cool!.webp"), "tr_s_cool_");
-        assert_eq!(emoji_name(&format!("{}.png", "x".repeat(40))).len(), 32);
     }
 }

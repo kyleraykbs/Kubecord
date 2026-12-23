@@ -11,6 +11,7 @@ use gtk::prelude::*;
 use libadwaita as adw;
 use libadwaita::prelude::*;
 
+use kc_app::channel_settings::{BITRATES, SLOWMODES, Tri, set_tri, text_channel_name};
 use kc_core::Snowflake;
 use kc_http::ChannelEdit;
 use kc_state::permissions::{self, GROUPS};
@@ -21,87 +22,6 @@ use crate::moderation::color_dot;
 use crate::shell::AppState;
 use crate::video_setup::spawn_local;
 use crate::widgets::{label, paragraph};
-
-/// Slowmode choices, in seconds.
-const SLOWMODES: &[(&str, u32)] = &[
-    ("Off", 0),
-    ("5 Seconds", 5),
-    ("10 Seconds", 10),
-    ("15 Seconds", 15),
-    ("30 Seconds", 30),
-    ("1 Minute", 60),
-    ("2 Minutes", 120),
-    ("5 Minutes", 300),
-    ("10 Minutes", 600),
-    ("15 Minutes", 900),
-    ("30 Minutes", 1_800),
-    ("1 Hour", 3_600),
-    ("2 Hours", 7_200),
-    ("6 Hours", 21_600),
-];
-
-/// Voice bitrates every server may use, in bits per second.
-const BITRATES: &[(&str, u32)] = &[
-    ("8 kbps", 8_000),
-    ("32 kbps", 32_000),
-    ("64 kbps", 64_000),
-    ("96 kbps", 96_000),
-];
-
-/// One permission's state in an overwrite.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Tri {
-    Deny,
-    Inherit,
-    Allow,
-}
-
-impl Tri {
-    pub(crate) fn of(allow: u64, deny: u64, bit: u64) -> Self {
-        if allow & bit != 0 {
-            Self::Allow
-        } else if deny & bit != 0 {
-            Self::Deny
-        } else {
-            Self::Inherit
-        }
-    }
-
-    fn name(self) -> &'static str {
-        match self {
-            Self::Deny => "deny",
-            Self::Inherit => "inherit",
-            Self::Allow => "allow",
-        }
-    }
-
-    fn from_name(name: &str) -> Self {
-        match name {
-            "deny" => Self::Deny,
-            "allow" => Self::Allow,
-            _ => Self::Inherit,
-        }
-    }
-}
-
-/// The overwrite's allow and deny after setting one permission.
-pub(crate) fn set_tri(allow: u64, deny: u64, bit: u64, state: Tri) -> (u64, u64) {
-    let (allow, deny) = (allow & !bit, deny & !bit);
-    match state {
-        Tri::Allow => (allow | bit, deny),
-        Tri::Deny => (allow, deny | bit),
-        Tri::Inherit => (allow, deny),
-    }
-}
-
-/// Discord channel names: lower case, spaces as dashes (text channels).
-pub(crate) fn text_channel_name(name: &str) -> String {
-    name.trim()
-        .to_lowercase()
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join("-")
-}
 
 fn toast(overlay: &adw::ToastOverlay, text: &str) {
     let toast = adw::Toast::new(text);
@@ -1132,30 +1052,4 @@ struct PermissionsState {
     rows: gtk::Box,
     targets: gtk::Box,
     reverting: Cell<bool>,
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn tri_state_toggles_move_a_bit_between_allow_and_deny() {
-        let view = permissions::VIEW_CHANNEL;
-        let send = permissions::SEND_MESSAGES;
-        let (allow, deny) = set_tri(view, 0, send, Tri::Deny);
-        assert_eq!((allow, deny), (view, send));
-        assert_eq!(Tri::of(allow, deny, send), Tri::Deny);
-        let (allow, deny) = set_tri(allow, deny, send, Tri::Allow);
-        assert_eq!((allow, deny), (view | send, 0));
-        let (allow, deny) = set_tri(allow, deny, view, Tri::Inherit);
-        assert_eq!((allow, deny), (send, 0));
-        assert_eq!(Tri::of(allow, deny, view), Tri::Inherit);
-        assert_eq!(Tri::from_name(Tri::Allow.name()), Tri::Allow);
-    }
-
-    #[test]
-    fn text_channel_names_are_lower_case_with_dashes() {
-        assert_eq!(text_channel_name("  Off Topic  Chat "), "off-topic-chat");
-        assert_eq!(text_channel_name("général"), "général");
-    }
 }

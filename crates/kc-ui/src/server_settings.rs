@@ -11,12 +11,13 @@ use libadwaita as adw;
 use libadwaita::prelude::*;
 use serde_json::{Value, json};
 
+use kc_app::server_settings::{AFK_TIMEOUTS, describe_audit_entry, expiry_text, pages as open_pages, swap_positions};
 use kc_app::invites::{DEFAULT_AGE, INVITE_AGES, INVITE_USES};
 use kc_core::Snowflake;
 use kc_http::client::SettingsRead;
 use kc_http::{Invite, RoleEdit, cdn};
-use kc_state::permissions::{self, GROUPS};
-use kc_state::time::{iso_to_unix_millis, unix_millis_now};
+use kc_state::permissions::GROUPS;
+use kc_state::time::unix_millis_now;
 use kc_state::{ChannelType, Role, StoreEvent};
 
 mod expressions;
@@ -27,246 +28,25 @@ use crate::shell::AppState;
 use crate::video_setup::spawn_local;
 use crate::widgets::{clear_box, label};
 
-/// Inactive (AFK) timeouts Discord offers, in seconds.
-const AFK_TIMEOUTS: &[(&str, u32)] = &[
-    ("1 Minute", 60),
-    ("5 Minutes", 300),
-    ("15 Minutes", 900),
-    ("30 Minutes", 1_800),
-    ("1 Hour", 3_600),
-];
-
-/// The pages, in order, with the permission that shows each.
-const PAGES: &[(&str, &str, &str, u64)] = &[
-    (
-        "overview",
-        "Overview",
-        "preferences-system-symbolic",
-        permissions::MANAGE_GUILD,
-    ),
-    (
-        "roles",
-        "Roles",
-        "system-users-symbolic",
-        permissions::MANAGE_ROLES,
-    ),
-    (
-        "members",
-        "Members",
-        "avatar-default-symbolic",
-        permissions::KICK_MEMBERS
-            | permissions::BAN_MEMBERS
-            | permissions::MODERATE_MEMBERS
-            | permissions::MANAGE_ROLES
-            | permissions::MANAGE_NICKNAMES,
-    ),
-    (
-        "invites",
-        "Invites",
-        "mail-send-symbolic",
-        permissions::MANAGE_GUILD,
-    ),
-    (
-        "emoji",
-        "Emoji",
-        "face-smile-symbolic",
-        permissions::MANAGE_GUILD_EXPRESSIONS | permissions::CREATE_GUILD_EXPRESSIONS,
-    ),
-    (
-        "stickers",
-        "Stickers",
-        "image-x-generic-symbolic",
-        permissions::MANAGE_GUILD_EXPRESSIONS | permissions::CREATE_GUILD_EXPRESSIONS,
-    ),
-    (
-        "soundboard",
-        "Soundboard",
-        "audio-volume-high-symbolic",
-        permissions::MANAGE_GUILD_EXPRESSIONS | permissions::CREATE_GUILD_EXPRESSIONS,
-    ),
-    (
-        "bans",
-        "Bans",
-        "action-unavailable-symbolic",
-        permissions::BAN_MEMBERS,
-    ),
-    (
-        "audit",
-        "Audit Log",
-        "document-open-recent-symbolic",
-        permissions::VIEW_AUDIT_LOG,
-    ),
-    (
-        "community",
-        "Community",
-        "system-users-symbolic",
-        permissions::ADMINISTRATOR,
-    ),
-    // The owner's only (see `show_server_settings`).
-    (
-        "owner",
-        "Transfer & Delete",
-        "dialog-warning-symbolic",
-        permissions::ADMINISTRATOR,
-    ),
-];
-
-/// Whether the account sees Server Settings at all.
-pub(crate) fn settings_permissions() -> u64 {
-    PAGES.iter().fold(0, |all, page| all | page.3)
-}
-
-/// Positions to send to move the role at `index` of `ranked` (highest
-/// first) one place up or down: the two roles swap places. Equal positions
-/// (Discord allows them) are split so the order really changes.
-pub(crate) fn swap_positions(
-    ranked: &[Role],
-    index: usize,
-    up: bool,
-) -> Option<Vec<(Snowflake, i32)>> {
-    let other = if up { index.checked_sub(1)? } else { index + 1 };
-    let (moving, neighbour) = (ranked.get(index)?, ranked.get(other)?);
-    let (mut to, mut from) = (neighbour.position, moving.position);
-    if to == from {
-        if up {
-            to += 1;
-        } else {
-            from += 1;
-        }
-    }
-    Some(vec![(moving.id, to), (neighbour.id, from)])
-}
-
-/// "Expires in 3 hours", "Never expires", "Expired".
-pub(crate) fn expiry_text(expires_at: Option<&str>, now_millis: u64) -> String {
-    let Some(until) = expires_at.and_then(iso_to_unix_millis) else {
-        return "Never expires".to_owned();
-    };
-    if until <= now_millis {
-        return "Expired".to_owned();
-    }
-    let minutes = (until - now_millis) / 60_000;
-    let (amount, unit) = if minutes >= 1_440 {
-        (minutes / 1_440, "day")
-    } else if minutes >= 60 {
-        (minutes / 60, "hour")
-    } else {
-        (minutes.max(1), "minute")
-    };
-    let plural = if amount == 1 { "" } else { "s" };
-    format!("Expires in {amount} {unit}{plural}")
-}
-
-/// What an audit log entry did, as a sentence after the actor's name.
-/// `name_of` turns an id (user, role or channel) into a name.
-pub(crate) fn describe_audit_entry(
-    entry: &Value,
-    name_of: &dyn Fn(&str) -> Option<String>,
-) -> String {
-    let target = entry["target_id"]
-        .as_str()
-        .map(|id| name_of(id).unwrap_or_else(|| id.to_owned()))
-        .unwrap_or_default();
-    let changed = |key: &str| {
-        entry["changes"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .find(|change| change["key"] == key)
-    };
-    let named = |key: &str| {
-        changed(key)
-            .and_then(|change| {
-                change["new_value"]
-                    .as_str()
-                    .or(change["old_value"].as_str())
-            })
-            .map(str::to_owned)
-            .unwrap_or_else(|| target.clone())
-    };
-    let channel = || {
-        entry
-            .pointer("/options/channel_id")
-            .and_then(Value::as_str)
-            .map(|id| name_of(id).unwrap_or_else(|| id.to_owned()))
-            .unwrap_or_default()
-    };
-    let text = match entry["action_type"].as_u64().unwrap_or(0) {
-        1 => "updated the server".to_owned(),
-        10 => format!("created channel {}", named("name")),
-        11 => format!("updated channel {target}"),
-        12 => format!("deleted channel {}", named("name")),
-        13..=15 => format!("changed the permissions of channel {target}"),
-        20 => format!("kicked {target}"),
-        21 => "pruned inactive members".to_owned(),
-        22 => format!("banned {target}"),
-        23 => format!("unbanned {target}"),
-        24 => {
-            if let Some(change) = changed("communication_disabled_until") {
-                if change["new_value"].is_null() {
-                    format!("removed the timeout of {target}")
-                } else {
-                    format!("timed out {target}")
-                }
-            } else if changed("nick").is_some() {
-                format!("changed the nickname of {target}")
-            } else if changed("mute").is_some() {
-                format!("changed the server mute of {target}")
-            } else if changed("deaf").is_some() {
-                format!("changed the server deafen of {target}")
-            } else {
-                format!("updated {target}")
-            }
-        }
-        25 => {
-            let roles = |key: &str| {
-                changed(key)
-                    .and_then(|change| change["new_value"].as_array())
-                    .map(|roles| {
-                        roles
-                            .iter()
-                            .filter_map(|role| role["name"].as_str())
-                            .collect::<Vec<_>>()
-                            .join(", ")
-                    })
-                    .filter(|names| !names.is_empty())
-            };
-            match (roles("$add"), roles("$remove")) {
-                (Some(added), None) => format!("gave {target} {added}"),
-                (None, Some(removed)) => format!("removed {removed} from {target}"),
-                _ => format!("changed the roles of {target}"),
-            }
-        }
-        26 => format!("moved members to {}", channel()),
-        27 => "disconnected a member from voice".to_owned(),
-        28 => format!("added the bot {target}"),
-        30 => format!("created role {}", named("name")),
-        31 => format!("updated role {target}"),
-        32 => format!("deleted role {}", named("name")),
-        40 => format!("created invite {}", named("code")),
-        41 => format!("updated invite {}", named("code")),
-        42 => format!("revoked invite {}", named("code")),
-        50..=52 => "changed a webhook".to_owned(),
-        60..=62 => "changed an emoji".to_owned(),
-        72 => format!("deleted a message by {target} in {}", channel()),
-        73 => format!("deleted messages in {target}"),
-        74 => format!("pinned a message by {target}"),
-        75 => format!("unpinned a message by {target}"),
-        80..=82 => "changed an integration".to_owned(),
-        83..=85 => "changed a stage".to_owned(),
-        90..=92 => "changed a sticker".to_owned(),
-        100..=102 => "changed an event".to_owned(),
-        110..=112 => "changed a thread".to_owned(),
-        other => format!("did something (action {other})"),
-    };
-    match entry["reason"].as_str().filter(|reason| !reason.is_empty()) {
-        Some(reason) => format!("{text} — “{reason}”"),
-        None => text,
-    }
-}
-
 /// `(id, name)` pairs.
 type IdNames = Vec<(String, String)>;
+
+/// A page's icon in the sidebar.
+fn page_icon(page: &str) -> &'static str {
+    match page {
+        "roles" => "system-users-symbolic",
+        "members" => "avatar-default-symbolic",
+        "invites" => "mail-send-symbolic",
+        "emoji" => "face-smile-symbolic",
+        "stickers" => "image-x-generic-symbolic",
+        "soundboard" => "audio-volume-high-symbolic",
+        "bans" => "action-unavailable-symbolic",
+        "audit" => "document-open-recent-symbolic",
+        "community" => "system-users-symbolic",
+        "owner" => "dialog-warning-symbolic",
+        _ => "preferences-system-symbolic",
+    }
+}
 
 /// What the dialog keeps while open.
 pub(crate) struct Panel {
@@ -367,22 +147,14 @@ impl AppState {
         guild: Snowflake,
         page: Option<&str>,
     ) -> Option<Rc<Panel>> {
-        let (name, granted, owner) = self
+        let (name, shown) = self
             .with_session(|session| {
                 session.store.read(|state| {
                     let server = state.guilds.get(&guild)?;
-                    Some((
-                        server.name.clone(),
-                        state.guild_permissions(guild),
-                        server.owner_id.is_some() && server.owner_id == state.my_id(),
-                    ))
+                    Some((server.name.clone(), open_pages(state, guild)))
                 })
             })
             .flatten()?;
-        let shown: Vec<&(&str, &str, &str, u64)> = PAGES
-            .iter()
-            .filter(|(id, _, _, needs)| granted & needs != 0 && (*id != "owner" || owner))
-            .collect();
         if shown.is_empty() {
             return None;
         }
@@ -421,7 +193,7 @@ impl AppState {
 
         let pages = gtk::Stack::new();
         crate::motion::fade_pages(&pages);
-        for (id, _, _, _) in &shown {
+        for (id, _, _) in &shown {
             let content = match *id {
                 "overview" => self.overview_page(&panel),
                 "roles" => self.roles_page(&panel),
@@ -446,12 +218,12 @@ impl AppState {
 
         let categories = gtk::ListBox::new();
         categories.add_css_class("navigation-sidebar");
-        for (_, title, icon, _) in &shown {
+        for (id, title, _) in &shown {
             let row_box = gtk::Box::new(gtk::Orientation::Horizontal, 10);
             row_box.set_margin_top(6);
             row_box.set_margin_bottom(6);
             row_box.set_margin_start(4);
-            row_box.append(&gtk::Image::from_icon_name(icon));
+            row_box.append(&gtk::Image::from_icon_name(page_icon(id)));
             row_box.append(&label(title, &[]));
             categories.append(&row_box);
         }
@@ -485,7 +257,7 @@ impl AppState {
 
         let ids: Vec<(&'static str, &'static str)> = shown
             .iter()
-            .map(|(id, title, _, _)| (*id, *title))
+            .map(|(id, title, _)| (*id, *title))
             .collect();
         let target_split = split.clone();
         let app = self.clone();
@@ -516,7 +288,7 @@ impl AppState {
             }
         });
         let initial = page
-            .and_then(|page| shown.iter().position(|(id, _, _, _)| *id == page))
+            .and_then(|page| shown.iter().position(|(id, _, _)| *id == page))
             .unwrap_or(0);
         if let Some(row) = categories.row_at_index(initial as i32) {
             categories.select_row(Some(&row));
@@ -2070,98 +1842,4 @@ struct RoleEditor {
     toasts: adw::ToastOverlay,
     permissions: Cell<u64>,
     reverting: Cell<bool>,
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn role(id: u64, position: i32) -> Role {
-        Role {
-            id: Snowflake::new(id),
-            position,
-            ..Role::default()
-        }
-    }
-
-    #[test]
-    fn moving_a_role_swaps_it_with_its_neighbour() {
-        let ranked = [role(1, 3), role(2, 2), role(3, 1)];
-        assert_eq!(
-            swap_positions(&ranked, 1, true),
-            Some(vec![(Snowflake::new(2), 3), (Snowflake::new(1), 2)])
-        );
-        assert_eq!(
-            swap_positions(&ranked, 1, false),
-            Some(vec![(Snowflake::new(2), 1), (Snowflake::new(3), 2)])
-        );
-        assert_eq!(swap_positions(&ranked, 0, true), None);
-        assert_eq!(swap_positions(&ranked, 2, false), None);
-        // Tied positions still change the order.
-        let tied = [role(1, 2), role(2, 2)];
-        assert_eq!(
-            swap_positions(&tied, 1, true),
-            Some(vec![(Snowflake::new(2), 3), (Snowflake::new(1), 2)])
-        );
-    }
-
-    #[test]
-    fn invite_expiry_reads_naturally() {
-        let now = iso_to_unix_millis("2026-11-19T12:00:00+00:00").unwrap();
-        assert_eq!(expiry_text(None, now), "Never expires");
-        assert_eq!(
-            expiry_text(Some("2026-11-19T11:00:00+00:00"), now),
-            "Expired"
-        );
-        assert_eq!(
-            expiry_text(Some("2026-11-19T12:30:00+00:00"), now),
-            "Expires in 30 minutes"
-        );
-        assert_eq!(
-            expiry_text(Some("2026-11-19T13:00:00+00:00"), now),
-            "Expires in 1 hour"
-        );
-        assert_eq!(
-            expiry_text(Some("2026-11-26T12:00:00+00:00"), now),
-            "Expires in 7 days"
-        );
-    }
-
-    #[test]
-    fn audit_entries_become_sentences() {
-        let names = |id: &str| match id {
-            "9" => Some("Ada".to_owned()),
-            "5" => Some("#general".to_owned()),
-            _ => None,
-        };
-        let kick = json!({"action_type": 20, "target_id": "9", "reason": "spam"});
-        assert_eq!(describe_audit_entry(&kick, &names), "kicked Ada — “spam”");
-        let timeout = json!({"action_type": 24, "target_id": "9", "changes": [
-            {"key": "communication_disabled_until", "new_value": "2030-01-01T00:00:00+00:00"}]});
-        assert_eq!(describe_audit_entry(&timeout, &names), "timed out Ada");
-        let roles = json!({"action_type": 25, "target_id": "9", "changes": [
-            {"key": "$add", "new_value": [{"id": "1", "name": "Mods"}]}]});
-        assert_eq!(describe_audit_entry(&roles, &names), "gave Ada Mods");
-        let deleted = json!({"action_type": 12, "target_id": "77", "changes": [
-            {"key": "name", "old_value": "old-chat"}]});
-        assert_eq!(
-            describe_audit_entry(&deleted, &names),
-            "deleted channel old-chat"
-        );
-        let message = json!({"action_type": 72, "target_id": "9", "options": {"channel_id": "5", "count": "1"}});
-        assert_eq!(
-            describe_audit_entry(&message, &names),
-            "deleted a message by Ada in #general"
-        );
-        assert_eq!(
-            describe_audit_entry(&json!({"action_type": 999}), &names),
-            "did something (action 999)"
-        );
-    }
-
-    #[test]
-    fn every_page_needs_a_permission() {
-        assert!(PAGES.iter().all(|page| page.3 != 0));
-        assert_ne!(settings_permissions() & permissions::VIEW_AUDIT_LOG, 0);
-    }
 }

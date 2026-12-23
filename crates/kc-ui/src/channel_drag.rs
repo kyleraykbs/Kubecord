@@ -11,9 +11,9 @@ use std::rc::Rc;
 use gtk::glib;
 use gtk::prelude::*;
 
+use kc_app::channel_settings::{Place, plan_move, slots};
 use kc_core::Snowflake;
-use kc_http::ChannelMove;
-use kc_state::{Channel, ChannelType, permissions};
+use kc_state::{Channel, permissions};
 
 use crate::shell::AppState;
 
@@ -21,116 +21,6 @@ use crate::shell::AppState;
 const CHANNEL_DRAG: &str = "kc-channel:";
 /// What a dragged voice participant carries, before their user id.
 pub(crate) const VOICE_DRAG: &str = "kc-voice-user:";
-
-/// Where a dragged channel lands, relative to the row it was dropped on.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Place {
-    Before(Snowflake),
-    After(Snowflake),
-    /// First in a category (dropped on its header).
-    Into(Snowflake),
-}
-
-/// The ordering facts of one guild channel.
-#[derive(Debug, Clone)]
-pub(crate) struct Slot {
-    pub id: Snowflake,
-    pub category: bool,
-    pub voice: bool,
-    pub position: i32,
-    pub parent: Option<Snowflake>,
-}
-
-impl Slot {
-    fn of(channel: &Channel) -> Self {
-        Self {
-            id: channel.id,
-            category: channel.kind.is_category(),
-            voice: matches!(channel.kind, ChannelType::GuildVoice | ChannelType::GuildStageVoice),
-            position: channel.position.unwrap_or(0),
-            parent: channel.parent_id,
-        }
-    }
-
-    /// The sidebar's order (`State::channel_tree`): text before voice, then
-    /// position, then id.
-    fn order(&self) -> (bool, i32, u64) {
-        (self.voice && !self.category, self.position, self.id.get())
-    }
-}
-
-/// The position changes that put `dragged` at `place`: its new siblings
-/// renumbered from 0 in their new order, sending only those that change.
-/// `None` when nothing would move. Categories move among categories;
-/// channels within (or into) a category, or among the uncategorised ones.
-pub(crate) fn plan_move(channels: &[Slot], dragged: Snowflake, place: Place) -> Option<Vec<ChannelMove>> {
-    let moving = channels.iter().find(|slot| slot.id == dragged)?;
-    let (target, after) = match place {
-        Place::Before(id) => (id, false),
-        Place::After(id) => (id, true),
-        Place::Into(id) => (id, false),
-    };
-    if target == dragged {
-        return None;
-    }
-    let target_slot = channels.iter().find(|slot| slot.id == target)?;
-    let parent = if moving.category {
-        if !target_slot.category || matches!(place, Place::Into(_)) {
-            return None;
-        }
-        None
-    } else if let Place::Into(category) = place {
-        target_slot.category.then_some(Some(category))?
-    } else {
-        if target_slot.category {
-            return None;
-        }
-        target_slot.parent
-    };
-
-    let mut siblings: Vec<&Slot> = channels
-        .iter()
-        .filter(|slot| slot.id != dragged && slot.category == moving.category)
-        .filter(|slot| moving.category || slot.parent == parent)
-        .collect();
-    siblings.sort_by_key(|slot| slot.order());
-    let index = match place {
-        Place::Into(_) => 0,
-        _ => siblings.iter().position(|slot| slot.id == target)? + usize::from(after),
-    };
-    siblings.insert(index, moving);
-
-    let parent_changed = !moving.category && moving.parent != parent;
-    let moves: Vec<ChannelMove> = siblings
-        .iter()
-        .enumerate()
-        .filter_map(|(position, slot)| {
-            let position = position as i32;
-            let reparent = slot.id == dragged && parent_changed;
-            (slot.position != position || reparent).then(|| ChannelMove {
-                id: slot.id,
-                position,
-                parent: reparent.then_some(parent),
-            })
-        })
-        .collect();
-    // Renumbering alone (positions with gaps or ties) is not a move.
-    let order_before: Vec<Snowflake> = {
-        let mut old: Vec<&Slot> = channels
-            .iter()
-            .filter(|slot| slot.category == moving.category)
-            .filter(|slot| moving.category || slot.parent == parent)
-            .collect();
-        old.sort_by_key(|slot| slot.order());
-        old.iter().map(|slot| slot.id).collect()
-    };
-    let order_after: Vec<Snowflake> = {
-        let mut new: Vec<(usize, &Slot)> = siblings.iter().copied().enumerate().collect();
-        new.sort_by_key(|(position, slot)| (slot.voice && !slot.category, *position));
-        new.iter().map(|(_, slot)| slot.id).collect()
-    };
-    (parent_changed || order_before != order_after).then_some(moves)
-}
 
 /// The card a drag in the channel list carries under the pointer: `icon`
 /// and `title` on a raised rounded background.
@@ -325,15 +215,7 @@ impl AppState {
         };
         let moves = self
             .with_session(|session| {
-                session.store.read(|state| {
-                    let slots: Vec<Slot> = state
-                        .channels
-                        .values()
-                        .filter(|channel| channel.guild_id == Some(guild) && !channel.kind.is_thread())
-                        .map(Slot::of)
-                        .collect();
-                    plan_move(&slots, dragged, place)
-                })
+                session.store.read(|state| plan_move(&slots(state, guild), dragged, place))
             })
             .flatten();
         let Some(moves) = moves else {
@@ -344,98 +226,5 @@ impl AppState {
                 app.report_failure("Could not move the channel", &error);
             }
         });
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn slot(id: u64, position: i32, parent: Option<u64>) -> Slot {
-        Slot {
-            id: Snowflake::new(id),
-            category: false,
-            voice: false,
-            position,
-            parent: parent.map(Snowflake::new),
-        }
-    }
-
-    fn category(id: u64, position: i32) -> Slot {
-        Slot { category: true, ..slot(id, position, None) }
-    }
-
-    fn voice(id: u64, position: i32, parent: Option<u64>) -> Slot {
-        Slot { voice: true, ..slot(id, position, parent) }
-    }
-
-    fn moved(id: u64, position: i32) -> ChannelMove {
-        ChannelMove { id: Snowflake::new(id), position, parent: None }
-    }
-
-    fn sf(id: u64) -> Snowflake {
-        Snowflake::new(id)
-    }
-
-    #[test]
-    fn a_channel_moves_within_its_category() {
-        let slots = [category(1, 0), slot(10, 0, Some(1)), slot(11, 1, Some(1)), slot(12, 2, Some(1))];
-        assert_eq!(
-            plan_move(&slots, sf(12), Place::Before(sf(10))),
-            Some(vec![moved(12, 0), moved(10, 1), moved(11, 2)])
-        );
-        assert_eq!(plan_move(&slots, sf(10), Place::After(sf(11))), Some(vec![moved(11, 0), moved(10, 1)]));
-    }
-
-    #[test]
-    fn dropping_where_it_already_is_sends_nothing() {
-        let slots = [category(1, 0), slot(10, 0, Some(1)), slot(11, 1, Some(1))];
-        assert_eq!(plan_move(&slots, sf(10), Place::Before(sf(11))), None);
-        assert_eq!(plan_move(&slots, sf(11), Place::After(sf(10))), None);
-        assert_eq!(plan_move(&slots, sf(10), Place::Into(sf(1))), None);
-        assert_eq!(plan_move(&slots, sf(10), Place::Before(sf(10))), None);
-    }
-
-    #[test]
-    fn a_channel_moves_into_another_category() {
-        let slots = [category(1, 0), category(2, 1), slot(10, 0, Some(1)), slot(20, 0, Some(2))];
-        assert_eq!(
-            plan_move(&slots, sf(10), Place::After(sf(20))),
-            Some(vec![ChannelMove { id: sf(10), position: 1, parent: Some(Some(sf(2))) }])
-        );
-        assert_eq!(
-            plan_move(&slots, sf(10), Place::Into(sf(2))),
-            Some(vec![ChannelMove { id: sf(10), position: 0, parent: Some(Some(sf(2))) }, moved(20, 1)])
-        );
-    }
-
-    #[test]
-    fn a_channel_leaves_its_category_for_the_top() {
-        let slots = [category(1, 0), slot(5, 0, None), slot(10, 0, Some(1))];
-        assert_eq!(
-            plan_move(&slots, sf(10), Place::Before(sf(5))),
-            Some(vec![ChannelMove { id: sf(10), position: 0, parent: Some(None) }, moved(5, 1)])
-        );
-    }
-
-    #[test]
-    fn categories_move_among_categories_only() {
-        let slots = [category(1, 0), category(2, 1), category(3, 2), slot(10, 0, Some(1))];
-        assert_eq!(
-            plan_move(&slots, sf(3), Place::Before(sf(1))),
-            Some(vec![moved(3, 0), moved(1, 1), moved(2, 2)])
-        );
-        assert_eq!(plan_move(&slots, sf(3), Place::Before(sf(10))), None);
-        assert_eq!(plan_move(&slots, sf(10), Place::Before(sf(1))), None);
-    }
-
-    #[test]
-    fn voice_channels_keep_below_text_in_the_order() {
-        // Voice 11 sits at position 0 but lists after text 12.
-        let slots = [category(1, 0), voice(11, 0, Some(1)), slot(12, 1, Some(1)), voice(13, 2, Some(1))];
-        assert_eq!(
-            plan_move(&slots, sf(13), Place::Before(sf(11))),
-            Some(vec![moved(12, 0), moved(13, 1), moved(11, 2)])
-        );
     }
 }

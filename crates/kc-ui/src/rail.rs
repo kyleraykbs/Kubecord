@@ -6,6 +6,7 @@ use gtk::prelude::*;
 use libadwaita as adw;
 use libadwaita::prelude::*;
 
+use kc_app::server_order::FOLDER_COLORS;
 use kc_core::Snowflake;
 use kc_http::cdn;
 use kc_state::{Channel, ChannelType, GuildEntry, State, VoiceActivity};
@@ -16,12 +17,6 @@ use crate::shell::AppState;
 use crate::widgets::{badge, clear_box, first_icon, hex_color};
 
 const ICON: i32 = 48;
-
-/// The colours a folder can have (Discord's choices); the first is the
-/// default, saved as no colour.
-const FOLDER_COLORS: [u32; 10] = [
-    0x5865f2, 0x3498db, 0x1abc9c, 0x2ecc71, 0xf1c40f, 0xe67e22, 0xe74c3c, 0xe91e63, 0x9b59b6, 0x95a5a6,
-];
 
 /// What the rail needs to draw one guild.
 #[derive(Hash)]

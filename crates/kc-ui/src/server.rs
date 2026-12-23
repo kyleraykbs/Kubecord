@@ -58,7 +58,7 @@ impl AppState {
                     name: guild.name.clone(),
                     owner,
                     manage_channels: perms & permissions::MANAGE_CHANNELS != 0,
-                    can_edit: perms & crate::server_settings::settings_permissions() != 0,
+                    can_edit: perms & kc_app::server_settings::settings_permissions() != 0,
                     muted: state.guild_muted(guild_id),
                     invite_channel,
                 })
