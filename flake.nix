@@ -142,6 +142,14 @@
             };
           });
 
+          windows = import ./nix/windows {
+            inherit pkgs;
+            rustToolchain = pkgs.rust-bin.stable.latest.default.override {
+              targets = [ "x86_64-pc-windows-gnullvm" ];
+            };
+            rlottieSrc = rlottie.src;
+          };
+
           kubecord = craneLib.buildPackage (
             commonArgs
             // {
@@ -262,6 +270,9 @@
               # Gradle's own copy of aapt2 is not built for NixOS.
               GRADLE_OPTS = "-Dorg.gradle.project.android.aapt2FromMavenOverride=${sdkRoot}/build-tools/36.0.0/aapt2";
             };
+
+          # Building for Windows: `nix develop .#windows` (nix/windows).
+          devShells.windows = windows.shell;
 
           formatter = pkgs.nixfmt;
 

@@ -1,0 +1,199 @@
+# Building Kubecord for Windows from Linux.
+#
+# The Windows libraries (GTK, libadwaita, GStreamer, ...) are MSYS2's own
+# CLANG64 packages, pinned in packages.json (lock.py updates it): nixpkgs
+# cannot cross-compile libadwaita or most GStreamer plugins, and MSYS2's are
+# what other GTK programs for Windows ship. Clang and Rust come from Nix, for
+# Rust's x86_64-pc-windows-gnullvm target, which uses the same C runtime and
+# C++ library (UCRT, libc++) as those packages.
+{
+  pkgs,
+  rustToolchain,
+  rlottieSrc,
+}:
+let
+  inherit (pkgs) lib;
+  llvm = pkgs.llvmPackages_latest;
+  target = "x86_64-pc-windows-gnullvm";
+  target_ = builtins.replaceStrings [ "-" ] [ "_" ] target;
+  triple = "x86_64-w64-windows-gnu";
+
+  fetched = map (
+    package:
+    pkgs.fetchurl {
+      # "~" is not allowed in a store path's name.
+      name = builtins.replaceStrings [ "~" ] [ "-" ] package.file;
+      urls = [
+        "https://repo.msys2.org/mingw/clang64/${package.file}"
+        "https://mirror.msys2.org/mingw/clang64/${package.file}"
+      ];
+      inherit (package) sha256;
+    }
+  ) (lib.importJSON ./packages.json);
+
+  # Everything unpacked together, as in C:\msys64\clang64.
+  sysroot =
+    pkgs.runCommand "kubecord-windows-sysroot"
+      {
+        nativeBuildInputs = [ pkgs.zstd ];
+        # Windows programs: nothing in here for Nix to patch.
+        dontFixup = true;
+      }
+      ''
+        mkdir -p unpacked $out
+        for package in ${lib.concatStringsSep " " fetched}; do
+          # Not the package's own records (.PKGINFO, .MTREE, ...).
+          tar --zstd -xf $package -C unpacked --anchored --exclude='.[A-Z]*'
+        done
+        # Manuals and the like: half the files, never used.
+        rm -rf unpacked/clang64/share/{doc,man,info,gtk-doc,gir-1.0,vala}
+        mv unpacked/clang64/* $out/
+      '';
+
+  # Clang's own headers with MSYS2's Windows build of its runtime library.
+  resourceDir = pkgs.runCommand "clang-windows-resources" { } ''
+    mkdir -p $out
+    cp -rL ${lib.getLib llvm.clang-unwrapped}/lib/clang/*/include $out/include
+    cp -rL ${sysroot}/lib/clang/*/lib $out/lib
+  '';
+
+  flags = "--target=${triple} --sysroot=${sysroot} -resource-dir=${resourceDir}";
+  linkFlags = "-fuse-ld=lld -rtlib=compiler-rt -unwindlib=libunwind -stdlib=libc++ -lwinpthread";
+
+  tools = pkgs.runCommand "windows-cross-tools" { } ''
+    mkdir -p $out/bin
+    compiler() {
+      cat > $out/bin/$1 <<END
+    #!${pkgs.runtimeShell}
+    export PATH=${lib.getBin llvm.lld}/bin:\$PATH
+    # Link flags only when linking: clang warns about unused ones.
+    for argument in "\$@"; do
+      case "\$argument" in
+        -c | -E | -S | -M | -MM | -fsyntax-only) exec $2 ${flags} $3 "\$@" ;;
+      esac
+    done
+    exec $2 ${flags} ${linkFlags} $3 "\$@"
+    END
+      chmod +x $out/bin/$1
+    }
+    compiler x86_64-w64-mingw32-clang ${llvm.clang-unwrapped}/bin/clang ""
+    compiler x86_64-w64-mingw32-clang++ ${llvm.clang-unwrapped}/bin/clang++ "-stdlib=libc++"
+    # The same under GCC's names: the `cmake` crate finds the resource
+    # compiler by replacing "gcc" with "windres" in the compiler's name.
+    ln -s x86_64-w64-mingw32-clang $out/bin/x86_64-w64-mingw32-gcc
+    ln -s x86_64-w64-mingw32-clang++ $out/bin/x86_64-w64-mingw32-g++
+    for tool in ar ranlib nm strip objdump objcopy dlltool readobj; do
+      ln -s ${lib.getBin llvm.llvm}/bin/llvm-$tool $out/bin/x86_64-w64-mingw32-$tool
+    done
+    # Resource files (the program's icon and version).
+    cat > $out/bin/x86_64-w64-mingw32-windres <<END
+    #!${pkgs.runtimeShell}
+    exec ${lib.getBin llvm.llvm}/bin/llvm-windres --target=${triple} --preprocessor-arg=--sysroot=${sysroot} --preprocessor=$out/bin/x86_64-w64-mingw32-clang --preprocessor-arg=-E --preprocessor-arg=-xc --preprocessor-arg=-DRC_INVOKED "\$@"
+    END
+    # The packages were built for /clang64: take the prefix from where the
+    # .pc files are.
+    cat > $out/bin/x86_64-w64-mingw32-pkg-config <<END
+    #!${pkgs.runtimeShell}
+    export PKG_CONFIG_LIBDIR=\''${KUBECORD_WINDOWS_PC:+\$KUBECORD_WINDOWS_PC:}${sysroot}/lib/pkgconfig:${sysroot}/share/pkgconfig
+    unset PKG_CONFIG_PATH
+    exec ${pkgs.pkg-config-unwrapped}/bin/pkg-config --define-prefix "\$@"
+    END
+    chmod +x $out/bin/*-{windres,pkg-config}
+  '';
+
+  # CMake passes the compiler's -pthread on to the assembler as well, which
+  # reads it as "include the file thread".
+  nasm = pkgs.writeShellScriptBin "nasm" ''
+    for argument in "$@"; do
+      shift
+      [ "$argument" = -pthread ] || set -- "$@" "$argument"
+    done
+    exec ${pkgs.nasm}/bin/nasm "$@"
+  '';
+
+  cmakeToolchain = pkgs.writeText "windows-toolchain.cmake" ''
+    set(CMAKE_SYSTEM_NAME Windows)
+    set(CMAKE_SYSTEM_PROCESSOR x86_64)
+    set(CMAKE_C_COMPILER ${tools}/bin/x86_64-w64-mingw32-gcc)
+    set(CMAKE_CXX_COMPILER ${tools}/bin/x86_64-w64-mingw32-g++)
+    set(CMAKE_RC_COMPILER ${tools}/bin/x86_64-w64-mingw32-windres)
+    set(CMAKE_AR ${tools}/bin/x86_64-w64-mingw32-ar CACHE FILEPATH "")
+    set(CMAKE_RANLIB ${tools}/bin/x86_64-w64-mingw32-ranlib CACHE FILEPATH "")
+    set(CMAKE_FIND_ROOT_PATH ${sysroot})
+    set(CMAKE_FIND_ROOT_PATH_MODE_PROGRAM NEVER)
+    set(CMAKE_FIND_ROOT_PATH_MODE_LIBRARY ONLY)
+    set(CMAKE_FIND_ROOT_PATH_MODE_INCLUDE ONLY)
+  '';
+
+  # Lottie stickers: MSYS2 has no rlottie. The same commit as on Linux,
+  # linked into the program.
+  rlottie = pkgs.stdenvNoCC.mkDerivation {
+    pname = "rlottie-windows";
+    version = "0.2";
+    src = rlottieSrc;
+    nativeBuildInputs = [
+      pkgs.cmake
+      pkgs.ninja
+      tools
+    ];
+    cmakeFlags = [
+      "-DCMAKE_TOOLCHAIN_FILE=${cmakeToolchain}"
+      "-DCMAKE_BUILD_TYPE=Release"
+      "-DLIB_INSTALL_DIR=${placeholder "out"}/lib"
+      "-DBUILD_SHARED_LIBS=OFF"
+      "-DLOTTIE_MODULE=OFF"
+      "-DLOTTIE_THREAD=ON"
+      "-DLOTTIE_TEST=OFF"
+      "-DCMAKE_POLICY_VERSION_MINIMUM=3.5"
+    ];
+    # Nix's CMake hook hands these on.
+    env.AR = "${tools}/bin/x86_64-w64-mingw32-ar";
+    env.RANLIB = "${tools}/bin/x86_64-w64-mingw32-ranlib";
+    env.STRIP = "${tools}/bin/x86_64-w64-mingw32-strip";
+    # Headers it gets by chance from Linux's C++ library.
+    env.CXXFLAGS = "-include memory -include iterator -include functional -include cstdlib -include cstring";
+    postInstall = ''
+      sed -i 's|^Libs:.*|& -lc++|' $out/lib/pkgconfig/rlottie.pc
+    '';
+    # Its Windows branches are written for Microsoft's compiler.
+    postPatch = ''
+      sed -i 's|/MT[d]\?||g; s|/EHs-c-||g; s|/GR-||g; s|/W3||g; /add_subdirectory(example)/d' CMakeLists.txt
+    '';
+    dontFixup = true;
+  };
+in
+{
+  inherit
+    sysroot
+    rlottie
+    tools
+    target
+    ;
+
+  shell = pkgs.mkShellNoCC {
+    packages = [
+      rustToolchain
+      tools
+      # For the build scripts and macros, which run here.
+      pkgs.stdenv.cc
+      pkgs.cmake
+      pkgs.ninja
+      nasm
+      pkgs.git
+      pkgs.python3
+    ];
+    CARGO_BUILD_TARGET = target;
+    "CARGO_TARGET_${lib.toUpper target_}_LINKER" = "${tools}/bin/x86_64-w64-mingw32-clang";
+    "CC_${target_}" = "${tools}/bin/x86_64-w64-mingw32-gcc";
+    "CXX_${target_}" = "${tools}/bin/x86_64-w64-mingw32-g++";
+    "AR_${target_}" = "${tools}/bin/x86_64-w64-mingw32-ar";
+    "CMAKE_TOOLCHAIN_FILE_${target_}" = "${cmakeToolchain}";
+    CMAKE_GENERATOR = "Ninja";
+    PKG_CONFIG = "${tools}/bin/x86_64-w64-mingw32-pkg-config";
+    PKG_CONFIG_ALLOW_CROSS = "1";
+    KUBECORD_WINDOWS_PC = "${rlottie}/lib/pkgconfig";
+    LIBCLANG_PATH = "${lib.getLib llvm.libclang}/lib";
+    "BINDGEN_EXTRA_CLANG_ARGS_${target_}" = flags;
+    WINDOWS_SYSROOT = "${sysroot}";
+  };
+}
