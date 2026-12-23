@@ -89,12 +89,6 @@ impl MaxWidth {
         this.imp().child.replace(Some(child.clone().upcast()));
         this
     }
-
-    pub(crate) fn set_most(&self, most: i32) {
-        if self.imp().most.replace(most) != most {
-            self.queue_resize();
-        }
-    }
 }
 
 #[cfg(test)]

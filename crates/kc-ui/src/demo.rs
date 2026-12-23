@@ -1900,7 +1900,7 @@ impl AppState {
                         let points = f64::from(font.size()) / f64::from(gtk::pango::SCALE);
                         let pixels = if font.is_size_absolute() { points } else { points * 96.0 / 72.0 };
                         let words = text.text();
-                        if ["general", "grace", "ada", "Kubecord", "MEMBERS"].contains(&words.as_str()) && told.insert(words.to_string()) {
+                        if ["general", "grace", "ada", "Kubecord", "MEMBERS"].contains(&words.as_str()) && told.insert(format!("{words}{pixels}")) {
                             let family = font.family().unwrap_or_default();
                             eprintln!("demo: size {words:?} {family} {pixels:.2} px");
                         }
