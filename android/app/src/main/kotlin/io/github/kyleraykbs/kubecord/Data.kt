@@ -98,6 +98,8 @@ data class Span(
     val emoji: String? = null,
     val time: Long? = null,
     val format: String? = null,
+    /** A code block's language. */
+    val language: String? = null,
 ) {
     fun has(bit: Int) = style and bit != 0
     val heading get() = (style shr 9) and 3
@@ -135,7 +137,15 @@ data class Picture(
 )
 
 @Immutable @Serializable
-data class FileRow(val name: String, val size: Long = 0, val url: String, val plays: Boolean = false)
+data class FileRow(
+    val name: String, val size: Long = 0, val url: String, val plays: Boolean = false,
+    /** A recorded voice message. */
+    val voice: Voice? = null,
+)
+
+/** [levels]: its loudness over time, 0 to 255. */
+@Immutable @Serializable
+data class Voice(val seconds: Double = 0.0, val levels: List<Int> = emptyList())
 
 @Immutable @Serializable
 data class Field(val name: String, val text: List<Span> = emptyList())
@@ -145,16 +155,21 @@ data class Card(
     val color: Int? = null,
     val site: String? = null,
     val author: String? = null,
+    val authorIcon: String? = null,
     val title: String? = null,
     val url: String? = null,
     val text: List<Span> = emptyList(),
     val fields: List<Field> = emptyList(),
+    /** Small, beside the text. */
+    val thumbnail: Picture? = null,
     val picture: Picture? = null,
     val footer: String? = null,
+    /** When it happened, after the footer. */
+    val millis: Long? = null,
 )
 
 @Immutable @Serializable
-data class Sticker(val name: String, val url: String? = null)
+data class Sticker(val name: String, val url: String? = null, /** `picture`, `apng` or `lottie`. */ val kind: String = "picture")
 
 @Immutable @Serializable
 data class ReactionChip(
@@ -164,6 +179,8 @@ data class ReactionChip(
     val mine: Boolean = false,
     /** What to react with to add to it. */
     val key: String = text,
+    /** Only super reactions. */
+    val burst: Boolean = false,
 )
 
 @Immutable @Serializable
@@ -222,6 +239,17 @@ data class MessageRow(
     val raw: String? = null,
     /** The text as Discord has it. */
     val source: String? = null,
+    /** Links to messages, invites, and media no embed shows. */
+    val linked: List<Link> = emptyList(),
+    val invites: List<String> = emptyList(),
+    val media: List<MediaLink> = emptyList(),
+    /** The sticker to greet someone who joined with. */
+    val wave: Sticker? = null,
+    /** Deleted on Discord, kept by the message log. */
+    val deleted: Boolean = false,
+    /** What the text was before it was edited, oldest first. */
+    val versions: List<Version> = emptyList(),
+    val game: Game? = null,
 )
 
 @Immutable @Serializable
@@ -242,6 +270,7 @@ data class Chat(
     val server: String? = null,
     val canPin: Boolean = false,
     val canPoll: Boolean = false,
+    val canVoice: Boolean = false,
     /** The messages stop short of the newest ones. */
     val detached: Boolean = false,
     val slowmode: Int? = null,

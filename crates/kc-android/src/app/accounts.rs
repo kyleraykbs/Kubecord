@@ -5,6 +5,8 @@
 //! Kotlin knows an account by its key, a word it keeps with the login and
 //! that every event about one account carries.
 
+use kc_app::logger;
+
 use super::*;
 
 /// How long the others wait for the first to be ready, as on the desktop.
@@ -31,6 +33,11 @@ pub(super) enum Request {
     SwitchAccount { account: String },
     /// Without an account: the one in front.
     LogOut { account: Option<String> },
+}
+
+/// A key as files know it: the first login has none in some places.
+pub(super) fn stored_key(key: &str) -> &str {
+    if key.is_empty() { FIRST } else { key }
 }
 
 fn yes() -> bool {
@@ -98,7 +105,7 @@ impl Inner {
     }
 
     /// Everyone signed in, in no order.
-    fn everyone(&self) -> impl Iterator<Item = (AccountId, &str, &Session)> {
+    pub(super) fn everyone(&self) -> impl Iterator<Item = (AccountId, &str, &Session)> {
         let front = self.account.zip(self.session.as_ref()).map(|(id, session)| (id, self.key.as_str(), session));
         front.into_iter().chain(self.parked.iter().map(|(id, side)| (*id, side.key.as_str(), &side.session)))
     }
@@ -186,6 +193,7 @@ impl Shared {
         let id = session::account_id(&token);
         let session = Session::new(Account { user_id, token: token.clone(), label });
         let store = session.store.clone();
+        logger::set_owner(id, stored_key(&key));
         // The first login's file has its name from when there was only one.
         let file = match key.as_str() {
             "" | FIRST => self.seen_file.clone(),
@@ -253,6 +261,9 @@ impl Shared {
     fn bring_forward(self: &Arc<Self>, account: AccountId) {
         let key = {
             let mut inner = self.lock();
+            if let Some(before) = inner.account {
+                logger::set_viewed(before, None);
+            }
             inner.park();
             inner.unpark(account);
             inner.talk = Default::default();
@@ -326,6 +337,10 @@ impl Shared {
             }
         };
         self.say(json!({"type": "loggedOut", "account": key}));
+        self.forget_drafts(&key);
+        logger::disown(account);
+        let owner = stored_key(&key).to_owned();
+        self.runtime.spawn_blocking(move || logger::forget_owner(&owner));
         match next {
             Some(next) => self.bring_forward(next),
             None if front => {

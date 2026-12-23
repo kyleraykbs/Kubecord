@@ -58,6 +58,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -93,6 +94,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.net.toUri
+import androidx.lifecycle.compose.LifecycleStartEffect
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
@@ -138,6 +140,11 @@ fun ChatScreen(model: AppModel) {
     if (overlay == Overlay.Pins) PinsSheet(model) { overlay = null }
     chosen?.let { MessageMenu(model, it) { chosen = null } }
     model.talk.form?.let { FormSheet(model, it) }
+    model.tooLarge.firstOrNull()?.let { TooLargeDialog(model, it) }
+    val player = model.player
+    LaunchedEffect(model.calls.call != null, model.calls.sound.held) { player.callChanged() }
+    LaunchedEffect(model.channel, model.chatShown) { if (!model.chatShown) player.pause() }
+    LifecycleStartEffect(player) { onStopOrDispose { player.close() } }
 }
 
 private enum class Overlay { Search, Pins }
@@ -246,8 +253,8 @@ private fun Messages(model: AppModel, chat: Chat, view: (Picture) -> Unit, choos
                     if (row.key == firstNew) NewLine()
                     Message(
                         row, row.continued && !newDay && row.key != firstNew, model.talk, chat.busy, view,
-                        { if (chat.canReact || it.mine) model.react(row, it.key, !it.mine, inline = true) },
-                        if (chat.canSend && row.system == null && row.sent == "sent") Modifier.swipeToReply { model.reply(row) } else Modifier,
+                        { if (!row.deleted && (chat.canReact || it.mine)) model.react(row, it.key, !it.mine, inline = true) },
+                        if (chat.canSend && row.system == null && row.sent == "sent" && !row.deleted) Modifier.swipeToReply { model.reply(row) } else Modifier,
                         lit == row.id, { row.reply?.id?.let { model.goTo(chat.id, it) } },
                         person = { row.user?.let { model.people.openProfile(it, if (chat.private) null else model.server?.id) } },
                     ) { choose(row) }
@@ -386,12 +393,14 @@ fun Message(
             Modifier.fillMaxWidth().padding(start = SIDE + AVATAR + GAP, end = SIDE, top = 8.dp, bottom = 4.dp),
             style = MaterialTheme.typography.bodyMedium, color = dim,
         )
+        if (row.wave != null && talk != null) WaveButton(row, row.wave, Modifier.padding(start = SIDE + AVATAR + GAP, top = 4.dp, bottom = 4.dp))
         return
     }
     val opacity by animateFloatAsState(if (row.sent == "sending") 0.55f else 1f, label = "sent")
     val mark by animateColorAsState(
         when {
             lit -> MaterialTheme.colorScheme.primaryContainer
+            row.deleted -> MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.4f)
             row.mentionsMe -> MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.45f)
             else -> MaterialTheme.colorScheme.surface.copy(alpha = 0f)
         },
@@ -437,19 +446,23 @@ fun Message(
                 CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
                 Text("${row.name} is thinking…", color = dim)
             }
+            EarlierVersions(row.versions)
             if (row.text.isNotEmpty()) RichText(row.text, row.jumbo, row.edited)
             if (row.unsupported) Text("This message has something the phone app cannot show yet.", color = dim)
-            if (row.pictures.isNotEmpty()) Mosaic(row.pictures, row.picturesHeight, view)
-            for (sticker in row.stickers) {
-                StickerPicture(sticker, Modifier.size(150.dp))
+            CompositionLocalProvider(LocalHold provides choose) {
+                if (row.pictures.isNotEmpty()) Mosaic(row.pictures, row.picturesHeight, view)
+                for (sticker in row.stickers) {
+                    StickerPicture(sticker, Modifier.size(150.dp), plays = true)
+                }
+                for (file in row.files) if (file.voice != null) VoiceCard(file, file.voice) else FileCard(file, view)
+                for (card in row.cards) EmbedCard(card, view)
+                MessageCards(row, view)
             }
-            for (file in row.files) FileCard(file, view)
-            for (card in row.cards) EmbedCard(card, view)
             Parts(row, row.parts, busy, talk, view)
             row.poll?.let { PollCard(row, it, talk) }
             if (row.reactions.isNotEmpty()) FlowRow(
                 Modifier.padding(top = 2.dp), Arrangement.spacedBy(6.dp), Arrangement.spacedBy(6.dp),
-            ) { for (reaction in row.reactions) Reaction(reaction) { react(reaction) } }
+            ) { for (reaction in row.reactions) Reaction(row, reaction, talk) { react(reaction) } }
             if (row.ephemeral) Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("Only you can see this", style = MaterialTheme.typography.bodySmall, color = dim)
                 if (talk != null) Text(
@@ -457,6 +470,7 @@ fun Message(
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary,
                 )
             }
+            if (row.deleted) Text("Deleted", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
             if (row.sent == "failed") Text(
                 "Not sent. Hold to try again or delete it.",
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error,
@@ -466,9 +480,11 @@ fun Message(
 }
 
 @Composable
-private fun Reaction(reaction: ReactionChip, toggle: () -> Unit) {
+private fun Reaction(row: MessageRow, reaction: ReactionChip, talk: ChatModel?, toggle: () -> Unit) {
+    var asking by remember { mutableStateOf(false) }
+    if (asking && talk != null) ReactorsSheet(talk, row, reaction) { asking = false }
     Row(
-        Modifier.pressable(sink = 0.9f, onClick = toggle).clip(CircleShape)
+        Modifier.pressable(onLongClick = { asking = true }, sink = 0.9f, onClick = toggle).clip(CircleShape)
             .background(if (reaction.mine) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh)
             .padding(horizontal = 9.dp, vertical = 4.dp),
         Arrangement.spacedBy(5.dp), Alignment.CenterVertically,
@@ -533,30 +549,32 @@ fun android.content.Context.open(url: String) {
 
 @Composable
 fun FileCard(file: FileRow, view: (Picture) -> Unit) {
+    val model = LocalModel.current
     val context = LocalContext.current
     Row(
         Modifier.widthIn(max = 360.dp).fillMaxWidth().clip(RoundedCornerShape(12.dp))
             .background(MaterialTheme.colorScheme.surfaceContainerHigh).pressable {
                 if (file.plays) view(Picture(0, 0, 16, 9, "", file.url, video = true, play = file.url, alt = file.name))
-                else context.open(file.url)
+                else model?.saver?.save(context, listOf(Savable(file.url, file.name))) ?: context.open(file.url)
             }.padding(12.dp),
         Arrangement.spacedBy(10.dp), Alignment.CenterVertically,
     ) {
         Icon(painterResource(R.drawable.file), null)
-        Column {
+        Column(Modifier.weight(1f)) {
             Text(file.name, maxLines = 1, overflow = TextOverflow.MiddleEllipsis)
-            Text(
+            if (file.size > 0) Text(
                 Formatter.formatShortFileSize(context, file.size),
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
+        if (!file.plays) Icon(painterResource(R.drawable.download), "Save", Modifier.size(20.dp), MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 
 @Composable
 private fun EmbedCard(card: Card, view: (Picture) -> Unit) {
     val context = LocalContext.current
-    val onlyPicture = card.title == null && card.text.isEmpty() && card.author == null && card.fields.isEmpty()
+    val onlyPicture = card.title == null && card.text.isEmpty() && card.author == null && card.fields.isEmpty() && card.footer == null && card.thumbnail == null
     if (onlyPicture) {
         card.picture?.let { PictureTile(it, Modifier.size(it.width.dp, it.height.dp), view) }
         return
@@ -570,23 +588,33 @@ private fun EmbedCard(card: Card, view: (Picture) -> Unit) {
             val small = MaterialTheme.typography.bodySmall
             val dim = MaterialTheme.colorScheme.onSurfaceVariant
             card.site?.let { Text(it, style = small, color = dim) }
-            card.author?.let { Text(it, style = MaterialTheme.typography.labelLarge) }
-            card.title?.let { title ->
-                val link = card.url
-                Text(
-                    title,
-                    if (link != null) Modifier.clickable { context.open(link) } else Modifier,
-                    color = if (link != null) MaterialTheme.colorScheme.primary else LocalContentColor.current,
-                    fontWeight = FontWeight.SemiBold,
-                )
+            Row(Modifier, Arrangement.spacedBy(12.dp)) {
+                Column(Modifier.weight(1f, fill = card.thumbnail != null), Arrangement.spacedBy(4.dp)) {
+                    card.author?.let {
+                        Row(Modifier, Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
+                            card.authorIcon?.let { icon -> RemotePicture(icon, null, Modifier.size(22.dp).clip(CircleShape)) }
+                            Text(it, style = MaterialTheme.typography.labelLarge)
+                        }
+                    }
+                    card.title?.let { title ->
+                        val link = card.url
+                        Text(
+                            title,
+                            if (link != null) Modifier.clickable { context.open(link) } else Modifier,
+                            color = if (link != null) MaterialTheme.colorScheme.primary else LocalContentColor.current,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                    if (card.text.isNotEmpty()) RichText(card.text)
+                }
+                card.thumbnail?.let { PictureTile(it, Modifier.size(it.width.dp, it.height.dp), view) }
             }
-            if (card.text.isNotEmpty()) RichText(card.text)
             for (field in card.fields) {
                 Text(field.name, style = MaterialTheme.typography.labelLarge)
                 RichText(field.text)
             }
             card.picture?.let { PictureTile(it, Modifier.size(it.width.dp, it.height.dp), view) }
-            card.footer?.let { Text(it, style = small, color = dim) }
+            listOfNotNull(card.footer, card.millis?.let(::dayAndClock)).takeIf { it.isNotEmpty() }?.let { Text(it.joinToString(" • "), style = small, color = dim) }
         }
     }
 }
@@ -594,7 +622,7 @@ private fun EmbedCard(card: Card, view: (Picture) -> Unit) {
 /** One picture over everything: pinch to zoom, tap to close. */
 @Composable
 fun Viewer(picture: Picture, calls: CallModel, close: () -> Unit) {
-    if (picture.play != null) return VideoScreen(picture, picture.play, calls, close)
+    if (picture.play != null) return VideoScreen(picture, picture.play, calls, picture.savable(), close)
     BackHandler(onBack = close)
     val arrive = remember { Animatable(0f) }
     LaunchedEffect(Unit) { arrive.animateTo(1f, Motion.quick()) }
@@ -631,6 +659,7 @@ fun Viewer(picture: Picture, calls: CallModel, close: () -> Unit) {
         if (picture.clip != null) Box(shape, Alignment.Center) {
             Clip(picture.clip, Modifier.aspectRatio(picture.width.toFloat() / picture.height))
         } else RemotePicture(picture.moving ?: picture.full, picture.alt, shape, ContentScale.Fit, still = false)
+        Row(Modifier.align(Alignment.TopEnd).statusBarsPadding().padding(4.dp)) { SaveButtons(picture.savable()) }
     }
 }
 

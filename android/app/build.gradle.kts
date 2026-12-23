@@ -95,6 +95,8 @@ dependencies {
     implementation("androidx.core:core-ktx:1.17.0")
     implementation("androidx.activity:activity-compose:1.12.1")
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.10.0")
+    // Discord's own stickers are Lottie drawings.
+    implementation("com.airbnb.android:lottie-compose:6.6.7")
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.9.0")
 
     // The screens, drawn on the PC (src/test).

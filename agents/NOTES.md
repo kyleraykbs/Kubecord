@@ -1874,8 +1874,32 @@ not yet in a real one.
   marking unread, are left out for the same reason.
 - A jump into older messages leaves the chat `detached`: scrolling down loads
   newer ones, nothing is marked read, and the arrow goes to the present.
-- Sheets are windows of their own, so `ChatTest` draws what they hold
-  (`Pins`, `NewPoll`, `Form`, `Pickers`) without the sheet.
+- Sheets and dialogs are windows of their own: `ChatBench.picture` draws the
+  one in front. `ChatBench` is the made-up chat both chat tests use; its
+  `answers` map lets a test answer one request itself. A wait for something
+  that is not on screen has to pump the main looper (`until` in
+  `MessageThingsTest`).
+- **More that is shared, in kc-app:** `drafts.rs`, `code.rs` (syntect),
+  `greeting.rs` (waves), `links.rs` (invite codes, media links); the voice
+  message waveform is in kc-audio.
+- **Drafts and the message log belong to an account's key.** Kotlin sends the
+  key with each draft, since a switch may come between. Logged messages are
+  noted in `logged_by`; `logger::forget_owner` drops them on logging out,
+  except those another account logged too. The desktop sets no owner.
+- **Cards** (`app/cards.rs`, `MessageCards.kt`) are looked up once on screen,
+  once a session, failures included. Joining from one passes the safety
+  limits like joining from the dialog.
+- **The log on the phone** starts with the desktop's times for text and keeps
+  no attachments (they would be downloaded over mobile data); limits are 256,
+  512 and 1024 MB. There are no pinned servers on the phone, so no row.
+- **`file://` in a message** is read only from `LocalFiles`' folders (uploads,
+  the log's media): anything else a message names gets nothing.
+- `LocalHold` makes holding a picture or card open the message's menu:
+  anything `pressable` inside would otherwise swallow it.
+- **Animated PNG:** Android draws the first frame only; `Apng` splits the
+  file into one PNG a frame. Lottie stickers are drawn by lottie-compose.
+- **Compressing** (`Compress.kt`) is a port of kc-ui's `upload_compress.rs`,
+  with the phone's own JPEG encoder: change the numbers in both.
 
 ## Android: people, servers, the inbox and several accounts (2026-12-22)
 

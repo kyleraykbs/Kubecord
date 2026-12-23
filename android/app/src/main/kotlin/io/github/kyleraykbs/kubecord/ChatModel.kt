@@ -1,5 +1,6 @@
 package io.github.kyleraykbs.kubecord
 
+import android.util.LruCache
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
@@ -87,7 +88,7 @@ class ChatModel(
     }
 
     /** Asks something Discord has to answer. */
-    suspend inline fun <reified T : Any> find(what: String, vararg fields: Pair<String, Any?>): Result<T> = runCatching {
+    suspend inline fun <reified T> find(what: String, vararg fields: Pair<String, Any?>): Result<T> = runCatching {
         json.decodeFromString(serializer<T>(), later(what, *fields))
     }.onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
 
@@ -101,7 +102,7 @@ class ChatModel(
             tell("later", "ticket" to ticket, "ask" to question)
             val came = answer.await()
             if (came.has("error")) throw Refused(came.getString("error"))
-            return came.get("value").toString()
+            return came.opt("value")?.toString() ?: "null"
         } finally {
             waiting.remove(ticket)
         }
@@ -225,4 +226,39 @@ class ChatModel(
         read<List<SearchHint>>("searchHints", "text" to text, "cursor" to cursor).orEmpty()
 
     fun answerRequest(accept: Boolean) = tell("answerRequest", "channel" to channel(), "accept" to accept)
+
+    // -- what a message's cards look up
+
+    suspend fun linked(link: Link, width: Int, scale: Float) =
+        find<LinkedMessage?>("linked", "channel" to link.channel, "message" to link.message, "width" to width, "scale" to scale).getOrNull()
+
+    suspend fun invitation(code: String) = find<Invitation?>("invite", "code" to code)
+
+    fun wave(message: MessageRow) = tell("wave", "channel" to channel(), "message" to message.id)
+
+    suspend fun reactors(message: MessageRow, reaction: ReactionChip) = find<Reactors?>(
+        "reactors", "channel" to channel(), "message" to message.id, "emoji" to reaction.key, "burst" to reaction.burst,
+    ).getOrNull() ?: Reactors()
+
+    private val colored = LruCache<String, List<CodeRun>>(60)
+
+    fun knownColors(code: String, language: String, dark: Boolean): List<CodeRun>? = colored["$dark $language\n$code"]
+
+    /** [code] in colours; none for a language nobody knows. */
+    suspend fun colors(code: String, language: String, dark: Boolean): List<CodeRun>? =
+        knownColors(code, language, dark)
+            ?: find<List<CodeRun>?>("highlight", "code" to code, "language" to language, "dark" to dark).getOrNull()
+                ?.also { colored.put("$dark $language\n$code", it) }
+
+    // -- the message log
+
+    suspend fun log() = find<LogState>("logSettings").getOrNull()
+
+    fun setLog(prefs: LogPrefs) =
+        tell("setLogPrefs", "prefs" to JSONObject(json.encodeToString(LogPrefs.serializer(), prefs)))
+
+    fun clearLog() = tell("clearLog")
+
+    fun forgetLogged(message: MessageRow, edits: Boolean) =
+        tell("forgetLogged", "channel" to channel(), "message" to message.id, "edits" to edits)
 }

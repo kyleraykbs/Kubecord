@@ -302,6 +302,10 @@ class PeopleModel(
     fun nickname(server: String, user: String, name: String) =
         tell("nickname", "server" to server, "user" to user, "name" to name)
 
+    /** From an invite in a message. */
+    fun joinFrom(channel: String?, message: String, code: String) =
+        attempt("joinFrom", "channel" to channel, "message" to message, "code" to code)
+
     fun message(user: String) = attempt("message", "user" to user)
     fun addFriend(name: String) = attempt("addFriend", "name" to name)
 

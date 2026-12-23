@@ -97,7 +97,7 @@ object Media {
     private suspend fun read(url: String): ImageBitmap? {
         if (url.isEmpty()) return null
         // A picture being sent.
-        if (url.startsWith("file://")) return local(File(url.removePrefix("file://")))
+        if (url.startsWith("file://")) return LocalFiles.at(url)?.let(::local)
         val file = folder?.resolve(name(url))
         if (file != null && file.exists()) {
             file.setLastModified(System.currentTimeMillis())
@@ -154,6 +154,11 @@ object Media {
         }
         val bytes = downloads.withPermit { source(url) } ?: return@withContext null
         file.takeIf { keep(bytes, it) }
+    }
+
+    /** A small file's bytes, through the disk cache. */
+    suspend fun bytes(url: String): ByteArray? = withContext(Dispatchers.IO) {
+        clip(url)?.let { runCatching { it.readBytes() }.getOrNull() } ?: downloads.withPermit { source(url) }
     }
 
     /** Whether these are the bytes of a GIF or an animated WebP. */

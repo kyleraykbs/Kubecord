@@ -19,6 +19,7 @@ import androidx.compose.material3.lightColorScheme
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -72,6 +73,10 @@ object Motion {
     fun <T> bouncy(): FiniteAnimationSpec<T> = spring(dampingRatio = 0.6f, stiffness = 650f)
 }
 
+/** What holding something does when it says nothing itself: inside a message,
+ * the message's menu. */
+val LocalHold = compositionLocalOf<(() -> Unit)?> { null }
+
 /** Clickable, and gives under the finger. */
 fun Modifier.pressable(
     enabled: Boolean = true,
@@ -86,10 +91,11 @@ fun Modifier.pressable(
         scaleX = size
         scaleY = size
     }
-    if (onLongClick == null) {
+    val hold = onLongClick ?: LocalHold.current
+    if (hold == null) {
         base.clickable(source, ripple(), enabled, onClick = onClick)
     } else {
-        base.combinedClickable(source, ripple(), enabled, onLongClick = onLongClick, onClick = onClick)
+        base.combinedClickable(source, ripple(), enabled, onLongClick = hold, onClick = onClick)
     }
 }
 

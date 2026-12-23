@@ -10,5 +10,6 @@ pub mod gate;
 pub mod plug;
 pub mod receive;
 pub mod send;
+pub mod waveform;
 
 pub use error::{Error, Result};

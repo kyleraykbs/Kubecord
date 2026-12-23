@@ -10,14 +10,13 @@ use gstreamer as gst;
 use gstreamer::prelude::*;
 use gstreamer_app as gst_app;
 
+pub use kc_audio::waveform::{WAVEFORM_SAMPLES, waveform};
+
 use crate::error::{Error, Result};
 
 const RATE: u64 = 48_000;
 /// One waveform sample per this many audio samples (100 ms).
 const WINDOW: usize = (RATE / 10) as usize;
-/// Discord's waveforms have at most this many samples.
-pub const WAVEFORM_SAMPLES: usize = 256;
-
 /// A finished recording.
 #[derive(Clone, Debug)]
 pub struct Clip {
@@ -196,34 +195,6 @@ fn add_levels(levels: &mut Levels, pcm: &[i16]) {
     }
 }
 
-/// Discord's waveform from loudness over time: at most
-/// [`WAVEFORM_SAMPLES`] values (the loudest of each stretch), scaled so the
-/// loudest is 255.
-pub fn waveform(peaks: &[f32]) -> Vec<u8> {
-    if peaks.is_empty() {
-        return Vec::new();
-    }
-    let buckets = peaks.len().min(WAVEFORM_SAMPLES);
-    let reduced: Vec<f32> = (0..buckets)
-        .map(|bucket| {
-            let start = bucket * peaks.len() / buckets;
-            let end = ((bucket + 1) * peaks.len() / buckets).max(start + 1);
-            peaks[start..end].iter().copied().fold(0.0, f32::max)
-        })
-        .collect();
-    let loudest = reduced.iter().copied().fold(0.0, f32::max);
-    reduced
-        .into_iter()
-        .map(|peak| {
-            if loudest <= 0.0 {
-                0
-            } else {
-                ((peak / loudest) * 255.0).round() as u8
-            }
-        })
-        .collect()
-}
-
 /// A voice message playing (or paused).
 pub struct Player {
     playbin: gst::Element,
@@ -330,17 +301,6 @@ impl Drop for Player {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn waveform_keeps_the_loudest_of_each_stretch_scaled_to_255() {
-        assert!(waveform(&[]).is_empty());
-        assert_eq!(waveform(&[0.25, 0.5]), vec![128, 255]);
-        let long: Vec<f32> = (0..1000).map(|i| if i == 999 { 1.0 } else { 0.5 }).collect();
-        let reduced = waveform(&long);
-        assert_eq!(reduced.len(), WAVEFORM_SAMPLES);
-        assert_eq!(*reduced.last().unwrap(), 255);
-        assert_eq!(reduced[0], 128);
-    }
 
     #[test]
     fn records_a_tone_and_plays_it_back() {

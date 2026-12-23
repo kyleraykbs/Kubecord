@@ -75,6 +75,7 @@ enum class SettingsPage(val title: String, val about: String, val body: @Composa
     LOOK("Appearance", "Theme, colors, text size", { LookPage() }),
     CHAT("Chat", "GIFs, typing, time", { ChatPage() }),
     NOTIFICATIONS("Notifications", "What makes a sound, running in the background", { NotificationsPage() }),
+    LOG("Message Log", "Deleted and edited messages, and how long they are kept", { LogPage(it) }),
     VOICE("Voice and Video", "Microphone, output, camera and screen share quality", { VoicePage(it) }),
     STORAGE("Storage", "Pictures kept on this phone", { StoragePage() }),
 }
@@ -169,6 +170,7 @@ private fun LookPage() {
 private fun ChatPage() {
     SwitchRow("Play GIFs", "Off: they play when you open them", Prefs.playGifs) { Prefs.playGifs = it }
     SwitchRow("Show When You're Typing", null, Prefs.showTyping) { Prefs.showTyping = it }
+    SwitchRow("Remove Trackers from Links", "Parts of a link that only follow who opened it, in what you send", Prefs.cleanLinks) { Prefs.cleanLinks = it }
     Heading("Time")
     Options(Prefs.Clock.entries, Prefs.clock, { it.label }) { Prefs.clock = it }
 }
@@ -252,7 +254,7 @@ fun Heading(text: String) = Text(
 )
 
 @Composable
-private fun Chevron() = Icon(
+fun Chevron() = Icon(
     painterResource(R.drawable.chevron), null, Modifier.size(20.dp).rotate(-90f), MaterialTheme.colorScheme.onSurfaceVariant,
 )
 

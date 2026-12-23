@@ -3,7 +3,7 @@
 //! are in dp, pictures' addresses are for the screen's own pixels.
 
 use kc_app::emoji_usage::{self, Used};
-use kc_app::links;
+use kc_app::{greeting, links};
 use kc_app::rich::{self, Mention, Piece};
 use kc_app::session::Session;
 use kc_core::Snowflake;
@@ -11,6 +11,7 @@ use kc_http::cdn;
 use kc_state::{permissions, Channel, ChannelType, GuildEntry, Message, SendState, State};
 use serde::Serialize;
 
+pub mod cards;
 pub mod parts;
 
 /// Icons are asked for at this many pixels, enough for 48 dp on any phone.
@@ -216,6 +217,9 @@ pub struct Span {
     pub time: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub format: Option<char>,
+    /// A code block's language.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub language: Option<String>,
 }
 
 fn is_zero(value: &u32) -> bool {
@@ -292,6 +296,7 @@ pub(crate) fn spans(pieces: &[Piece], names: &Names) -> Vec<Span> {
                 text: text.clone(),
                 style: style_bits(style),
                 link: style.link.clone(),
+                language: style.language.clone().filter(|_| style.code_block),
                 ..Span::default()
             },
             Piece::Mention { mention, style } => Span {
@@ -341,6 +346,30 @@ pub struct Picture {
     pub alt: Option<String>,
 }
 
+impl Picture {
+    /// A still of `size`, shrunk (never grown) to fit `most` dp.
+    fn small(url: &str, size: (u32, u32), most: (f64, f64), screen: Screen) -> Self {
+        let (width, height) = (f64::from(size.0.max(1)), f64::from(size.1.max(1)));
+        let scale = (most.0 / width).min(most.1 / height).min(1.0);
+        let (width, height) = (((width * scale) as i32).max(24), ((height * scale) as i32).max(24));
+        let (across, down) = cover(size, kc_state::mosaic::Tile { x: 0, y: 0, width, height }, screen);
+        Self {
+            x: 0,
+            y: 0,
+            width,
+            height,
+            url: cdn::resized(url, across, down),
+            full: url.to_owned(),
+            video: false,
+            play: None,
+            moving: None,
+            clip: None,
+            spoiler: false,
+            alt: None,
+        }
+    }
+}
+
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct File {
@@ -349,6 +378,8 @@ pub struct File {
     pub plays: bool,
     pub size: u64,
     pub url: String,
+    /// A recorded voice message.
+    pub voice: Option<cards::Voice>,
 }
 
 impl File {
@@ -358,6 +389,10 @@ impl File {
             plays: file.is_audio() || file.is_video(),
             size: file.size,
             url: file.url.clone(),
+            voice: file.is_voice_message().then(|| cards::Voice {
+                seconds: file.duration_secs.unwrap_or(0.0),
+                levels: file.waveform_levels(),
+            }),
         }
     }
 }
@@ -379,25 +414,40 @@ pub struct Card {
     pub color: Option<u32>,
     pub site: Option<String>,
     pub author: Option<String>,
+    pub author_icon: Option<String>,
     pub title: Option<String>,
     pub url: Option<String>,
     pub text: Vec<Span>,
     pub fields: Vec<Field>,
+    /// A small picture beside the text, or a large one below it.
+    pub thumbnail: Option<Picture>,
     pub picture: Option<Picture>,
     pub footer: Option<String>,
+    /// When what it shows happened, after the footer.
+    pub millis: Option<u64>,
 }
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Sticker {
     pub name: String,
-    /// None for the animated kind that is not a picture.
     pub url: Option<String>,
+    /// `picture`, `apng` or `lottie`: how it is played.
+    pub kind: &'static str,
 }
 
 impl Sticker {
     pub(crate) fn new(id: Snowflake, format: u8, name: &str) -> Self {
-        Self { name: name.to_owned(), url: cdn::sticker(id, format) }
+        let kind = match format {
+            2 => "apng",
+            greeting::LOTTIE => "lottie",
+            _ => "picture",
+        };
+        let url = match format {
+            greeting::LOTTIE => Some(format!("https://cdn.discordapp.com/stickers/{id}.json")),
+            format => cdn::sticker(id, format),
+        };
+        Self { name: name.to_owned(), url, kind }
     }
 }
 
@@ -410,6 +460,8 @@ pub struct ReactionChip {
     pub key: String,
     pub count: u32,
     pub mine: bool,
+    /// Only super reactions.
+    pub burst: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -473,6 +525,8 @@ pub struct MessageRow {
     pub raw: Option<String>,
     /// The text as Discord has it.
     pub source: String,
+    #[serde(flatten)]
+    pub extras: cards::Extras,
 }
 
 #[derive(Debug, Serialize)]
@@ -709,7 +763,7 @@ fn row(state: &State, guild: Option<Snowflake>, message: &Message, above: Option
             },
             None => Reply { id: None, name: String::new(), text: "The original message was deleted".to_owned() },
         }),
-        text: if only_a_media_link(message, screen) { Vec::new() } else { spans(&pieces, &names) },
+        text: if only_a_media_link(message, screen) || cards::only_unshown_media(message) { Vec::new() } else { spans(&pieces, &names) },
         jumbo: rich::is_emoji_only(&pieces),
         edited: message.edited_timestamp.is_some(),
         pictures,
@@ -740,7 +794,8 @@ fn row(state: &State, guild: Option<Snowflake>, message: &Message, above: Option
             && attachments.is_empty()
             && forwarded.is_none_or(|snapshot| snapshot.embeds.is_empty())
             && message.embeds.is_empty()
-            && message.sticker_items.is_empty(),
+            && message.sticker_items.is_empty()
+            && message.activity_instance.is_none(),
         poll,
         parts: app_parts,
         thinking,
@@ -757,6 +812,7 @@ fn row(state: &State, guild: Option<Snowflake>, message: &Message, above: Option
                 emoji: reaction.emoji.id.map(|id| cdn::emoji(id, reaction.emoji.animated, 48)),
                 count: reaction.count,
                 mine: reaction.me,
+                burst: reaction.burst_only(),
             })
             .collect(),
         sent: match message.send_state {
@@ -769,10 +825,12 @@ fn row(state: &State, guild: Option<Snowflake>, message: &Message, above: Option
             && (message.mention_everyone || message.mentions.iter().any(|user| Some(user.id) == me)),
         mine: me == Some(message.author.id),
         raw: (me == Some(message.author.id)
+            && !message.deleted
             && matches!(message.kind, Message::DEFAULT | Message::REPLY)
             && message.message_snapshots.is_empty())
         .then(|| message.content.clone()),
         source: content.to_owned(),
+        extras: cards::Extras::of(state, guild, message, &names),
         name,
     }
 }
@@ -853,7 +911,14 @@ fn card(embed: &kc_state::Embed, names: &Names, screen: Screen) -> Option<Card> 
     if let Some(picture) = lone_video(embed, inner) {
         return Some(Card::only(picture));
     }
-    let media = embed.image.as_ref().or(embed.thumbnail.as_ref());
+    // A small thumbnail goes beside the text, unless it is what the card is
+    // about.
+    let large = matches!(kind, Some("video" | "article" | "image" | "gifv")) || embed.image.is_some();
+    let thumbnail = embed.thumbnail.as_ref().filter(|_| !large).and_then(|media| {
+        let source = media.proxy_url.as_ref().or(media.url.as_ref())?;
+        Some(Picture::small(source, (media.width.unwrap_or(400), media.height.unwrap_or(300)), (80.0, 80.0), inner))
+    });
+    let media = embed.image.as_ref().or(embed.thumbnail.as_ref().filter(|_| large));
     // The proxy's thumbnail of a GIF is a still.
     let moving = [&embed.thumbnail, &embed.image]
         .into_iter()
@@ -896,17 +961,20 @@ fn card(embed: &kc_state::Embed, names: &Names, screen: Screen) -> Option<Card> 
     let bare = matches!(kind, Some("image" | "gifv"));
     let formatted = |text: &str| spans(&rich::parse(text), names);
     let card = Card {
-        color: embed.color,
+        color: embed.color.filter(|color| *color != 0),
         site: embed.provider.as_ref().and_then(|provider| provider.name.clone()).filter(|_| !bare),
         author: embed.author.as_ref().map(|author| author.name.clone()),
-        title: embed.title.clone().filter(|_| !bare),
+        author_icon: embed.author.as_ref().and_then(|author| author.proxy_icon_url.clone().or_else(|| author.icon_url.clone())),
+        title: embed.title.clone().filter(|title| !bare && !title.is_empty()),
         url: embed.url.clone(),
         text: embed.description.as_deref().filter(|_| !bare).map(formatted).unwrap_or_default(),
         fields: embed.fields.iter().map(|field| Field { name: field.name.clone(), text: formatted(&field.value) }).collect(),
+        thumbnail,
         picture,
         footer: embed.footer.as_ref().map(|footer| footer.text.clone()),
+        millis: embed.timestamp.as_deref().filter(|_| !bare).and_then(kc_state::time::iso_to_unix_millis),
     };
-    let empty = card.picture.is_none() && card.title.is_none() && card.text.is_empty()
+    let empty = card.picture.is_none() && card.thumbnail.is_none() && card.site.is_none() && card.footer.is_none() && card.title.is_none() && card.text.is_empty()
         && card.fields.is_empty() && card.author.is_none();
     (!empty).then_some(card)
 }
@@ -917,12 +985,15 @@ impl Card {
             color: None,
             site: None,
             author: None,
+            author_icon: None,
             title: None,
             url: None,
             text: Vec::new(),
             fields: Vec::new(),
+            thumbnail: None,
             picture: Some(picture),
             footer: None,
+            millis: None,
         }
     }
 }

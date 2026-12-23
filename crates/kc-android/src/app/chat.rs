@@ -43,6 +43,15 @@ const AROUND: u8 = 30;
 pub(super) enum Request {
     /// Suggestions for the text up to the cursor.
     Complete { before: String },
+    /// What was typed and not sent, in every channel.
+    Drafts,
+    KeepDraft {
+        /// Whose it is, as `drafts` said: a switch may come between.
+        account: Option<String>,
+        channel: Snowflake,
+        #[serde(flatten)]
+        draft: kc_app::drafts::Draft,
+    },
     /// A file picked for a command's file option.
     CommandFile { option: String, file: Upload },
     /// A message's text to edit, with names for its mentions.
@@ -88,6 +97,21 @@ pub(super) enum Request {
     Forum { channel: Snowflake },
     /// What could come next in the search box.
     SearchHints { text: String, cursor: usize },
+    /// Joins the server of an invite under a message.
+    JoinFrom {
+        channel: Snowflake,
+        message: Snowflake,
+        code: String,
+        /// The user was asked about joining many, and said yes.
+        #[serde(default)]
+        anyway: bool,
+    },
+    /// Greets someone who joined.
+    Wave { channel: Snowflake, message: Snowflake },
+    SetLogPrefs { prefs: kc_app::logger::LoggerPrefs },
+    ClearLog,
+    /// Takes a message (or only its earlier versions) out of the log.
+    ForgetLogged { channel: Snowflake, message: Snowflake, edits: bool },
 
     /// Asks Discord something; the answer comes as an `answer` event with
     /// the same ticket.
@@ -104,6 +128,16 @@ pub(super) enum Ask {
     FavoriteGifs,
     /// Discord's own stickers, once a session.
     StickerPacks,
+    /// The message a link leads to.
+    Linked { channel: Snowflake, message: Snowflake, width: i32, scale: f32 },
+    Invite { code: String },
+    Reactors { channel: Snowflake, message: Snowflake, emoji: String, burst: bool },
+    /// Code in colours; null for a language nobody knows.
+    Highlight { code: String, language: String, dark: bool },
+    /// A recording, and the loudness (0 to 1) of each 100 ms of it.
+    SendVoice { channel: Snowflake, path: String, seconds: f64, levels: Vec<f32>, reply_to: Option<Snowflake> },
+    /// What the message log keeps, and what it holds.
+    LogSettings,
     Search { channel: Snowflake, text: String, tab: String, sort: String, offset: u32, width: i32, scale: f32 },
 }
 
@@ -180,6 +214,7 @@ pub(super) struct Talk {
     favorites: Option<Vec<Gif>>,
     asked_gif_categories: bool,
     asked_top_emojis: HashSet<Snowflake>,
+    pub(super) lookups: super::cards::Lookups,
 }
 
 fn guild_of(session: &Session) -> Option<Snowflake> {
@@ -212,6 +247,8 @@ impl Shared {
     pub(super) fn chat_request(self: &Arc<Self>, request: Request) -> Value {
         match request {
             Request::Complete { before } => return self.complete(&before),
+            Request::Drafts => return self.drafts(),
+            Request::KeepDraft { account, channel, draft } => self.keep_draft(account, channel, draft),
             Request::CommandFile { option, file } => {
                 let talk = &mut self.lock().talk;
                 talk.chosen.retain(|(known, shown, _)| !(*known == option && *shown == file.name));
@@ -330,6 +367,17 @@ impl Shared {
             }
             Request::SearchHints { text, cursor } => return self.search_hints(&text, cursor),
 
+            Request::JoinFrom { channel, message, code, anyway } => {
+                return self.join_from_card(code, channel, message, anyway);
+            }
+            Request::Wave { channel, message } => self.wave(channel, message),
+            Request::SetLogPrefs { prefs } => self.set_log_prefs(&prefs),
+            Request::ClearLog => {
+                let shared = self.clone();
+                self.runtime.spawn_blocking(move || shared.clear_log());
+            }
+            Request::ForgetLogged { channel, message, edits } => self.forget_logged(channel, message, edits),
+
             Request::Later { ticket, ask } => {
                 let shared = self.clone();
                 self.runtime.spawn(async move {
@@ -345,6 +393,19 @@ impl Shared {
     }
 
     async fn answer(self: &Arc<Self>, ask: Ask) -> Result<Value, String> {
+        let ask = match ask {
+            Ask::LogSettings => return Ok(super::log::settings().await),
+            // The first block in a language takes a moment.
+            Ask::Highlight { code, language, dark } => {
+                let runs = tokio::task::spawn_blocking(move || kc_app::code::highlight(&code, &language, dark)).await;
+                return Ok(to_json(runs.ok().flatten().map(|runs| {
+                    runs.into_iter()
+                        .map(|run| json!({"text": run.text, "color": run.color, "bold": run.bold, "italic": run.italic}))
+                        .collect::<Vec<_>>()
+                })));
+            }
+            ask => ask,
+        };
         let http = self.http().ok_or("Not connected")?;
         let failed = |error: kc_http::Error| error.to_string();
         match ask {
@@ -386,6 +447,16 @@ impl Shared {
                 }
                 Ok(self.stickers())
             }
+            Ask::Linked { channel, message, width, scale } => Ok(self.linked(channel, message, width, scale).await),
+            Ask::Invite { code } => Ok(self.invite(code).await),
+            Ask::Reactors { channel, message, emoji, burst } => Ok(self.reactors(channel, message, emoji, burst).await),
+            Ask::SendVoice { channel, path, seconds, levels, reply_to } => {
+                let ogg = tokio::fs::read(path).await.map_err(|error| error.to_string())?;
+                let waveform = kc_audio::waveform::waveform(&levels);
+                http.send_voice_message(channel, ogg, seconds, &waveform, reply_to).await.map_err(failed)?;
+                Ok(Value::Bool(true))
+            }
+            Ask::Highlight { .. } | Ask::LogSettings => Ok(Value::Null),
             Ask::Search { channel, text, tab, sort, offset, width, scale } => {
                 self.search(&http, channel, &text, &tab, &sort, offset, width, scale).await
             }
@@ -398,12 +469,12 @@ impl Shared {
         self.lock().session.as_ref().map(|session| session.http.clone())
     }
 
-    fn read_message<T>(&self, channel: Snowflake, id: Snowflake, read: impl FnOnce(&Message) -> T) -> Option<T> {
+    pub(super) fn read_message<T>(&self, channel: Snowflake, id: Snowflake, read: impl FnOnce(&Message) -> T) -> Option<T> {
         let inner = self.lock();
         inner.session.as_ref()?.store.read(|state| state.messages.get(&channel)?.get(id).map(read))
     }
 
-    fn guild_of_channel(&self, channel: Snowflake) -> Option<Snowflake> {
+    pub(super) fn guild_of_channel(&self, channel: Snowflake) -> Option<Snowflake> {
         let inner = self.lock();
         inner.session.as_ref()?.store.read(|state| state.channels.get(&channel)?.guild_id)
     }
@@ -458,6 +529,8 @@ impl Shared {
                 .map(|left| kc_state::time::unix_millis_now() + left.as_millis() as u64)
         );
         chat["canPin"] = json!(private || granted & (permissions::PIN_MESSAGES | permissions::MANAGE_MESSAGES) != 0);
+        chat["canVoice"] =
+            json!(can_send && (private || granted & permissions::SEND_VOICE_MESSAGES != 0));
         chat["canPoll"] = json!(can_send && (private || granted & permissions::SEND_POLLS != 0));
         chat["request"] = json!(channel.is_request().then(|| channel.is_spam == Some(true)));
         chat["unreadAfter"] =
@@ -1027,6 +1100,7 @@ impl Shared {
         typed: String,
         tokens: Vec<(String, String)>,
         draft: Draft,
+        clean: bool,
     ) -> bool {
         let Some(account) = self.lock().account else { return false };
         let mut content = self.outgoing(&typed, tokens);
@@ -1036,7 +1110,7 @@ impl Shared {
                 Err(text) => content = text,
             }
         }
-        if self.strip_tracking() {
+        if clean {
             content = link_tracking::strip_tracking(&content);
         }
         if content.is_empty() && draft.files.is_empty() {
@@ -1102,9 +1176,9 @@ impl Shared {
     }
 
     /// The text of an edit as it will be sent; none when it is too long.
-    pub(super) fn edited_text(&self, typed: &str, tokens: Vec<(String, String)>) -> Option<String> {
+    pub(super) fn edited_text(&self, typed: &str, tokens: Vec<(String, String)>, clean: bool) -> Option<String> {
         let mut content = self.outgoing(typed, tokens);
-        if self.strip_tracking() {
+        if clean {
             content = link_tracking::strip_tracking(&content);
         }
         let limit = self.message_limit();
@@ -1122,11 +1196,6 @@ impl Shared {
             session.store.read(|state| compose::server_emoji(state, guild_of(session), has_nitro(session)))
         });
         compose::outgoing(typed, &tokens, &emoji)
-    }
-
-    /// On, as on the desktop unless turned off there.
-    fn strip_tracking(&self) -> bool {
-        true
     }
 
     fn message_limit(&self) -> usize {

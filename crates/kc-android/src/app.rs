@@ -33,13 +33,18 @@ mod calls;
 mod accounts;
 mod add_app;
 mod admin;
+mod cards;
 mod chat;
+mod drafts;
+mod log;
 mod people;
 mod servers;
 #[cfg(test)]
 mod admin_tests;
 #[cfg(test)]
 mod people_tests;
+#[cfg(test)]
+mod card_tests;
 
 /// How long changes gather before the interface hears of them, so a burst
 /// (READY, a busy channel) is drawn once.
@@ -133,6 +138,9 @@ enum Request {
         tokens: Vec<(String, String)>,
         #[serde(default)]
         files: Vec<Upload>,
+        /// Whether trackers are taken off the links.
+        #[serde(default = "yes")]
+        clean: bool,
     },
     Edit {
         channel: Snowflake,
@@ -140,6 +148,8 @@ enum Request {
         text: String,
         #[serde(default)]
         tokens: Vec<(String, String)>,
+        #[serde(default = "yes")]
+        clean: bool,
     },
     Delete { channel: Snowflake, message: Snowflake },
     React {
@@ -277,6 +287,7 @@ struct Inner {
     seen: Seen,
     calls: calls::Calls,
     talk: chat::Talk,
+    kept: drafts::Kept,
     people: people::People,
     servers: servers::Servers,
     admin: admin::Admin,
@@ -323,14 +334,13 @@ impl App {
         let focused = config["focused"] != false;
         kc_app::focus::set_window_focused(focused);
         kc_core::super_properties::set_app_focused(focused);
-        // The message log has no screen here yet, so it keeps nothing.
-        kc_app::logger::set_prefs(keep_nothing(), Default::default());
 
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(4)
             .enable_all()
             .build()
             .expect("tokio runtime");
+        log::start(runtime.handle());
         // As the desktop at launch: the web client's build number and
         // Chrome's version, last known first, then the live ones.
         kc_core::super_properties::load_cached_build_number();
@@ -362,6 +372,7 @@ impl App {
                 seen: Seen::default(),
                 calls: Default::default(),
                 talk: Default::default(),
+                kept: Default::default(),
                 people: Default::default(),
                 servers: Default::default(),
                 admin: Default::default(),
@@ -420,6 +431,16 @@ impl App {
         self.runtime.block_on(kc_http::cdn::fetch(url)).ok()
     }
 
+    /// Downloads a file to `path`, as the desktop does to save it. Blocks.
+    pub fn save(&self, url: &str, path: &str) -> bool {
+        let saved = self.runtime.block_on(kc_http::cdn::save(url, std::path::Path::new(path)));
+        if let Err(error) = &saved {
+            tracing::warn!(error = %error.to_string().replace(url, "the file"), "a file was not saved");
+            let _ = std::fs::remove_file(path);
+        }
+        saved.is_ok()
+    }
+
     /// Bytes `start..=end` of a video, after the whole file's length (8
     /// bytes, big-endian; 0 when the server did not say). Blocks.
     pub fn media_part(&self, url: &str, start: u64, end: u64) -> Option<Vec<u8>> {
@@ -436,23 +457,6 @@ impl App {
             bytes.truncate(most);
             Some(bytes)
         })
-    }
-}
-
-fn keep_nothing() -> kc_app::logger::LoggerPrefs {
-    use kc_app::logger::{Keep, KeepPair, LoggerPrefs};
-    const OFF: KeepPair = KeepPair {
-        text: Keep::Off,
-        media: Keep::Off,
-    };
-    LoggerPrefs {
-        viewed: OFF,
-        notifying: OFF,
-        other: OFF,
-        pinned_servers: OFF,
-        pinned_dms: OFF,
-        pinned_people: OFF,
-        ..LoggerPrefs::default()
     }
 }
 
@@ -528,12 +532,12 @@ impl Shared {
             Request::Older { channel } => self.load_older(channel),
             Request::Typing => self.send_typing(),
             Request::TypingLine => return self.typing_line(),
-            Request::Send { channel, text, reply_to, mention, tokens, files } => {
+            Request::Send { channel, text, reply_to, mention, tokens, files, clean } => {
                 let draft = Draft { text: String::new(), reply_to, mention, files };
-                return Value::Bool(self.send_typed(channel, text, tokens, draft));
+                return Value::Bool(self.send_typed(channel, text, tokens, draft, clean));
             }
-            Request::Edit { channel, message, text, tokens } => {
-                let text = self.edited_text(&text, tokens);
+            Request::Edit { channel, message, text, tokens, clean } => {
+                let text = self.edited_text(&text, tokens, clean);
                 return Value::Bool(text.is_some_and(|text| self.edit(channel, message, text)));
             }
             Request::Delete { channel, message } => self.act("Could not delete the message", move |http| async move {
@@ -1070,6 +1074,11 @@ impl Shared {
                 if let StoreEvent::MessageDeleted { message_id, .. } = event {
                     self.tell_deleted(account, channel_id, message_id);
                 }
+                match event {
+                    StoreEvent::MessageDeleted { message_id, .. } => self.keep_deleted(channel_id, message_id),
+                    StoreEvent::MessageUpdated { message_id, .. } => self.attach_edits(channel_id, message_id),
+                    _ => {}
+                }
                 if selected != Some(channel_id) {
                     return;
                 }
@@ -1077,6 +1086,7 @@ impl Shared {
             }
             StoreEvent::HistoryLoaded(channel_id) => {
                 self.history_loaded(account, channel_id);
+                self.merge_logged(channel_id);
                 self.chat_store_event(&event);
                 if selected != Some(channel_id) {
                     return;
@@ -1233,6 +1243,7 @@ impl Shared {
 
     /// After a session that could not be resumed: what came in meanwhile.
     fn tell_missed(&self, account: AccountId) {
+        self.note_pins(account);
         let missed = self.lock().aside(account, |inner| {
             let Some(session) = &inner.session else { return Vec::new() };
             let seen = inner.seen.newest();
@@ -1383,6 +1394,7 @@ impl Shared {
     /// The desktop's `open_channel`, request for request.
     fn open_channel(self: &Arc<Self>, id: Snowflake) {
         self.note_unread(id);
+        self.merge_logged(id);
         {
             let mut inner = self.lock();
             let limit = pages::initial_page(inner.window_height);
@@ -1520,6 +1532,7 @@ impl Shared {
             inner.reading = reading;
             inner.shown = shown;
         }
+        self.note_viewed(shown);
         self.read_open_channel();
     }
 

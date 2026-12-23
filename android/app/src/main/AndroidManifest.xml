@@ -82,5 +82,13 @@
             android:exported="false"
             android:foregroundServiceType="microphone|mediaPlayback|camera|mediaProjection" />
         <receiver android:name=".CallReceiver" android:exported="false" />
+        <!-- Hands pictures and files to other apps, one at a time. -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.files"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/shared_files" />
+        </provider>
     </application>
 </manifest>

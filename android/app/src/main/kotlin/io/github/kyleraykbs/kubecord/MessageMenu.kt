@@ -26,6 +26,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.ClipEntry
 import androidx.compose.ui.platform.LocalClipboard
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
@@ -52,6 +53,7 @@ fun MessageMenu(model: AppModel, row: MessageRow, close: () -> Unit) {
         }
         else -> {}
     }
+    val context = LocalContext.current
     val clipboard = LocalClipboard.current
     val scope = rememberCoroutineScope()
     val copy = { text: String -> scope.launch { clipboard.setClipEntry(ClipEntry(ClipData.newPlainText("Message", text))) } }
@@ -84,7 +86,7 @@ fun MessageMenu(model: AppModel, row: MessageRow, close: () -> Unit) {
                         Choice("Delete", MaterialTheme.colorScheme.error) { model.discard(row) }
                     }
                     val chat = model.chat
-                    val here = row.sent == "sent" && !row.ephemeral
+                    val here = row.sent == "sent" && !row.ephemeral && !row.deleted
                     if (here && chat?.canReact == true) QuickReactions({
                         react(it)
                         close()
@@ -94,6 +96,12 @@ fun MessageMenu(model: AppModel, row: MessageRow, close: () -> Unit) {
                     if (here && row.system == null) Further("Forward", Step.Forward)
                     val text = plainText(row.text)
                     if (text.isNotBlank()) Choice("Copy Text") { copy(text) }
+                    val things = if (row.sent == "sent") row.savable() else emptyList()
+                    if (things.isNotEmpty()) {
+                        val what = if (things.size > 1) "All (${things.size})" else if (row.files.isEmpty()) "Picture" else "File"
+                        Choice("Save $what") { model.saver.save(context, things) }
+                        Choice("Share $what") { model.saver.share(context, things) }
+                    }
                     if (here && chat?.canPin == true) Choice(if (row.pinned) "Unpin" else "Pin") { talk.pin(row, !row.pinned) }
                     if (here && commands.isNotEmpty()) Further("Apps", Step.Apps)
                     if (here && row.removable) Further("Remove Previews", Step.Previews)
@@ -102,6 +110,8 @@ fun MessageMenu(model: AppModel, row: MessageRow, close: () -> Unit) {
                         Choice("Copy Message ID") { copy(row.id) }
                     }
                     if (here && !row.source.isNullOrEmpty()) Further("View Raw", Step.Raw)
+                    if (row.versions.isNotEmpty() && !row.deleted) Choice("Remove Edit History") { talk.forgetLogged(row, edits = true) }
+                    if (row.deleted) Choice("Remove from Log", MaterialTheme.colorScheme.error) { talk.forgetLogged(row, edits = false) }
                     if (row.ephemeral) Choice("Dismiss") { talk.dismiss(row) }
                     if (here && (row.mine || chat?.canManage == true)) Further("Delete", Step.Delete, MaterialTheme.colorScheme.error)
                 }

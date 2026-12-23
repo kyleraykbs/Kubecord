@@ -305,6 +305,7 @@ impl Shared {
                         pins.push(channel);
                     }
                     dm_pins::set(me, &pins);
+                    self.pins_changed();
                     self.mark(changed::DMS);
                 }
             }

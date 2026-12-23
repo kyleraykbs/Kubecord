@@ -8,7 +8,7 @@ use kc_core::account::Account;
 
 use super::*;
 
-const ME: AccountId = 1;
+pub(super) const ME: AccountId = 1;
 
 pub(super) type Said = Arc<Mutex<Vec<Value>>>;
 

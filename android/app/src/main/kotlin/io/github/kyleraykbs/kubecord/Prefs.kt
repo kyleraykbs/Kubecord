@@ -28,6 +28,8 @@ object Prefs {
     var showTyping by switch("show-typing", true)
     /** Channels the account may not view are listed too, locked. */
     var hiddenChannels by switch("hidden-channels", false)
+    /** Whether trackers are taken off the links you send. */
+    var cleanLinks by switch("clean-links", true)
 
     fun load(context: Context) {
         val opened = context.getSharedPreferences("settings", Context.MODE_PRIVATE)

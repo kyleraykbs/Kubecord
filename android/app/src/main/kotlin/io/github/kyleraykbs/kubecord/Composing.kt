@@ -81,6 +81,7 @@ fun Composer(model: AppModel, chat: Chat?) {
     val channel = model.channel ?: return
     val talk = model.talk
     if (chat?.request != null) return RequestBar(model, chat)
+    if (model.voice.channel == channel) return VoiceBar(model)
     val editing = model.editing
     val uploads = if (editing != null) emptyList() else model.uploads[channel].orEmpty()
     val reply = model.replies[channel]
@@ -168,7 +169,7 @@ fun Composer(model: AppModel, chat: Chat?) {
             }
             val wait = if (editing == null) secondsUntil(chat?.slowUntil) else 0
             Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(8.dp), Alignment.Bottom) {
-                if ((chat?.canAttach == true || chat?.canPoll == true) && editing == null) AttachButton(model)
+                if ((chat?.canAttach == true || chat?.canPoll == true || chat?.canVoice == true) && editing == null) AttachButton(model)
                 Row(
                     Modifier.weight(1f).clip(RoundedCornerShape(24.dp)).background(MaterialTheme.colorScheme.surfaceContainerHighest)
                         .animateContentSize(Motion.quick()),

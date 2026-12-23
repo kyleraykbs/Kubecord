@@ -198,11 +198,3 @@ private fun StickerGrid(model: AppModel, close: () -> Unit) {
         }
     }
 }
-
-@Composable
-fun StickerPicture(sticker: Sticker, modifier: Modifier) {
-    if (sticker.url != null) RemotePicture(sticker.url, sticker.name, modifier, ContentScale.Fit)
-    else Box(modifier, Alignment.Center) {
-        Text(sticker.name, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
-    }
-}

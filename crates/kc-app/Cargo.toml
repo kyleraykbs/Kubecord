@@ -22,8 +22,10 @@ regex = "1"
 rusqlite = { version = "0.43.0", features = ["bundled"] }
 serde.workspace = true
 serde_json.workspace = true
+syntect = { version = "5.3.0", default-features = false, features = ["default-fancy"] }
 tokio.workspace = true
 tracing.workspace = true
+two-face = { version = "0.5.2", default-features = false, features = ["syntect-default-fancy"] }
 
 [features]
 # Sound, cameras and screen sharing by kc-media (GStreamer, PipeWire and the

@@ -10,28 +10,13 @@
 //! when the edit is sent or cancelled.
 
 use std::cell::{Cell, RefCell};
-use std::collections::BTreeMap;
-use std::path::PathBuf;
 use std::rc::Rc;
-use std::time::Duration;
 
 use gtk::glib;
+use kc_app::drafts::{Draft, Drafts, SAVE_DELAY};
 use kc_core::Snowflake;
-use serde::{Deserialize, Serialize};
 
 use crate::shell::AppState;
-
-/// One channel's draft: the text, and the mentions and emoji in it with what
-/// they stand for (`@Name` → `<@123>`), so they still send as mentions.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct Draft {
-    pub text: String,
-    #[serde(default)]
-    pub tokens: Vec<(String, String)>,
-}
-
-/// Drafts by account (its user ID) and channel.
-type Drafts = BTreeMap<String, BTreeMap<String, Draft>>;
 
 /// Whose draft the message box shows: account and channel.
 type Owner = (String, Snowflake);
@@ -46,70 +31,27 @@ thread_local! {
     static SAVE_PENDING: Cell<bool> = const { Cell::new(false) };
 }
 
-/// How long after the last keystroke drafts are written to disk.
-const SAVE_DELAY: Duration = Duration::from_millis(800);
-
-fn path() -> Option<PathBuf> {
-    kc_core::paths::data_dir().ok().map(|dir| dir.join("drafts.json"))
-}
-
 fn with_drafts<R>(work: impl FnOnce(&mut Drafts) -> R) -> R {
-    DRAFTS.with_borrow_mut(|slot| {
-        let drafts = slot.get_or_insert_with(|| {
-            path()
-                .and_then(|path| std::fs::read(path).ok())
-                .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-                .unwrap_or_default()
-        });
-        work(drafts)
-    })
+    DRAFTS.with_borrow_mut(|slot| work(slot.get_or_insert_with(Drafts::read)))
 }
 
 /// Files `draft` under `owner` (an empty one removes it).
 fn store(owner: &Owner, draft: Draft) -> bool {
-    with_drafts(|drafts| {
-        let channel = owner.1.to_string();
-        let account = drafts.entry(owner.0.clone()).or_default();
-        let changed = if draft.text.trim().is_empty() {
-            account.remove(&channel).is_some()
-        } else {
-            account.insert(channel, draft.clone()).as_ref() != Some(&draft)
-        };
-        if account.is_empty() {
-            drafts.remove(&owner.0);
-        }
-        changed
-    })
+    with_drafts(|drafts| drafts.store(&owner.0, owner.1, draft))
 }
 
 fn load(owner: &Owner) -> Draft {
-    with_drafts(|drafts| {
-        drafts
-            .get(&owner.0)
-            .and_then(|account| account.get(&owner.1.to_string()))
-            .cloned()
-            .unwrap_or_default()
-    })
+    with_drafts(|drafts| drafts.load(&owner.0, owner.1))
 }
 
-/// Writes the drafts to disk now (atomically, readable only by you).
+/// Writes the drafts to disk now.
 pub(crate) fn save_now() {
     SAVE_PENDING.set(false);
-    let Some(path) = path() else { return };
-    let Some(bytes) = DRAFTS.with_borrow(|drafts| drafts.as_ref().and_then(|drafts| serde_json::to_vec_pretty(drafts).ok()))
-    else {
-        return;
-    };
-    if let Some(dir) = path.parent() {
-        let _ = kc_core::paths::ensure_dir(dir);
-    }
-    let temporary = path.with_extension("json.tmp");
-    if std::fs::write(&temporary, bytes).is_ok() {
-        let _ = kc_core::paths::restrict(&temporary);
-        if let Err(error) = std::fs::rename(&temporary, &path) {
-            tracing::warn!(%error, "could not save drafts");
+    DRAFTS.with_borrow(|drafts| {
+        if let Some(drafts) = drafts {
+            drafts.write();
         }
-    }
+    });
 }
 
 fn save_soon() {
@@ -219,40 +161,5 @@ impl AppState {
         {
             save_soon();
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn drafts_are_kept_per_account_and_channel_and_empty_ones_dropped() {
-        DRAFTS.with_borrow_mut(|slot| *slot = Some(Drafts::new()));
-        let a = ("1".to_owned(), Snowflake::new(10));
-        let b = ("1".to_owned(), Snowflake::new(11));
-        let other = ("2".to_owned(), Snowflake::new(10));
-        assert!(store(&a, Draft { text: "hello".into(), tokens: vec![] }));
-        assert!(store(&other, Draft { text: "other account".into(), tokens: vec![] }));
-        assert_eq!(load(&a).text, "hello");
-        assert_eq!(load(&b), Draft::default());
-        assert_eq!(load(&other).text, "other account");
-        // Storing the same again is no change; clearing removes it.
-        assert!(!store(&a, Draft { text: "hello".into(), tokens: vec![] }));
-        assert!(store(&a, Draft { text: "   ".into(), tokens: vec![] }));
-        assert_eq!(load(&a), Draft::default());
-        assert!(DRAFTS.with_borrow(|d| !d.as_ref().unwrap().contains_key("1")));
-    }
-
-    #[test]
-    fn drafts_round_trip_through_json() {
-        let mut drafts = Drafts::new();
-        drafts.entry("1".into()).or_default().insert(
-            "10".into(),
-            Draft { text: "hi @Ada".into(), tokens: vec![("@Ada".into(), "<@2>".into())] },
-        );
-        let json = serde_json::to_vec(&drafts).unwrap();
-        let back: Drafts = serde_json::from_slice(&json).unwrap();
-        assert_eq!(back, drafts);
     }
 }
