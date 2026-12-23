@@ -188,3 +188,31 @@ fn gifs_of_each_kind_name_what_to_play() {
     assert_eq!(card(6)["play"], link);
     assert_eq!(card(6)["clip"], Value::Null);
 }
+
+#[test]
+fn own_messages_can_be_edited_and_reactions_say_what_to_send() {
+    let session = session();
+    session.store.apply("READY", &json!({"user": {"id": "2", "username": "ann"}, "guilds": [], "private_channels": [
+        {"id": "10", "type": 1, "recipients": [{"id": "3", "username": "sam"}]}]}));
+    say(&session, 1_000, 2, json!({"content": "**mine**"}));
+    say(&session, 2_000, 3, json!({"content": "theirs", "reactions": [
+        {"count": 2, "me": true, "emoji": {"id": null, "name": "🌱"}},
+        {"count": 1, "me": false, "emoji": {"id": "77", "name": "rose"}}]}));
+    let rows = chat(&session);
+    assert_eq!(rows["messages"][0]["raw"], "**mine**");
+    assert_eq!(rows["messages"][1]["raw"], Value::Null);
+    assert_eq!(rows["messages"][1]["reactions"][0]["key"], "🌱");
+    assert_eq!(rows["messages"][1]["reactions"][1]["key"], "rose:77");
+    assert_eq!(rows["canReact"], true);
+    assert_eq!(rows["canAttach"], true);
+    assert_eq!(rows["canManage"], false);
+    assert_eq!(rows["uploadLimit"], 10 * 1024 * 1024);
+}
+
+#[test]
+fn standard_emoji_are_found_by_name() {
+    let groups = serde_json::to_value(view::emojis(&session())).unwrap();
+    let all: Vec<&Value> = groups.as_array().unwrap().iter().flat_map(|group| group["emojis"].as_array().unwrap()).collect();
+    assert!(all.len() > 1000);
+    assert!(all.iter().any(|emoji| emoji["key"] == "👍" && emoji["name"].as_str().unwrap().contains("thumbs")));
+}

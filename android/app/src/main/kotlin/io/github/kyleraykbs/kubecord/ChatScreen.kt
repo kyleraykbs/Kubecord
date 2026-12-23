@@ -53,6 +53,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -193,7 +194,7 @@ private fun Messages(model: AppModel, chat: Chat, view: (Picture) -> Unit, choos
                 val newDay = above == null && chat.reachedTop || above != null && dayOf(above.millis) != day
                 Column(Modifier.animateItem(fadeInSpec = Motion.quick(), placementSpec = Motion.quick(), fadeOutSpec = Motion.quick())) {
                     if (newDay) DayLine(day)
-                    Message(row, row.continued && !newDay, view) { choose(row) }
+                    Message(row, row.continued && !newDay, view, { if (chat.canReact || it.mine) model.react(row, it.key, !it.mine, inline = true) }) { choose(row) }
                 }
             }
             if (chat.loading) item("loading") {
@@ -254,7 +255,9 @@ private fun DayLine(day: LocalDate) {
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun Message(row: MessageRow, continued: Boolean, view: (Picture) -> Unit, choose: () -> Unit) {
+private fun Message(
+    row: MessageRow, continued: Boolean, view: (Picture) -> Unit, react: (ReactionChip) -> Unit, choose: () -> Unit,
+) {
     val dim = MaterialTheme.colorScheme.onSurfaceVariant
     if (row.system != null) {
         Text(
@@ -307,7 +310,7 @@ private fun Message(row: MessageRow, continued: Boolean, view: (Picture) -> Unit
             for (card in row.cards) EmbedCard(card, view)
             if (row.reactions.isNotEmpty()) FlowRow(
                 Modifier.padding(top = 2.dp), Arrangement.spacedBy(6.dp), Arrangement.spacedBy(6.dp),
-            ) { for (reaction in row.reactions) Reaction(reaction) }
+            ) { for (reaction in row.reactions) Reaction(reaction) { react(reaction) } }
             if (row.sent == "failed") Text(
                 "Not sent. Hold to try again or delete it.",
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error,
@@ -317,9 +320,9 @@ private fun Message(row: MessageRow, continued: Boolean, view: (Picture) -> Unit
 }
 
 @Composable
-private fun Reaction(reaction: ReactionChip) {
+private fun Reaction(reaction: ReactionChip, toggle: () -> Unit) {
     Row(
-        Modifier.clip(CircleShape)
+        Modifier.pressable(sink = 0.9f, onClick = toggle).clip(CircleShape)
             .background(if (reaction.mine) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh)
             .padding(horizontal = 9.dp, vertical = 4.dp),
         Arrangement.spacedBy(5.dp), Alignment.CenterVertically,
@@ -442,7 +445,9 @@ private fun EmbedCard(card: Card, view: (Picture) -> Unit) {
 @Composable
 private fun Composer(model: AppModel, chat: Chat?) {
     val channel = model.channel ?: return
-    val text = model.drafts[channel].orEmpty()
+    val editing = model.editing
+    val text = if (editing != null) model.editText else model.drafts[channel].orEmpty()
+    val uploads = if (editing != null) emptyList() else model.uploads[channel].orEmpty()
     val reply = model.replies[channel]
     val canSend = chat?.canSend != false
     Surface(color = MaterialTheme.colorScheme.surfaceContainer) {
@@ -454,7 +459,14 @@ private fun Composer(model: AppModel, chat: Chat?) {
                     maxLines = 1, overflow = TextOverflow.Ellipsis,
                 )
             }
-            AnimatedVisibility(reply != null, enter = expandVertically(Motion.quick()) + fadeIn(), exit = shrinkVertically(Motion.quick()) + fadeOut()) {
+            AnimatedVisibility(editing != null, enter = expandVertically(Motion.quick()) + fadeIn(), exit = shrinkVertically(Motion.quick()) + fadeOut()) {
+                Row(Modifier.fillMaxWidth().padding(start = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text("Editing Message", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                    IconButton({ model.edit(null) }) { Icon(painterResource(R.drawable.close), "Stop Editing", Modifier.size(20.dp)) }
+                }
+            }
+            if (uploads.isNotEmpty()) UploadTray(uploads, model::detach)
+            AnimatedVisibility(reply != null && editing == null, enter = expandVertically(Motion.quick()) + fadeIn(), exit = shrinkVertically(Motion.quick()) + fadeOut()) {
                 Row(Modifier.fillMaxWidth().padding(start = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                     // Keeps the name while it closes.
                     var name by remember { mutableStateOf("") }
@@ -464,6 +476,7 @@ private fun Composer(model: AppModel, chat: Chat?) {
                 }
             }
             Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(8.dp), Alignment.Bottom) {
+                if (chat?.canAttach == true && editing == null) AttachButton(model)
                 BasicTextField(
                     text, model::edited,
                     Modifier.weight(1f).clip(RoundedCornerShape(24.dp)).background(MaterialTheme.colorScheme.surfaceContainerHighest)
@@ -496,6 +509,26 @@ private fun Composer(model: AppModel, chat: Chat?) {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun MessageMenu(model: AppModel, row: MessageRow, close: () -> Unit) {
+    var choosing by remember { mutableStateOf(false) }
+    var deleting by remember { mutableStateOf(false) }
+    val react = { emoji: String ->
+        // A second time takes it off, as tapping it under the message does.
+        val mine = row.reactions.any { it.mine && it.key == emoji }
+        model.react(row, emoji, !mine, inline = false)
+    }
+    if (choosing) return EmojiSheet(model, react, close)
+    if (deleting) return AlertDialog(
+        close,
+        confirmButton = {
+            TextButton({
+                model.delete(row)
+                close()
+            }) { Text("Delete", color = MaterialTheme.colorScheme.error) }
+        },
+        dismissButton = { TextButton(close) { Text("Cancel") } },
+        title = { Text("Delete Message?") },
+        text = { Text("This cannot be undone.") },
+    )
     val clipboard = LocalClipboard.current
     val scope = rememberCoroutineScope()
     @Composable
@@ -515,11 +548,22 @@ private fun MessageMenu(model: AppModel, row: MessageRow, close: () -> Unit) {
                 Choice("Try Again") { model.retry(row) }
                 Choice("Delete", MaterialTheme.colorScheme.error) { model.discard(row) }
             }
-            if (row.sent == "sent" && model.chat?.canSend == true) Choice("Reply") { model.reply(row) }
+            val chat = model.chat
+            val here = row.sent == "sent"
+            if (here && chat?.canReact == true) QuickReactions({
+                react(it)
+                close()
+            }) { choosing = true }
+            if (here && chat?.canSend == true) Choice("Reply") { model.reply(row) }
+            if (here && !row.raw.isNullOrEmpty()) Choice("Edit") { model.edit(row) }
             val text = plainText(row.text)
             if (text.isNotBlank()) Choice("Copy Text") {
                 scope.launch { clipboard.setClipEntry(ClipEntry(ClipData.newPlainText("Message", text))) }
             }
+            if (here && (row.mine || chat?.canManage == true)) Text(
+                "Delete", Modifier.fillMaxWidth().pressable { deleting = true }.padding(horizontal = 24.dp, vertical = 15.dp),
+                color = MaterialTheme.colorScheme.error,
+            )
         }
     }
 }

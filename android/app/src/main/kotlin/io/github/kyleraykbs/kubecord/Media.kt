@@ -88,6 +88,8 @@ object Media {
 
     private suspend fun read(url: String): ImageBitmap? {
         if (url.isEmpty()) return null
+        // A picture being sent.
+        if (url.startsWith("file://")) return local(File(url.removePrefix("file://")))
         val file = folder?.resolve(name(url))
         if (file != null && file.exists()) {
             file.setLastModified(System.currentTimeMillis())
@@ -98,6 +100,15 @@ object Media {
         if (file != null) keep(bytes, file)
         return picture
     }
+
+    /** A picture on this phone, turned the way its camera says. */
+    private fun local(file: File): ImageBitmap? = runCatching {
+        ImageDecoder.decodeBitmap(pictureIn(file)) { decoder, info, _ ->
+            var sample = 1
+            while (maxOf(info.size.width, info.size.height) / sample > LONGEST_MOVING_SIDE) sample *= 2
+            decoder.setTargetSampleSize(sample)
+        }.asImageBitmap()
+    }.getOrNull()
 
     private fun keep(bytes: ByteArray, file: File) = runCatching {
         val part = File.createTempFile("part", null, file.parentFile)

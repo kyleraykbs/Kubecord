@@ -93,9 +93,56 @@ enum Request {
     Older { channel: Snowflake },
     Typing,
     TypingLine,
-    Send { channel: Snowflake, text: String, reply_to: Option<Snowflake> },
+    Send {
+        channel: Snowflake,
+        text: String,
+        reply_to: Option<Snowflake>,
+        #[serde(default)]
+        files: Vec<Upload>,
+    },
+    Edit { channel: Snowflake, message: Snowflake, text: String },
+    Delete { channel: Snowflake, message: Snowflake },
+    React {
+        channel: Snowflake,
+        message: Snowflake,
+        /// `name:id` for a server's emoji, the character otherwise.
+        emoji: String,
+        add: bool,
+        /// Whether a reaction already there was tapped.
+        inline: bool,
+    },
+    /// The emoji to react with here.
+    Emojis,
     Retry { channel: Snowflake, nonce: String },
     Discard { channel: Snowflake, nonce: String },
+}
+
+/// A file picked to send, copied where only this app can read it. The copy
+/// goes once it is sent or given up.
+#[derive(Clone, Deserialize)]
+struct Upload {
+    path: String,
+    name: String,
+    size: u64,
+    /// A picture's size, to show it while it is sent.
+    width: Option<u32>,
+    height: Option<u32>,
+}
+
+/// What a message that is not confirmed yet was made from, to try it again.
+#[derive(Clone)]
+struct Draft {
+    text: String,
+    reply_to: Option<Snowflake>,
+    files: Vec<Upload>,
+}
+
+impl Draft {
+    fn forget_files(&self) {
+        for file in &self.files {
+            let _ = std::fs::remove_file(&file.path);
+        }
+    }
 }
 
 /// An ack already sent for a channel, and whether another waits.
@@ -135,7 +182,7 @@ struct Inner {
     sign_in: SignIn,
     acks: HashMap<Snowflake, AckSlot>,
     /// Failed or unconfirmed sends, to try again: text and reply target.
-    unsent: HashMap<String, (String, Option<Snowflake>)>,
+    unsent: HashMap<String, Draft>,
     window_height: i32,
     focused: bool,
     reading: bool,
@@ -366,18 +413,35 @@ impl Shared {
             Request::Older { channel } => self.load_older(channel),
             Request::Typing => self.send_typing(),
             Request::TypingLine => return self.typing_line(),
-            Request::Send { channel, text, reply_to } => {
-                return Value::Bool(self.send(channel, &text, reply_to));
+            Request::Send { channel, text, reply_to, files } => {
+                return Value::Bool(self.send(channel, Draft { text, reply_to, files }));
             }
+            Request::Edit { channel, message, text } => return Value::Bool(self.edit(channel, message, &text)),
+            Request::Delete { channel, message } => self.act("Could not delete the message", move |http| async move {
+                http.delete_message(channel, message).await
+            }),
+            Request::React { channel, message, emoji, add, inline } => {
+                let place = if inline { "Message Inline Button" } else { "Message Reaction Picker" };
+                self.act("Reaction failed", move |http| async move {
+                    if add {
+                        http.add_reaction(channel, message, &emoji, place).await
+                    } else {
+                        http.remove_reaction(channel, message, &emoji, place).await
+                    }
+                });
+            }
+            Request::Emojis => return self.draw(|session| to_json(view::emojis(session))),
             Request::Retry { channel, nonce } => {
                 let draft = self.lock().unsent.remove(&nonce);
                 self.drop_pending(channel, &nonce);
-                if let Some((text, reply_to)) = draft {
-                    self.send(channel, &text, reply_to);
+                if let Some(draft) = draft {
+                    self.send(channel, draft);
                 }
             }
             Request::Discard { channel, nonce } => {
-                self.lock().unsent.remove(&nonce);
+                if let Some(draft) = self.lock().unsent.remove(&nonce) {
+                    draft.forget_files();
+                }
                 self.drop_pending(channel, &nonce);
             }
         }
@@ -1172,14 +1236,10 @@ impl Shared {
     /// The desktop's `dispatch_send`: shown at once under the web client's
     /// nonce, then confirmed or marked failed. False when nothing was sent
     /// (the text stays in the message box).
-    fn send(self: &Arc<Self>, channel: Snowflake, text: &str, reply_to: Option<Snowflake>) -> bool {
-        let content = text.trim().to_owned();
-        if content.is_empty() {
-            return false;
-        }
-        let length = content.chars().count();
-        if length > LONGEST {
-            self.notice(format!("That message is {} characters too long", length - LONGEST));
+    fn send(self: &Arc<Self>, channel: Snowflake, draft: Draft) -> bool {
+        let content = draft.text.trim().to_owned();
+        let reply_to = draft.reply_to;
+        if content.is_empty() && draft.files.is_empty() || self.too_long(&content) {
             return false;
         }
         let mut inner = self.lock();
@@ -1190,6 +1250,7 @@ impl Shared {
             let nonce = kc_http::HttpClient::new_nonce();
             let id = Snowflake(nonce.parse().unwrap_or_default());
             let mut message = Message::pending(id, channel, me, content.clone(), nonce.clone());
+            message.attachments = pending_attachments(&draft.files);
             if let Some(target) = reply_to {
                 message.kind = Message::REPLY;
                 message.message_reference = Some(kc_state::MessageReference {
@@ -1205,7 +1266,7 @@ impl Shared {
             nonce
         });
         if let Some(nonce) = &nonce {
-            inner.unsent.insert(nonce.clone(), (content.clone(), reply_to));
+            inner.unsent.insert(nonce.clone(), draft.clone());
         }
         drop(inner);
         self.mark(changed::MESSAGES);
@@ -1214,16 +1275,26 @@ impl Shared {
         let guild_id = store.read(|state| state.channels.get(&channel)?.guild_id);
         let shared = self.clone();
         self.runtime.spawn(async move {
-            let outgoing = Outgoing {
-                content,
-                reply_to,
-                mention_reply: true,
-                nonce: nonce.clone(),
-                guild_id,
-                ..Outgoing::default()
+            let sent = async {
+                let outgoing = Outgoing {
+                    content,
+                    reply_to,
+                    mention_reply: true,
+                    attachments: upload(&http, channel, &draft.files).await?,
+                    nonce: nonce.clone(),
+                    guild_id,
+                    ..Outgoing::default()
+                };
+                http.send(channel, &outgoing).await.map_err(|error| match error.slowmode_wait() {
+                    Some(wait) => {
+                        format!("slowmode is on, you can send again in {} s", wait.max(1.0).ceil())
+                    }
+                    None => error.to_string(),
+                })
             };
-            match http.send(channel, &outgoing).await {
+            match sent.await {
                 Ok(message) => {
+                    draft.forget_files();
                     if let Some(nonce) = &nonce {
                         shared.lock().unsent.remove(nonce);
                     }
@@ -1238,18 +1309,72 @@ impl Shared {
                     }
                     let current = shared.lock().account;
                     if current == account {
-                        shared.notice(match error.slowmode_wait() {
-                            Some(wait) => format!(
-                                "Message not sent: slowmode is on, you can send again in {} s",
-                                wait.max(1.0).ceil()
-                            ),
-                            None => format!("Message not sent: {error}"),
-                        });
+                        shared.notice(format!("Message not sent: {error}"));
                     }
                 }
             }
         });
         true
+    }
+
+    fn too_long(&self, content: &str) -> bool {
+        let length = content.chars().count();
+        if length > LONGEST {
+            self.notice(format!("That message is {} characters too long", length - LONGEST));
+        }
+        length > LONGEST
+    }
+
+    /// Changes a message's text. False when it cannot be sent as it is (the
+    /// text stays in the message box).
+    fn edit(self: &Arc<Self>, channel: Snowflake, id: Snowflake, text: &str) -> bool {
+        let content = text.trim().to_owned();
+        if content.is_empty() || self.too_long(&content) {
+            return false;
+        }
+        let known = self.draw(|session| {
+            session.store.read(|state| {
+                let Some(message) = state.messages.get(&channel).and_then(|buffer| buffer.get(id)) else {
+                    return Value::Null;
+                };
+                // A reply that did not ping its author: the web client says so
+                // again with the edit.
+                let ping_off = message.kind == Message::REPLY
+                    && message.referenced_message.as_ref().is_some_and(|replied| {
+                        Some(replied.author.id) != state.my_id()
+                            && !message.mentions.iter().any(|user| user.id == replied.author.id)
+                    });
+                json!({"same": message.content == content, "pingOff": ping_off})
+            })
+        });
+        if known["same"] != true {
+            let ping_off = known["pingOff"] == true;
+            self.act("Could not edit the message", move |http| async move {
+                http.edit_message(channel, id, &content, ping_off).await.map(|_| ())
+            });
+        }
+        true
+    }
+
+    /// Runs a request whose result comes over the gateway; a failure is told.
+    fn act<F>(self: &Arc<Self>, failure: &'static str, run: impl FnOnce(kc_http::HttpClient) -> F)
+    where
+        F: Future<Output = kc_http::Result<()>> + Send + 'static,
+    {
+        let (http, account) = {
+            let inner = self.lock();
+            let Some(session) = &inner.session else { return };
+            (session.http.clone(), inner.account)
+        };
+        let work = run(http);
+        let shared = self.clone();
+        self.runtime.spawn(async move {
+            if let Err(error) = work.await
+                && shared.lock().account == account
+            {
+                shared.notice(format!("{failure}: {error}"));
+            }
+        });
     }
 
     fn drop_pending(&self, channel: Snowflake, nonce: &str) {
@@ -1259,4 +1384,44 @@ impl Shared {
         }
         self.mark(changed::MESSAGES);
     }
+}
+
+/// Uploads the files in order, as the desktop does; what the message says of
+/// each.
+async fn upload(http: &kc_http::HttpClient, channel: Snowflake, files: &[Upload]) -> Result<Vec<Value>, String> {
+    let mut attachments = Vec::with_capacity(files.len());
+    for (index, file) in files.iter().enumerate() {
+        let bytes = tokio::fs::read(&file.path).await.map_err(|_| format!("{} could not be read", file.name))?;
+        let mut handle =
+            http.upload_attachment(channel, &file.name, bytes).await.map_err(|error| error.to_string())?;
+        attachments.push(json!({
+            "id": index.to_string(),
+            "filename": file.name,
+            "uploaded_filename": handle["upload_filename"].take(),
+            "original_content_type": kc_http::client::content_type(&file.name),
+        }));
+    }
+    Ok(attachments)
+}
+
+/// The files as the message shows them until Discord has them.
+fn pending_attachments(files: &[Upload]) -> Vec<kc_state::Attachment> {
+    files
+        .iter()
+        .enumerate()
+        .filter_map(|(index, file)| {
+            let known = kc_http::client::content_type(&file.name);
+            let kind = if known.is_empty() && file.width.is_some() { "image/png" } else { known };
+            serde_json::from_value(json!({
+                "id": index.to_string(),
+                "filename": file.name,
+                "size": file.size,
+                "url": format!("file://{}", file.path),
+                "content_type": (!kind.is_empty()).then_some(kind),
+                "width": file.width,
+                "height": file.height,
+            }))
+            .ok()
+        })
+        .collect()
 }

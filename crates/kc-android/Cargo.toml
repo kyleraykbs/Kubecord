@@ -13,6 +13,7 @@ name = "kubecord"
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
+emojis = "0.9"
 async-channel = "2"
 kc-app.workspace = true
 kc-core.workspace = true

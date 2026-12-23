@@ -142,7 +142,21 @@ data class Card(
 data class Sticker(val name: String, val url: String? = null)
 
 @Immutable @Serializable
-data class ReactionChip(val text: String, val emoji: String? = null, val count: Int, val mine: Boolean = false)
+data class ReactionChip(
+    val text: String,
+    val emoji: String? = null,
+    val count: Int,
+    val mine: Boolean = false,
+    /** What to react with to add to it. */
+    val key: String = text,
+)
+
+@Immutable @Serializable
+data class EmojiGroup(val name: String, val emojis: List<EmojiChoice>)
+
+/** [name] is what it is found by; [url] a server emoji's picture. */
+@Immutable @Serializable
+data class EmojiChoice(val key: String, val name: String, val url: String? = null)
 
 @Immutable @Serializable
 data class Reply(val name: String, val text: String)
@@ -173,6 +187,8 @@ data class MessageRow(
     val nonce: String? = null,
     val mentionsMe: Boolean = false,
     val mine: Boolean = false,
+    /** The text to edit, of a message that can be. */
+    val raw: String? = null,
 )
 
 @Immutable @Serializable
@@ -182,6 +198,10 @@ data class Chat(
     val private: Boolean = false,
     val topic: String? = null,
     val canSend: Boolean = false,
+    val canAttach: Boolean = false,
+    val canReact: Boolean = false,
+    val canManage: Boolean = false,
+    val uploadLimit: Long = 0,
     val loading: Boolean = false,
     val reachedTop: Boolean = false,
     val loaded: Boolean = false,

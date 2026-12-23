@@ -13,6 +13,7 @@ class KubecordApp : Application() {
         super.onCreate()
         Media.source = Core::media
         RemoteFile.source = Core::mediaPart
+        Upload.clear(this)
         Media.cacheIn(cacheDir.resolve("media"))
         model = AppModel(TokenStore(this))
         val config = JSONObject()

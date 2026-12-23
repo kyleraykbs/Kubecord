@@ -7,7 +7,7 @@ use kc_app::rich::{self, Mention, Piece};
 use kc_app::session::Session;
 use kc_core::Snowflake;
 use kc_http::cdn;
-use kc_state::{Channel, ChannelType, GuildEntry, Message, SendState, State};
+use kc_state::{permissions, Channel, ChannelType, GuildEntry, Message, SendState, State};
 use serde::Serialize;
 
 /// Icons are asked for at this many pixels, enough for 48 dp on any phone.
@@ -365,6 +365,8 @@ pub struct Sticker {
 pub struct ReactionChip {
     pub text: String,
     pub emoji: Option<String>,
+    /// What to react with to add to it: `name:id`, or the character.
+    pub key: String,
     pub count: u32,
     pub mine: bool,
 }
@@ -411,6 +413,8 @@ pub struct MessageRow {
     pub nonce: Option<String>,
     pub mentions_me: bool,
     pub mine: bool,
+    /// The text to edit, of a message that can be.
+    pub raw: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -421,6 +425,12 @@ pub struct Chat {
     pub private: bool,
     pub topic: Option<String>,
     pub can_send: bool,
+    pub can_attach: bool,
+    pub can_react: bool,
+    /// Whether others' messages can be deleted too.
+    pub can_manage: bool,
+    /// The largest file that can be sent here, in bytes.
+    pub upload_limit: u64,
     pub loading: bool,
     pub reached_top: bool,
     /// Whether anything was loaded yet: an empty channel differs from one
@@ -437,12 +447,18 @@ pub fn chat(session: &Session, channel: &Channel, width: i32, scale: f32) -> Cha
         let messages = state.messages.get(&channel.id).map(|buffer| buffer.messages());
         let screen = Screen { width: width.max(120), scale: scale.clamp(1.0, 4.0) };
         let list = messages.unwrap_or_default();
+        let granted = state.permissions_in(channel.id);
         Chat {
             id: channel.id.to_string(),
             title: state.channel_title(channel),
             private: channel.is_private(),
             topic: channel.topic.clone().filter(|topic| !topic.trim().is_empty()),
             can_send: channel.is_private() || state.can_send(channel.id),
+            can_attach: channel.is_private()
+                || state.can_send(channel.id) && granted & permissions::ATTACH_FILES != 0,
+            can_react: channel.is_private() || granted & permissions::ADD_REACTIONS != 0,
+            can_manage: !channel.is_private() && granted & permissions::MANAGE_MESSAGES != 0,
+            upload_limit: upload_limit(session, state, channel),
             loading: history.loading,
             reached_top: history.reached_top,
             loaded: messages.is_some() && !history.loading || !list.is_empty(),
@@ -456,6 +472,86 @@ pub fn chat(session: &Session, channel: &Channel, width: i32, scale: f32) -> Cha
                 .collect(),
         }
     })
+}
+
+/// The account's own limit, or the server's when that is higher.
+fn upload_limit(session: &Session, state: &State, channel: &Channel) -> u64 {
+    const MIB: u64 = 1024 * 1024;
+    let own = match session.user.as_ref().and_then(|user| user.premium_type) {
+        Some(2) => 500 * MIB,
+        Some(1 | 3) => 50 * MIB,
+        _ => 10 * MIB,
+    };
+    let server = channel.guild_id.and_then(|guild| state.guilds.get(&guild)).map(|guild| guild.boost_upload_limit());
+    own.max(server.unwrap_or(0))
+}
+
+/// Emoji to choose from, under a heading.
+#[derive(Debug, Serialize)]
+pub struct EmojiGroup {
+    pub name: String,
+    pub emojis: Vec<EmojiChoice>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct EmojiChoice {
+    /// What to react with.
+    pub key: String,
+    /// What it is found by.
+    pub name: String,
+    /// A server emoji's picture.
+    pub url: Option<String>,
+}
+
+/// The servers' emoji usable in the open channel, then the standard ones.
+pub fn emojis(session: &Session) -> Vec<EmojiGroup> {
+    let guild = session.selected_guild.filter(|_| !session.dm_mode);
+    let nitro = session.user.as_ref().is_some_and(|user| user.has_nitro());
+    let mut groups: Vec<EmojiGroup> = session.store.read(|state| {
+        state
+            .sendable_emojis(guild, nitro)
+            .into_iter()
+            .map(|(guild, emojis)| EmojiGroup {
+                name: guild.name.clone(),
+                emojis: emojis
+                    .into_iter()
+                    .map(|emoji| EmojiChoice {
+                        key: format!("{}:{}", emoji.name, emoji.id),
+                        name: emoji.name.clone(),
+                        url: Some(cdn::emoji(emoji.id, false, 64)),
+                    })
+                    .collect(),
+            })
+            .filter(|group| !group.emojis.is_empty())
+            .collect()
+    });
+    groups.extend(emojis::Group::iter().map(|group| EmojiGroup {
+        name: match group {
+            emojis::Group::SmileysAndEmotion => "Smileys",
+            emojis::Group::PeopleAndBody => "People",
+            emojis::Group::AnimalsAndNature => "Nature",
+            emojis::Group::FoodAndDrink => "Food",
+            emojis::Group::TravelAndPlaces => "Travel",
+            emojis::Group::Activities => "Activities",
+            emojis::Group::Objects => "Objects",
+            emojis::Group::Symbols => "Symbols",
+            emojis::Group::Flags => "Flags",
+        }
+        .to_owned(),
+        emojis: group
+            .emojis()
+            .filter(|emoji| {
+                emoji.skin_tone().is_none_or(|tone| tone == emojis::SkinTone::Default)
+                    && emoji.unicode_version() <= emojis::UnicodeVersion::new(15, 1)
+            })
+            .map(|emoji| EmojiChoice {
+                key: emoji.as_str().to_owned(),
+                name: std::iter::once(emoji.name()).chain(emoji.shortcodes()).collect::<Vec<_>>().join(" "),
+                url: None,
+            })
+            .collect(),
+    }));
+    groups
 }
 
 #[derive(Clone, Copy)]
@@ -550,6 +646,10 @@ fn row(state: &State, guild: Option<Snowflake>, message: &Message, above: Option
             .iter()
             .filter(|reaction| reaction.count > 0)
             .map(|reaction| ReactionChip {
+                key: match (reaction.emoji.id, reaction.emoji.name.as_deref().unwrap_or_default()) {
+                    (Some(id), name) => format!("{name}:{id}"),
+                    (None, name) => name.to_owned(),
+                },
                 text: reaction.emoji.name.clone().unwrap_or_default(),
                 emoji: reaction.emoji.id.map(|id| cdn::emoji(id, reaction.emoji.animated, 48)),
                 count: reaction.count,
@@ -565,6 +665,10 @@ fn row(state: &State, guild: Option<Snowflake>, message: &Message, above: Option
         mentions_me: me != Some(message.author.id)
             && (message.mention_everyone || message.mentions.iter().any(|user| Some(user.id) == me)),
         mine: me == Some(message.author.id),
+        raw: (me == Some(message.author.id)
+            && matches!(message.kind, Message::DEFAULT | Message::REPLY)
+            && message.message_snapshots.is_empty())
+        .then(|| message.content.clone()),
         name,
     }
 }
