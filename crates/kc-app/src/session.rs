@@ -990,6 +990,7 @@ fn spawn_account(
         let mut voice = VoiceRuntime {
             handle,
             self_user_id: None,
+            gateway_session: None,
             pending_join: None,
             session_id: None,
             server_token: None,
@@ -1088,6 +1089,8 @@ fn spawn_account(
                                     {
                                         ids.insert(account, id.to_owned());
                                     }
+                                    voice.gateway_session =
+                                        data["session_id"].as_str().map(str::to_owned);
                                     voice.self_user_id =
                                         serde_json::from_value(data["user"]["id"].clone()).ok();
                                     // As the web client does once connected:
@@ -1323,6 +1326,9 @@ struct VoiceRuntime {
     call_lost: bool,
     handle: GatewayHandle,
     self_user_id: Option<Snowflake>,
+    /// This connection's gateway session: a voice state of ours with
+    /// another one is a call on another device.
+    gateway_session: Option<String>,
     pending_join: Option<(Option<Snowflake>, Snowflake)>,
     session_id: Option<String>,
     server_token: Option<String>,
@@ -2136,6 +2142,17 @@ async fn handle_voice_state(
     }
     let channel_id: Option<Snowflake> = serde_json::from_value(data["channel_id"].clone()).ok();
     let session_id = data["session_id"].as_str().map(str::to_owned);
+    if let (Some(theirs), Some(ours)) = (&session_id, &voice.gateway_session)
+        && theirs != ours
+    {
+        // Another of our devices. Discord allows one call per account, so
+        // its being in one ends ours; its leaving, or what it does while we
+        // join or rejoin (no voice session yet), is not about us.
+        if channel_id.is_some() && voice.connection.is_some() && voice.session_id.is_some() {
+            taken_over(voice, account, ui).await;
+        }
+        return;
+    }
     match channel_id {
         None => {
             // Discord reports the old voice state as `channel_id: null` while
@@ -3922,6 +3939,24 @@ async fn teardown_voice(
     }
 }
 
+/// Another of our devices is in a call now. Discord is told nothing: a leave
+/// or a stream's end from us could end what that device just started.
+async fn taken_over(
+    voice: &mut VoiceRuntime,
+    account: AccountId,
+    ui: &async_channel::Sender<UiEvent>,
+) {
+    stop_watching(voice, account, ui, false).await;
+    teardown_stream(voice, account, ui, true).await;
+    teardown_voice(voice, account, ui, true, "in a call on another device").await;
+    let _ = ui
+        .send(UiEvent::VoiceError {
+            account,
+            message: "You're in a call on another device now, so it ended here.".to_owned(),
+        })
+        .await;
+}
+
 fn describe_http_error(error: &kc_http::Error) -> String {
     if error.is_unauthorized() {
         "Discord no longer accepts this account's sign-in".to_owned()
@@ -4031,6 +4066,7 @@ mod tests {
         VoiceRuntime {
             handle,
             self_user_id: Some(Snowflake(1)),
+            gateway_session: None,
             pending_join: Some((Some(Snowflake(5)), Snowflake(12))),
             session_id: None,
             server_token: None,
@@ -4616,5 +4652,69 @@ mod tests {
         )
         .await;
         assert_eq!(voice.session_id.as_deref(), Some("abc"));
+    }
+
+    /// Our own voice state as the gateway sends it, for a session.
+    async fn own_state(
+        voice: &mut VoiceRuntime,
+        ui: &async_channel::Sender<UiEvent>,
+        channel: Option<&str>,
+        session: &str,
+    ) {
+        let (control_tx, _control_rx) = mpsc::unbounded_channel();
+        let state = json!({"user_id": "1", "channel_id": channel, "session_id": session});
+        handle_voice_state(voice, &state, 0, ui, &control_tx).await;
+    }
+
+    #[tokio::test]
+    async fn another_device_taking_the_call_ends_it_here_quietly() {
+        // The same channel or another one, before or after the voice server
+        // closed our connection.
+        for (channel, relocating) in [("12", false), ("13", false), ("12", true)] {
+            let (ui_tx, ui_rx) = async_channel::unbounded();
+            let (mut voice, mut sent) = in_a_call().await;
+            voice.gateway_session = Some("session".to_owned());
+            voice.stream_key = Some("guild:5:12:1".to_owned());
+            voice.streaming = true;
+            voice.relocating = relocating;
+            own_state(&mut voice, &ui_tx, Some(channel), "phone").await;
+            assert!(voice.connection.is_none() && !voice.relocating && !voice.streaming);
+            assert_eq!(told(&ui_rx), ["stopped", "left", "voice-error"]);
+            assert!(sent.try_recv().is_err(), "nothing may reach the other device's call");
+        }
+    }
+
+    #[tokio::test]
+    async fn another_device_leaving_does_not_end_the_call_here() {
+        let (ui_tx, ui_rx) = async_channel::unbounded();
+        let (mut voice, _sent) = in_a_call().await;
+        voice.gateway_session = Some("session".to_owned());
+        own_state(&mut voice, &ui_tx, None, "phone").await;
+        assert!(voice.connection.is_some());
+        assert!(told(&ui_rx).is_empty());
+        // Our own session's leave still does.
+        own_state(&mut voice, &ui_tx, None, "session").await;
+        assert!(voice.connection.is_none());
+    }
+
+    #[tokio::test]
+    async fn another_device_is_not_mistaken_for_us_while_joining() {
+        let (ui_tx, _ui_rx) = async_channel::unbounded();
+        let (handle, _sent) = GatewayHandle::detached();
+        let mut voice = runtime(handle);
+        voice.gateway_session = Some("session".to_owned());
+        own_state(&mut voice, &ui_tx, Some("12"), "phone").await;
+        assert!(voice.session_id.is_none() && voice.pending_join.is_some());
+        own_state(&mut voice, &ui_tx, Some("12"), "session").await;
+        assert_eq!(voice.session_id.as_deref(), Some("session"));
+
+        // Rejoining after a new gateway session: the old one may still show.
+        let (mut voice, _sent) = in_a_call().await;
+        voice.gateway_session = Some("fresh".to_owned());
+        voice.session_id = None;
+        own_state(&mut voice, &ui_tx, Some("12"), "session").await;
+        assert!(voice.connection.is_some());
+        own_state(&mut voice, &ui_tx, Some("12"), "fresh").await;
+        assert_eq!(voice.session_id.as_deref(), Some("fresh"));
     }
 }

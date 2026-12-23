@@ -1928,3 +1928,10 @@ not yet in a real one.
   settings of no server).
 - `people_tests.rs` runs requests against a pretend Discord on 127.0.0.1;
   `HttpClient::with_base` allows plain HTTP to that address only.
+
+## A call taken over by another device (2026-12-22)
+
+- Discord allows one call per account. When another device of ours joined one, `handle_voice_state` took that device's voice session for our own and tried to keep the connection. Now each own voice state is compared with this connection's gateway session (`VoiceRuntime::gateway_session`, from READY):
+  - theirs with a channel while we are in a call → `taken_over`: the call, stream and watching end here and nothing is sent (a leave or stream delete could end what the other device just started), and the status line says why;
+  - theirs with no channel (it left), or while we join or rejoin → ignored.
+- Covered by the `another_device…` tests. Not seen against Discord yet.
