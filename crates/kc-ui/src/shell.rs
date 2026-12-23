@@ -144,7 +144,7 @@ pub(crate) struct AppState {
     /// The videos whose information panel is showing, and what it needs.
     pub video_info: RefCell<crate::video_info::VideoInfo>,
     /// The ringing card for an incoming call, and its channel.
-    pub incoming_call: RefCell<Option<(Snowflake, adw::Dialog)>>,
+    pub incoming_call: RefCell<Option<(Snowflake, gtk::Popover)>>,
     /// Desktop notifications shown, by account and channel, so opening the
     /// channel takes them away; and how many arrived while the window was
     /// not looked at (for the window title).
