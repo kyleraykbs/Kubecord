@@ -80,6 +80,9 @@ own voice coming back. Their screen should look sharp and smooth to you.
 - Click a link. It should open in your browser.
 - Start an Activity (a game) in the voice channel.
 - Play a soundboard sound.
+- In Settings, under **Theming**, turn **Transparent Background** on. What is behind
+  the window should show through blurred, also while you drag the window, make it
+  bigger, maximize it, or click another window. Then turn it off again.
 
 ## When something goes wrong
 
@@ -116,6 +119,7 @@ Your friend can skip this part.
 | Line | Meaning |
 | --- | --- |
 | `the window is up after_ms=` | how long the window took |
+| `window glass on behind=` | `Backdrop`: Windows 11's frosted glass; `Blur`: Windows 10's; `Clear`: neither. `alpha_bits` must not be 0 |
 | `the media plugins are read took_ms=` | first start and after updates only |
 | `a media plugin hung and was stopped` | a driver or plugin hung; it gets one more try |
 | `a media plugin is left out` | it hung or crashed; tried again after a week or an update |
