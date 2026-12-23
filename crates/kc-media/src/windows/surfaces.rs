@@ -3,12 +3,14 @@
 use windows::Win32::Foundation::{HWND, LPARAM, RECT};
 use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
 use windows::Win32::Graphics::Gdi::{
-    DISPLAY_DEVICEW, EnumDisplayDevicesW, EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFO,
-    MONITORINFOEXW,
+    BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleDC, CreateDIBSection, DIB_RGB_COLORS, DISPLAY_DEVICEW, DeleteDC,
+    DeleteObject, EnumDisplayDevicesW, EnumDisplayMonitors, GdiFlush, GetDC, GetMonitorInfoW, HALFTONE, HBITMAP, HDC,
+    HGDIOBJ, HMONITOR, MONITORINFO, MONITORINFOEXW, ReleaseDC, SRCCOPY, SelectObject, SetStretchBltMode, StretchBlt,
 };
+use windows::Win32::Storage::Xps::{PRINT_WINDOW_FLAGS, PrintWindow};
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GWL_EXSTYLE, GetWindowLongPtrW, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindowVisible,
-    MONITORINFOF_PRIMARY, WS_EX_TOOLWINDOW,
+    EnumWindows, GWL_EXSTYLE, GetWindowLongPtrW, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, IsIconic,
+    IsWindowVisible, MONITORINFOF_PRIMARY, PW_RENDERFULLCONTENT, WS_EX_TOOLWINDOW,
 };
 use windows::core::{BOOL, PCWSTR};
 
@@ -26,7 +28,7 @@ fn text(wide: &[u16]) -> String {
 }
 
 /// The screens, the main one first.
-pub(crate) fn screens() -> Vec<Surface> {
+pub fn screens() -> Vec<Surface> {
     unsafe extern "system" fn each(monitor: HMONITOR, _: HDC, _: *mut RECT, found: LPARAM) -> BOOL {
         // SAFETY: `found` is the vector below, for as long as this runs.
         unsafe { &mut *(found.0 as *mut Vec<HMONITOR>) }.push(monitor);
@@ -80,7 +82,7 @@ pub(crate) fn screens() -> Vec<Surface> {
 
 /// The windows a person would recognise as such, front to back, without
 /// Kubecord's own.
-pub(crate) fn windows() -> Vec<Surface> {
+pub fn windows() -> Vec<Surface> {
     unsafe extern "system" fn each(window: HWND, found: LPARAM) -> BOOL {
         // SAFETY: `found` is the vector below, for as long as this runs.
         let found = unsafe { &mut *(found.0 as *mut Vec<Surface>) };
@@ -127,5 +129,250 @@ fn describe(window: HWND) -> Option<Surface> {
             handle: window.0 as u64,
             name,
         })
+    }
+}
+
+/// A small picture of a surface: BGRx, row after row without gaps.
+pub struct Thumbnail {
+    pub width: i32,
+    pub height: i32,
+    pub pixels: Vec<u8>,
+}
+
+/// A bitmap that can be drawn into and read.
+struct Canvas {
+    context: HDC,
+    bitmap: HBITMAP,
+    before: HGDIOBJ,
+    bits: *const u8,
+    width: i32,
+    height: i32,
+}
+
+impl Canvas {
+    fn new(width: i32, height: i32) -> Option<Self> {
+        let info = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: width,
+                // Negative: the first row is the top one.
+                biHeight: -height,
+                biPlanes: 1,
+                biBitCount: 32,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        // SAFETY: `bits` is filled in for as long as the bitmap lives, and
+        // everything made here is undone in `drop`.
+        unsafe {
+            let context = CreateCompatibleDC(None);
+            if context.is_invalid() {
+                return None;
+            }
+            let mut bits = std::ptr::null_mut();
+            let Ok(bitmap) = CreateDIBSection(None, &info, DIB_RGB_COLORS, &mut bits, None, 0) else {
+                let _ = DeleteDC(context);
+                return None;
+            };
+            let before = SelectObject(context, bitmap.into());
+            Some(Self {
+                context,
+                bitmap,
+                before,
+                bits: bits.cast(),
+                width,
+                height,
+            })
+        }
+    }
+
+    /// Copies an area of `from`, shrunk to fill this.
+    fn shrink(&self, from: HDC, x: i32, y: i32, width: i32, height: i32) -> bool {
+        // SAFETY: both contexts are alive.
+        unsafe {
+            SetStretchBltMode(self.context, HALFTONE);
+            StretchBlt(self.context, 0, 0, self.width, self.height, Some(from), x, y, width, height, SRCCOPY).as_bool()
+        }
+    }
+
+    fn pixels(&self) -> Vec<u8> {
+        // SAFETY: 32 bits a pixel, so rows have no gaps; drawing is flushed
+        // before it is read.
+        unsafe {
+            let _ = GdiFlush();
+            std::slice::from_raw_parts(self.bits, (self.width * self.height * 4) as usize).to_vec()
+        }
+    }
+}
+
+impl Drop for Canvas {
+    fn drop(&mut self) {
+        // SAFETY: made in `new`, and nothing else has them.
+        unsafe {
+            SelectObject(self.context, self.before);
+            let _ = DeleteObject(self.bitmap.into());
+            let _ = DeleteDC(self.context);
+        }
+    }
+}
+
+/// `width`×`height` made to fit into `most`, its shape kept.
+fn fitted(width: i32, height: i32, most: (i32, i32)) -> (i32, i32) {
+    let scale = (f64::from(most.0) / f64::from(width)).min(f64::from(most.1) / f64::from(height)).min(1.0);
+    let side = |length: i32| ((f64::from(length) * scale).round() as i32).max(1);
+    (side(width), side(height))
+}
+
+/// A picture of `surface` as it looks now, no larger than `most`. `None`
+/// when it is gone or will not be drawn. A program that has hung can keep
+/// this waiting: not for the interface's thread.
+pub fn thumbnail(surface: &Surface, most: (i32, i32)) -> Option<Thumbnail> {
+    let handle = surface.handle as usize as *mut core::ffi::c_void;
+    // SAFETY: a window or screen that is gone makes these fail, no more.
+    let area = unsafe {
+        if surface.window {
+            let mut area = RECT::default();
+            GetWindowRect(HWND(handle), &mut area).ok()?;
+            area
+        } else {
+            let mut info = MONITORINFO {
+                cbSize: size_of::<MONITORINFO>() as u32,
+                ..Default::default()
+            };
+            GetMonitorInfoW(HMONITOR(handle), &mut info).ok().ok()?;
+            info.rcMonitor
+        }
+    };
+    let (width, height) = (area.right - area.left, area.bottom - area.top);
+    if width <= 0 || height <= 0 {
+        return None;
+    }
+    let (small_width, small_height) = fitted(width, height, most);
+    let small = Canvas::new(small_width, small_height)?;
+    let drawn = if surface.window {
+        // The window draws itself, so what covers it does not show.
+        let full = Canvas::new(width, height)?;
+        // SAFETY: as above.
+        let printed = unsafe { PrintWindow(HWND(handle), full.context, PRINT_WINDOW_FLAGS(PW_RENDERFULLCONTENT)) };
+        printed.as_bool() && small.shrink(full.context, 0, 0, width, height)
+    } else {
+        // SAFETY: the screen's context is given back.
+        unsafe {
+            let screen = GetDC(None);
+            let drawn = small.shrink(screen, area.left, area.top, width, height);
+            ReleaseDC(None, screen);
+            drawn
+        }
+    };
+    drawn.then(|| Thumbnail {
+        width: small_width,
+        height: small_height,
+        pixels: small.pixels(),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn thumbnails_keep_their_shape() {
+        assert_eq!(fitted(1920, 1080, (240, 135)), (240, 135));
+        assert_eq!(fitted(1080, 1920, (240, 135)), (76, 135));
+        assert_eq!(fitted(100, 50, (240, 135)), (100, 50));
+        assert_eq!(fitted(4000, 2, (240, 135)), (240, 1));
+    }
+
+    fn wine() -> bool {
+        use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
+        // SAFETY: ntdll is always loaded; the function is only looked for.
+        unsafe {
+            GetModuleHandleW(windows::core::w!("ntdll.dll"))
+                .is_ok_and(|ntdll| GetProcAddress(ntdll, windows::core::s!("wine_get_version")).is_some())
+        }
+    }
+
+    #[test]
+    fn a_screen_has_a_picture_and_a_closed_window_none() {
+        for screen in screens() {
+            let picture = thumbnail(&screen, (240, 135));
+            if picture.is_none() && wine() {
+                eprintln!("no picture of the screen: {}", windows::core::Error::from_thread());
+                continue;
+            }
+            let picture = picture.unwrap();
+            assert_eq!(picture.pixels.len(), (picture.width * picture.height * 4) as usize);
+        }
+        let gone = Surface {
+            window: true,
+            handle: 0,
+            name: String::new(),
+        };
+        assert!(thumbnail(&gone, (240, 135)).is_none());
+    }
+
+    #[test]
+    fn a_picture_is_shrunk_with_its_colours() {
+        use windows::Win32::Foundation::COLORREF;
+        use windows::Win32::Graphics::Gdi::{CreateSolidBrush, FillRect};
+        let full = Canvas::new(400, 200).unwrap();
+        // The left half is red, the right half blue.
+        for (left, colour) in [(0, 0x0000ff), (200, 0xff0000)] {
+            let half = RECT {
+                left,
+                top: 0,
+                right: left + 200,
+                bottom: 200,
+            };
+            // SAFETY: the brush outlives its use; the context is `full`'s.
+            unsafe {
+                let brush = CreateSolidBrush(COLORREF(colour));
+                FillRect(full.context, &half, brush);
+                let _ = DeleteObject(brush.into());
+            }
+        }
+        let small = Canvas::new(100, 50).unwrap();
+        assert!(small.shrink(full.context, 0, 0, 400, 200));
+        let pixels = small.pixels();
+        let at = |x: usize, y: usize| &pixels[(y * 100 + x) * 4..][..3];
+        assert_eq!((at(10, 0), at(90, 49)), (&[0, 0, 255][..], &[255, 0, 0][..]));
+    }
+
+    #[test]
+    fn a_window_is_drawn() {
+        use windows::Win32::UI::WindowsAndMessaging::{
+            CreateWindowExW, DestroyWindow, WINDOW_EX_STYLE, WINDOW_STYLE, WS_POPUP, WS_VISIBLE,
+        };
+        // A plain white box (SS_WHITERECT).
+        // SAFETY: a window of a class Windows always has, destroyed below.
+        let window = unsafe {
+            CreateWindowExW(
+                WINDOW_EX_STYLE::default(),
+                windows::core::w!("STATIC"),
+                windows::core::w!("test"),
+                WINDOW_STYLE(6) | WS_POPUP | WS_VISIBLE,
+                0,
+                0,
+                300,
+                150,
+                None,
+                None,
+                None,
+                None,
+            )
+        }
+        .unwrap();
+        let surface = Surface {
+            window: true,
+            handle: window.0 as u64,
+            name: String::new(),
+        };
+        let picture = thumbnail(&surface, (100, 100)).unwrap();
+        // SAFETY: made above, on this thread.
+        let _ = unsafe { DestroyWindow(window) };
+        assert_eq!((picture.width, picture.height), (100, 50));
+        let middle = (25 * 100 + 50) * 4;
+        assert_eq!(&picture.pixels[middle..middle + 3], &[255; 3]);
     }
 }

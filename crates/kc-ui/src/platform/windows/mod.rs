@@ -39,4 +39,5 @@ pub(crate) fn install(app: &Rc<AppState>) {
     picker::install(app);
     instance::present_when_asked(app);
     toasts::register();
+    kc_media::diagnose::log_computer();
 }

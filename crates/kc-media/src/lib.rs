@@ -13,7 +13,7 @@ pub mod mjpeg;
 #[cfg(target_os = "linux")]
 pub mod portal;
 #[cfg(windows)]
-pub use windows::portal;
+pub use windows::{diagnose, portal};
 pub mod processing;
 pub mod receive;
 #[cfg(target_os = "linux")]

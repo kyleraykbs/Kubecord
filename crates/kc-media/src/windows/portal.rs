@@ -8,7 +8,7 @@ use gstreamer as gst;
 use gstreamer::prelude::*;
 use tokio::sync::oneshot;
 
-pub use super::surfaces::Surface;
+pub use super::surfaces::{Surface, Thumbnail, screens, thumbnail, windows};
 use crate::error::{Error, Result};
 pub use crate::sources::{ShareSources, set_share_sources};
 
