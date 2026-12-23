@@ -6,6 +6,7 @@ mod drawing;
 mod files;
 #[cfg(test)]
 mod frames;
+mod font;
 mod instance;
 mod picker;
 mod screens;
@@ -23,6 +24,7 @@ use crate::shell::AppState;
 pub(crate) use captcha::show_captcha;
 pub(crate) use drawing::choose as choose_renderer;
 pub(crate) use files::copy_file;
+pub(crate) use font::set_font;
 pub(crate) use instance::another_is_running;
 pub(crate) use toasts::{Notification, notify, withdraw};
 pub(crate) use webview::{Events, Setup, WebWindow, missing as web_view_missing};

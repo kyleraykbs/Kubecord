@@ -13,8 +13,9 @@ use serde::{Deserialize, Serialize};
 const DEFAULT: (i32, i32) = (1280, 800);
 /// The share of the screen the first launch may take at most.
 const MOST_OF_SCREEN: f64 = 0.85;
-/// The smallest the window can be made (`shell.rs` sets it as the minimum).
-const SMALLEST: (i32, i32) = (720, 420);
+/// The smallest the window can be made (`interface_size.rs` sets it as the
+/// minimum, at the interface's size).
+pub(crate) const SMALLEST: (i32, i32) = (720, 420);
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 struct Saved {

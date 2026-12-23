@@ -988,7 +988,7 @@ impl AppState {
         page.add_overlay(&notices);
         window.set_content(Some(&page));
         window.add_css_class("kc-main-window");
-        window.set_size_request(720, 420);
+        crate::interface_size::watch(&window);
 
         let images = ImageCache::new(runtime.clone());
         let saved_volumes = crate::volumes::Volumes::load();

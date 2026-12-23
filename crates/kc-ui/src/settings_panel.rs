@@ -134,11 +134,11 @@ impl AppState {
         // is resized while Settings is open.
         let fit = |window: &adw::ApplicationWindow, dialog: &adw::Dialog| {
             let (width, height) = (window.width(), window.height());
-            let (width, height) = if width > 0 && height > 0 {
+            let (width, height) = crate::interface_size::inner_size(if width > 0 && height > 0 {
                 (width, height)
             } else {
                 window.default_size()
-            };
+            });
             dialog.set_content_width(((f64::from(width) * 0.9) as i32).clamp(360, 1600));
             dialog.set_content_height(((f64::from(height) * 0.9) as i32).clamp(400, 1200));
         };
@@ -1753,7 +1753,16 @@ impl AppState {
         page.append(&window);
 
         let text = adw::PreferencesGroup::new();
-        text.set_title("Text");
+        text.set_title("Text and Size");
+        let size = self.pref_choice(
+            "Interface Size",
+            "Text, icons and pictures alike. Automatic is the size your system asks for.",
+            &crate::interface_size::CHOICES,
+            |prefs| prefs.interface_size,
+            |prefs, size| prefs.interface_size = size,
+            "interface_size",
+        );
+        text.add(&size);
         let font = adw::SwitchRow::new();
         font.set_title("Use Discord's Font");
         mark_declared(&font, "discord_font");

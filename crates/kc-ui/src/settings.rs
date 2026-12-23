@@ -304,6 +304,9 @@ pub struct CapturePreferences {
     pub discord_font: bool,
     /// Draw emoji with Twemoji, as Discord does. On by default.
     pub discord_emoji: bool,
+    /// The size of everything in Kubecord's windows, in percent of the
+    /// system's ([`crate::interface_size::CHOICES`]); 0 follows the system.
+    pub interface_size: u16,
     /// See through the main window's background to the desktop behind it.
     /// Off by default.
     pub transparent_background: bool,
@@ -513,6 +516,7 @@ impl Default for CapturePreferences {
             classic_discord_colors: false,
             discord_font: false,
             discord_emoji: true,
+            interface_size: 0,
             transparent_background: false,
             background_opacity: 80,
             kde_transparency_workaround: false,
@@ -710,6 +714,7 @@ impl CapturePreferences {
     /// Pushes the chosen devices and volumes into the media pipelines.
     pub fn apply_devices(&self) {
         crate::motion::apply(self);
+        crate::interface_size::apply(self.interface_size);
         crate::smooth_scroll::set(self.smooth_scrolling);
         kc_media::processing::set(self.voice_processing());
         kc_media::audio::set_sending(kc_media::audio::Sending {

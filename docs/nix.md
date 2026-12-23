@@ -197,6 +197,7 @@ Kubecord uses when neither the app nor your configuration sets a value.
 | `media_in_window` | `true` | Features: open pictures, videos and GIFs over the window instead of in a window of their own. |
 | `animations` | `true` | Interface motion (menus, page changes, effects); the system's reduce-motion setting always wins. |
 | `motion_speed` | `"normal"` | How fast it is: `"fast"`, `"normal"` or `"relaxed"`. |
+| `interface_size` | `0` | The size of text, icons and pictures in percent of the system's, 75 to 200; `0` follows the system. |
 | `drag_wobble` | `"normal"` | How much what you drag swings from the pointer: `"off"`, `"gentle"`, `"normal"` or `"wild"`. |
 | `button_motion` | `true` | Buttons give when pressed and spring back. |
 | `arrival_motion` | `true` | People joining a voice channel, reactions and new messages move in. |

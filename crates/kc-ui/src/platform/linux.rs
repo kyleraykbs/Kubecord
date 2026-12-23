@@ -20,6 +20,9 @@ pub(crate) async fn picker_parent(window: &adw::ApplicationWindow) -> Option<kc_
     ashpd::WindowIdentifier::from_native(window).await
 }
 
+/// The desktop's own font is right.
+pub(crate) fn set_font() {}
+
 /// GLib makes sure there is only one Kubecord.
 pub(crate) const UNIQUE: gio::ApplicationFlags = gio::ApplicationFlags::empty();
 
