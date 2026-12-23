@@ -5,6 +5,7 @@ mod captcha;
 mod instance;
 mod picker;
 mod toasts;
+mod webview;
 
 use std::rc::Rc;
 
@@ -17,6 +18,7 @@ use crate::shell::AppState;
 pub(crate) use captcha::show_captcha;
 pub(crate) use instance::another_is_running;
 pub(crate) use toasts::{Notification, notify, withdraw};
+pub(crate) use webview::{Events, Setup, WebWindow};
 
 /// Windows draws no second title bar, so there is nothing to work around.
 pub(crate) const HAS_KDE_WORKAROUND: bool = false;
@@ -40,4 +42,7 @@ pub(crate) fn install(app: &Rc<AppState>) {
     instance::present_when_asked(app);
     toasts::register();
     kc_media::diagnose::log_computer();
+    if std::env::var("KUBECORD_DEMO").is_ok_and(|demo| demo == "captcha") {
+        gtk::glib::timeout_add_seconds_local_once(3, captcha::demo);
+    }
 }

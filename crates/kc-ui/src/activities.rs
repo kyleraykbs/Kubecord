@@ -290,7 +290,7 @@ fn prefetch_ticket(app: &Rc<AppState>, application_id: Snowflake, channel_id: Sn
 /// Hands `done` the proxy ticket for a window: the one asked for ahead of
 /// the launch (waiting for it if it is on its way), else a new one (joining
 /// an instance this session did not start).
-#[cfg_attr(not(feature = "activities"), allow(dead_code))]
+#[cfg_attr(not(any(windows, feature = "activities")), allow(dead_code))]
 fn take_ticket(
     app: &Rc<AppState>,
     application_id: Snowflake,
@@ -381,7 +381,7 @@ fn running_in(channel: Snowflake) -> Vec<Instance> {
 }
 
 /// Whether this session just closed `launch_id`'s window.
-#[cfg_attr(not(feature = "activities"), allow(dead_code))]
+#[cfg_attr(not(any(windows, feature = "activities")), allow(dead_code))]
 fn just_left(launch_id: &str) -> bool {
     LEFT.with_borrow_mut(|left| {
         left.retain(|_, (_, when)| when.elapsed() < LEFT_GRACE);
@@ -846,11 +846,11 @@ impl AppState {
                     let open = gtk::Button::with_label("Open");
                     open.add_css_class("kc-watch");
                     let launch = instance.launch_id.clone();
-                    #[cfg(feature = "activities")]
+                    #[cfg(any(windows, feature = "activities"))]
                     open.connect_clicked(move |_| {
                         frame::present(&launch);
                     });
-                    #[cfg(not(feature = "activities"))]
+                    #[cfg(not(any(windows, feature = "activities")))]
                     let _ = launch;
                     open.upcast()
                 } else if joined {
@@ -922,9 +922,9 @@ impl AppState {
                 self.refresh_game_invites(instance.channel_id);
             }
         }
-        #[cfg(feature = "activities")]
+        #[cfg(any(windows, feature = "activities"))]
         frame::update(self, account, instance, mine);
-        #[cfg(not(feature = "activities"))]
+        #[cfg(not(any(windows, feature = "activities")))]
         if mine {
             self.set_status("This build of Kubecord has no web view, so it cannot show Activities");
         }
@@ -1078,7 +1078,14 @@ impl AppState {
     }
 }
 
-#[cfg(feature = "activities")]
+#[cfg(all(not(windows), feature = "activities"))]
+#[path = "activity_webkit.rs"]
+mod shown;
+#[cfg(windows)]
+#[path = "activity_webview2.rs"]
+mod shown;
+
+#[cfg(any(windows, feature = "activities"))]
 mod frame {
     //! The window an Activity runs in, and the SDK's RPC.
 
@@ -1087,13 +1094,13 @@ mod frame {
     use std::rc::{Rc, Weak};
 
     use gtk::glib;
-    use gtk::prelude::*;
     use kc_core::Snowflake;
     use libadwaita as adw;
     use libadwaita::prelude::*;
     use serde_json::{Value, json};
-    use webkit6::prelude::*;
 
+
+    use super::shown::Shown;
     use super::{Instance, app_name};
     use crate::session::AccountId;
     use crate::shell::AppState;
@@ -1111,9 +1118,7 @@ mod frame {
         instance: RefCell<Instance>,
         name: String,
         frame_id: String,
-        window: adw::Window,
-        view: webkit6::WebView,
-        manager: webkit6::UserContentManager,
+        pub(super) shown: Shown,
         /// The parent page, once built, to load again on Reload with Mods.
         page: RefCell<Option<String>>,
         subscriptions: RefCell<HashSet<String>>,
@@ -1124,34 +1129,6 @@ mod frame {
     thread_local! {
         /// Open windows, by launch id.
         static FRAMES: RefCell<HashMap<String, Rc<Frame>>> = RefCell::new(HashMap::new());
-        /// One browsing session for every Activity: their sign-ins and
-        /// saved games outlive a window.
-        static SESSION: webkit6::NetworkSession = network_session();
-    }
-
-    fn network_session() -> webkit6::NetworkSession {
-        let session = kc_core::paths::data_dir()
-            .ok()
-            .map(|dir| dir.join("activities"))
-            .and_then(|dir| {
-                std::fs::create_dir_all(&dir).ok()?;
-                let cache = glib::user_cache_dir().join("kubecord").join("activities");
-                let session = webkit6::NetworkSession::new(dir.to_str(), cache.to_str());
-                if let Some(cookies) = session.cookie_manager() {
-                    cookies.set_persistent_storage(
-                        dir.join("cookies.sqlite").to_str()?,
-                        webkit6::CookiePersistentStorage::Sqlite,
-                    );
-                }
-                Some(session)
-            })
-            .unwrap_or_else(webkit6::NetworkSession::new_ephemeral);
-        // The Activity is a frame inside our page: its own cookies are
-        // third-party ones.
-        if let Some(cookies) = session.cookie_manager() {
-            cookies.set_accept_policy(webkit6::CookieAcceptPolicy::Always);
-        }
-        session
     }
 
     /// Opens, refreshes or closes `instance`'s window as this session joins
@@ -1162,7 +1139,7 @@ mod frame {
             (Some(frame), true) => frame.participants_changed(instance),
             (Some(frame), false) => {
                 frame.gone.set(true);
-                frame.window.close();
+                frame.shown.close();
             }
             (None, true) if super::just_left(&instance.launch_id) => {
                 tracing::info!(launch = %instance.launch_id, "activity still lists us after we left; not reopening");
@@ -1175,71 +1152,25 @@ mod frame {
     /// Brings `launch_id`'s window to the front.
     pub(super) fn present(launch_id: &str) {
         if let Some(frame) = FRAMES.with_borrow(|frames| frames.get(launch_id).cloned()) {
-            frame.window.present();
+            frame.shown.present();
         }
     }
 
     fn open_frame(app: &Rc<AppState>, account: AccountId, instance: Instance) {
         let name = app_name(instance.application_id).unwrap_or_else(|| "Activity".to_owned());
         tracing::info!(app = %instance.application_id, launch = %instance.launch_id, %name, "opening an activity");
-        let manager = webkit6::UserContentManager::new();
-        manager.register_script_message_handler("kubecord", None);
-        let view = SESSION.with(|session| {
-            webkit6::WebView::builder()
-                .user_content_manager(&manager)
-                .network_session(session)
-                .build()
-        });
-        view.set_vexpand(true);
-        view.set_hexpand(true);
-        view.set_background_color(&gtk::gdk::RGBA::BLACK);
-        let inspector = app.capture.borrow().activity_inspector;
-        install_mods(
-            &manager,
-            &app.capture.borrow().enabled_activity_mods,
-            instance.application_id,
-        );
-        if let Some(settings) = WebViewExt::settings(&view) {
-            settings.set_user_agent(Some(kc_core::super_properties::user_agent()));
-            settings.set_enable_developer_extras(inspector);
-            // Development aid: the Activity's console on stdout.
-            settings.set_enable_write_console_messages_to_stdout(
-                std::env::var_os("KUBECORD_ACTIVITY_CONSOLE").is_some(),
-            );
-            settings.set_hardware_acceleration_policy(webkit6::HardwareAccelerationPolicy::Always);
-            settings.set_enable_webgl(true);
-            settings.set_media_playback_requires_user_gesture(false);
-            settings.set_enable_fullscreen(true);
-        }
-
-        let window = adw::Window::new();
-        window.set_title(Some(&name));
-        window.set_default_size(1100, 720);
-        if let Some(application) = app.window.application() {
-            window.set_application(Some(&application));
-        }
-        let header = adw::HeaderBar::new();
-        let reload = gtk::Button::from_icon_name("view-refresh-symbolic");
-        reload.set_tooltip_text(Some("Reload with Mods"));
-        header.pack_start(&reload);
-        let inspect = gtk::Button::from_icon_name("system-search-symbolic");
-        inspect.set_tooltip_text(Some("Web Inspector"));
-        inspect.set_visible(inspector);
-        header.pack_start(&inspect);
-        let toolbar = adw::ToolbarView::new();
-        toolbar.add_top_bar(&header);
-        toolbar.set_content(Some(&view));
-        window.set_content(Some(&toolbar));
-
+        let slot: Rc<RefCell<Weak<Frame>>> = Rc::default();
+        let Some(shown) = Shown::open(app, &name, instance.application_id, slot.clone()) else {
+            app.set_status("Activities need a web view, which could not be opened");
+            return;
+        };
         let frame = Rc::new(Frame {
             app: Rc::downgrade(app),
             account,
             instance: RefCell::new(instance.clone()),
             name,
             frame_id: glib::uuid_string_random().to_string(),
-            window: window.clone(),
-            view: view.clone(),
-            manager: manager.clone(),
+            shown,
             page: RefCell::new(None),
             subscriptions: RefCell::new(HashSet::new()),
             gone: Cell::new(false),
@@ -1248,32 +1179,8 @@ mod frame {
             frames.insert(instance.launch_id.clone(), frame.clone());
         });
 
-        let weak = Rc::downgrade(&frame);
-        manager.connect_script_message_received(Some("kubecord"), move |_, value| {
-            if let Some(frame) = weak.upgrade() {
-                frame.received(&value.to_str());
-            }
-        });
-        let weak = Rc::downgrade(&frame);
-        reload.connect_clicked(move |_| {
-            if let Some(frame) = weak.upgrade() {
-                frame.reload_with_mods();
-            }
-        });
-        let shown = view.downgrade();
-        inspect.connect_clicked(move |_| {
-            if let Some(inspector) = shown.upgrade().and_then(|view| view.inspector()) {
-                inspector.show();
-            }
-        });
-        let weak = Rc::downgrade(&frame);
-        window.connect_close_request(move |_| {
-            if let Some(frame) = weak.upgrade() {
-                frame.closed();
-            }
-            glib::Propagation::Proceed
-        });
-        window.present();
+        *slot.borrow_mut() = Rc::downgrade(&frame);
+        frame.shown.present();
 
         // The proxy ticket lets the Activity's servers know who is asking;
         // it was asked for before the launch.
@@ -1294,65 +1201,10 @@ mod frame {
                     &frame.frame_id,
                     dark,
                 );
-                frame
-                    .view
-                    .load_html(&page, Some("https://discord.com/activities"));
+                frame.shown.load(&page);
                 frame.page.replace(Some(page));
             },
         );
-    }
-
-    /// Adds the switched-on mods that run in `application_id` to an
-    /// Activity's view: their scripts and styles, in the Activity's frame
-    /// only (never the parent page). Their files are read now.
-    fn install_mods(
-        manager: &webkit6::UserContentManager,
-        enabled: &[String],
-        application_id: Snowflake,
-    ) {
-        use crate::activity_mods::{RunAt, World};
-        manager.remove_all_scripts();
-        manager.remove_all_style_sheets();
-        let frame = format!("https://{application_id}.discordsays.com/*");
-        let allow = [frame.as_str()];
-        for found in crate::activity_mods::enabled_for(application_id, enabled) {
-            let (scripts, styles) = match found.sources() {
-                Ok(sources) => sources,
-                Err(error) => {
-                    tracing::warn!(activity_mod = %found.id, %error, "activity mod not loaded");
-                    continue;
-                }
-            };
-            let time = match found.run_at {
-                RunAt::Start => webkit6::UserScriptInjectionTime::Start,
-                RunAt::End => webkit6::UserScriptInjectionTime::End,
-            };
-            let frames = webkit6::UserContentInjectedFrames::AllFrames;
-            for source in &scripts {
-                let script = match found.world {
-                    World::Page => webkit6::UserScript::new(source, frames, time, &allow, &[]),
-                    World::Isolated => webkit6::UserScript::for_world(
-                        source,
-                        frames,
-                        time,
-                        &format!("kubecord-mod-{}", found.id),
-                        &allow,
-                        &[],
-                    ),
-                };
-                manager.add_script(&script);
-            }
-            for source in &styles {
-                manager.add_style_sheet(&webkit6::UserStyleSheet::new(
-                    source,
-                    frames,
-                    webkit6::UserStyleLevel::User,
-                    &allow,
-                    &[],
-                ));
-            }
-            tracing::info!(activity_mod = %found.id, app = %application_id, "activity mod loaded");
-        }
     }
 
     /// The parent page: the Activity in a frame, as the official client
@@ -1479,13 +1331,8 @@ frame.src = {src_js};
         /// Posts `[opcode, payload]` to the Activity.
         fn post(&self, opcode: u64, payload: Value) {
             let message = json!([opcode, payload]).to_string();
-            self.view.evaluate_javascript(
-                &format!("window.kcDeliver && window.kcDeliver({message});"),
-                None,
-                None,
-                gtk::gio::Cancellable::NONE,
-                |_| {},
-            );
+            self.shown
+                .run(&format!("window.kcDeliver && window.kcDeliver({message});"));
         }
 
         fn reply(&self, cmd: &str, nonce: &Value, data: Value) {
@@ -1512,7 +1359,7 @@ frame.src = {src_js};
         }
 
         /// A message from the Activity, as the page forwarded it.
-        fn received(self: &Rc<Self>, text: &str) {
+        pub(super) fn received(self: &Rc<Self>, text: &str) {
             let Ok(Value::Array(message)) = serde_json::from_str::<Value>(text) else {
                 return;
             };
@@ -1536,7 +1383,7 @@ frame.src = {src_js};
                     {
                         app.set_status(&format!("{} closed: {why}", self.name));
                     }
-                    self.window.close();
+                    self.shown.close();
                 }
                 _ => {}
             }
@@ -1650,7 +1497,7 @@ frame.src = {src_js};
                     let url = args["url"].as_str().unwrap_or_default();
                     let opened = url.starts_with("https://") || url.starts_with("http://");
                     if opened {
-                        crate::widgets::open_uri(Some(self.window.upcast_ref()), url);
+                        crate::widgets::open_uri(Some(&self.shown.parent(&app)), url);
                     }
                     self.reply(cmd, &nonce, json!({ "opened": opened }));
                 }
@@ -1874,7 +1721,7 @@ frame.src = {src_js};
                             frame.error(CMD, &nonce, OAUTH2_ERROR, "User declined authorization");
                         }
                     });
-                    dialog.present(Some(&frame.window));
+                    dialog.present(Some(&frame.shown.parent(&app)));
                 },
             );
         }
@@ -1938,20 +1785,16 @@ frame.src = {src_js};
 
         /// Reads the mods again (files and switches) and reloads the
         /// Activity with them.
-        fn reload_with_mods(&self) {
+        pub(super) fn reload_with_mods(&self) {
             let Some(app) = self.app() else {
                 return;
             };
             let application_id = self.instance.borrow().application_id;
-            install_mods(
-                &self.manager,
-                &app.capture.borrow().enabled_activity_mods,
-                application_id,
-            );
+            self.shown
+                .set_mods(&app.capture.borrow().enabled_activity_mods, application_id);
             if let Some(page) = self.page.borrow().as_deref() {
                 self.subscriptions.borrow_mut().clear();
-                self.view
-                    .load_html(page, Some("https://discord.com/activities"));
+                self.shown.load(page);
             }
         }
 
@@ -1970,7 +1813,7 @@ frame.src = {src_js};
 
         /// The window is going: leave the instance (unless it already let
         /// us go) and forget the frame.
-        fn closed(&self) {
+        pub(super) fn closed(&self) {
             let instance = self.instance.borrow().clone();
             FRAMES.with_borrow_mut(|frames| {
                 frames.remove(&instance.launch_id);
@@ -2274,7 +2117,7 @@ mod tests {
         assert_eq!(launch_failure(1), None);
     }
 
-    #[cfg(feature = "activities")]
+    #[cfg(any(windows, feature = "activities"))]
     #[test]
     fn the_host_page_frames_the_activity_as_discord_does() {
         let instance = Instance {
