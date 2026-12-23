@@ -1257,6 +1257,7 @@ impl AppState {
         boost.add_mark(100.0, gtk::PositionType::Bottom, Some("100%"));
         boost.set_draw_value(true);
         boost.set_value_pos(gtk::PositionType::Right);
+        boost.add_css_class("kc-setting-slider");
         boost.set_format_value_func(|_, value| format!("{value:.0}%"));
         boost.set_hexpand(true);
         boost_box.append(&boost);

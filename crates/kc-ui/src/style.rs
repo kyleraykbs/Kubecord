@@ -994,6 +994,28 @@ button.kc-link-button:hover {
     color: @accent_color;
 }
 
+/* A paragraph field in an app's form: drawn like the entries beside it. */
+scrolledwindow.kc-form-text {
+    border-radius: 9px;
+    background-color: alpha(currentColor, 0.1);
+}
+
+scrolledwindow.kc-form-text textview,
+scrolledwindow.kc-form-text textview > text {
+    background: none;
+}
+
+scrolledwindow.kc-form-text:focus-within {
+    outline: 2px solid alpha(@accent_color, 0.5);
+    outline-offset: -2px;
+}
+
+/* Room between a slider's handle and the value beside it, which touched at
+   the top of the scale. */
+.kc-setting-slider > value {
+    margin-left: 18px;
+}
+
 /* The note on someone's profile: a paragraph box. */
 textview.kc-note {
     border-radius: 6px;

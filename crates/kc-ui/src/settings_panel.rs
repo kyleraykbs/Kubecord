@@ -355,7 +355,9 @@ impl AppState {
 
         let breakpoint = adw::Breakpoint::new(adw::BreakpointCondition::new_length(
             adw::BreakpointConditionLengthType::MaxWidth,
-            600.0,
+            // Under this the pages (two columns on Voice) no longer fit
+            // beside the categories in a large font.
+            700.0,
             adw::LengthUnit::Sp,
         ));
         breakpoint.add_setter(&split, "collapsed", Some(&true.to_value()));
@@ -579,6 +581,7 @@ impl AppState {
         scale.set_value(f64::from(self.capture.borrow().sound_level(key)) * 100.0);
         scale.set_draw_value(true);
         scale.set_value_pos(gtk::PositionType::Right);
+        scale.add_css_class("kc-setting-slider");
         scale.set_format_value_func(|_, value| format!("{value:.0}%"));
         scale.set_width_request(160);
         scale.set_valign(gtk::Align::Center);
@@ -654,6 +657,7 @@ impl AppState {
         volume.set_value(f64::from(self.capture.borrow().sound_volume) * 100.0);
         volume.set_draw_value(true);
         volume.set_value_pos(gtk::PositionType::Right);
+        volume.add_css_class("kc-setting-slider");
         volume.set_format_value_func(|_, value| format!("{value:.0}%"));
         volume.set_hexpand(true);
         volume.set_width_request(220);
@@ -680,6 +684,7 @@ impl AppState {
         );
         board.set_draw_value(true);
         board.set_value_pos(gtk::PositionType::Right);
+        board.add_css_class("kc-setting-slider");
         board.set_format_value_func(|_, value| format!("{value:.0}%"));
         board.set_hexpand(true);
         board.set_width_request(220);
@@ -2213,6 +2218,7 @@ impl AppState {
         scale.set_value(f64::from(current.input_threshold_db));
         scale.set_draw_value(true);
         scale.set_value_pos(gtk::PositionType::Right);
+        scale.add_css_class("kc-setting-slider");
         scale.set_format_value_func(|_, value| format!("{value:.0} dB"));
         scale.set_hexpand(true);
         scale.set_tooltip_text(Some("Sound quieter than this is not sent"));
@@ -3144,6 +3150,9 @@ pub(crate) fn page_box() -> gtk::Box {
 fn page_scroll(page: &gtk::Box) -> gtk::ScrolledWindow {
     let clamp = adw::Clamp::new();
     clamp.set_maximum_size(900);
+    // The same column on every page: below the maximum a clamp otherwise
+    // eases each page to a width of its own.
+    clamp.set_tightening_threshold(900);
     clamp.set_child(Some(page));
     let scroll = gtk::ScrolledWindow::new();
     scroll.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
@@ -3251,6 +3260,7 @@ fn volume_scale(volume: f32) -> gtk::Scale {
     scale.add_mark(100.0, gtk::PositionType::Bottom, None);
     scale.set_draw_value(true);
     scale.set_value_pos(gtk::PositionType::Right);
+    scale.add_css_class("kc-setting-slider");
     scale.set_format_value_func(|_, value| format!("{value:.0}%"));
     scale.set_hexpand(true);
     scale

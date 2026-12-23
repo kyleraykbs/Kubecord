@@ -147,7 +147,8 @@ fn text_input(input: &Value, changed: Rc<dyn Fn()>) -> (gtk::Widget, Box<dyn Fn(
         frame.set_min_content_height(96);
         frame.set_max_content_height(200);
         frame.set_propagate_natural_height(true);
-        frame.add_css_class("card");
+        frame.add_css_class("kc-form-text");
+        frame.set_overflow(gtk::Overflow::Hidden);
         let buffer = view.buffer();
         let read = Box::new(move || {
             buffer

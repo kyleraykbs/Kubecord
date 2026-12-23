@@ -430,6 +430,11 @@ impl AppState {
                     "None chosen"
                 });
                 thumbnail.set_visible(texture.is_some());
+                // The row's box for prefixes keeps its margin while empty,
+                // which set this title in from the one above.
+                if let Some(prefixes) = thumbnail.parent() {
+                    prefixes.set_visible(texture.is_some());
+                }
                 thumbnail.set_paintable(texture.as_ref());
             }
         };

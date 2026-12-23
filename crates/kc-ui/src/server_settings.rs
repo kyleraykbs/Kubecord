@@ -335,6 +335,9 @@ fn page_box() -> gtk::Box {
 fn page_scroll(page: &gtk::Box) -> gtk::ScrolledWindow {
     let clamp = adw::Clamp::new();
     clamp.set_maximum_size(760);
+    // The same column on every page: below the maximum a clamp otherwise
+    // eases each page to a width of its own.
+    clamp.set_tightening_threshold(760);
     clamp.set_child(Some(page));
     let scroll = gtk::ScrolledWindow::new();
     scroll.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
@@ -496,7 +499,9 @@ impl AppState {
         )));
         split.set_content(Some(&content_page));
         split.set_min_sidebar_width(200.0);
-        split.set_max_sidebar_width(240.0);
+        // Room for "Transfer & Delete" in a wide font.
+        split.set_max_sidebar_width(280.0);
+        split.set_sidebar_width_fraction(0.3);
         split.set_show_content(true);
 
         let ids: Vec<(&'static str, &'static str)> = shown
@@ -541,7 +546,7 @@ impl AppState {
 
         let breakpoint = adw::Breakpoint::new(adw::BreakpointCondition::new_length(
             adw::BreakpointConditionLengthType::MaxWidth,
-            600.0,
+            700.0,
             adw::LengthUnit::Sp,
         ));
         breakpoint.add_setter(&split, "collapsed", Some(&true.to_value()));
@@ -1708,6 +1713,7 @@ impl AppState {
         title.set_hexpand(true);
         header.append(&title);
         let create = gtk::Button::with_label("Create Invite");
+        create.add_css_class("suggested-action");
         create.add_css_class("pill");
         let app = self.clone();
         let guild = panel.guild;
