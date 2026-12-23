@@ -1617,10 +1617,9 @@ Demos: `KUBECORD_DEMO=places-…` (list at the top of `demo.rs`).
   in it, ever. kc-ui re-exports the old paths (`crate::session`,
   `crate::rich`, ...), so desktop code reads as before.
   - Media is behind `kc_app::media`: with the `gstreamer` feature (kc-ui turns
-    it on) that is kc-media itself; without, `media/none.rs`, where no camera,
-    screen or video can be opened, and `media/plugged.rs` for a call's sound.
-    A new platform adds its own module there; whatever `session.rs` newly uses of kc-media needs a stand-in in
-    `none.rs`, or only the Android build breaks.
+    it on) that is kc-media itself; without, `media/plugged.rs`, where the app
+    records, plays, captures and encodes. Whatever `session.rs` newly uses of
+    kc-media needs its counterpart there, or only the Android build breaks.
   - Test it with `cargo test -p kc-app --features kc-app/gstreamer`: one test
     needs a real `is_keyframe`.
   - Interface work from a task is `UiEvent::Run`, a closure over `&dyn Any`;
@@ -1689,8 +1688,7 @@ Demos: `KUBECORD_DEMO=places-…` (list at the top of `demo.rs`).
 
 ## Calls on Android (2026-12-22)
 
-Audio only: no video and no screen share, and no stage channels. Not yet
-tried in a real call.
+No stage channels. Video is under "Video on Android" below.
 
 - **kc-audio** is what both platforms do with sound and has no GStreamer: the
   gate, the encoder and its settings (`send.rs`), buffering, decoding and
@@ -1731,6 +1729,50 @@ tried in a real call.
   `adb shell am instrument -w io.github.kyleraykbs.kubecord.calltest.test/androidx.test.runner.AndroidJUnitRunner`.
   It is its own application, offline, beside the real one. It uses the
   microphone for a few seconds, and takes the audio focus (music pauses).
+
+## Video on Android (2026-12-22)
+
+Cameras, screen shares and watching streams. Tried on a phone without a call;
+not yet in a real one.
+
+- **kc-video** is what both platforms do with video and has no GStreamer: the
+  bitrate controller (`adapt.rs`), making a capture follow it (`steer.rs`),
+  keyframe spacing, `h264::conform`, the settings and `VideoFeed`. kc-media
+  re-exports it. `plug.rs` is for a platform with its own codecs: `Phone` is
+  told to start, change and stop captures and hands frames back (`encoded`);
+  arriving video waits in `Incoming` for `next`.
+- **All that is said to Discord is still `session.rs`'s**, the same commands as
+  the desktop's. The phone only passes a `PreparedCapture`, as the desktop's
+  share popup does. As on the desktop there are no Nitro limits; the phone
+  refuses by itself, saying why, where the account lacks the Video permission.
+- **Nothing starts by itself.** `cameraOn` and `screenOn` in `CallCapture.kt`
+  are set only by a tap, and `start` refuses a capture without them.
+- **One path for camera and screen** (`Capturing`): a `SurfaceTexture`, drawn
+  by OpenGL at a steady rate into the encoder, the last picture again when
+  nothing moved. Not the virtual display straight into the encoder: a still
+  screen gives no pictures, the session gives up a capture that is quiet for
+  10 s, and RTP time is counted in frames.
+- **Turning.** Android delivers a camera's pictures upright for the phone and
+  the front one mirrored; `cameraTurn` and `Projector.placing` undo the mirror
+  and turn by how the phone is held (also with rotation locked). Only our own
+  tile is mirrored. A turn, or another size or framerate, is a new encoder in
+  the same stream; a new bitrate is not.
+- **The screen**: consent, then the service with the mediaProjection type,
+  then `getMediaProjection`, in that order or Android throws; one virtual
+  display per consent, resized when the screen turns. Android's own stop
+  button arrives as `onStop`. App sound excludes our own uid, because the call
+  plays as media to Bluetooth and would echo.
+- **Our own camera tile is decoded from what is sent** (the sessions' own
+  preview). Our own screen is not shown: its feed is taken and dropped.
+- **Decoders** (`LivePictures.kt`) run as long as the video does, on screen or
+  not: a stopped one would wait for a keyframe nobody asks for.
+- `VideoChoices.kt` keeps the quality; `VideoQualitySettings()` is its part of
+  a settings page.
+- Leaving with something to watch makes a small window (picture in picture);
+  closing that, or the enlarged stream, stops watching.
+- Tests: `VideoOnPhoneTest` is part of the calltest build (it opens the camera
+  for a few seconds). Sharing the screen needs someone to agree, so it runs
+  only with `-e consent true`.
 
 ## Opening a DM without a hitch, one spinner, the rail's bar (2026-12-22)
 

@@ -15,6 +15,7 @@ kc-gateway.workspace = true
 kc-http.workspace = true
 kc-media = { workspace = true, optional = true }
 kc-state.workspace = true
+kc-video.workspace = true
 kc-voice.workspace = true
 rusqlite = { version = "0.43.0", features = ["bundled"] }
 serde.workspace = true

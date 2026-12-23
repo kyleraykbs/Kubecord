@@ -12,4 +12,6 @@ pub mod view;
 #[cfg(target_os = "android")]
 mod android;
 #[cfg(target_os = "android")]
+mod picture;
+#[cfg(target_os = "android")]
 mod sound;

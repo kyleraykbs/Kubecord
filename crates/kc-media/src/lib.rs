@@ -2,12 +2,9 @@
 
 pub mod audio;
 pub mod decode;
-pub mod delay;
 pub mod devices;
 pub mod error;
-pub mod adapt;
 pub mod lottie;
-pub mod h264;
 pub mod mjpeg;
 pub mod portal;
 pub mod processing;
@@ -19,6 +16,8 @@ pub mod thumbnail;
 mod apm;
 pub mod video;
 pub mod voice_message;
+
+pub use kc_video::{adapt, delay, h264};
 
 pub use error::{Error, Result};
 

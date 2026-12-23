@@ -36,6 +36,7 @@ class CallCenter(private val app: Application, val model: AppModel) {
     private val calls = model.calls
     private val scope: CoroutineScope = MainScope()
     val sound = CallSoundChoice(app).apply { onChange = { calls.sound = it } }
+    val capture = CallCapture(app, calls)
 
     private var rung: Ring? = null
     private var picture: Job? = null
@@ -58,6 +59,7 @@ class CallCenter(private val app: Application, val model: AppModel) {
             ),
         )
         calls.onChange = ::changed
+        calls.onCameraFailed = capture::endCamera
         instance = this
     }
 
@@ -75,6 +77,7 @@ class CallCenter(private val app: Application, val model: AppModel) {
                 picture = scope.launch { picture(ring.avatar)?.let { show(ring, it) } }
             }
         }
+        capture.callChanged()
         val service = CallService.running
         if (service != null) service.update() else if (calls.call != null) startService()
     }
@@ -159,6 +162,7 @@ class CallCenter(private val app: Application, val model: AppModel) {
         const val DECLINE = "decline"
         const val LEAVE = "leave"
         const val MUTE = "mute"
+        const val STOP_SHARE = "stopShare"
 
         /** The process's own; made with the application. */
         var instance: CallCenter? = null
@@ -174,6 +178,7 @@ class CallReceiver : BroadcastReceiver() {
         when (intent.action) {
             CallCenter.DECLINE -> calls.decline(channel)
             CallCenter.LEAVE -> calls.leave()
+            CallCenter.STOP_SHARE -> CallCenter.instance?.capture?.stopShare()
             CallCenter.MUTE -> calls.mute(calls.call?.muted != true)
         }
     }

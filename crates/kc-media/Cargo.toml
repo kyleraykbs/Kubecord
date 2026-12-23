@@ -15,6 +15,7 @@ gstreamer-app.workspace = true
 gstreamer-video.workspace = true
 kc-audio.workspace = true
 kc-core.workspace = true
+kc-video.workspace = true
 kc-voice.workspace = true
 libc = "0.2"
 opus2.workspace = true

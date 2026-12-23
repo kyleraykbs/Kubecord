@@ -2152,6 +2152,7 @@ dependencies = [
  "kc-gateway",
  "kc-http",
  "kc-state",
+ "kc-video",
  "serde",
  "serde_json",
  "tokio",
@@ -2170,6 +2171,7 @@ dependencies = [
  "kc-http",
  "kc-media",
  "kc-state",
+ "kc-video",
  "kc-voice",
  "rusqlite",
  "serde",
@@ -2251,6 +2253,7 @@ dependencies = [
  "gstreamer-video",
  "kc-audio",
  "kc-core",
+ "kc-video",
  "kc-voice",
  "libc",
  "opus2",
@@ -2331,6 +2334,15 @@ dependencies = [
  "wayland-protocols-plasma",
  "webkit6",
  "woff2-patched",
+]
+
+[[package]]
+name = "kc-video"
+version = "2.1.1"
+dependencies = [
+ "kc-voice",
+ "parking_lot 0.12.5",
+ "tracing",
 ]
 
 [[package]]

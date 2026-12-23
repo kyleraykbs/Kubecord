@@ -26,7 +26,11 @@ data class CallPerson(
     val serverDeafened: Boolean = false,
     val streaming: Boolean = false,
     val video: Boolean = false,
+    /** Their arriving videos, for [LivePictures]; none before the first picture. */
+    val camera: Long? = null,
+    val stream: Long? = null,
     val volume: Float = 1f,
+    val streamVolume: Float = 1f,
 )
 
 @Immutable @Serializable
@@ -42,6 +46,13 @@ data class Call(
     val canJoin: Boolean = true,
     val refusal: String? = null,
     val since: Long? = null,
+    /** Our camera is on. */
+    val camera: Boolean = false,
+    /** Our own share: `off`, `starting` or `live`. */
+    val share: String = "off",
+    /** Whose stream is open. */
+    val watching: String? = null,
+    val canShare: Boolean = true,
     val people: List<CallPerson> = emptyList(),
 )
 
@@ -57,6 +68,9 @@ data class Ring(
 
 @Serializable
 private data class Speaking(val user: String, val speaking: Boolean)
+
+@Serializable
+private data class Trouble(val text: String)
 
 @Serializable
 private data class RingStopped(val channel: String)
@@ -98,9 +112,19 @@ class CallModel(private val scope: CoroutineScope, private val order: CoroutineD
     var preview by mutableStateOf<Call?>(null)
         private set
     var sound by mutableStateOf(SoundState())
+    /** What just went wrong with our camera or share, for the call screen. */
+    var trouble by mutableStateOf<String?>(null)
+        private set
+
+    fun trouble(text: String?) {
+        trouble = text
+    }
 
     /** The phone's side of calls: told when [call] or [ring] changed. */
     var onChange: () -> Unit = {}
+
+    /** Told when our camera did not start. */
+    var onCameraFailed: () -> Unit = {}
 
     private var server: String? = null
     private var looking: String? = null
@@ -108,6 +132,8 @@ class CallModel(private val scope: CoroutineScope, private val order: CoroutineD
     /** An event of the Rust side; false when it is not about calls. */
     fun onEvent(type: String, event: String): Boolean {
         when (type) {
+            "callTrouble" -> json.decodeFromString<Trouble>(event).let { scope.launch { trouble = it.text } }
+            "cameraFailed" -> scope.launch { onCameraFailed() }
             "callsChanged" -> scope.launch { refresh() }
             "ring" -> json.decodeFromString<Ring>(event).let { scope.launch { ringing(it) } }
             "ringStopped" -> json.decodeFromString<RingStopped>(event).let { scope.launch { stopped(it.channel) } }
@@ -133,7 +159,11 @@ class CallModel(private val scope: CoroutineScope, private val order: CoroutineD
 
     private suspend fun refresh() {
         val now = read<Call>("call")
-        if (now == null) speaking.clear()
+        if (now == null) {
+            speaking.clear()
+            trouble = null
+        }
+        LivePictures.keep(now?.people.orEmpty().flatMap { listOfNotNull(it.camera, it.stream) }.toSet())
         val changed = now != call
         call = now
         server?.let { readPeople(it) }
@@ -173,6 +203,21 @@ class CallModel(private val scope: CoroutineScope, private val order: CoroutineD
     fun deafen(deafened: Boolean) = tell("deafen", "deafened" to deafened)
     fun setVolume(person: String, volume: Float) = tell("userVolume", "user" to person, "volume" to volume.toDouble())
 
+    /** Each [then] hears, on the main thread, whether it will be tried. */
+    fun camera(quality: VideoQuality, then: (Boolean) -> Unit) = tell("camera", "quality" to quality.asked(), then = then)
+    fun cameraOff() = tell("cameraOff")
+    fun share(quality: VideoQuality, sound: Boolean, then: (Boolean) -> Unit) =
+        tell("share", "quality" to quality.asked(), "sound" to sound, then = then)
+    fun tuneShare(quality: VideoQuality, sound: Boolean) = tell("tuneShare", "quality" to quality.asked(), "sound" to sound)
+    fun stopShare() = tell("stopShare")
+
+    /** Opens someone's stream; it is joined only now. */
+    fun watchStream(person: String) = tell("watch", "user" to person)
+    fun stopWatching() {
+        if (call?.watching != null) tell("stopWatching")
+    }
+    fun setStreamVolume(person: String, volume: Float) = tell("streamVolume", "user" to person, "volume" to volume.toDouble())
+
     fun decline(channel: String) {
         stopped(channel)
         tell("declineCall", "channel" to channel)
@@ -188,8 +233,11 @@ class CallModel(private val scope: CoroutineScope, private val order: CoroutineD
     private suspend inline fun <reified T : Any> read(what: String, vararg fields: Pair<String, Any?>): T? =
         withContext(order) { json.decodeFromString(serializer<T?>(), bridge.ask(what, *fields)) }
 
-    private fun tell(what: String, vararg fields: Pair<String, Any?>) {
-        scope.launch(order) { bridge.ask(what, *fields) }
+    private fun tell(what: String, vararg fields: Pair<String, Any?>, then: ((Boolean) -> Unit)? = null) {
+        scope.launch {
+            val answer = withContext(order) { bridge.ask(what, *fields) }
+            then?.invoke(answer == "true")
+        }
     }
 
     companion object {
