@@ -69,42 +69,42 @@ fn idles_run_beside(count: usize) {
     }
     assert!(waits.iter().all(|&wait| wait < 300), "waited {waits:?} ms");
     assert!(frames.iter().all(|&frames| frames >= 8), "frames {frames:?}");
+}
 
-    /// A timer keeps its pace with nobody touching the computer, with a
-    /// window that stands still and with one that always moves.
-    #[gtk::test]
-    fn timers_run_without_input() {
-        use std::cell::RefCell;
-        for moves in [false, true] {
-            let window = gtk::Window::new();
-            window.set_child(Some(&gtk::Label::new(Some("still"))));
-            window.present();
-            if moves {
-                window.add_tick_callback(|window, _| {
-                    window.queue_draw();
-                    glib::ControlFlow::Continue
-                });
-            }
-            let ticks: Rc<RefCell<Vec<Duration>>> = Rc::default();
-            let last = RefCell::new(Instant::now());
-            let seen = ticks.clone();
-            let timer = glib::timeout_add_local(Duration::from_millis(100), move || {
-                seen.borrow_mut().push(last.replace(Instant::now()).elapsed());
+/// A timer keeps its pace with nobody touching the computer, with a
+/// window that stands still and with one that always moves.
+#[gtk::test]
+fn timers_run_without_input() {
+    use std::cell::RefCell;
+    for moves in [false, true] {
+        let window = gtk::Window::new();
+        window.set_child(Some(&gtk::Label::new(Some("still"))));
+        window.present();
+        if moves {
+            window.add_tick_callback(|window, _| {
+                window.queue_draw();
                 glib::ControlFlow::Continue
             });
-            let context = glib::MainContext::default();
-            let until = Instant::now() + Duration::from_secs(4);
-            // Wakes the loop once at the end only.
-            glib::timeout_add_local_once(Duration::from_millis(4050), || {});
-            while Instant::now() < until {
-                context.iteration(true);
-            }
-            timer.remove();
-            window.destroy();
-            // The first ones wait for the window.
-            let late = ticks.borrow().iter().skip(3).max().copied().unwrap_or_default();
-            println!("moves={moves} ticks={} longest={late:?}", ticks.borrow().len());
-            assert!(ticks.borrow().len() >= 30 && late < Duration::from_millis(250), "{late:?}");
         }
+        let ticks: Rc<RefCell<Vec<Duration>>> = Rc::default();
+        let last = RefCell::new(Instant::now());
+        let seen = ticks.clone();
+        let timer = glib::timeout_add_local(Duration::from_millis(100), move || {
+            seen.borrow_mut().push(last.replace(Instant::now()).elapsed());
+            glib::ControlFlow::Continue
+        });
+        let context = glib::MainContext::default();
+        let until = Instant::now() + Duration::from_secs(4);
+        // Wakes the loop once at the end only.
+        glib::timeout_add_local_once(Duration::from_millis(4050), || {});
+        while Instant::now() < until {
+            context.iteration(true);
+        }
+        timer.remove();
+        window.destroy();
+        // The first ones wait for the window.
+        let late = ticks.borrow().iter().skip(3).max().copied().unwrap_or_default();
+        println!("moves={moves} ticks={} longest={late:?}", ticks.borrow().len());
+        assert!(ticks.borrow().len() >= 30 && late < Duration::from_millis(250), "{late:?}");
     }
 }
