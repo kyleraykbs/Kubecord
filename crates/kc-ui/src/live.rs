@@ -18,8 +18,11 @@ use kc_media::decode::{VideoDecoder, VideoFeed};
 /// And colours are shown as sent, as browsers do. GTK would convert them from
 /// a television's brightness curve to a computer screen's, which washes
 /// everything out: a grey of 128 was drawn as 140.
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub(crate) fn prepare_sink(sink: &gst::Element) {
+    // Windows' sink offers other memory; untested there.
+    if cfg!(not(target_os = "linux")) {
+        return;
+    }
     let Some(pad) = sink.static_pad("sink") else { return };
     // Pull: after the sink has answered.
     pad.add_probe(gst::PadProbeType::QUERY_DOWNSTREAM | gst::PadProbeType::PULL, |_, info| {
