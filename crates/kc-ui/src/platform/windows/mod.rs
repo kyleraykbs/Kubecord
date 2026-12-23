@@ -3,7 +3,10 @@
 
 mod activation;
 mod captcha;
+mod drawing;
 mod files;
+#[cfg(test)]
+mod frames;
 mod instance;
 mod picker;
 mod screens;
@@ -19,6 +22,7 @@ use libadwaita as adw;
 use crate::shell::AppState;
 
 pub(crate) use captcha::show_captcha;
+pub(crate) use drawing::choose as choose_renderer;
 pub(crate) use files::copy_file;
 pub(crate) use instance::another_is_running;
 pub(crate) use toasts::{Notification, notify, withdraw};
