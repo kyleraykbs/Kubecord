@@ -33,6 +33,7 @@ impl LoopingVideo {
         let sink = gst::ElementFactory::make("gtk4paintablesink")
             .build()
             .ok()?;
+        crate::live::take_plain_memory(&sink);
         let paintable = sink.property::<gdk::Paintable>("paintable");
         let uri = glib::filename_to_uri(path, None).ok()?;
         let pipeline = gst::ElementFactory::make("playbin")
@@ -245,7 +246,7 @@ fn queue_update(app: &Weak<AppState>) {
 }
 
 #[cfg(all(test, target_os = "linux"))]
-mod tests {
+pub(crate) mod tests {
     use std::time::{Duration, Instant};
 
     use super::*;
@@ -263,18 +264,117 @@ mod tests {
         made.set_state(gst::State::Playing).unwrap();
         made.bus().unwrap().timed_pop_filtered(gst::ClockTime::from_seconds(60), &[gst::MessageType::Eos]).unwrap();
         made.set_state(gst::State::Null).unwrap();
-        let shown = Rc::new(Cell::new(0));
-        let into = shown.clone();
-        let video = LoopingVideo::new(&file, move |paintable| into.set(paintable.intrinsic_width())).unwrap();
-        let began = Instant::now();
-        while shown.get() == 0 && began.elapsed() < Duration::from_secs(10) {
-            glib::MainContext::default().iteration(false);
-            std::thread::sleep(Duration::from_millis(1));
-        }
-        assert_eq!(shown.get(), 320);
+        let play = || {
+            let shown = Rc::new(Cell::new(0));
+            let into = shown.clone();
+            let video = LoopingVideo::new(&file, move |paintable| into.set(paintable.intrinsic_width())).unwrap();
+            let began = Instant::now();
+            while shown.get() == 0 && began.elapsed() < Duration::from_secs(10) {
+                glib::MainContext::default().iteration(false);
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            assert_eq!(shown.get(), 320);
+            video
+        };
+        // The first sets up OpenGL, which has buffers of its own.
+        drop(play());
+        let before = held().1;
+        let video = play();
         let elements = video.pipeline.downcast_ref::<gst::Bin>().unwrap().iterate_recurse();
         let names: Vec<_> = elements.into_iter().flatten().map(|element| element.name()).collect();
         assert!(names.iter().any(|name| name.starts_with("avdec_h264")), "{names:?}");
+        // In plain memory (see `take_plain_memory`).
+        assert!(held().1 <= before, "{} {before}", held().1);
         let _ = std::fs::remove_file(file);
+    }
+
+    /// What this process holds: resident memory (MB), DMABufs, fences.
+    pub(crate) fn held() -> (f64, usize, usize) {
+        let pages = std::fs::read_to_string("/proc/self/statm").unwrap();
+        let resident = pages.split(' ').nth(1).unwrap().parse::<f64>().unwrap() * 4096.0 / 1048576.0;
+        let targets: Vec<String> = std::fs::read_dir("/proc/self/fd")
+            .unwrap()
+            .flatten()
+            .filter_map(|file| Some(std::fs::read_link(file.path()).ok()?.display().to_string()))
+            .collect();
+        let count = |name: &str| targets.iter().filter(|target| target.contains(name)).count();
+        (resident, count("/dmabuf"), count("sync_file"))
+    }
+
+    /// Processor time this process has used, in seconds.
+    pub(crate) fn used() -> f64 {
+        // SAFETY: an all-zero rusage is valid, and the call fills it.
+        let usage = unsafe {
+            let mut usage: libc::rusage = std::mem::zeroed();
+            libc::getrusage(libc::RUSAGE_SELF, &mut usage);
+            usage
+        };
+        let time = |time: libc::timeval| time.tv_sec as f64 + time.tv_usec as f64 / 1e6;
+        time(usage.ru_utime) + time(usage.ru_stime)
+    }
+
+    #[gtk::test]
+    #[ignore = "a measurement"]
+    fn ended_gifs_leave_nothing() {
+        kc_media::init().unwrap();
+        let file = std::env::temp_dir().join(format!("kc-gifs-{}.mp4", std::process::id()));
+        let made = gst::parse::launch(&format!(
+            "videotestsrc num-buffers=60 pattern=ball ! video/x-raw,format=I420,width=498,height=280,framerate=30/1 ! x264enc \
+             ! h264parse ! mp4mux ! filesink location={}",
+            file.display()
+        ))
+        .unwrap();
+        made.set_state(gst::State::Playing).unwrap();
+        made.bus().unwrap().timed_pop_filtered(gst::ClockTime::from_seconds(60), &[gst::MessageType::Eos]).unwrap();
+        made.set_state(gst::State::Null).unwrap();
+        let picture = gtk::Picture::new();
+        let window = gtk::Window::builder().default_width(640).default_height(360).child(&picture).build();
+        window.present();
+        let turn = |for_ms: u64, until: &dyn Fn() -> bool| {
+            let began = Instant::now();
+            while !until() && began.elapsed() < Duration::from_millis(for_ms) {
+                glib::MainContext::default().iteration(false);
+                std::thread::sleep(Duration::from_micros(500));
+            }
+        };
+        turn(300, &|| false);
+        println!("drawing with {}", window.renderer().unwrap().type_());
+        let mut first_ms = Vec::new();
+        let mut seen = vec![held()];
+        for round in 1..=100 {
+            let ready = Rc::new(Cell::new(false));
+            let (into, target) = (ready.clone(), picture.clone());
+            let began = Instant::now();
+            let video = LoopingVideo::new(&file, move |paintable| {
+                target.set_paintable(Some(&paintable));
+                into.set(true);
+            })
+            .unwrap();
+            turn(5000, &|| ready.get());
+            assert!(ready.get());
+            first_ms.push(began.elapsed().as_secs_f32() * 1000.0);
+            if round == 100 {
+                // What playing one costs, over and over.
+                video.set_playing(true);
+                let (before, from) = (used(), Instant::now());
+                turn(4000, &|| false);
+                println!("playing one takes {:.1} % of a core", (used() - before) / from.elapsed().as_secs_f64() * 100.0);
+            }
+            video.set_playing(true);
+            turn(120, &|| false);
+            picture.set_paintable(None::<&gdk::Paintable>);
+            drop(video);
+            turn(20, &|| false);
+            if round % 25 == 0 {
+                seen.push(held());
+                let (memory, dmabufs, fences) = held();
+                println!("after {round}: {memory:.0} MB, {dmabufs} DMABufs, {fences} fences");
+            }
+        }
+        first_ms.sort_by(f32::total_cmp);
+        println!("first picture: median {:.1} ms, p95 {:.1} ms", first_ms[50], first_ms[95]);
+        let _ = std::fs::remove_file(file);
+        let (early, late) = (seen[1], seen[4]);
+        assert!(late.0 < early.0 + 30.0 && late.1 <= early.1 + 3 && late.2 <= early.2 + 3, "{seen:?}");
     }
 }
