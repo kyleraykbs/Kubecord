@@ -1,7 +1,7 @@
 # Trying Kubecord on Windows
 
 Thank you for testing! Kubecord is an app for Discord. Discord did not make it
-and has nothing to do with it. Nobody has run it on a real Windows PC before you, so some things
+and has nothing to do with it. Few people have run it on a real Windows PC, so some things
 will probably break. Finding out which is the point.
 
 You need Windows 10 or 11, about half an hour, and someone to call.
@@ -29,6 +29,13 @@ Your login stays on your PC, locked to your Windows user.
 
 **You should see** a window within about ten seconds. The very first time, sound and
 video can take up to a minute more to get ready.
+
+**The size should be right:** text and buttons about as big as in other programs. To
+try it, open Windows Settings, **System**, **Display**, and pick another **Scale** while
+Kubecord is open. It should change size at once and stay sharp. If you have two
+screens with different scales, drag Kubecord from one to the other.
+
+If you had Kubecord before, close it, then run the new file. You stay logged in.
 
 ## 2. Log in
 
