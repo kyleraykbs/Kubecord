@@ -80,6 +80,13 @@ class AppModel(
     val calls = CallModel(scope, order, bridge)
 
     private val noticeQueue = Channel<String>(Channel.BUFFERED)
+
+    /** Profiles, friends, member lists, server menus and the inbox. */
+    val people = PeopleModel(scope, order, bridge, noticeQueue::send, ::openChannel) {
+        wantedServer = it
+        openWantedServer()
+    }
+
     val notices = noticeQueue.receiveAsFlow()
 
     /** What changed while no screen was up. */
@@ -87,6 +94,7 @@ class AppModel(
 
     /** A channel to open once it is known. */
     private var wanted: String? = null
+    private var wantedServer: String? = null
     private var atNewest = false
 
     private var chatWidth = 300
@@ -105,7 +113,7 @@ class AppModel(
     override fun onEvent(event: String) {
         val text = event
         val event = json.decodeFromString<Event>(event)
-        if (calls.onEvent(event.type, text)) return
+        if (calls.onEvent(event.type, text) || people.onEvent(event.type, text)) return
         // Saved at once, even if the app is about to be closed.
         if (event.type == "signedIn") tokens.save(event.token, event.name)
         scope.launch {
@@ -119,6 +127,7 @@ class AppModel(
     }
 
     private suspend fun refresh(what: List<String>) {
+        what.forEach(people::changed)
         for (part in what) when (part) {
             "session" -> read<SessionState>("session")?.let { session = it }
             "login" -> read<LoginState>("login")?.let { login = it }
@@ -128,6 +137,7 @@ class AppModel(
             "messages" -> readChat()
             "typing" -> typing = read<String>("typingLine").orEmpty()
         }
+        if ("servers" in what) openWantedServer()
         if ("servers" in what || "session" in what) openWanted()
     }
 
@@ -152,6 +162,11 @@ class AppModel(
 
     // -- signing in
 
+    /** A line at the bottom of the screen. */
+    fun tellUser(text: String) {
+        noticeQueue.trySend(text)
+    }
+
     fun openLogin() = tell("loginOpen")
     fun logIn(name: String, password: String) = tell("loginPassword", "login" to name, "password" to password)
     fun submitCode(code: String) = tell("loginCode", "code" to code)
@@ -174,6 +189,8 @@ class AppModel(
 
     private fun closeAll() {
         wanted = null
+        wantedServer = null
+        people.closeAll()
         server = null
         calls.watch(null)
         channel = null
@@ -218,6 +235,14 @@ class AppModel(
     fun showChat(shown: Boolean) {
         chatShown = shown && channel != null
         reading(atNewest)
+    }
+
+    private fun openWantedServer() {
+        val found = servers.flatMap { it.servers }.firstOrNull { it.id == wantedServer } ?: return
+        wantedServer = null
+        while (people.pages.isNotEmpty()) people.back()
+        chatShown = false
+        showServer(found)
     }
 
     /** From a notification, which may have started the app. */

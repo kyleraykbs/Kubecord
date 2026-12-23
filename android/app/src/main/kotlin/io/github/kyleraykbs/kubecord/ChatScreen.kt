@@ -163,6 +163,13 @@ private fun Header(model: AppModel) {
                 }
             }
             if (chat?.private == true) CallButton(model.calls, chat.id)
+            // Who is here: one person's profile, or the member list.
+            val person = model.dms.firstOrNull { it.id == chat?.id }?.user
+            if (person != null) IconButton({ model.people.openProfile(person, null) }) {
+                Icon(painterResource(R.drawable.person), "Profile")
+            } else if (chat != null) IconButton({ model.people.open(Page.MemberList(chat.id)) }) {
+                Icon(painterResource(R.drawable.people), "Members")
+            }
         }
     }
 }
@@ -196,7 +203,7 @@ private fun Messages(model: AppModel, chat: Chat, view: (Picture) -> Unit, choos
                 val newDay = above == null && chat.reachedTop || above != null && dayOf(above.millis) != day
                 Column(Modifier.animateItem(fadeInSpec = Motion.quick(), placementSpec = Motion.quick(), fadeOutSpec = Motion.quick())) {
                     if (newDay) DayLine(day)
-                    Message(row, row.continued && !newDay, view, { if (chat.canReact || it.mine) model.react(row, it.key, !it.mine, inline = true) }) { choose(row) }
+                    Message(row, row.continued && !newDay, view, { row.user?.let { model.people.openProfile(it, if (chat.private) null else model.server?.id) } }, { if (chat.canReact || it.mine) model.react(row, it.key, !it.mine, inline = true) }) { choose(row) }
                 }
             }
             if (chat.loading) item("loading") {
@@ -258,7 +265,7 @@ private fun DayLine(day: LocalDate) {
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun Message(
-    row: MessageRow, continued: Boolean, view: (Picture) -> Unit, react: (ReactionChip) -> Unit, choose: () -> Unit,
+    row: MessageRow, continued: Boolean, view: (Picture) -> Unit, person: () -> Unit, react: (ReactionChip) -> Unit, choose: () -> Unit,
 ) {
     val dim = MaterialTheme.colorScheme.onSurfaceVariant
     if (row.system != null) {
@@ -280,7 +287,11 @@ private fun Message(
         if (continued) {
             Spacer(Modifier.width(AVATAR))
         } else {
-            Face(row.avatar, row.name, Modifier.padding(top = if (row.reply != null) 22.dp else 2.dp).size(AVATAR).clip(CircleShape))
+            Face(
+                row.avatar, row.name,
+                Modifier.padding(top = if (row.reply != null) 22.dp else 2.dp).size(AVATAR)
+                    .pressable(sink = 0.9f, onClick = person).clip(CircleShape),
+            )
         }
         Column(Modifier.weight(1f).animateContentSize(Motion.quick()), Arrangement.spacedBy(3.dp)) {
             row.reply?.let {
@@ -291,7 +302,7 @@ private fun Message(
             }
             if (!continued) Row(Modifier, Arrangement.spacedBy(6.dp), Alignment.CenterVertically) {
                 Text(
-                    row.name, Modifier.weight(1f, fill = false), color = roleColor(row.color),
+                    row.name, Modifier.weight(1f, fill = false).pressable(onClick = person), color = roleColor(row.color),
                     fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis,
                 )
                 if (row.bot) Text(
@@ -575,7 +586,7 @@ private fun MessageMenu(model: AppModel, row: MessageRow, close: () -> Unit) {
 
 /** One picture over everything: pinch to zoom, tap to close. */
 @Composable
-private fun Viewer(picture: Picture, calls: CallModel, close: () -> Unit) {
+fun Viewer(picture: Picture, calls: CallModel, close: () -> Unit) {
     if (picture.play != null) return VideoScreen(picture, picture.play, calls, close)
     BackHandler(onBack = close)
     val arrive = remember { Animatable(0f) }

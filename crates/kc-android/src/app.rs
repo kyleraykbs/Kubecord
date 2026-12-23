@@ -842,6 +842,10 @@ impl Shared {
             "username": me.map(|me| me.username),
             "status": session.store.read(|state| state.status.clone().unwrap_or_else(|| "online".to_owned())),
             "line": session.store.read(|state| state.custom_status.as_ref().map(|custom| crate::people::status(&custom.line()))),
+            // As picking an emoji gives it, to edit.
+            "emoji": session.store.read(|state| {
+                state.custom_status.as_ref().and_then(|custom| custom.line().emoji.as_ref().map(crate::people::emoji_key))
+            }),
         })
     }
 
@@ -968,6 +972,9 @@ impl Shared {
     /// subscription comes back, and the open channel is loaded afresh (the
     /// others when they are next opened).
     fn after_ready(&self, account: AccountId) {
+        if let Some(me) = self.me() {
+            kc_app::safety::logged_in(me);
+        }
         self.restore_channel(account);
         Self::members_again(&mut self.lock());
     }

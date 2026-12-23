@@ -395,6 +395,8 @@ pub struct MessageRow {
     /// The same before and after Discord confirms a sent message, so its row
     /// stays one row.
     pub key: String,
+    /// Who wrote it, where that is someone with a profile.
+    pub user: Option<String>,
     pub name: String,
     pub color: Option<u32>,
     pub avatar: String,
@@ -610,6 +612,7 @@ fn row(state: &State, guild: Option<Snowflake>, message: &Message, above: Option
     MessageRow {
         id: message.id.to_string(),
         key: nonce.clone().filter(|_| me == Some(message.author.id)).unwrap_or_else(|| message.id.to_string()),
+        user: message.webhook_id.is_none().then(|| message.author.id.to_string()),
         color: guild.and_then(|guild| state.member_color(guild, message.author.id)),
         avatar: cdn::user_avatar(message.author.id, message.author.avatar.as_deref(), ICON),
         bot: message.author.bot == Some(true),
