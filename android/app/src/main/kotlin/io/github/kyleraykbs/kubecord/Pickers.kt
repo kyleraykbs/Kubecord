@@ -46,6 +46,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
@@ -133,14 +135,14 @@ private fun GifGrid(model: AppModel, close: () -> Unit) {
 private fun GifTile(gif: Gif, starred: Boolean, star: (Boolean) -> Unit, send: () -> Unit) {
     val shape = if (gif.width > 0 && gif.height > 0) (gif.width.toFloat() / gif.height).coerceIn(0.4f, 3f) else 1.5f
     Box(
-        Modifier.fillMaxWidth().aspectRatio(shape).pressable(onClick = send).clip(RoundedCornerShape(10.dp))
+        Modifier.fillMaxWidth().aspectRatio(shape).semantics { contentDescription = "GIF" }.pressable(onClick = send).clip(RoundedCornerShape(10.dp))
             .background(MaterialTheme.colorScheme.surfaceContainerHighest),
     ) {
         val moves = rememberMotionAllowed()
         val media = gif.src.ifEmpty { gif.gifSrc }
         val isPicture = media.substringBefore('?').let { it.endsWith(".gif") || it.endsWith(".webp") || it.endsWith(".png") }
-        if (gif.preview.isNotEmpty()) RemotePicture(gif.preview, "GIF", Modifier.fillMaxSize(), still = true)
-        if (isPicture) RemotePicture(media, "GIF", Modifier.fillMaxSize(), still = !moves)
+        if (gif.preview.isNotEmpty()) RemotePicture(gif.preview, null, Modifier.fillMaxSize(), still = true)
+        if (isPicture) RemotePicture(media, null, Modifier.fillMaxSize(), still = !moves)
         else if (moves && media.isNotEmpty()) Clip(media, Modifier.fillMaxSize())
         Box(
             Modifier.align(Alignment.TopEnd).size(44.dp).pressable(sink = 0.8f) { star(!starred) }.padding(8.dp).clip(CircleShape)

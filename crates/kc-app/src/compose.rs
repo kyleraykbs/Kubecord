@@ -78,6 +78,20 @@ pub fn expand_shortcodes(text: &str, custom: &dyn Fn(&str) -> Option<String>) ->
             rest = &rest[end..];
             continue;
         }
+        // So does a server emoji, `<:wave:5>`: its `:wave:` is no shortcode.
+        if let Some(after) = rest.strip_prefix("<:").or_else(|| rest.strip_prefix("<a:"))
+            && let Some(end) = after.find('>')
+            && let Some((name, id)) = after[..end].split_once(':')
+            && !name.is_empty()
+            && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+            && !id.is_empty()
+            && id.chars().all(|c| c.is_ascii_digit())
+        {
+            let whole = rest.len() - after.len() + end + 1;
+            out.push_str(&rest[..whole]);
+            rest = &rest[whole..];
+            continue;
+        }
         if let Some(after) = rest.strip_prefix(':') {
             let name_len = after
                 .find(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '+')))
@@ -161,6 +175,8 @@ pub fn editable(content: &str, names: &impl crate::rich::Resolver) -> (String, V
     static RAW: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
         regex::Regex::new(r"<(?:@!?(?P<user>\d+)|@&(?P<role>\d+)|#(?P<channel>\d+)|a?:(?P<emoji>\w+):\d+)>").expect("a valid pattern")
     });
+    // `<:wave:5>` has `:wave:` in it, which is no plain text.
+    let plain = RAW.replace_all(content, " ");
     let mut tokens: Vec<(String, String)> = Vec::new();
     let text = RAW.replace_all(content, |found: &regex::Captures| {
         let raw = found[0].to_owned();
@@ -174,7 +190,7 @@ pub fn editable(content: &str, names: &impl crate::rich::Resolver) -> (String, V
         } else {
             found.name("emoji").map(|name| format!(":{}:", name.as_str()))
         };
-        let Some(display) = display.filter(|display| !content.contains(display.as_str())) else { return raw };
+        let Some(display) = display.filter(|display| !plain.contains(display.as_str())) else { return raw };
         match tokens.iter().find(|(known, _)| *known == display) {
             Some((_, known)) if *known != raw => return raw,
             Some(_) => {}
@@ -465,6 +481,9 @@ mod tests {
         );
         assert_eq!(expand_shortcodes("`:smile:` ```\n:smile:\n```", &custom), "`:smile:` ```\n:smile:\n```");
         assert_eq!(expand_shortcodes(":+1: :thumbsup:", &custom), "👍 👍");
+        // A server emoji named as a standard one stays the server's.
+        assert_eq!(expand_shortcodes("<:wave:55> <a:wave:56> :wave:", &custom), "<:wave:55> <a:wave:56> 👋");
+        assert_eq!(expand_shortcodes("<:wave: 5>", &custom), "<👋 5>");
     }
 
     #[test]
