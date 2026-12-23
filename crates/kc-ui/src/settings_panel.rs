@@ -2518,7 +2518,7 @@ impl AppState {
         noise.set_title("Noise Suppression");
         mark_declared(&noise, "noise_suppression");
         noise.set_subtitle(
-            "Removes steady background noise. Standard keeps your voice natural; Strong (RNNoise) also takes out keyboards and fans and costs a little more processor time.",
+            "Removes steady background noise. Standard keeps your voice natural; Strong also takes out keyboards and mouse clicks and sends only speech, so music or an instrument is cut.",
         );
         noise.set_subtitle_lines(0);
         noise.set_model(Some(&gtk::StringList::new(

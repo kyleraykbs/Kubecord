@@ -10,7 +10,7 @@ use libadwaita as adw;
 use libadwaita::prelude::*;
 
 use kc_core::Snowflake;
-use kc_state::Relationship;
+use kc_state::{Relationship, RingAction};
 
 use crate::session::Command;
 use crate::shell::AppState;
@@ -38,7 +38,8 @@ fn menu_icon(text: &str) -> Option<&'static str> {
         "Profile" => &["avatar-default-symbolic"],
         "Message" => &["chat-bubbles-text-symbolic", "mail-message-new-symbolic"],
         "Mention" => &["mail-reply-sender-symbolic"],
-        "Start a Call" => &["call-start-symbolic"],
+        "Start a Call" | "Ring" => &["call-start-symbolic"],
+        "Stop Ringing" => &["call-stop-symbolic"],
         "Mark As Read" | "Mark Folder As Read" => &["kc-read-all-symbolic", "object-select-symbolic"],
         "Mute" | "Mute Server" | "Mute Channel" | "Mute Category" => &["kc-deafened-symbolic", "audio-volume-muted-symbolic"],
         "Unmute" | "Unmute Server" | "Unmute Channel" | "Unmute Category" => &["audio-volume-high-symbolic"],
@@ -379,6 +380,25 @@ impl AppState {
                     self,
                 );
             }
+        }
+
+        // Their place in the call of the conversation the menu is in (not
+        // from Server Settings, which names a server).
+        let conversation = dm.or_else(|| {
+            self.with_session(|session| session.selected_channel)
+                .flatten()
+                .filter(|_| guild.is_none())
+        });
+        if let Some(channel) = conversation
+            && let Some(action) = self
+                .with_session(|session| session.store.read(|state| state.ring_action(channel, user_id)))
+                .flatten()
+        {
+            let text = match action {
+                RingAction::Ring => "Ring",
+                RingAction::StopRinging => "Stop Ringing",
+            };
+            add(text, false, Box::new(move |app| app.ring_person(channel, user_id, action)), self);
         }
 
         // -- the user commands apps offer here ------------------------------
