@@ -1772,3 +1772,15 @@ Demos: `KUBECORD_DEMO=places-…` (list at the top of `demo.rs`).
 - In ScreensTest: sheets and dialogs are windows of their own, so `picture()`
   does not show them, and changes made off the main thread need a wait on
   something drawn, not on the model.
+
+## Building for Windows (2026-12-22)
+
+- Route: cross-built from Linux. `nix/windows` is a sysroot of MSYS2 CLANG64 packages pinned by hash (`packages.json`, made by `lock.py`), Clang/LLD and Rust from Nix, target `x86_64-pc-windows-gnullvm`. nixpkgs' own mingw cross has no libadwaita. rlottie is built from source; webrtc-audio-processing is missing, so `webrtc-apm` is off and `webrtcdsp` cleans the microphone.
+- Always `--no-default-features`: WebKitGTK does not exist there. Captchas use WebView2 (`kc-ui/src/platform/windows/captcha.rs`); activities are unavailable.
+- After changing the compiler wrappers in `nix/windows`, delete `target/x86_64-pc-windows-gnullvm/*/build/btls-sys-*`: its CMake cache is stale and falls back to the host's gcc.
+- Platform code: `kc-ui/src/platform/{linux,windows}`, `kc-media/src/windows`, `kc-media/src/elements.rs`, `kc-core/src/{secret,paths}.rs`. `kc-ui/src/windows.rs` is about GTK windows, not the system.
+- What is sent to Discord is the same: Kubecord says it is Chrome on Windows on every system.
+- The token is encrypted with DPAPI (`dpapi:` in the accounts file).
+- `packaging/windows/loaders.cache` lists the picture loaders (GIFs need it). Made with `gdk-pixbuf-query-loaders.exe` under Wine, run from the package's `bin`; paths must stay relative.
+- Wine for a look: run it inside `scripts/headless`, unset `GDK_BACKEND`, set the registry's `Software\\Wine\\Drivers` `Graphics` to `wayland`, and give it a real font: Wine's own Tahoma loses letters with straight strokes. Wine says little about toasts, WASAPI, capture, cameras or WebView2.
+- Do not run `cargo fmt --all` here: the tree is not formatted that way and 169 files change.

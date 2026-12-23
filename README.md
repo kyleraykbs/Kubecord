@@ -457,6 +457,19 @@ Flatpak repository's files). Pushing a `v*` tag runs
 `.github/workflows/release.yml`, which builds the .deb, AppImage and Flatpak,
 publishes the Flatpak repository on GitHub Pages and makes a release.
 
+### For Windows
+
+From Linux, with Nix. This makes `target/windows/Kubecord-windows-x86_64.zip`;
+unpack it anywhere and start `bin\kubecord.exe`:
+
+```sh
+nix develop .#windows -c cargo build --release -p kubecord --no-default-features
+nix develop .#windows -c python3 packaging/windows/bundle.py \
+    target/x86_64-pc-windows-gnullvm/release/kubecord.exe target/windows --zip
+```
+
+This is new and has only been run under Wine so far.
+
 ## Files
 
 | What | Where |
