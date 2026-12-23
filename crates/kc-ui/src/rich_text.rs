@@ -65,6 +65,14 @@ mod imp {
             }
         }
 
+        fn snapshot(&self, snapshot: &gtk::Snapshot) {
+            let drawn = gtk::Snapshot::new();
+            self.parent_snapshot(&drawn);
+            let buffer = self.obj().buffer();
+            let text = buffer.text(&buffer.start_iter(), &buffer.end_iter(), false);
+            crate::text_edges::append(snapshot, drawn, text.as_bytes());
+        }
+
         fn realize(&self) {
             self.parent_realize();
             let Some(clock) = self.obj().frame_clock() else {
