@@ -41,14 +41,17 @@ impl Picture {
     }
 }
 
+/// The size of the picture shown for a stream before anyone watches it.
+pub const STILL: (u32, u32) = (512, 288);
+
 /// The platform's side. Called from any thread; none of it but `still` waits.
 pub trait Phone: Send + Sync {
     fn start(&self, capture: u64, kind: Kind, picture: Picture);
     fn change(&self, capture: u64, picture: Picture);
     fn keyframe(&self, capture: u64);
     fn stop(&self, capture: u64);
-    /// What the shared screen shows now, as a small JPEG.
-    fn still(&self) -> Option<Vec<u8>>;
+    /// A keyframe as a JPEG picture of [`STILL`], whole, on black.
+    fn still(&self, keyframe: &[u8]) -> Option<Vec<u8>>;
     /// Whether the sound of the shared screen is wanted.
     fn sound(&self, on: bool);
 }
@@ -367,7 +370,7 @@ mod tests {
         fn stop(&self, _: u64) {
             self.0.lock().unwrap().push("stop".to_owned());
         }
-        fn still(&self) -> Option<Vec<u8>> {
+        fn still(&self, _: &[u8]) -> Option<Vec<u8>> {
             None
         }
         fn sound(&self, _: bool) {}
@@ -416,7 +419,7 @@ mod tests {
         feed.push(DELTA.to_vec(), false);
         let incoming = Incoming::new(feed.clone());
         let id = incoming.id;
-        let mut take = || match next(id, Duration::ZERO) {
+        let take = || match next(id, Duration::ZERO) {
             Next::Frame(frame) => Some(frame[4] & 31),
             _ => None,
         };

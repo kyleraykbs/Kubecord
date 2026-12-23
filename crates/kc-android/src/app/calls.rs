@@ -6,11 +6,16 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use kc_app::media;
+use kc_app::media::portal::ShareSources;
+use kc_app::media::share_audio::AudioShare;
+use kc_app::media::video::VideoSettings;
 use kc_app::session::{self, AccountId, Command, Session, UiEvent, VoiceUiState};
 use kc_app::volumes::{self, Volumes};
 use kc_core::Snowflake;
 use kc_http::cdn;
 use kc_state::{Channel, ChannelType, State, StoreEvent, permissions};
+use kc_video::plug::Incoming;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -45,6 +50,20 @@ pub(super) enum Request {
     Deafen { deafened: bool },
     /// `volume` is a slider's position: 1 is normal.
     UserVolume { user: Snowflake, volume: f64 },
+    /// Turns the camera on. Only ever asked for by the person.
+    Camera { quality: Quality },
+    CameraOff,
+    /// Shares the screen Android just let us have, with what the other apps
+    /// play when `sound`.
+    Share { quality: Quality, sound: bool },
+    /// Changes the running share.
+    TuneShare { quality: Quality, sound: bool },
+    StopShare,
+    /// Opens someone's stream, instead of the one open now.
+    Watch { user: Snowflake },
+    StopWatching,
+    /// How loud someone's stream is, apart from their voice.
+    StreamVolume { user: Snowflake, volume: f64 },
     /// The call the account is in.
     Call,
     /// The call in a channel, whoever is in it.
@@ -53,6 +72,38 @@ pub(super) enum Request {
     VoicePeople { server: Snowflake },
     /// The DMs with a call going on.
     DmCalls,
+}
+
+/// A video's size and framerate, as the desktop offers them.
+#[derive(Clone, Copy, Deserialize)]
+pub(super) struct Quality {
+    height: u32,
+    fps: u32,
+}
+
+impl Quality {
+    /// The desktop's settings for it, everything else at its defaults.
+    fn settings(self) -> VideoSettings {
+        let height = self.height.clamp(180, 1080);
+        let width = (height * 16 / 9).next_multiple_of(2);
+        let fps = self.fps.clamp(5, 60);
+        VideoSettings {
+            width,
+            height,
+            fps,
+            bitrate_kbps: VideoSettings::automatic_bitrate_kbps(width, height, fps),
+            ..VideoSettings::default()
+        }
+    }
+}
+
+/// Our own share.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Share {
+    #[default]
+    Off,
+    Starting,
+    Live,
 }
 
 /// How the connection to the voice server is doing.
@@ -79,6 +130,13 @@ pub(super) struct Calls {
     /// The DM whose others we are ringing, and since when.
     calling: Option<(Snowflake, Instant)>,
     volumes: Option<HashMap<Snowflake, f32>>,
+    stream_volumes: Option<HashMap<Snowflake, f32>>,
+    /// The videos arriving, by whose they are and whether it is their
+    /// stream. Our own camera is among them.
+    videos: HashMap<(Snowflake, bool), Incoming>,
+    share: Share,
+    /// A picture of our stream is being sent, and the one to send after it.
+    still: Option<Option<Vec<u8>>>,
     /// The interface is about to be told of a change.
     telling: bool,
 }
@@ -86,6 +144,17 @@ pub(super) struct Calls {
 impl Calls {
     fn volumes(&mut self) -> &mut HashMap<Snowflake, f32> {
         self.volumes.get_or_insert_with(|| Volumes::load().users())
+    }
+
+    fn stream_volumes(&mut self) -> &mut HashMap<Snowflake, f32> {
+        self.stream_volumes.get_or_insert_with(|| Volumes::load().streams())
+    }
+
+    /// The call is over: nothing of it is shown or sent.
+    fn end_video(&mut self) {
+        self.videos.clear();
+        self.share = Share::Off;
+        self.still = None;
     }
 
     fn leaving(&self) -> bool {
@@ -118,9 +187,14 @@ struct Person {
     /// By a moderator, not by their own choice.
     server_muted: bool,
     server_deafened: bool,
-    /// Sharing a screen or a camera, which the phone does not show yet.
+    /// Sharing a screen, or a camera.
     streaming: bool,
     video: bool,
+    /// The arriving video of each, for `CallVideo.next`; none before its
+    /// first keyframe, and for a stream nobody opened.
+    camera: Option<u64>,
+    stream: Option<u64>,
+    stream_volume: f64,
     /// The volume slider's position.
     volume: f64,
 }
@@ -146,11 +220,28 @@ struct CallView {
     refusal: Option<&'static str>,
     /// When the call began (Unix ms), if known exactly.
     since: Option<u64>,
+    /// Our camera is on.
+    camera: bool,
+    /// Our own share: `off`, `starting` or `live`.
+    share: &'static str,
+    /// Whose stream is open.
+    watching: Option<String>,
+    /// Whether the account may send video here.
+    can_share: bool,
     people: Vec<Person>,
 }
 
 /// Who is in a channel's call, by name.
-fn people(state: &State, channel: &Channel, own: Option<&VoiceUiState>, volumes: &HashMap<Snowflake, f32>) -> Vec<Person> {
+fn people(state: &State, channel: &Channel, own: Option<&VoiceUiState>, calls: &mut Calls) -> Vec<Person> {
+    calls.volumes();
+    calls.stream_volumes();
+    let calls = &*calls;
+    let slider = |volumes: &Option<HashMap<Snowflake, f32>>, user| {
+        let gain = volumes.as_ref().and_then(|volumes| volumes.get(&user)).copied().unwrap_or(1.0);
+        volumes::gain_to_slider(f64::from(gain))
+    };
+    let here = own.is_some_and(|own| own.channel_id == channel.id);
+    let video = |user, stream| calls.videos.get(&(user, stream)).filter(|_| here).map(|video| video.id);
     let me = state.my_id();
     let guild = channel.guild_id;
     let mut people: Vec<Person> = state
@@ -179,7 +270,10 @@ fn people(state: &State, channel: &Channel, own: Option<&VoiceUiState>, volumes:
                 server_deafened: voice.deaf,
                 streaming: voice.self_stream,
                 video: voice.self_video,
-                volume: volumes::gain_to_slider(f64::from(volumes.get(&user.id).copied().unwrap_or(1.0))),
+                camera: video(user.id, false),
+                stream: video(user.id, true),
+                volume: slider(&calls.volumes, user.id),
+                stream_volume: slider(&calls.stream_volumes, user.id),
             })
         })
         .collect();
@@ -222,10 +316,14 @@ fn view(session: &Session, calls: &mut Calls, id: Snowflake) -> Value {
         (None, _) => "none",
     };
     let calling = calls.calling.is_some_and(|(channel, since)| channel == id && since.elapsed() < RING_LIMIT);
-    let volumes = calls.volumes();
+    let share = match (here, calls.share) {
+        (None, _) | (_, Share::Off) => "off",
+        (_, Share::Starting) => "starting",
+        (_, Share::Live) => "live",
+    };
     session.store.read(|state| {
         let Some(channel) = state.channels.get(&id) else { return Value::Null };
-        let people = people(state, channel, own, volumes);
+        let people = people(state, channel, own, calls);
         let refusal = refusal(state, channel, people.len());
         let person = channel.dm_recipient();
         to_json(CallView {
@@ -240,9 +338,18 @@ fn view(session: &Session, calls: &mut Calls, id: Snowflake) -> Value {
             can_join: refusal.is_none(),
             refusal,
             since: state.call_starts.get(&id).filter(|start| start.exact && !people.is_empty()).map(|start| start.at),
+            camera: here.is_some_and(|voice| voice.camera),
+            share,
+            watching: here.and_then(|voice| voice.watching).map(|user| user.to_string()),
+            can_share: may_share(state, channel),
             people,
         })
     })
+}
+
+/// Whether the account may show its camera or screen in a channel.
+fn may_share(state: &State, channel: &Channel) -> bool {
+    channel.is_private() || state.can(channel.id, permissions::STREAM)
 }
 
 fn icon(channel: &Channel, person: Option<(Snowflake, Option<&str>)>) -> Option<String> {
@@ -277,6 +384,36 @@ impl Shared {
                 changed
             }, |account| Command::SetDeafen { account, deafened }),
             Request::UserVolume { user, volume } => self.set_user_volume(user, volume),
+            Request::Camera { quality } => self.start_camera(quality),
+            // The desktop shows it off at once too, and lets it stop.
+            Request::CameraOff => self.set_voice_flags(|voice| std::mem::replace(&mut voice.camera, false), |account| {
+                Command::SetCamera { account, camera: false }
+            }),
+            Request::Share { quality, sound } => self.start_share(quality, sound),
+            Request::TuneShare { quality, sound } => {
+                let inner = self.lock();
+                if let (Some(account), Share::Starting | Share::Live) = (inner.account, inner.calls.share) {
+                    self.command(Command::RetuneStream { account, settings: quality.settings() });
+                    self.command(Command::SetStreamAudio { account, audio: sound.then_some(AudioShare::Desktop) });
+                }
+            }
+            Request::StopShare => self.stop_share(),
+            Request::Watch { user } => {
+                let inner = self.lock();
+                if let (Some(account), Some(_)) = (inner.account, inner.session.as_ref().and_then(|session| session.voice.as_ref())) {
+                    self.command(Command::WatchStream { account, user_id: user });
+                }
+            }
+            Request::StopWatching => {
+                let mut inner = self.lock();
+                let account = inner.account;
+                let voice = inner.session.as_mut().and_then(|session| session.voice.as_mut());
+                if let (Some(account), Some(_)) = (account, voice.and_then(|voice| voice.watching.take())) {
+                    self.command(Command::StopWatching { account });
+                    self.calls_changed();
+                }
+            }
+            Request::StreamVolume { user, volume } => self.set_stream_volume(user, volume),
             Request::Call => {
                 let mut inner = self.lock();
                 let inner = &mut *inner;
@@ -294,14 +431,14 @@ impl Shared {
                 let mut inner = self.lock();
                 let inner = &mut *inner;
                 let Some(session) = &inner.session else { return Value::Null };
-                let volumes = inner.calls.volumes();
+                let calls = &mut inner.calls;
                 return session.store.read(|state| {
                     let mut channels: Vec<Snowflake> =
                         state.guild_voice_states(server).iter().filter_map(|voice| voice.channel_id).collect();
                     channels.sort_unstable();
                     channels.dedup();
                     let rows = channels.into_iter().filter_map(|id| {
-                        let people = people(state, state.channels.get(&id)?, session.voice.as_ref(), volumes);
+                        let people = people(state, state.channels.get(&id)?, session.voice.as_ref(), calls);
                         Some((id.to_string(), to_json(people)))
                     });
                     Value::Object(rows.collect())
@@ -400,6 +537,7 @@ impl Shared {
             return;
         }
         inner.calls.calling = None;
+        inner.calls.end_video();
         inner.calls.left = Some(Instant::now());
         self.command(Command::LeaveVoice { account });
         self.calls_changed();
@@ -443,12 +581,121 @@ impl Shared {
         let Some(account) = inner.account else { return };
         inner.calls.volumes().insert(user_id, volume);
         self.command(Command::SetUserVolume { account, user_id, volume });
-        let saved = Volumes::load();
-        let saved = Volumes::from_maps(inner.calls.volumes(), &saved.streams(), &saved.soundboard());
-        if let Err(error) = saved.save() {
+        self.save_volumes(&mut inner.calls);
+    }
+
+    fn set_stream_volume(self: &Arc<Self>, user_id: Snowflake, position: f64) {
+        let volume = volumes::slider_to_gain(position.clamp(0.0, 2.0)) as f32;
+        let mut inner = self.lock();
+        let Some(account) = inner.account else { return };
+        inner.calls.stream_volumes().insert(user_id, volume);
+        self.command(Command::SetStreamVolume { account, user_id, volume });
+        self.save_volumes(&mut inner.calls);
+    }
+
+    fn save_volumes(self: &Arc<Self>, calls: &mut Calls) {
+        let soundboard = Volumes::load().soundboard();
+        let streams = calls.stream_volumes().clone();
+        if let Err(error) = Volumes::from_maps(calls.volumes(), &streams, &soundboard).save() {
             tracing::warn!(%error, "the volumes could not be saved");
         }
         self.calls_changed();
+    }
+
+    // -- our own video -------------------------------------------------------
+
+    /// The call the account is in, when it may show video there; says why
+    /// not otherwise.
+    fn sharing_call(&self, inner: &super::Inner) -> Option<AccountId> {
+        let session = inner.session.as_ref()?;
+        let Some(voice) = &session.voice else {
+            self.notice("Join a call first");
+            return None;
+        };
+        let allowed = session
+            .store
+            .read(|state| state.channels.get(&voice.channel_id).is_some_and(|channel| may_share(state, channel)));
+        if !allowed {
+            self.notice("You do not have permission to share video here");
+            return None;
+        }
+        inner.account
+    }
+
+    fn start_camera(self: &Arc<Self>, quality: Quality) {
+        let inner = self.lock();
+        let (Some(account), Some(access)) = (self.sharing_call(&inner), media::phone_camera()) else { return };
+        self.command(Command::SetCameraDevice {
+            account,
+            access,
+            node_id: 0,
+            settings: quality.settings(),
+        });
+    }
+
+    fn start_share(self: &Arc<Self>, quality: Quality, sound: bool) {
+        let mut inner = self.lock();
+        let Some(account) = self.sharing_call(&inner) else { return };
+        if inner.calls.share != Share::Off {
+            return;
+        }
+        let settings = quality.settings();
+        // Taken now, not when Discord answers: Android gave us the screen
+        // for this one share.
+        let capture = match media::phone_screen(&settings) {
+            Ok(capture) => capture,
+            Err(error) => return self.notice(format!("Could not share the screen: {error}")),
+        };
+        inner.calls.share = Share::Starting;
+        self.command(Command::StartStream {
+            account,
+            parent: None,
+            settings,
+            delay_ms: 0,
+            sources: ShareSources::Screen,
+            capture: Some(Box::new(capture)),
+            audio: sound.then_some(AudioShare::Desktop),
+        });
+        self.calls_changed();
+    }
+
+    fn stop_share(self: &Arc<Self>) {
+        let mut inner = self.lock();
+        let Some(account) = inner.account else { return };
+        if std::mem::take(&mut inner.calls.share) == Share::Off {
+            return;
+        }
+        if let Some(voice) = inner.session.as_mut().and_then(|session| session.voice.as_mut()) {
+            voice.streaming = false;
+        }
+        self.command(Command::StopStream { account });
+        self.calls_changed();
+    }
+
+    /// Sends the picture others see of our stream before they open it, one
+    /// at a time.
+    fn send_still(self: &Arc<Self>, key: String, jpeg: Vec<u8>) {
+        let http = {
+            let mut inner = self.lock();
+            let inner = &mut *inner;
+            if let Some(next) = &mut inner.calls.still {
+                *next = Some(jpeg);
+                return;
+            }
+            let (Some(session), Share::Starting | Share::Live) = (&inner.session, inner.calls.share) else { return };
+            inner.calls.still = Some(None);
+            session.http.clone()
+        };
+        let shared = self.clone();
+        self.runtime.spawn(async move {
+            if let Err(error) = http.upload_stream_preview(&key, &jpeg).await {
+                tracing::warn!(%error, "could not send the stream preview");
+            }
+            let next = shared.lock().calls.still.take().flatten();
+            if let Some(next) = next {
+                shared.send_still(key, next);
+            }
+        });
     }
 
     // -- events --------------------------------------------------------------
@@ -476,6 +723,7 @@ impl Shared {
                     Some(voice) => {
                         voice.guild_id = guild_id;
                         voice.channel_id = channel_id;
+                        voice.watching = None;
                         voice.since = Instant::now();
                     }
                     none => {
@@ -495,6 +743,7 @@ impl Shared {
             UiEvent::VoiceLeft { account, .. } if current == Some(account) => {
                 let mut inner = self.lock();
                 inner.calls.left = None;
+                inner.calls.end_video();
                 if inner.calls.joining.is_none() {
                     inner.calls.calling = None;
                 }
@@ -508,6 +757,61 @@ impl Shared {
                 speaking,
             } if current == Some(account) => {
                 return self.say(json!({"type": "speaking", "user": user_id.to_string(), "speaking": speaking}));
+            }
+            // About our camera, not the connection (session.rs words it so).
+            UiEvent::VoiceError { account, message } if current == Some(account) && message.starts_with("camera: ") => {
+                self.notice(message.replacen("camera: ", "The camera did not start: ", 1));
+            }
+            UiEvent::CameraStarted { account } if current == Some(account) => {
+                self.own_voice(|voice, _| voice.camera = true);
+            }
+            UiEvent::CameraStopped { account } | UiEvent::CameraFailed { account } if current == Some(account) => {
+                self.own_voice(|voice, _| voice.camera = false);
+            }
+            UiEvent::StreamStarted { account } if current == Some(account) => {
+                self.own_voice(|voice, calls| {
+                    voice.streaming = true;
+                    calls.share = Share::Live;
+                });
+            }
+            UiEvent::StreamStopped { account } if current == Some(account) => {
+                self.own_voice(|voice, calls| {
+                    voice.streaming = false;
+                    calls.share = Share::Off;
+                });
+            }
+            UiEvent::StreamError { account, message } if current == Some(account) => {
+                self.own_voice(|voice, calls| {
+                    voice.streaming = false;
+                    calls.share = Share::Off;
+                });
+                self.notice(message);
+            }
+            UiEvent::StreamPreview { account, key, jpeg } if current == Some(account) => {
+                return self.send_still(key, jpeg);
+            }
+            UiEvent::StreamWatch { account, user_id } if current == Some(account) => {
+                self.own_voice(|voice, _| voice.watching = user_id);
+            }
+            UiEvent::VideoStarted { account, user_id, stream, feed } => {
+                let mut inner = self.lock();
+                let me = inner.session.as_ref().and_then(|session| session.store.read(|state| state.my_id()));
+                if current != Some(account) || (stream && me == Some(user_id)) || inner.calls.leaving() {
+                    // Our own screen is not shown within itself. Someone has
+                    // to take the frames, or the feed keeps them.
+                    feed.attach(|_| {});
+                    return;
+                }
+                inner.calls.videos.insert((user_id, stream), Incoming::new(feed));
+            }
+            UiEvent::VideoStopped { account, user_id, stream, feed } if current == Some(account) => {
+                let mut inner = self.lock();
+                let key = (user_id, stream);
+                // A newer one may have taken its place.
+                if inner.calls.videos.get(&key).is_none_or(|video| !video.is(&feed)) {
+                    return;
+                }
+                inner.calls.videos.remove(&key);
             }
             UiEvent::VoiceError { account, message } if current == Some(account) => {
                 let failed = {
@@ -584,6 +888,14 @@ impl Shared {
         self.calls_changed();
     }
 
+    fn own_voice(&self, change: impl FnOnce(&mut VoiceUiState, &mut Calls)) {
+        let mut inner = self.lock();
+        let inner = &mut *inner;
+        if let Some(voice) = inner.session.as_mut().and_then(|session| session.voice.as_mut()) {
+            change(voice, &mut inner.calls);
+        }
+    }
+
     fn in_call(&self) -> bool {
         self.lock().session.as_ref().is_some_and(|session| session.voice.is_some())
     }
@@ -654,8 +966,10 @@ impl Shared {
 mod tests {
     use std::sync::Mutex;
 
+    use kc_app::media::decode::VideoFeed;
     use kc_core::Token;
     use kc_core::account::Account;
+    use kc_video::plug;
 
     use super::super::App;
     use super::*;
@@ -820,6 +1134,119 @@ mod tests {
         assert_eq!((&people[1]["me"], &people[1]["muted"], &people[1]["deafened"]), (&json!(true), &json!(true), &json!(true)));
         let rows = phone.ask(json!({"do": "voicePeople", "server": "5"}));
         assert_eq!(rows["20"].as_array().unwrap().len(), 2);
-        assert_eq!(kc_app::volumes::Volumes::load().users().len(), 1);
+        // Their stream's is its own, and both are kept.
+        phone.ask(json!({"do": "streamVolume", "user": "2", "volume": 0.25}));
+        let ann = phone.ask(json!({"do": "callIn", "channel": "20"}))["people"][0].clone();
+        assert!((ann["streamVolume"].as_f64().unwrap() - 0.25).abs() < 0.001 && (ann["volume"].as_f64().unwrap() - 0.5).abs() < 0.001);
+        let saved = kc_app::volumes::Volumes::load();
+        assert_eq!((saved.users().len(), saved.streams().len()), (1, 1));
+    }
+
+    /// A keyframe and a frame after it, as Annex-B.
+    const KEY: [u8; 6] = [0, 0, 0, 1, 0x65, 1];
+
+    impl Phone {
+        fn started(&self, user: u64, stream: bool) -> Arc<VideoFeed> {
+            let feed = Arc::new(VideoFeed::default());
+            feed.push(KEY.to_vec(), true);
+            self.event(UiEvent::VideoStarted { account: ME, user_id: Snowflake(user), stream, feed: feed.clone() });
+            feed
+        }
+
+        fn stopped(&self, user: u64, stream: bool, feed: Arc<VideoFeed>) {
+            self.event(UiEvent::VideoStopped { account: ME, user_id: Snowflake(user), stream, feed });
+        }
+
+        fn call(&self) -> Value {
+            self.ask(json!({"do": "call"}))
+        }
+
+        fn in_call() -> Self {
+            let phone = Self::new();
+            phone.in_voice(1, Some(5), Some(VOICE));
+            phone.in_voice(2, Some(5), Some(VOICE));
+            phone.joined(VOICE);
+            phone.joined(VOICE);
+            phone
+        }
+    }
+
+    #[test]
+    fn arriving_video_is_listed_until_it_ends() {
+        let phone = Phone::in_call();
+        assert_eq!(phone.call()["people"][0]["camera"], Value::Null);
+        let first = phone.started(2, false);
+        let id = phone.call()["people"][0]["camera"].as_u64().unwrap();
+        assert!(matches!(plug::next(id, Duration::ZERO), plug::Next::Frame(_)));
+        // Replaced by a newer one: the end of the first is no news.
+        let second = phone.started(2, false);
+        let newer = phone.call()["people"][0]["camera"].as_u64().unwrap();
+        assert_ne!(id, newer);
+        assert!(matches!(plug::next(id, Duration::ZERO), plug::Next::Closed));
+        phone.stopped(2, false, first);
+        assert_eq!(phone.call()["people"][0]["camera"], newer);
+        phone.stopped(2, false, second);
+        assert_eq!(phone.call()["people"][0]["camera"], Value::Null);
+
+        // Our own screen is not shown to us; the end of the call ends all.
+        phone.started(1, true);
+        phone.started(1, false);
+        let me = phone.call()["people"][1].clone();
+        assert_eq!((&me["stream"], me["camera"].is_u64()), (&Value::Null, true));
+        phone.ask(json!({"do": "leaveCall"}));
+        let own = me["camera"].as_u64().unwrap();
+        assert!(matches!(plug::next(own, Duration::ZERO), plug::Next::Closed));
+    }
+
+    #[test]
+    fn a_stream_is_watched_only_when_opened() {
+        let phone = Phone::in_call();
+        assert_eq!(phone.call()["watching"], Value::Null);
+        phone.event(UiEvent::StreamWatch { account: ME, user_id: Some(Snowflake(2)) });
+        assert_eq!(phone.call()["watching"], "2");
+        phone.ask(json!({"do": "stopWatching"}));
+        assert_eq!(phone.call()["watching"], Value::Null);
+        // A move ends it, as on the desktop.
+        phone.event(UiEvent::StreamWatch { account: ME, user_id: Some(Snowflake(2)) });
+        phone.joined(Snowflake(21));
+        assert_eq!(phone.call()["watching"], Value::Null);
+    }
+
+    #[test]
+    fn our_video_starts_only_when_asked_and_a_failure_is_not_a_lost_call() {
+        let phone = Phone::in_call();
+        let call = phone.call();
+        assert_eq!((&call["camera"], &call["share"], &call["canShare"]), (&json!(false), &json!("off"), &json!(true)));
+        phone.event(UiEvent::CameraStarted { account: ME });
+        assert_eq!(phone.call()["camera"], true);
+        phone.ask(json!({"do": "cameraOff"}));
+        assert_eq!(phone.call()["camera"], false);
+        phone.event(UiEvent::VoiceError { account: ME, message: "camera: it is in use".into() });
+        phone.event(UiEvent::CameraFailed { account: ME });
+        assert_eq!(phone.state(), "connected");
+        assert_eq!(phone.said("notice"), 1);
+
+        phone.event(UiEvent::StreamStarted { account: ME });
+        assert_eq!(phone.call()["share"], "live");
+        phone.event(UiEvent::StreamError { account: ME, message: "gone".into() });
+        assert_eq!(phone.call()["share"], "off");
+        // Nothing of ours carries over to the next call.
+        phone.event(UiEvent::CameraStarted { account: ME });
+        phone.event(UiEvent::StreamStarted { account: ME });
+        phone.ask(json!({"do": "leaveCall"}));
+        phone.event(UiEvent::VoiceLeft { account: ME, lost: false });
+        phone.ask(json!({"do": "joinCall", "channel": "20"}));
+        phone.joined(VOICE);
+        let call = phone.call();
+        assert_eq!((&call["camera"], &call["share"]), (&json!(false), &json!("off")));
+    }
+
+    #[test]
+    fn a_quality_is_the_desktops() {
+        let settings = |height, fps| Quality { height, fps }.settings();
+        let usual = settings(720, 30);
+        let desktop = VideoSettings::default();
+        assert_eq!((usual.width, usual.height, usual.bitrate_kbps), (desktop.width, desktop.height, desktop.bitrate_kbps));
+        assert_eq!((settings(540, 15).width, settings(1080, 60).width, settings(360, 24).width), (960, 1920, 640));
     }
 }

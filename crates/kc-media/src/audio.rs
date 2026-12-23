@@ -66,7 +66,7 @@ impl Capture {
     /// chosen device while it runs, rebuilding its pipeline when they
     /// change.
     pub fn start(mut on_frame: impl FnMut(Vec<i16>) + Send + 'static) -> Result<Self> {
-        Self::start_rebuilding(Box::new(microphone_line), move |mut frame: Vec<i16>| {
+        Self::start_rebuilding(Box::new(microphone_line), move |frame: Vec<i16>| {
             // Echo, noise and gain, when Kubecord does them itself.
             #[cfg(feature = "webrtc-apm")]
             crate::apm::capture(&mut frame);
