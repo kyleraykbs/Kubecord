@@ -24,13 +24,13 @@ use crate::widgets::{label, paragraph};
 
 /// Durations offered when making a poll, in hours.
 const DURATIONS: [(&str, u32); 7] = [
-    ("1 hour", 1),
-    ("4 hours", 4),
-    ("8 hours", 8),
-    ("24 hours", 24),
-    ("3 days", 72),
-    ("1 week", 168),
-    ("2 weeks", 336),
+    ("1 Hour", 1),
+    ("4 Hours", 4),
+    ("8 Hours", 8),
+    ("24 Hours", 24),
+    ("3 Days", 72),
+    ("1 Week", 168),
+    ("2 Weeks", 336),
 ];
 /// Discord's limits.
 const MAX_ANSWERS: usize = 10;

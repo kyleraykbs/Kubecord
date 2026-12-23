@@ -1648,7 +1648,7 @@ impl AppState {
             Some(ConnState::Disconnected) => ("Disconnected. Reconnecting…", None),
             Some(ConnState::SignedOut) => ("Discord signed this account out.", Some("What Now?")),
             Some(ConnState::Stopped) => (
-                "Discord closed the connection. Restart kubecord to reconnect.",
+                "Discord closed the connection. Restart Kubecord to reconnect.",
                 None,
             ),
             _ => ("", None),

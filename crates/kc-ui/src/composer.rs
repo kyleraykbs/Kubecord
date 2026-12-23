@@ -2591,9 +2591,9 @@ impl AppState {
                         crate::gif_favorites::set_star_icon(&star, !now_favorite);
                     }
                     let verb = if now_favorite {
-                        "favourite"
+                        "favorite"
                     } else {
-                        "unfavourite"
+                        "unfavorite"
                     };
                     app.set_status(&format!("Could not {verb} the GIF: {error}"));
                 }

@@ -81,7 +81,7 @@ fn general(text: impl Into<String>) -> Feedback {
 }
 
 pub(crate) const CAPTCHA_UNSOLVED: &str = "Discord wants a captcha solved before it signs you in. \
-     Turn on “Solve Captchas in kubecord” (Settings → Advanced) and try again, or log in with a \
+     Turn on “Solve Captchas in Kubecord” (Settings → Advanced) and try again, or log in with a \
      token instead.";
 
 /// The next step after `step` got `result`.
@@ -101,7 +101,7 @@ pub(crate) fn advance(step: &Step, result: Result<AuthResponse, Failure>) -> Nex
                 return Next::Show(
                     Step::Credentials,
                     general(
-                        "This account signs in with a security key, which kubecord cannot use. \
+                        "This account signs in with a security key, which Kubecord cannot use. \
                          Log in with a token instead.",
                     ),
                 );
@@ -313,7 +313,7 @@ impl LoginPage {
         form.set_margin_top(24);
         form.set_margin_bottom(24);
 
-        let title = gtk::Label::new(Some("kubecord"));
+        let title = gtk::Label::new(Some("Kubecord"));
         title.add_css_class("title-1");
         let subtitle = gtk::Label::new(Some("Sign in to Discord"));
         subtitle.add_css_class("dim-label");
@@ -510,7 +510,7 @@ impl LoginPage {
         } else {
             "Discord may ask for a captcha, or email you to confirm a login from a new place, \
              when you sign in from a third-party client like this one. Your password is sent \
-             only to Discord and is never saved: kubecord keeps the resulting token, as when \
+             only to Discord and is never saved: Kubecord keeps the resulting token, as when \
              you paste one."
         });
     }

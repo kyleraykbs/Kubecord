@@ -122,12 +122,12 @@ impl rich::Resolver for StateResolver<'_> {
             't' => (None, Some(false)),
             'T' => (None, Some(true)),
             'd' => (Some("%x"), None),
-            'D' => (Some("%e %B %Y"), None),
-            'F' => (Some("%A, %e %B %Y"), Some(false)),
+            'D' => (Some("%-d %B %Y"), None),
+            'F' => (Some("%A, %-d %B %Y"), Some(false)),
             's' => (Some("%x"), Some(false)),
             'S' => (Some("%x"), Some(true)),
             'R' => return relative_time(unix),
-            _ => (Some("%e %B %Y"), Some(false)),
+            _ => (Some("%-d %B %Y"), Some(false)),
         };
         let date = date.map(|pattern| {
             time.format(pattern)
@@ -239,7 +239,7 @@ pub(crate) fn clock_time(iso: &str) -> String {
 /// `18 November 2026`, for the divider between days.
 pub(crate) fn long_date(iso: &str) -> String {
     local_time(iso)
-        .and_then(|time| time.format("%e %B %Y").ok())
+        .and_then(|time| time.format("%-d %B %Y").ok())
         .map(|text| text.trim().to_owned())
         .unwrap_or_default()
 }

@@ -33,9 +33,9 @@ pub(crate) fn set_star_icon(star: &gtk::Button, favorited: bool) {
         star.set_label(if favorited { "★" } else { "☆" });
     }
     star.set_tooltip_text(Some(if favorited {
-        "Remove from favourites"
+        "Remove from favorites"
     } else {
-        "Add to favourites"
+        "Add to favorites"
     }));
     // A favourited star stays faintly visible even without hover.
     if favorited {

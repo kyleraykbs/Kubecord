@@ -1169,8 +1169,8 @@ impl AppState {
             display.add(&name);
 
             let color_row = adw::ActionRow::new();
-            color_row.set_title("Role Colour");
-            color_row.set_subtitle("Members use the colour of their highest coloured role.");
+            color_row.set_title("Role Color");
+            color_row.set_subtitle("Members use the color of their highest colored role.");
             let color_button = gtk::ColorDialogButton::new(Some(gtk::ColorDialog::new()));
             color_button.set_valign(gtk::Align::Center);
             let rgba = |color: u32| {
@@ -1187,7 +1187,7 @@ impl AppState {
                 role.color
             }));
             let clear = gtk::Button::from_icon_name("edit-clear-symbolic");
-            clear.set_tooltip_text(Some("No Colour"));
+            clear.set_tooltip_text(Some("No Color"));
             clear.add_css_class("flat");
             clear.set_valign(gtk::Align::Center);
             color_row.add_suffix(&clear);
@@ -1454,7 +1454,7 @@ impl AppState {
         let page = page_box();
         page.append(&section_title("Server Members"));
         page.append(&wrapped(
-            "Members kubecord knows about. Search to ask Discord for more; \
+            "Members Kubecord knows about. Search to ask Discord for more; \
              use the menu on a member to moderate them.",
             &["dim-label"],
         ));

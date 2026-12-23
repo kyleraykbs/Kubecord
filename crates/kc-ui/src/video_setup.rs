@@ -728,7 +728,7 @@ const AUDIO_MODES: [&str; 4] = [
 /// What each of [`AUDIO_MODES`] does.
 const AUDIO_MODE_HELP: [&str; 4] = [
     "The stream is silent.",
-    "Everything playing to your default output, except kubecord itself, so viewers don't hear the call back.",
+    "Everything playing to your default output, except Kubecord itself, so viewers don't hear the call back.",
     "Only the program chosen below, wherever it plays. Programs are listed while they have sound open; Refresh looks again.",
     "Adds an output named kubecord Go Live while you stream. Connect anything to it in your patchbay, or choose it as a program's output; viewers hear what reaches it.",
 ];

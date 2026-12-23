@@ -258,7 +258,7 @@ impl AppState {
         let page = adw::PreferencesPage::new();
         let intro = adw::PreferencesGroup::new();
         intro.set_description(Some(
-            "These are the devices logged in to your Discord account. Log out any you don't recognise.",
+            "These are the devices logged in to your Discord account. Log out any you don't recognize.",
         ));
         page.add(&intro);
 

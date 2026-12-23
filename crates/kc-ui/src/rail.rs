@@ -716,7 +716,7 @@ impl AppState {
         entry.set_activates_default(true);
         fields.append(&gtk::Label::builder().label("Name").xalign(0.0).css_classes(["heading"]).build());
         fields.append(&entry);
-        fields.append(&gtk::Label::builder().label("Colour").xalign(0.0).css_classes(["heading"]).build());
+        fields.append(&gtk::Label::builder().label("Color").xalign(0.0).css_classes(["heading"]).build());
         let swatches = gtk::FlowBox::new();
         swatches.set_selection_mode(gtk::SelectionMode::Single);
         swatches.set_max_children_per_line(10);

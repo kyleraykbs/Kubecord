@@ -549,7 +549,7 @@ impl AppState {
         ));
         what.add(&self.pref_switch(
             "Incoming Calls",
-            "When someone calls you in a DM or group, while kubecord's window is not in front.",
+            "When someone calls you in a DM or group, while Kubecord's window is not in front.",
             |prefs| prefs.notify_calls,
             |prefs, on| prefs.notify_calls = on,
             "notify_calls",
@@ -701,7 +701,7 @@ impl AppState {
         let source = adw::PreferencesGroup::new();
         source.set_title("Discord's Sounds");
         source.set_description(Some(
-            "kubecord does not ship Discord's sounds: it downloads them from discord.com's public web app into its cache (no account details are sent). Until then, or if they cannot be found, short built-in tones play.",
+            "Kubecord does not ship Discord's sounds: it downloads them from discord.com's public web app into its cache (no account details are sent). Until then, or if they cannot be found, short built-in tones play.",
         ));
         let status = adw::ActionRow::builder()
             .title("Downloaded Sounds")
@@ -822,7 +822,7 @@ impl AppState {
         let order = adw::PreferencesGroup::new();
         order.set_title("Order");
         order.set_description(Some(
-            "Drag servers in the list to move them. Drop one on another to make a folder; right-click a folder to name or colour it.",
+            "Drag servers in the list to move them. Drop one on another to make a folder; right-click a folder to name or color it.",
         ));
         let keep = adw::SwitchRow::new();
         keep.set_title("Keep Sorted by Use");
@@ -953,7 +953,7 @@ impl AppState {
         unfocused.set_title("Animate GIFs While Unfocused");
         mark_declared(&unfocused, "animate_gifs_unfocused");
         unfocused.set_subtitle(
-            "Keep GIFs moving when kubecord is not the focused window. Off by default; GIFs pause when unfocused to save work.",
+            "Keep GIFs moving when Kubecord is not the focused window. Off by default; GIFs pause when unfocused to save work.",
         );
         unfocused.set_subtitle_lines(0);
         unfocused.set_active(self.capture.borrow().animate_gifs_unfocused);
@@ -1578,7 +1578,7 @@ impl AppState {
         follow.set_title("Follow System Color Scheme");
         mark_declared(&follow, "follow_system_scheme");
         follow.set_subtitle(
-            "Use your system's libadwaita colors and its light or dark preference. Off, kubecord uses Discord's own colors.",
+            "Use your system's libadwaita colors and its light or dark preference. Off, Kubecord uses Discord's own colors.",
         );
         follow.set_subtitle_lines(0);
         follow.set_active(self.capture.borrow().follow_system_scheme);
@@ -1684,7 +1684,7 @@ impl AppState {
         font.set_title("Use Discord's Font");
         mark_declared(&font, "discord_font");
         font.set_subtitle(
-            "gg sans, as in the official app. kubecord does not ship it: turning this on downloads it once from discord.com's public web app into the cache (no account details are sent).",
+            "gg sans, as in the official app. Kubecord does not ship it: turning this on downloads it once from discord.com's public web app into the cache (no account details are sent).",
         );
         font.set_subtitle_lines(0);
         font.set_active(self.capture.borrow().discord_font);
@@ -1816,12 +1816,12 @@ impl AppState {
             "Discord sometimes asks for a captcha, for example before it sends a friend request.",
         ));
         let in_app = adw::SwitchRow::new();
-        in_app.set_title("Solve Captchas in kubecord");
+        in_app.set_title("Solve Captchas in Kubecord");
         mark_declared(&in_app, "captcha_in_app");
         in_app.set_subtitle(if crate::captcha::AVAILABLE {
             "Show the captcha here and send the request again once it is solved. When this is off, or the captcha fails, you can finish in your browser instead."
         } else {
-            "This build of kubecord was made without the captcha view, so captchas are finished in your browser."
+            "This build of Kubecord was made without the captcha view, so captchas are finished in your browser."
         });
         in_app.set_active(crate::captcha::AVAILABLE && self.capture.borrow().captcha_in_app);
         in_app.set_sensitive(crate::captcha::AVAILABLE);
@@ -2030,7 +2030,7 @@ impl AppState {
         security.add(&mfa);
         let devices = adw::ActionRow::builder()
             .title("Devices")
-            .subtitle("Where your account is logged in. Log out devices you don't recognise.")
+            .subtitle("Where your account is logged in. Log out devices you don't recognize.")
             .build();
         let show = gtk::Button::with_label("Show");
         show.set_valign(gtk::Align::Center);
@@ -2199,7 +2199,7 @@ impl AppState {
         let auto = adw::SwitchRow::new();
         mark_declared_keys(&auto, &["auto_input_sensitivity", "input_threshold_db"]);
         auto.set_title("Automatically Determine Input Sensitivity");
-        auto.set_subtitle("kubecord learns how loud your room is and sends what rises above it.");
+        auto.set_subtitle("Kubecord learns how loud your room is and sends what rises above it.");
         auto.set_subtitle_lines(0);
         auto.set_active(current.auto_input_sensitivity);
         group.add(&auto);

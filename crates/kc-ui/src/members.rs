@@ -1178,8 +1178,8 @@ fn texture_from_bytes(bytes: &[u8]) -> Option<gtk::gdk::Texture> {
 /// Formats a Unix-millisecond instant like `Nov 11, 2026`.
 pub(crate) fn friendly_date_ms(millis: u64) -> String {
     glib::DateTime::from_unix_utc((millis / 1000) as i64)
-        .and_then(|date| date.format("%b %e, %Y"))
-        .map(|date| date.trim().replace("  ", " "))
+        .and_then(|date| date.format("%b %-d, %Y"))
+        .map(|date| date.to_string())
         .unwrap_or_default()
 }
 
