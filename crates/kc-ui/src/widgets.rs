@@ -98,12 +98,32 @@ const OWN_ICONS: &[(&str, &str)] = &[
         "kc-person-add-symbolic",
         r##"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16"><g fill="#2e3436"><circle cx="6.5" cy="4.5" r="3"/><path d="M6.5 9C3.5 9 1 10.6 1 13v1.5h8.6A4.5 4.5 0 0 1 9 12.5c0-1.2.5-2.4 1.3-3.2-1.1-.2-2.4-.3-3.8-.3z"/><path d="M12.5 9.5h1.5v2h2V13h-2v2h-1.5v-2h-2v-1.5h2z"/></g></svg>"##,
     ),
+    // Muted and deafened: icon themes may draw theirs faint (Papirus at 35%),
+    // which on top of a dim row or a disabled button all but vanished.
+    (
+        "kc-mic-muted-symbolic",
+        r##"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16"><g fill="#2e3436"><path d="M5.5 4.1V3.5a2.5 2.5 0 0 1 5 0v4c0 .45-.12.87-.34 1.26z"/><path d="M5.5 6.9v.6a2.5 2.5 0 0 0 3.04 2.44z"/><path d="M3 7.5h1.4a3.6 3.6 0 0 0 5.9 2.8l1 1a5 5 0 0 1-2.55 1.1v2.1H11V16H5v-1.5h2.25v-2.1A5 5 0 0 1 3 7.5z"/><path d="M11.6 7.5H13a5 5 0 0 1-.7 2.5l-1.05-1.05c.22-.44.35-.93.35-1.45z"/><path d="M1.9 1L15 14.1l-1 1L.9 2z"/></g></svg>"##,
+    ),
+    (
+        "kc-deafened-symbolic",
+        r##"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16"><g fill="#2e3436"><path d="M1 5.5h3L8 2v12l-4-3.5H1z"/><path d="M10.3 6.2l1.1-1.1L13 6.9l1.6-1.8 1.1 1.1L14.1 8l1.6 1.8-1.1 1.1L13 9.1l-1.6 1.8-1.1-1.1L11.9 8z"/></g></svg>"##,
+    ),
     // Two ticks: the rail's Read All button (Settings → Features).
     (
         "kc-read-all-symbolic",
         r##"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16"><g fill="#2e3436"><path d="M.6 8.7l1.3-1.3 2.6 2.6 6-6 1.3 1.3-7.3 7.3z"/><path d="M7.3 11.1l1.3 1.3 7.2-7.2-1.3-1.3z"/></g></svg>"##,
     ),
 ];
+
+/// The icon for a muted microphone.
+pub(crate) fn mic_muted_icon() -> &'static str {
+    first_icon(&["kc-mic-muted-symbolic", "microphone-sensitivity-muted-symbolic"])
+}
+
+/// The icon for someone deafened, or a sound muted.
+pub(crate) fn deafened_icon() -> &'static str {
+    first_icon(&["kc-deafened-symbolic", "audio-volume-muted-symbolic"])
+}
 
 /// Puts [`OWN_ICONS`] where the icon theme looks (a folder in the cache),
 /// so they work by name like the theme's own.
@@ -240,6 +260,17 @@ pub fn label(text: &str, classes: &[&str]) -> gtk::Label {
         label.add_css_class(class);
     }
     label
+}
+
+/// A left-aligned label that wraps instead of being cut: for sentences.
+/// ([`label`] ellipsises, and `set_wrap` on such a label still shows one
+/// line.)
+pub fn paragraph(text: &str, classes: &[&str]) -> gtk::Label {
+    let paragraph = label(text, classes);
+    paragraph.set_ellipsize(gtk::pango::EllipsizeMode::None);
+    paragraph.set_wrap(true);
+    paragraph.set_wrap_mode(gtk::pango::WrapMode::WordChar);
+    paragraph
 }
 
 /// A red count badge; hidden when the count is zero.
