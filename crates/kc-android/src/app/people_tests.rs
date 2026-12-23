@@ -389,11 +389,6 @@ fn switching_shows_the_other_account_and_keeps_the_first() {
     assert_eq!(phone.ask(json!({"do": "dms"}))[0]["id"], "90");
     phone.ask(json!({"do": "switchAccount", "account": "first"}));
     assert_eq!(phone.ask(json!({"do": "dms"})).as_array().unwrap().len(), 2);
-    // Not in the middle of a call.
-    phone.app.shared.event(UiEvent::VoiceJoined { account: ME, channel_id: Snowflake(10) });
-    phone.ask(json!({"do": "switchAccount", "account": "second"}));
-    assert_eq!(phone.ask(json!({"do": "session"}))["name"], "Robin");
-    assert_eq!(phone.told("notice")["text"], "Leave the call first to switch accounts");
 }
 
 #[test]
@@ -471,4 +466,248 @@ fn what_is_sent_stays_with_the_account_it_was_written_on() {
     phone.ask(json!({"do": "reply", "account": "second", "channel": "90", "text": "I am"}));
     Phone::wait("the answer from the second", || sends(&theirs, "90") == 1);
     assert_eq!((sends(&theirs, "10"), sends(&phone.asked, "90")), (0, 0));
+}
+
+// -- a call, and another account shown ---------------------------------------
+
+const DM: Snowflake = Snowflake(10);
+const THEIRS: Snowflake = Snowflake(90);
+
+impl Phone {
+    fn event(&self, event: UiEvent) {
+        self.app.shared.event(event);
+    }
+
+    /// In a call with Ann on the first account, with the second one shown.
+    fn in_call_elsewhere(me: u64) -> (Self, AccountId) {
+        let phone = Self::new(me, vec![]);
+        let second = phone.with_second();
+        for user in [me, 2] {
+            phone.store().apply("VOICE_STATE_UPDATE", &json!({
+                "user_id": user.to_string(), "guild_id": null, "channel_id": "10", "session_id": "x",
+            }));
+        }
+        phone.ask(json!({"do": "joinCall", "channel": "10"}));
+        phone.connected(ME, DM);
+        phone.ask(json!({"do": "switchAccount", "account": "second"}));
+        assert_eq!(phone.ask(json!({"do": "session"}))["name"], "Sky");
+        assert_eq!(phone.sent(), [(ME, "join")]);
+        (phone, second)
+    }
+
+    /// The session says it once when the connection starts, and once made.
+    fn connected(&self, account: AccountId, channel_id: Snowflake) {
+        self.event(UiEvent::VoiceJoined { account, channel_id });
+        self.event(UiEvent::VoiceJoined { account, channel_id });
+    }
+
+    /// What was asked of which account's call since last asked.
+    fn sent(&self) -> Vec<(AccountId, &'static str)> {
+        std::mem::take(&mut self.app.shared.sent.lock().unwrap())
+    }
+
+    fn call(&self) -> Value {
+        self.ask(json!({"do": "call"}))
+    }
+
+    fn count(&self, kind: &str) -> usize {
+        self.said.lock().unwrap().iter().filter(|said| said["type"] == kind).count()
+    }
+}
+
+#[test]
+fn a_call_goes_on_as_its_account_while_another_is_shown() {
+    let (phone, _) = Phone::in_call_elsewhere(1020);
+    let call = phone.call();
+    assert_eq!((&call["title"], &call["state"]), (&json!("Ann"), &json!("connected")));
+    assert_eq!((&call["account"], &call["accountName"]), (&json!("first"), &json!("Robin")));
+    assert_eq!(call["people"].as_array().unwrap().len(), 2);
+    let me = call["people"].as_array().unwrap().iter().find(|person| person["me"] == true).unwrap();
+    assert_eq!(me["name"], "Robin");
+    // The account shown is in no call, and does not know that channel.
+    assert_eq!(phone.ask(json!({"do": "callIn", "channel": "90"}))["state"], "none");
+    assert_eq!(phone.ask(json!({"do": "callIn", "channel": "10"})), Value::Null);
+    assert_eq!(phone.ask(json!({"do": "dmCalls"})), json!([]));
+
+    let quality = json!({"height": 720, "fps": 30});
+    let ask = |request: Value| {
+        phone.ask(request);
+        phone.sent()
+    };
+    assert_eq!(ask(json!({"do": "mute", "muted": true})), [(ME, "mute")]);
+    assert_eq!(phone.call()["muted"], true);
+    assert_eq!(ask(json!({"do": "deafen", "deafened": true})), [(ME, "deafen")]);
+    let volumes = VOLUMES.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    assert_eq!(ask(json!({"do": "userVolume", "user": "2", "volume": 0.5})), [(ME, "volume")]);
+    assert_eq!(ask(json!({"do": "streamVolume", "user": "2", "volume": 0.25})), [(ME, "stream volume")]);
+    drop(volumes);
+    assert_eq!(ask(json!({"do": "watch", "user": "2"})), [(ME, "watch")]);
+    phone.event(UiEvent::StreamWatch { account: ME, user_id: Some(Snowflake(2)) });
+    assert_eq!(phone.call()["watching"], "2");
+    assert_eq!(ask(json!({"do": "stopWatching"})), [(ME, "stop watching")]);
+    // A build with the desktop's capture has no phone's camera or screen.
+    let camera = phone.ask(json!({"do": "camera", "quality": quality})) == true;
+    assert_eq!(camera, kc_app::media::phone_camera().is_some());
+    assert_eq!(phone.sent(), if camera { vec![(ME, "camera")] } else { vec![] });
+    phone.event(UiEvent::CameraStarted { account: ME });
+    assert_eq!(phone.call()["camera"], true);
+    assert_eq!(ask(json!({"do": "cameraOff"})), [(ME, "camera off")]);
+    // Asked of the call's account, which may; there is no screen to take here.
+    assert_eq!(phone.ask(json!({"do": "share", "quality": quality, "sound": true})), false);
+    assert!(phone.told("callTrouble")["text"].as_str().unwrap().starts_with("Could not share the screen"));
+    phone.event(UiEvent::StreamStarted { account: ME });
+    assert_eq!(phone.call()["share"], "live");
+    assert_eq!(ask(json!({"do": "tuneShare", "quality": quality, "sound": true})), [(ME, "tune"), (ME, "share sound")]);
+    assert_eq!(ask(json!({"do": "stopShare"})), [(ME, "stop share")]);
+    phone.event(UiEvent::VoiceSpeaking { account: ME, user_id: Snowflake(2), speaking: true });
+    assert_eq!(phone.told("speaking")["user"], "2");
+
+    // Back to its own account: nothing to add to its name.
+    phone.ask(json!({"do": "switchAccount", "account": "first"}));
+    let call = phone.call();
+    assert_eq!((&call["state"], &call["muted"], &call["accountName"]), (&json!("connected"), &json!(true), &Value::Null));
+    assert_eq!(phone.sent(), []);
+}
+
+#[test]
+fn a_call_is_left_from_the_other_account_and_nothing_else_is() {
+    let (phone, second) = Phone::in_call_elsewhere(1021);
+    // Nothing the other account's connection says is about this call.
+    phone.event(UiEvent::VoiceLeft { account: second, lost: true });
+    phone.event(UiEvent::VoiceError { account: second, message: "lost".into() });
+    phone.event(UiEvent::CameraStarted { account: second });
+    let call = phone.call();
+    assert_eq!((&call["state"], &call["camera"]), (&json!("connected"), &json!(false)));
+    phone.ask(json!({"do": "leaveCall"}));
+    assert_eq!(phone.call(), Value::Null);
+    phone.ask(json!({"do": "mute", "muted": true}));
+    assert_eq!(phone.sent(), [(ME, "leave")]);
+    phone.ask(json!({"do": "switchAccount", "account": "first"}));
+    assert_eq!(phone.call(), Value::Null);
+}
+
+#[test]
+fn logging_out_ends_only_ones_own_call() {
+    let (phone, second) = Phone::in_call_elsewhere(1022);
+    phone.ask(json!({"do": "logOut"}));
+    assert_eq!(phone.sent(), [(second, "stop")]);
+    let call = phone.call();
+    assert_eq!((&call["state"], &call["accountName"]), (&json!("connected"), &Value::Null), "its account is shown again");
+    phone.ask(json!({"do": "logOut"}));
+    assert_eq!((phone.sent(), phone.call()), (vec![(ME, "leave"), (ME, "stop")], Value::Null));
+
+    let (phone, _) = Phone::in_call_elsewhere(1023);
+    phone.ask(json!({"do": "logOut", "account": "first"}));
+    assert_eq!((phone.sent(), phone.call()), (vec![(ME, "leave"), (ME, "stop")], Value::Null));
+    assert_eq!(phone.ask(json!({"do": "session"}))["name"], "Sky");
+    phone.ask(json!({"do": "mute", "muted": true}));
+    assert_eq!(phone.sent(), [], "nobody's call to mute");
+}
+
+#[test]
+fn a_refused_token_ends_only_ones_own_call() {
+    let (phone, second) = Phone::in_call_elsewhere(1024);
+    let refused = |account| UiEvent::GatewayClosed { account, code: Some(4004), reason: String::new(), fatal: true };
+    phone.event(refused(second));
+    assert_eq!(phone.call()["state"], "connected");
+    phone.event(refused(ME));
+    phone.event(UiEvent::VoiceLeft { account: ME, lost: true });
+    assert_eq!((phone.call(), phone.sent()), (Value::Null, vec![]));
+}
+
+#[test]
+fn a_ring_on_the_account_shown_takes_the_place_of_the_call_only_when_answered() {
+    let (phone, second) = Phone::in_call_elsewhere(1025);
+    let ring = |ringing| UiEvent::CallRinging { account: second, channel_id: THEIRS, ringing, anyone: ringing };
+    phone.event(ring(true));
+    assert_eq!(phone.told("ring")["account"], "second");
+    phone.ask(json!({"do": "declineCall", "channel": "90"}));
+    assert_eq!((phone.call()["state"].clone(), phone.sent()), (json!("connected"), vec![]));
+    // Its own account's word on that channel is about another ring.
+    phone.event(ring(true));
+    phone.event(UiEvent::CallRinging { account: ME, channel_id: THEIRS, ringing: false, anyone: false });
+    assert_eq!(phone.count("ringStopped"), 1);
+    phone.ask(json!({"do": "acceptCall", "channel": "90"}));
+    assert_eq!(phone.sent(), [(ME, "leave"), (second, "join")]);
+    // The old call's end is said late, and does not end the new one.
+    phone.event(UiEvent::VoiceLeft { account: ME, lost: false });
+    phone.connected(second, THEIRS);
+    let call = phone.call();
+    assert_eq!((&call["account"], &call["state"], &call["accountName"]), (&json!("second"), &json!("connected"), &Value::Null));
+}
+
+#[test]
+fn a_ring_on_the_account_aside_is_answered_there() {
+    let (phone, second) = Phone::in_call_elsewhere(1026);
+    phone.ask(json!({"do": "leaveCall"}));
+    phone.event(UiEvent::VoiceLeft { account: ME, lost: false });
+    phone.ask(json!({"do": "joinCall", "channel": "90"}));
+    phone.connected(second, THEIRS);
+    assert_eq!(phone.sent(), [(ME, "leave"), (second, "join")]);
+    phone.event(UiEvent::CallRinging { account: ME, channel_id: DM, ringing: true, anyone: true });
+    assert_eq!(phone.told("ring")["account"], "first");
+    phone.ask(json!({"do": "acceptCall", "channel": "10"}));
+    assert_eq!(phone.sent(), [(second, "leave"), (ME, "join")]);
+    assert_eq!(phone.ask(json!({"do": "session"}))["name"], "Robin");
+    assert_eq!(phone.call()["account"], "first");
+}
+
+#[test]
+fn joining_from_the_account_shown_leaves_the_call_on_the_other() {
+    let (phone, second) = Phone::in_call_elsewhere(1027);
+    // One it cannot join leaves the call alone.
+    phone.ask(json!({"do": "joinCall", "channel": "20"}));
+    assert_eq!((phone.call()["state"].clone(), phone.sent()), (json!("connected"), vec![]));
+    phone.ask(json!({"do": "joinCall", "channel": "90"}));
+    assert_eq!(phone.sent(), [(ME, "leave"), (second, "join")]);
+    let call = phone.call();
+    assert_eq!((&call["account"], &call["state"]), (&json!("second"), &json!("connecting")));
+    // And while still connecting, the other account may be looked at.
+    phone.ask(json!({"do": "switchAccount", "account": "first"}));
+    phone.connected(second, THEIRS);
+    let call = phone.call();
+    assert_eq!((&call["state"], &call["accountName"]), (&json!("connected"), &json!("Sky")));
+}
+
+#[test]
+fn a_call_taken_over_by_another_device_ends_here_and_says_so() {
+    const WHY: &str = "You're in a call on another device now, so it ended here.";
+    // Whether or not its account is the one shown.
+    for (me, back) in [(1028, false), (1029, true)] {
+        let (phone, _) = Phone::in_call_elsewhere(me);
+        if back {
+            phone.ask(json!({"do": "switchAccount", "account": "first"}));
+        }
+        phone.event(UiEvent::StreamStarted { account: ME });
+        phone.event(UiEvent::StreamStopped { account: ME });
+        phone.event(UiEvent::VoiceLeft { account: ME, lost: false });
+        phone.event(UiEvent::VoiceError { account: ME, message: WHY.into() });
+        assert_eq!(phone.told("callEnded")["text"], WHY);
+        assert_eq!((phone.call(), phone.sent()), (Value::Null, vec![]), "Discord is told nothing");
+    }
+}
+
+#[test]
+fn a_ring_answered_on_another_device_stops_here() {
+    let phone = Phone::new(1030, vec![]);
+    let second = phone.with_second();
+    let ring = |ringing| UiEvent::CallRinging { account: second, channel_id: THEIRS, ringing, anyone: ringing };
+    phone.event(ring(true));
+    phone.event(ring(false));
+    assert_eq!(phone.told("ringStopped")["channel"], "90");
+    // Or our being in it is heard of first.
+    phone.event(ring(true));
+    let store = phone.app.shared.lock().parked[&second].session.store.clone();
+    let joins = |user: &str| {
+        store.apply("VOICE_STATE_UPDATE", &json!({
+            "user_id": user, "guild_id": null, "channel_id": "90", "session_id": "elsewhere",
+        }));
+        let event = StoreEvent::VoiceStateUpdated { guild_id: None, user_id: Snowflake(user.parse().unwrap()) };
+        phone.event(UiEvent::StoreEvent { account: second, event });
+    };
+    joins("2");
+    assert_eq!(phone.count("ringStopped"), 1, "that is who calls");
+    joins("60");
+    assert_eq!(phone.count("ringStopped"), 2);
+    assert_eq!((phone.call(), phone.sent()), (Value::Null, vec![]));
 }

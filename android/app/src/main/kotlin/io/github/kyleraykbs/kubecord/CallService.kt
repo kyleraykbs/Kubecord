@@ -127,7 +127,9 @@ class CallService : Service() {
         val since = call.since?.takeIf { call.state == "connected" }
         return builder
             .setContentTitle(call.title)
-            .setContentText(statusText(call, center.model.calls.sound.held))
+            .setContentText(
+                listOfNotNull(call.accountName?.let { "As $it" }, statusText(call, center.model.calls.sound.held).ifEmpty { null }).joinToString("  ·  "),
+            )
             .setContentIntent(center.screen(CallActivity.SHOW, call.channel))
             .setStyle(
                 NotificationCompat.CallStyle.forOngoingCall(

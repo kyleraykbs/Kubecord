@@ -3,14 +3,14 @@
 //! `voice.rs`); the sound goes through [`kc_audio::plug`].
 
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, MutexGuard};
 use std::time::{Duration, Instant};
 
 use kc_app::media;
 use kc_app::media::portal::ShareSources;
 use kc_app::media::share_audio::AudioShare;
 use kc_app::media::video::VideoSettings;
-use kc_app::session::{self, AccountId, Command, Session, UiEvent, VoiceUiState};
+use kc_app::session::{self, AccountId, Command, UiEvent, VoiceUiState};
 use kc_app::volumes::{self, Volumes};
 use kc_core::Snowflake;
 use kc_http::cdn;
@@ -19,7 +19,8 @@ use kc_video::plug::Incoming;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::{Shared, to_json};
+use super::accounts::{self, OnSide};
+use super::{Inner, Shared, to_json};
 
 /// Avatars in a call are asked for at this many pixels.
 const FACE: u32 = 256;
@@ -118,6 +119,8 @@ enum Link {
 
 #[derive(Default)]
 pub(super) struct Calls {
+    /// Whose call it is, or was last: not always the account in front.
+    account: Option<AccountId>,
     /// The channel being joined, until the call has a connection.
     joining: Option<Snowflake>,
     /// Counts joins, so an old one's time limit does nothing.
@@ -156,11 +159,6 @@ impl Calls {
         self.videos.clear();
         self.share = Share::Off;
         self.still = None;
-    }
-
-    /// What an account left behind says of its call is not about the next.
-    pub(super) fn forget_left(&mut self) {
-        self.left = None;
     }
 
     fn leaving(&self) -> bool {
@@ -208,6 +206,9 @@ struct Person {
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct CallView {
+    /// Whose call it is, and their name when another account is shown.
+    account: String,
+    account_name: Option<String>,
     channel: String,
     title: String,
     /// The server; none for a DM.
@@ -311,17 +312,23 @@ fn others_in(state: &State, channel: Snowflake) -> bool {
         .any(|voice| voice.guild_id.is_none() && voice.channel_id == Some(channel) && Some(voice.user_id) != me)
 }
 
-fn view(session: &Session, calls: &mut Calls, id: Snowflake) -> Value {
+/// A channel's call as an account sees it: `key` is its own, `named` its name
+/// when it is not the account shown.
+fn view(inner: &mut Inner, id: Snowflake, named: Option<String>) -> Value {
+    let Some(session) = &inner.session else { return Value::Null };
+    let (key, calls) = (&inner.key, &mut inner.calls);
+    // Two accounts may be in the same server, or group.
+    let mine = calls.account == inner.account;
     let own = session.voice.as_ref();
     let here = own.filter(|voice| voice.channel_id == id);
     let status = match (here, calls.link) {
         (Some(_), Link::Connected) => "connected",
         (Some(_), Link::Reconnecting) => "reconnecting",
         (Some(_), Link::Connecting) => "connecting",
-        (None, _) if calls.joining == Some(id) => "connecting",
+        (None, _) if mine && calls.joining == Some(id) => "connecting",
         (None, _) => "none",
     };
-    let calling = calls.calling.is_some_and(|(channel, since)| channel == id && since.elapsed() < RING_LIMIT);
+    let calling = mine && calls.calling.is_some_and(|(channel, since)| channel == id && since.elapsed() < RING_LIMIT);
     let share = match (here, calls.share) {
         (None, _) | (_, Share::Off) => "off",
         (_, Share::Starting) => "starting",
@@ -333,6 +340,8 @@ fn view(session: &Session, calls: &mut Calls, id: Snowflake) -> Value {
         let refusal = refusal(state, channel, people.len());
         let person = channel.dm_recipient();
         to_json(CallView {
+            account: key.clone(),
+            account_name: named,
             channel: id.to_string(),
             title: state.channel_title(channel),
             server: channel.guild_id.and_then(|guild| Some(state.guild(guild)?.name.clone())),
@@ -377,7 +386,7 @@ impl Shared {
                         // On another account: that one comes to the front, in
                         // the conversation that called.
                         if self.lock().account != Some(account) {
-                            self.switch_for_call(account);
+                            self.bring_forward(account);
                             self.say(json!({"type": "openChannel", "channel": channel.to_string()}));
                         }
                         self.join_call(channel, false);
@@ -402,7 +411,7 @@ impl Shared {
             Request::CameraOff => {
                 // Also when it is only starting: the session does one after
                 // the other.
-                let mut inner = self.lock();
+                let mut inner = self.call_side();
                 let account = inner.account;
                 let voice = inner.session.as_mut().and_then(|session| session.voice.as_mut());
                 if let (Some(account), Some(voice)) = (account, voice) {
@@ -413,7 +422,7 @@ impl Shared {
             }
             Request::Share { quality, sound } => return json!(self.start_share(quality, sound)),
             Request::TuneShare { quality, sound } => {
-                let inner = self.lock();
+                let inner = self.call_side();
                 if let (Some(account), Share::Starting | Share::Live) = (inner.account, inner.calls.share) {
                     self.command(Command::RetuneStream { account, settings: quality.settings() });
                     self.command(Command::SetStreamAudio { account, audio: sound.then_some(AudioShare::Desktop) });
@@ -421,13 +430,13 @@ impl Shared {
             }
             Request::StopShare => self.stop_share(),
             Request::Watch { user } => {
-                let inner = self.lock();
+                let inner = self.call_side();
                 if let (Some(account), Some(_)) = (inner.account, inner.session.as_ref().and_then(|session| session.voice.as_ref())) {
                     self.command(Command::WatchStream { account, user_id: user });
                 }
             }
             Request::StopWatching => {
-                let mut inner = self.lock();
+                let mut inner = self.call_side();
                 let account = inner.account;
                 let voice = inner.session.as_mut().and_then(|session| session.voice.as_mut());
                 if let (Some(account), Some(_)) = (account, voice.and_then(|voice| voice.watching.take())) {
@@ -437,17 +446,18 @@ impl Shared {
             }
             Request::StreamVolume { user, volume } => self.set_stream_volume(user, volume),
             Request::Call => {
-                let mut inner = self.lock();
-                let inner = &mut *inner;
+                let front = self.lock().account;
+                let mut inner = self.call_side();
                 let Some(session) = &inner.session else { return Value::Null };
-                let here = inner.calls.joining.or(session.voice.as_ref().map(|voice| voice.channel_id));
-                return here.map_or(Value::Null, |id| view(session, &mut inner.calls, id));
+                let Some(id) = inner.calls.joining.or(session.voice.as_ref().map(|voice| voice.channel_id)) else {
+                    return Value::Null;
+                };
+                let named = (inner.account != front)
+                    .then(|| accounts::name(session).unwrap_or_else(|| "another account".to_owned()));
+                return view(&mut inner, id, named);
             }
             Request::CallIn { channel } => {
-                let mut inner = self.lock();
-                let inner = &mut *inner;
-                let Some(session) = &inner.session else { return Value::Null };
-                return view(session, &mut inner.calls, channel);
+                return view(&mut self.lock(), channel, None);
             }
             Request::VoicePeople { server } => {
                 let mut inner = self.lock();
@@ -486,18 +496,21 @@ impl Shared {
         Value::Null
     }
 
-    /// The desktop's `join_voice_channel` and `join_call`. The open chat
-    /// stays the open chat; for a DM the interface opens it first.
+    /// The desktop's `join_voice_channel` and `join_call`, on the account in
+    /// front; a call on another one is left. The open chat stays the open
+    /// chat; for a DM the interface opens it first.
     fn join_call(self: &Arc<Self>, id: Snowflake, ring: bool) {
-        self.stop_ringing_us(id);
         let mut inner = self.lock();
         let inner = &mut *inner;
         let (Some(account), Some(session)) = (inner.account, &mut inner.session) else { return };
+        self.stop_ringing(&mut inner.calls, account, id);
+        let mine = inner.calls.account == Some(account);
         let Some(channel) = session.store.read(|state| state.channels.get(&id).cloned()) else { return };
         let here = session.voice.as_ref().is_some_and(|voice| voice.channel_id == id);
-        if (here && !inner.calls.leaving()) || inner.calls.joining == Some(id) {
+        if mine && ((here && !inner.calls.leaving()) || inner.calls.joining == Some(id)) {
             return;
         }
+        let http = session.http.clone();
         let (refused, alone) = session.store.read(|state| {
             let people = state.voice_states.values().filter(|voice| voice.channel_id == Some(id)).count();
             (refusal(state, &channel, people), !others_in(state, id))
@@ -510,6 +523,15 @@ impl Shared {
             && let Some(gateway) = session::gateway(account)
         {
             gateway.subscribe_guild(guild);
+        }
+        if !mine {
+            // One call at a time.
+            if let Some(other) = inner.calls.account {
+                inner.aside(other, |inner| self.hang_up(inner));
+            }
+            // What that account still says of its call is not about this one.
+            inner.calls.left = None;
+            inner.calls.account = Some(account);
         }
         self.command(Command::JoinVoice {
             account,
@@ -524,7 +546,6 @@ impl Shared {
         // Starting a call rings the others; joining one going does not.
         if ring && channel.is_private() && alone {
             calls.calling = Some((id, Instant::now()));
-            let http = session.http.clone();
             self.runtime.spawn(async move { http.ring_call(id).await });
             let shared = self.clone();
             self.runtime.spawn(async move {
@@ -550,9 +571,11 @@ impl Shared {
 
     /// Hangs up, also while still connecting. The call is gone from the
     /// screen at once.
-    pub(super) fn leave_call(self: &Arc<Self>) {
-        let mut inner = self.lock();
-        let inner = &mut *inner;
+    fn leave_call(self: &Arc<Self>) {
+        self.hang_up(&mut self.call_side());
+    }
+
+    fn hang_up(self: &Arc<Self>, inner: &mut Inner) {
         let (Some(account), Some(session)) = (inner.account, &mut inner.session) else { return };
         let was_in = session.voice.take().is_some();
         if inner.calls.joining.take().is_none() && !was_in {
@@ -566,18 +589,15 @@ impl Shared {
     }
 
     fn decline_call(self: &Arc<Self>, id: Snowflake) {
-        let ringing = self.lock().calls.ringing.filter(|(_, ringing)| *ringing == id).map(|(account, _)| account);
-        self.stop_ringing_us(id);
-        let asked = {
+        let (http, me) = {
             let mut inner = self.lock();
-            ringing.or(inner.account).and_then(|account| {
-                inner.aside(account, |inner| {
-                    let session = inner.session.as_ref()?;
-                    Some((session.http.clone(), session.store.read(|state| state.my_id())))
-                })
-            })
+            // As the account that is rung, and no other.
+            let Some((account, _)) = inner.calls.ringing.filter(|(_, ringing)| *ringing == id) else { return };
+            self.stop_ringing(&mut inner.calls, account, id);
+            let inner = self.side_of(inner, account);
+            let Some(session) = &inner.session else { return };
+            (session.http.clone(), session.store.read(|state| state.my_id()))
         };
-        let Some((http, me)) = asked.flatten() else { return };
         let shared = self.clone();
         self.runtime.spawn(async move {
             let me: Vec<Snowflake> = me.into_iter().collect();
@@ -592,7 +612,7 @@ impl Shared {
         change: impl FnOnce(&mut VoiceUiState) -> bool,
         command: impl FnOnce(AccountId) -> Command,
     ) {
-        let mut inner = self.lock();
+        let mut inner = self.call_side();
         let account = inner.account;
         let voice = inner.session.as_mut().and_then(|session| session.voice.as_mut());
         if let (Some(account), Some(voice)) = (account, voice)
@@ -605,7 +625,7 @@ impl Shared {
 
     fn set_user_volume(self: &Arc<Self>, user_id: Snowflake, position: f64) {
         let volume = volumes::slider_to_gain(position.clamp(0.0, 2.0)) as f32;
-        let mut inner = self.lock();
+        let mut inner = self.call_side();
         let Some(account) = inner.account else { return };
         inner.calls.volumes().insert(user_id, volume);
         self.command(Command::SetUserVolume { account, user_id, volume });
@@ -614,7 +634,7 @@ impl Shared {
 
     fn set_stream_volume(self: &Arc<Self>, user_id: Snowflake, position: f64) {
         let volume = volumes::slider_to_gain(position.clamp(0.0, 2.0)) as f32;
-        let mut inner = self.lock();
+        let mut inner = self.call_side();
         let Some(account) = inner.account else { return };
         inner.calls.stream_volumes().insert(user_id, volume);
         self.command(Command::SetStreamVolume { account, user_id, volume });
@@ -651,7 +671,7 @@ impl Shared {
     }
 
     fn start_camera(self: &Arc<Self>, quality: Quality) -> bool {
-        let inner = self.lock();
+        let inner = self.call_side();
         let (Some(account), Some(access)) = (self.sharing_call(&inner), media::phone_camera()) else { return false };
         self.command(Command::SetCameraDevice {
             account,
@@ -663,7 +683,7 @@ impl Shared {
     }
 
     fn start_share(self: &Arc<Self>, quality: Quality, sound: bool) -> bool {
-        let mut inner = self.lock();
+        let mut inner = self.call_side();
         let Some(account) = self.sharing_call(&inner) else { return false };
         if inner.calls.share != Share::Off {
             return false;
@@ -693,7 +713,7 @@ impl Shared {
     }
 
     fn stop_share(self: &Arc<Self>) {
-        let mut inner = self.lock();
+        let mut inner = self.call_side();
         let Some(account) = inner.account else { return };
         if std::mem::take(&mut inner.calls.share) == Share::Off {
             return;
@@ -709,7 +729,7 @@ impl Shared {
     /// at a time.
     fn send_still(self: &Arc<Self>, key: String, jpeg: Vec<u8>) {
         let http = {
-            let mut inner = self.lock();
+            let mut inner = self.call_side();
             let inner = &mut *inner;
             if let Some(next) = &mut inner.calls.still {
                 *next = Some(jpeg);
@@ -734,10 +754,16 @@ impl Shared {
     // -- events --------------------------------------------------------------
 
     pub(super) fn call_event(self: &Arc<Self>, event: UiEvent) {
-        let current = self.lock().account;
+        let current = {
+            let mut inner = self.lock();
+            if let UiEvent::VoiceJoined { account, .. } = &event {
+                inner.calls.account.get_or_insert(*account);
+            }
+            inner.calls.account
+        };
         match event {
             UiEvent::VoiceJoined { account, channel_id } if current == Some(account) => {
-                let mut inner = self.lock();
+                let mut inner = self.call_side();
                 let inner = &mut *inner;
                 let Some(session) = &mut inner.session else { return };
                 let voice = session.voice.as_ref().map(|voice| voice.channel_id);
@@ -774,7 +800,7 @@ impl Shared {
                 }
             }
             UiEvent::VoiceLeft { account, .. } if current == Some(account) => {
-                let mut inner = self.lock();
+                let mut inner = self.call_side();
                 inner.calls.left = None;
                 inner.calls.end_video();
                 if inner.calls.joining.is_none() {
@@ -831,7 +857,7 @@ impl Shared {
                 self.own_voice(|voice, _| voice.watching = user_id);
             }
             UiEvent::VideoStarted { account, user_id, stream, feed } => {
-                let mut inner = self.lock();
+                let mut inner = self.call_side();
                 let me = inner.session.as_ref().and_then(|session| session.store.read(|state| state.my_id()));
                 if current != Some(account) || (stream && me == Some(user_id)) || inner.calls.leaving() {
                     // Our own screen is not shown within itself. Someone has
@@ -852,7 +878,7 @@ impl Shared {
             }
             UiEvent::VoiceError { account, message } if current == Some(account) => {
                 let failed = {
-                    let mut inner = self.lock();
+                    let mut inner = self.call_side();
                     let in_call = inner.session.as_ref().is_some_and(|session| session.voice.is_some());
                     if in_call {
                         // It says so while it reconnects; the call's own
@@ -865,7 +891,9 @@ impl Shared {
                     self.leave_call();
                 }
                 if failed || !self.in_call() {
-                    self.notice(message);
+                    // Why it ended, said just after it did. An event of its
+                    // own: the app may not be on screen.
+                    self.say(json!({"type": "callEnded", "text": message}));
                 }
             }
             UiEvent::CallRinging {
@@ -885,18 +913,37 @@ impl Shared {
                         calls.calling = None;
                     }
                 }
-                if ringing { self.ring_us(account, channel_id) } else { self.stop_ringing_us(channel_id) }
+                if ringing { self.ring_us(account, channel_id) } else { self.stop_ringing_us(account, channel_id) }
             }
             _ => return,
         }
         self.calls_changed();
     }
 
-    /// Who is in a call changed, or a channel or server they are in.
-    pub(super) fn call_store_event(self: &Arc<Self>, event: &StoreEvent) {
+    /// Who is in a call changed, or a channel or server they are in: news
+    /// for the account in front, whose lists show calls, and the call's own.
+    pub(super) fn call_store_event(self: &Arc<Self>, account: AccountId, event: &StoreEvent) {
+        let mine = {
+            let mut inner = self.lock();
+            // We are in the call that rings: answered on another device.
+            if let (StoreEvent::VoiceStateUpdated { .. }, Some((rung, channel))) = (event, inner.calls.ringing)
+                && rung == account
+                && inner.aside(account, |inner| inner.session.as_ref().is_some_and(|session| session.store.read(|state| {
+                    let me = state.my_id();
+                    state.voice_states.values().any(|voice| Some(voice.user_id) == me && voice.channel_id == Some(channel))
+                }))) == Some(true)
+            {
+                self.stop_ringing(&mut inner.calls, account, channel);
+            }
+            let mine = inner.calls.account == Some(account);
+            if !mine && inner.account != Some(account) {
+                return;
+            }
+            mine
+        };
         match event {
-            StoreEvent::VoiceStateUpdated { .. } => {
-                let mut inner = self.lock();
+            StoreEvent::VoiceStateUpdated { .. } if mine => {
+                let mut inner = self.call_side();
                 let inner = &mut *inner;
                 if let (Some(session), Some((channel, _))) = (&inner.session, inner.calls.calling)
                     && session.store.read(|state| others_in(state, channel))
@@ -906,6 +953,7 @@ impl Shared {
                 }
             }
             StoreEvent::Ready
+            | StoreEvent::VoiceStateUpdated { .. }
             | StoreEvent::CallStartUpdated(_)
             | StoreEvent::GuildAdded(_)
             | StoreEvent::ChannelUpdated(_)
@@ -915,14 +963,40 @@ impl Shared {
         self.calls_changed();
     }
 
-    /// The account is gone or another: no call, and nothing rings.
-    pub(super) fn forget_calls(self: &Arc<Self>) {
-        let ringing = self.lock().calls.ringing;
-        if let Some((_, channel)) = ringing {
-            self.stop_ringing_us(channel);
+    /// The account is gone, or about to be: its call ends, and it rings no
+    /// more. Another account's call goes on. `tell`: Discord is told that we
+    /// hang up, where it still listens to this account.
+    pub(super) fn end_calls_of(self: &Arc<Self>, account: AccountId, tell: bool) {
+        let mut inner = self.lock();
+        if let Some((_, channel)) = inner.calls.ringing.filter(|(rung, _)| *rung == account) {
+            self.stop_ringing(&mut inner.calls, account, channel);
         }
-        self.lock().calls = Calls::default();
+        if inner.calls.account != Some(account) {
+            return;
+        }
+        if tell {
+            inner.aside(account, |inner| self.hang_up(inner));
+        } else {
+            inner.aside(account, |inner| inner.session.as_mut().map(|session| session.voice = None));
+        }
+        let calls = &mut inner.calls;
+        calls.end_video();
+        (calls.account, calls.joining, calls.calling, calls.left) = (None, None, None, None);
         self.calls_changed();
+    }
+
+    /// The call's account as if it were in front, whichever is; without a
+    /// call, the one in front.
+    fn call_side(&self) -> OnSide<'_> {
+        let inner = self.lock();
+        match inner.calls.account.or(inner.account) {
+            Some(account) => self.side_of(inner, account),
+            None => OnSide::new(inner, None),
+        }
+    }
+
+    fn side_of<'a>(&self, inner: MutexGuard<'a, Inner>, account: AccountId) -> OnSide<'a> {
+        OnSide::new(inner, Some(account))
     }
 
     /// Something about our video, said on the call's own screen.
@@ -931,27 +1005,23 @@ impl Shared {
     }
 
     fn own_voice(&self, change: impl FnOnce(&mut VoiceUiState, &mut Calls)) {
-        let mut inner = self.lock();
+        let mut inner = self.call_side();
         let inner = &mut *inner;
         if let Some(voice) = inner.session.as_mut().and_then(|session| session.voice.as_mut()) {
             change(voice, &mut inner.calls);
         }
     }
 
-    pub(super) fn in_or_joining_call(&self) -> bool {
-        self.in_call() || self.lock().calls.joining.is_some()
-    }
-
     fn in_call(&self) -> bool {
-        self.lock().session.as_ref().is_some_and(|session| session.voice.is_some())
+        self.call_side().session.as_ref().is_some_and(|session| session.voice.is_some())
     }
 
     /// Someone calls: Kotlin rings, and shows who.
     fn ring_us(self: &Arc<Self>, account: AccountId, id: Snowflake) {
         let ring = {
             let mut inner = self.lock();
-            let front = inner.account == Some(account);
-            if inner.calls.ringing == Some((account, id)) || front && inner.calls.joining == Some(id) {
+            let mine = inner.calls.account == Some(account);
+            if inner.calls.ringing == Some((account, id)) || mine && inner.calls.joining == Some(id) {
                 return;
             }
             let ring = inner.aside(account, |inner| {
@@ -982,23 +1052,23 @@ impl Shared {
         let shared = self.clone();
         self.runtime.spawn(async move {
             tokio::time::sleep(RING_LIMIT).await;
-            shared.stop_ringing_us(id);
+            shared.stop_ringing_us(account, id);
         });
     }
 
-    fn stop_ringing_us(&self, id: Snowflake) {
-        {
-            let mut inner = self.lock();
-            if inner.calls.ringing.is_none_or(|(_, ringing)| ringing != id) {
-                return;
-            }
-            inner.calls.ringing = None;
+    fn stop_ringing_us(&self, account: AccountId, id: Snowflake) {
+        self.stop_ringing(&mut self.lock().calls, account, id);
+    }
+
+    fn stop_ringing(&self, calls: &mut Calls, account: AccountId, id: Snowflake) {
+        if calls.ringing == Some((account, id)) {
+            calls.ringing = None;
+            self.say(json!({"type": "ringStopped", "channel": id.to_string()}));
         }
-        self.say(json!({"type": "ringStopped", "channel": id.to_string()}));
     }
 
     /// Tells the interface to ask for the call again, once for a burst.
-    fn calls_changed(self: &Arc<Self>) {
+    pub(super) fn calls_changed(self: &Arc<Self>) {
         let shared = self.clone();
         self.runtime.spawn(async move {
             if std::mem::replace(&mut shared.lock().calls.telling, true) {
@@ -1013,11 +1083,35 @@ impl Shared {
     }
 }
 
+/// A command about a call, by the account it goes to.
+#[cfg(test)]
+pub(super) fn told_to(command: &Command) -> Option<(AccountId, &'static str)> {
+    Some(match command {
+        Command::JoinVoice { account, .. } => (*account, "join"),
+        Command::LeaveVoice { account } => (*account, "leave"),
+        Command::SetMute { account, .. } => (*account, "mute"),
+        Command::SetDeafen { account, .. } => (*account, "deafen"),
+        Command::SetUserVolume { account, .. } => (*account, "volume"),
+        Command::SetStreamVolume { account, .. } => (*account, "stream volume"),
+        Command::SetCameraDevice { account, .. } => (*account, "camera"),
+        Command::SetCamera { account, .. } => (*account, "camera off"),
+        Command::StartStream { account, .. } => (*account, "share"),
+        Command::RetuneStream { account, .. } => (*account, "tune"),
+        Command::SetStreamAudio { account, .. } => (*account, "share sound"),
+        Command::StopStream { account } => (*account, "stop share"),
+        Command::WatchStream { account, .. } => (*account, "watch"),
+        Command::StopWatching { account } => (*account, "stop watching"),
+        Command::StopAccount { account } => (*account, "stop"),
+        _ => return None,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::Mutex;
 
     use kc_app::media::decode::VideoFeed;
+    use kc_app::session::Session;
     use kc_core::Token;
     use kc_core::account::Account;
     use kc_video::plug;
@@ -1169,6 +1263,7 @@ mod tests {
 
     #[test]
     fn people_are_listed_with_their_volume_and_our_own_switches() {
+        let _volumes = crate::app::VOLUMES.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let phone = Phone::new();
         phone.in_voice(2, Some(5), Some(VOICE));
         phone.in_voice(1, Some(5), Some(VOICE));
