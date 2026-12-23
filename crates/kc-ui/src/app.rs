@@ -53,7 +53,10 @@ pub fn run() -> glib::ExitCode {
         return glib::ExitCode::SUCCESS;
     }
     #[cfg(windows)]
-    kc_media::startup::start();
+    {
+        crate::platform::choose_renderer();
+        kc_media::startup::start();
+    }
     #[cfg(not(windows))]
     match kc_media::video::preload_pipewire() {
         Ok(()) => tracing::info!("gstreamer screen capture plugin preloaded"),
