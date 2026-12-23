@@ -455,6 +455,8 @@ pub struct MessageRow {
     pub mine: bool,
     /// The text to edit, of a message that can be.
     pub raw: Option<String>,
+    /// The text as Discord has it.
+    pub source: String,
 }
 
 #[derive(Debug, Serialize)]
@@ -753,6 +755,7 @@ fn row(state: &State, guild: Option<Snowflake>, message: &Message, above: Option
             && matches!(message.kind, Message::DEFAULT | Message::REPLY)
             && message.message_snapshots.is_empty())
         .then(|| message.content.clone()),
+        source: content.to_owned(),
         name,
     }
 }

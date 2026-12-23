@@ -42,6 +42,8 @@ import androidx.compose.ui.unit.dp
 fun AttachButton(model: AppModel) {
     val context = LocalContext.current
     var open by remember { mutableStateOf(false) }
+    var polling by remember { mutableStateOf(false) }
+    val chat = model.chat
     val attach = { picked: List<Uri> -> if (picked.isNotEmpty()) model.attach(context, picked) }
     val media = rememberLauncherForActivityResult(PickMultipleVisualMedia(Upload.MOST), attach)
     val files = rememberLauncherForActivityResult(OpenMultipleDocuments(), attach)
@@ -52,16 +54,21 @@ fun AttachButton(model: AppModel) {
             Alignment.Center,
         ) { Icon(painterResource(R.drawable.add), "Attach") }
         DropdownMenu(open, { open = false }) {
-            DropdownMenuItem({ Text("Photos & Videos") }, {
+            if (chat?.canAttach == true) DropdownMenuItem({ Text("Photos & Videos") }, {
                 open = false
                 media.launch(PickVisualMediaRequest())
             })
-            DropdownMenuItem({ Text("Files") }, {
+            if (chat?.canAttach == true) DropdownMenuItem({ Text("Files") }, {
                 open = false
                 files.launch(arrayOf("*/*"))
             })
+            if (chat?.canPoll == true) DropdownMenuItem({ Text("Poll") }, {
+                open = false
+                polling = true
+            })
         }
     }
+    if (polling) NewPollSheet(model) { polling = false }
 }
 
 /** What goes with the message; tap one's cross to leave it out. */

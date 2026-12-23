@@ -109,12 +109,18 @@ fun HomeScreen(model: AppModel) {
             Column(Modifier.weight(1f).fillMaxHeight()) {
                 Box(Modifier.weight(1f)) {
                     AnimatedContent(
-                        model.server?.id,
+                        model.server?.id to model.forum,
                         transitionSpec = {
                             (fadeIn() + slideInVertically(Motion.quick()) { it / 24 }) togetherWith fadeOut()
                         },
                         label = "list",
-                    ) { if (it == null) DmList(model) else ChannelList(model) }
+                    ) { (server, forum) ->
+                        when {
+                            server == null -> DmList(model)
+                            forum != null -> ForumList(model, forum) { ListTitle(it) }
+                            else -> ChannelList(model)
+                        }
+                    }
                 }
                 CallBar(model.calls)
                 Me(model)
@@ -336,7 +342,13 @@ private fun ChannelList(model: AppModel) {
                     val voice = channel.kind == "voice"
                     ListRow(
                         channel.id == model.channel,
-                        { if (voice) model.calls.look(channel.id) else model.openChannel(channel.id) },
+                        {
+                            when {
+                                voice -> model.calls.look(channel.id)
+                                channel.kind == "forum" -> model.showForum(channel.id)
+                                else -> model.openChannel(channel.id)
+                            }
+                        },
                         Modifier.animateItem().alpha(if (!(channel.opens || voice) || channel.muted) 0.5f else 1f), 44, channel.opens || voice,
                     ) {
                         if (channel.kind == "thread") Spacer(Modifier.width(12.dp))

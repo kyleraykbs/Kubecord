@@ -448,6 +448,7 @@ impl Shared {
             )
         });
         let private = channel.is_private();
+        chat["server"] = json!(channel.guild_id.map(|id| id.to_string()));
         chat["detached"] = json!(detached);
         chat["slowmode"] = json!(slowmode);
         chat["slowUntil"] = json!(
@@ -1025,6 +1026,9 @@ impl Shared {
         tokens: Vec<(String, String)>,
         draft: Draft,
     ) -> bool {
+        if self.lock().session.is_none() {
+            return false;
+        }
         let mut content = self.outgoing(&typed, tokens);
         if draft.files.is_empty() && content.starts_with('/') {
             match self.run_command_line(channel, content, &typed) {
@@ -1091,7 +1095,7 @@ impl Shared {
             .into_iter()
             .map(|text| Draft { text, reply_to: None, mention: true, files: Vec::new() })
             .collect();
-        let any = !drafts.is_empty();
+        let any = !drafts.is_empty() && self.lock().session.is_some();
         self.send_all(channel, drafts);
         any
     }
