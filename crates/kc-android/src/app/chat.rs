@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 
 use kc_app::compose::{self, COMPLETIONS, Completion, MEMBER_SEARCH_PAUSE, MESSAGE_LIMIT, MESSAGE_LIMIT_NITRO};
 use kc_app::session::{self, AccountId, Session};
+use kc_app::share::{ExportOptions, Selection};
 use kc_app::slash::{self, BUILTINS, Line};
 use kc_app::{emoji_usage, forms, forward, link_tracking, pages, polls, search};
 use kc_core::Snowflake;
@@ -113,6 +114,14 @@ pub(super) enum Request {
     /// Takes a message (or only its earlier versions) out of the log.
     ForgetLogged { channel: Snowflake, message: Snowflake, edits: bool },
 
+    /// The next choice of messages to share.
+    Choose { selection: Selection, act: super::share::Act },
+    /// Some of the gathered messages, to draw.
+    ShareRows { from: usize, width: i32, scale: f32 },
+    /// The gathered messages as text.
+    ShareText { options: ExportOptions },
+    ShareDone,
+
     /// Asks Discord something; the answer comes as an `answer` event with
     /// the same ticket.
     Later { ticket: u64, ask: Ask },
@@ -128,9 +137,23 @@ pub(super) enum Ask {
     FavoriteGifs,
     /// Discord's own stickers, once a session.
     StickerPacks,
-    /// The message a link leads to.
-    Linked { channel: Snowflake, message: Snowflake, width: i32, scale: f32 },
-    Invite { code: String },
+    /// Gets the chosen messages ready to be shared, for `shareRows` and
+    /// `shareText`.
+    GatherShare { channel: Snowflake, selection: Selection, leave_out_redacted: bool, date: String },
+    /// The message a link leads to. `known`: only if it was asked before.
+    Linked {
+        channel: Snowflake,
+        message: Snowflake,
+        width: i32,
+        scale: f32,
+        #[serde(default)]
+        known: bool,
+    },
+    Invite {
+        code: String,
+        #[serde(default)]
+        known: bool,
+    },
     Reactors { channel: Snowflake, message: Snowflake, emoji: String, burst: bool },
     /// Code in colours; null for a language nobody knows.
     Highlight { code: String, language: String, dark: bool },
@@ -215,6 +238,7 @@ pub(super) struct Talk {
     asked_gif_categories: bool,
     asked_top_emojis: HashSet<Snowflake>,
     pub(super) lookups: super::cards::Lookups,
+    pub(super) gathered: Option<super::share::Gathered>,
 }
 
 fn guild_of(session: &Session) -> Option<Snowflake> {
@@ -378,6 +402,11 @@ impl Shared {
             }
             Request::ForgetLogged { channel, message, edits } => self.forget_logged(channel, message, edits),
 
+            Request::Choose { selection, act } => return to_json(super::share::choose(selection, act)),
+            Request::ShareRows { from, width, scale } => return self.share_rows(from, width, scale),
+            Request::ShareText { options } => return self.share_text(options),
+            Request::ShareDone => self.lock().talk.gathered = None,
+
             Request::Later { ticket, ask } => {
                 let shared = self.clone();
                 self.runtime.spawn(async move {
@@ -447,8 +476,13 @@ impl Shared {
                 }
                 Ok(self.stickers())
             }
-            Ask::Linked { channel, message, width, scale } => Ok(self.linked(channel, message, width, scale).await),
-            Ask::Invite { code } => Ok(self.invite(code).await),
+            Ask::GatherShare { channel, selection, leave_out_redacted, date } => {
+                self.gather_share(channel, selection, leave_out_redacted, &date).await
+            }
+            Ask::Linked { channel, message, width, scale, known } => {
+                Ok(self.linked(channel, message, width, scale, known).await)
+            },
+            Ask::Invite { code, known } => Ok(self.invite(code, known).await),
             Ask::Reactors { channel, message, emoji, burst } => Ok(self.reactors(channel, message, emoji, burst).await),
             Ask::SendVoice { channel, path, seconds, levels, reply_to } => {
                 let ogg = tokio::fs::read(path).await.map_err(|error| error.to_string())?;

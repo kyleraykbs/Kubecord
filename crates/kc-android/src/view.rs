@@ -13,6 +13,7 @@ use serde::Serialize;
 
 pub mod cards;
 pub mod parts;
+pub mod share;
 
 /// Icons are asked for at this many pixels, enough for 48 dp on any phone.
 const ICON: u32 = 128;

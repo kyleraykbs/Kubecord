@@ -8,7 +8,7 @@ use super::*;
 
 impl Phone {
     /// Asks something that is answered later, and waits for it.
-    fn later(&self, ask: Value) -> Value {
+    pub(super) fn later(&self, ask: Value) -> Value {
         static TICKETS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         let ticket = TICKETS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         self.ask(json!({"do": "later", "ticket": ticket, "ask": ask}));
@@ -20,7 +20,7 @@ impl Phone {
         find().unwrap()["value"].clone()
     }
 
-    fn apply(&self, event: &str, data: Value) {
+    pub(super) fn apply(&self, event: &str, data: Value) {
         let store = self.app.shared.lock().session.as_ref().unwrap().store.clone();
         logger::observe(ME, event, &data, &store);
         store.apply(event, &data);
@@ -32,7 +32,7 @@ impl Phone {
     }
 }
 
-fn message(id: &str, channel: &str, text: &str) -> Value {
+pub(super) fn message(id: &str, channel: &str, text: &str) -> Value {
     json!({"id": id, "channel_id": channel, "type": 0, "content": text, "timestamp": "2026-05-06T07:08:09+00:00",
         "author": {"id": "2", "username": "ann", "global_name": "Ann"}, "attachments": [], "embeds": [], "mentions": []})
 }

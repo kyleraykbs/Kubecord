@@ -68,7 +68,8 @@ impl Shared {
     }
 
     /// The message a link leads to; null when it is gone or not readable.
-    pub(super) async fn linked(&self, channel: Snowflake, message: Snowflake, width: i32, scale: f32) -> Value {
+    /// `known`: asks Discord nothing.
+    pub(super) async fn linked(&self, channel: Snowflake, message: Snowflake, width: i32, scale: f32, known: bool) -> Value {
         // The store's copy first: it is the newest.
         let here = self.draw(|session| {
             session.store.read(|state| {
@@ -81,6 +82,9 @@ impl Shared {
         });
         if !here.is_null() {
             return if here == false { Value::Null } else { here };
+        }
+        if known && !self.lock().talk.lookups.linked.contains_key(&message) {
+            return Value::Null;
         }
         let found = self
             .look_up(
@@ -102,7 +106,10 @@ impl Shared {
     }
 
     /// The server an invite leads to; null when it is no longer good.
-    pub(super) async fn invite(&self, code: String) -> Value {
+    pub(super) async fn invite(&self, code: String, known: bool) -> Value {
+        if known && !self.lock().talk.lookups.invites.contains_key(&code) {
+            return Value::Bool(false);
+        }
         let asked = code.clone();
         let found = self
             .look_up(

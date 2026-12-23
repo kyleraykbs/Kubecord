@@ -39,12 +39,15 @@ mod drafts;
 mod log;
 mod people;
 mod servers;
+mod share;
 #[cfg(test)]
 mod admin_tests;
 #[cfg(test)]
 mod people_tests;
 #[cfg(test)]
 mod card_tests;
+#[cfg(test)]
+mod share_tests;
 
 /// How long changes gather before the interface hears of them, so a burst
 /// (READY, a busy channel) is drawn once.
