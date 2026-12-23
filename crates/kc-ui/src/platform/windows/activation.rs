@@ -25,8 +25,6 @@ use windows::Win32::UI::Notifications::{
 use windows::Win32::UI::WindowsAndMessaging::{
     AllowSetForegroundWindow, IsIconic, SW_RESTORE, SetForegroundWindow, ShowWindowAsync,
 };
-// `implement` writes this name.
-use windows::core as windows_core;
 use windows::core::{BOOL, GUID, IUnknown, Interface, PCWSTR, Ref, implement};
 
 /// Kubecord's activator. Also in `packaging/windows/installer.nsi`.
@@ -220,7 +218,7 @@ mod tests {
                     CoRegisterClassObject(&CLASS, &factory, CLSCTX_LOCAL_SERVER, REGCLS_MULTIPLEUSE)?;
                     let activator: INotificationActivationCallback =
                         CoCreateInstance(&CLASS, None, CLSCTX_LOCAL_SERVER)?;
-                    activator.Activate(w!("Kubecord"), w!("test-click 7"), &[], 0)
+                    activator.Activate(w!("Kubecord"), w!("test-click 7"), &[])
                 })
             };
             let _ = tell.send(result);
