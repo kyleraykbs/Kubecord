@@ -2,6 +2,7 @@
 //! Kotlin as JSON. Ids are strings (they do not fit a JSON number), lengths
 //! are in dp, pictures' addresses are for the screen's own pixels.
 
+use kc_app::links;
 use kc_app::rich::{self, Mention, Piece};
 use kc_app::session::Session;
 use kc_core::Snowflake;
@@ -309,7 +310,14 @@ pub struct Picture {
     pub url: String,
     /// The whole picture (or video), to open.
     pub full: String,
+    /// A video, not one that is a GIF.
     pub video: bool,
+    /// The video's file, to play here; without one, `full` is opened.
+    pub play: Option<String>,
+    /// The moving picture `url` is a still of.
+    pub moving: Option<String>,
+    /// The silent, looping video `url` is a still of: most GIFs.
+    pub clip: Option<String>,
     pub spoiler: bool,
     pub alt: Option<String>,
 }
@@ -318,6 +326,8 @@ pub struct Picture {
 #[serde(rename_all = "camelCase")]
 pub struct File {
     pub name: String,
+    /// Sound, or a video of unknown size: played here.
+    pub plays: bool,
     pub size: u64,
     pub url: String,
 }
@@ -507,7 +517,7 @@ fn row(state: &State, guild: Option<Snowflake>, message: &Message, above: Option
             },
             None => Reply { name: String::new(), text: "The original message was deleted".to_owned() },
         }),
-        text: spans(&pieces, &names),
+        text: if only_a_media_link(message, screen) { Vec::new() } else { spans(&pieces, &names) },
         jumbo: rich::is_emoji_only(&pieces),
         edited: message.edited_timestamp.is_some(),
         pictures,
@@ -515,7 +525,7 @@ fn row(state: &State, guild: Option<Snowflake>, message: &Message, above: Option
         files: attachments
             .iter()
             .filter(|file| !shown(file))
-            .map(|file| File { name: file.filename.clone(), size: file.size, url: file.url.clone() })
+            .map(|file| File { name: file.filename.clone(), plays: file.is_audio() || file.is_video(), size: file.size, url: file.url.clone() })
             .collect(),
         cards: if message.flags & Message::FLAG_SUPPRESS_EMBEDS != 0 {
             Vec::new()
@@ -601,6 +611,9 @@ fn mosaic(files: &[&kc_state::Attachment], screen: Screen) -> (Vec<Picture>, i32
                 },
                 full: file.url.clone(),
                 video,
+                play: video.then(|| file.url.clone()),
+                moving: (!video && file.is_gif()).then(|| file.url.clone()),
+                clip: None,
                 spoiler: file.is_spoiler(),
                 alt: file.description.clone(),
             }
@@ -627,8 +640,24 @@ fn cover((width, height): (u32, u32), tile: kc_state::mosaic::Tile, screen: Scre
 }
 
 fn card(embed: &kc_state::Embed, names: &Names, screen: Screen) -> Option<Card> {
+    let kind = embed.kind.as_deref();
     let inner = Screen { width: screen.width - 28, ..screen };
+    if let Some(picture) = lone_video(embed, inner) {
+        return Some(Card::only(picture));
+    }
     let media = embed.image.as_ref().or(embed.thumbnail.as_ref());
+    // The proxy's thumbnail of a GIF is a still.
+    let moving = [&embed.thumbnail, &embed.image]
+        .into_iter()
+        .flatten()
+        .find(|media| media.is_animated_gif())
+        .and_then(|media| media.url.clone())
+        .filter(|_| kind != Some("gifv"));
+    let clip = embed
+        .video
+        .as_ref()
+        .filter(|_| kind == Some("gifv"))
+        .and_then(|video| video.proxy_url.clone().or_else(|| video.url.clone()));
     let picture = media.and_then(|media| {
         let size = (media.width?, media.height?);
         let source = media.proxy_url.as_ref().or(media.url.as_ref())?;
@@ -641,14 +670,22 @@ fn card(embed: &kc_state::Embed, names: &Names, screen: Screen) -> Option<Card> 
             width,
             height,
             url: cdn::resized(source, across, down),
-            full: embed.url.clone().or_else(|| media.url.clone())?,
-            video: embed.video.is_some(),
+            // A video opens its page; a picture is shown here.
+            full: if embed.video.is_some() && clip.is_none() {
+                embed.url.clone().or_else(|| media.url.clone())?
+            } else {
+                source.clone()
+            },
+            video: embed.video.is_some() && clip.is_none(),
+            play: None,
+            moving,
+            clip,
             spoiler: false,
             alt: None,
         })
     });
     // A link straight to a picture or GIF is only the picture.
-    let bare = matches!(embed.kind.as_deref(), Some("image" | "gifv"));
+    let bare = matches!(kind, Some("image" | "gifv"));
     let formatted = |text: &str| spans(&rich::parse(text), names);
     let card = Card {
         color: embed.color,
@@ -664,6 +701,67 @@ fn card(embed: &kc_state::Embed, names: &Names, screen: Screen) -> Option<Card> 
     let empty = card.picture.is_none() && card.title.is_none() && card.text.is_empty()
         && card.fields.is_empty() && card.author.is_none();
     (!empty).then_some(card)
+}
+
+impl Card {
+    fn only(picture: Picture) -> Self {
+        Self {
+            color: None,
+            site: None,
+            author: None,
+            title: None,
+            url: None,
+            text: Vec::new(),
+            fields: Vec::new(),
+            picture: Some(picture),
+            footer: None,
+        }
+    }
+}
+
+/// A bare link to a video file: an embed with only the video in it. From a
+/// GIF site it is a GIF.
+fn lone_video(embed: &kc_state::Embed, screen: Screen) -> Option<Picture> {
+    if embed.kind.as_deref() != Some("video")
+        || embed.title.is_some()
+        || embed.description.is_some()
+        || embed.thumbnail.is_some()
+        || embed.image.is_some()
+    {
+        return None;
+    }
+    let video = embed.video.as_ref()?;
+    let source = video.url.as_ref().or(video.proxy_url.as_ref())?;
+    let gif = links::is_gif_host(source);
+    let (width, height) = fit((video.width.unwrap_or(400), video.height.unwrap_or(300)), screen);
+    let tile = kc_state::mosaic::Tile { x: 0, y: 0, width, height };
+    let (across, down) = cover((video.width.unwrap_or(400), video.height.unwrap_or(300)), tile, screen);
+    let poster = video.proxy_url.as_deref().filter(|url| url.starts_with(cdn::MEDIA_BASE));
+    Some(Picture {
+        x: 0,
+        y: 0,
+        width,
+        height,
+        url: poster.map(|url| cdn::video_poster(url, across, down)).unwrap_or_default(),
+        full: source.clone(),
+        video: !gif,
+        play: (!gif).then(|| source.clone()),
+        moving: None,
+        clip: gif.then(|| source.clone()),
+        spoiler: false,
+        alt: None,
+    })
+}
+
+/// Whether the message is only a link to the picture or GIF shown under it:
+/// then the link is left out, as in Discord.
+fn only_a_media_link(message: &Message, screen: Screen) -> bool {
+    let [embed] = message.embeds.as_slice() else { return false };
+    message.flags & Message::FLAG_SUPPRESS_EMBEDS == 0
+        && ((matches!(embed.kind.as_deref(), Some("image" | "gifv"))
+            && [&embed.image, &embed.thumbnail].into_iter().flatten().any(|media| media.width.is_some() && media.height.is_some()))
+            || lone_video(embed, screen).is_some())
+        && embed.url.as_deref().is_some_and(|url| links::same_link(url, message.content.trim()))
 }
 
 /// The lines Discord writes itself, worded as on the desktop.

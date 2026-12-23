@@ -30,6 +30,7 @@ import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -302,7 +303,7 @@ private fun Message(row: MessageRow, continued: Boolean, view: (Picture) -> Unit
                 if (sticker.url != null) RemotePicture(sticker.url, sticker.name, Modifier.size(150.dp), ContentScale.Fit)
                 else Text("Sticker: ${sticker.name}", color = dim)
             }
-            for (file in row.files) FileCard(file)
+            for (file in row.files) FileCard(file, view)
             for (card in row.cards) EmbedCard(card, view)
             if (row.reactions.isNotEmpty()) FlowRow(
                 Modifier.padding(top = 2.dp), Arrangement.spacedBy(6.dp), Arrangement.spacedBy(6.dp),
@@ -347,7 +348,7 @@ private fun PictureTile(picture: Picture, modifier: Modifier, view: (Picture) ->
         modifier.clip(RoundedCornerShape(6.dp)).background(MaterialTheme.colorScheme.surfaceContainerHigh).pressable {
             when {
                 hidden -> hidden = false
-                picture.video -> context.open(picture.full)
+                picture.video && picture.play == null -> context.open(picture.full)
                 else -> view(picture)
             }
         },
@@ -356,7 +357,13 @@ private fun PictureTile(picture: Picture, modifier: Modifier, view: (Picture) ->
         if (hidden) {
             Text("Spoiler", fontWeight = FontWeight.SemiBold)
         } else {
-            RemotePicture(picture.url, picture.alt ?: if (picture.video) "Video" else "Picture", Modifier.fillMaxSize())
+            val moves = rememberMotionAllowed()
+            val name = picture.alt ?: if (picture.video) "Video" else if (picture.clip != null || picture.moving != null) "GIF" else "Picture"
+            RemotePicture(picture.url, name, Modifier.fillMaxSize(), still = !moves || picture.moving != null)
+            if (moves) {
+                picture.moving?.let { RemotePicture(it, null, Modifier.fillMaxSize()) }
+                picture.clip?.let { Clip(it, Modifier.fillMaxSize()) }
+            }
             if (picture.video) Icon(
                 painterResource(R.drawable.play), null,
                 Modifier.size(48.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.6f)).padding(10.dp), Color.White,
@@ -373,11 +380,14 @@ fun android.content.Context.open(url: String) {
 }
 
 @Composable
-private fun FileCard(file: FileRow) {
+private fun FileCard(file: FileRow, view: (Picture) -> Unit) {
     val context = LocalContext.current
     Row(
         Modifier.widthIn(max = 360.dp).fillMaxWidth().clip(RoundedCornerShape(12.dp))
-            .background(MaterialTheme.colorScheme.surfaceContainerHigh).pressable { context.open(file.url) }.padding(12.dp),
+            .background(MaterialTheme.colorScheme.surfaceContainerHigh).pressable {
+                if (file.plays) view(Picture(0, 0, 16, 9, "", file.url, video = true, play = file.url, alt = file.name))
+                else context.open(file.url)
+            }.padding(12.dp),
         Arrangement.spacedBy(10.dp), Alignment.CenterVertically,
     ) {
         Icon(painterResource(R.drawable.file), null)
@@ -517,6 +527,7 @@ private fun MessageMenu(model: AppModel, row: MessageRow, close: () -> Unit) {
 /** One picture over everything: pinch to zoom, tap to close. */
 @Composable
 private fun Viewer(picture: Picture, close: () -> Unit) {
+    if (picture.play != null) return VideoScreen(picture, picture.play, close)
     BackHandler(onBack = close)
     val arrive = remember { Animatable(0f) }
     LaunchedEffect(Unit) { arrive.animateTo(1f, Motion.quick()) }
@@ -549,7 +560,10 @@ private fun Viewer(picture: Picture, close: () -> Unit) {
         }
         // The tile's copy until the whole picture is in.
         RemotePicture(picture.url, picture.alt, shape, ContentScale.Fit)
-        RemotePicture(picture.full, picture.alt, shape, ContentScale.Fit)
+        // A GIF opened on purpose plays even when animations are off.
+        if (picture.clip != null) Box(shape, Alignment.Center) {
+            Clip(picture.clip, Modifier.aspectRatio(picture.width.toFloat() / picture.height))
+        } else RemotePicture(picture.moving ?: picture.full, picture.alt, shape, ContentScale.Fit, still = false)
     }
 }
 

@@ -394,6 +394,16 @@ private fun StatusDot(status: String, modifier: Modifier) {
         "dnd" -> Color(0xFFED4245)
         else -> return
     }
+    // Only on their phone: a small phone, as in Discord.
+    if (status == "online-mobile") {
+        val edge = RoundedCornerShape(4.dp)
+        Box(modifier.size(13.dp, 18.dp).clip(edge).background(MaterialTheme.colorScheme.surface).padding(2.dp)) {
+            Box(Modifier.fillMaxSize().clip(RoundedCornerShape(2.5.dp)).background(color).padding(1.5.dp, 2.dp, 1.5.dp, 3.5.dp)) {
+                Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface))
+            }
+        }
+        return
+    }
     Box(modifier.size(14.dp).clip(CircleShape).background(MaterialTheme.colorScheme.surface).padding(2.5.dp)) {
         Box(Modifier.fillMaxSize().clip(CircleShape).background(color))
     }

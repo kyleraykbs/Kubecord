@@ -131,6 +131,8 @@ class ScreensTest {
                 {"id": "14", "name": "Potting Shed", "kind": "voice", "opens": false}]}]"""
         const val DMS = """[
             {"id": "30", "name": "Ann", "status": "online", "unread": true, "mentions": 1},
+            {"id": "33", "name": "Kim", "status": "online-mobile"},
+            {"id": "34", "name": "Lee"},
             {"id": "31", "name": "Book Club", "people": 4},
             {"id": "32", "name": "Sam", "status": "idle"}]"""
         val CHAT = """{"id": "10", "title": "general", "topic": "Anything about gardens", "canSend": true,

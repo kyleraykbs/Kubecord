@@ -5,6 +5,7 @@
 pub mod account_watch;
 pub mod captcha;
 pub mod focus;
+pub mod links;
 pub mod logger;
 pub mod login;
 pub mod media;

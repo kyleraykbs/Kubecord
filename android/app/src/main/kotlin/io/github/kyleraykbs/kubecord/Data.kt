@@ -109,12 +109,18 @@ data class Picture(
     val url: String,
     val full: String,
     val video: Boolean = false,
+    /** The video's file, to play here; without one, [full] is opened. */
+    val play: String? = null,
+    /** The moving picture [url] is a still of. */
+    val moving: String? = null,
+    /** The silent, looping video [url] is a still of. */
+    val clip: String? = null,
     val spoiler: Boolean = false,
     val alt: String? = null,
 )
 
 @Immutable @Serializable
-data class FileRow(val name: String, val size: Long = 0, val url: String)
+data class FileRow(val name: String, val size: Long = 0, val url: String, val plays: Boolean = false)
 
 @Immutable @Serializable
 data class Field(val name: String, val text: List<Span> = emptyList())

@@ -254,6 +254,24 @@ impl App {
     pub fn media(&self, url: &str) -> Option<Vec<u8>> {
         self.runtime.block_on(kc_http::cdn::fetch(url)).ok()
     }
+
+    /// Bytes `start..=end` of a video, after the whole file's length (8
+    /// bytes, big-endian; 0 when the server did not say). Blocks.
+    pub fn media_part(&self, url: &str, start: u64, end: u64) -> Option<Vec<u8>> {
+        self.runtime.block_on(async {
+            let mut piece = kc_http::cdn::fetch_range(url, &[], start, end).await.ok()?;
+            let mut bytes = piece.total.unwrap_or(0).to_be_bytes().to_vec();
+            // A server that ignores the range sends the file from its start.
+            let most = usize::try_from(end - start + 1).ok()? + 8;
+            while bytes.len() < most
+                && let Some(more) = piece.next().await.ok()?
+            {
+                bytes.extend(more);
+            }
+            bytes.truncate(most);
+            Some(bytes)
+        })
+    }
 }
 
 fn keep_nothing() -> kc_app::logger::LoggerPrefs {
