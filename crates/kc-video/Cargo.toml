@@ -1,0 +1,13 @@
+[package]
+name = "kc-video"
+description = "Video between a capture and the network: H.264, bitrate adaptation, keyframes, feeds; no GStreamer"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+kc-voice.workspace = true
+parking_lot.workspace = true
+tracing.workspace = true

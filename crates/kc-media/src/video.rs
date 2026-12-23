@@ -1,6 +1,12 @@
 //! Camera and screen capture to H.264 Annex-B access units.
 
-use crate::adapt::{BitrateController, Memory, Report};
+pub use kc_video::frames::{EncodedFrame, FrameTap, is_keyframe};
+pub use kc_video::settings::{AdaptPriority, CameraFormat, EncoderPreference, VideoSettings};
+pub use kc_video::steer::{framerate_for, framerate_level};
+
+use kc_video::adapt::{Memory, Report};
+use kc_video::keyframes::{self, KeyframeRequests};
+use kc_video::steer::Steering;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -10,49 +16,6 @@ use gstreamer_app::prelude::*;
 use tracing::debug;
 
 use crate::error::{Error, Result};
-
-/// One H.264 access unit and its duration.
-pub struct EncodedFrame {
-    pub data: Vec<u8>,
-    pub duration_ms: u32,
-}
-
-/// Where a running capture sends its encoded frames. It can be pointed
-/// somewhere else while the capture runs, so a preview becomes a stream
-/// without restarting: reconnecting to a screen-cast node is not reliable,
-/// as some portals remove the node when its first consumer leaves.
-#[derive(Clone, Default)]
-pub struct FrameTap(Arc<Mutex<Option<FrameSink>>>);
-
-type FrameSink = Box<dyn FnMut(EncodedFrame) + Send>;
-
-impl FrameTap {
-    /// Sends frames to `sink` from now on.
-    pub fn set(&self, sink: impl FnMut(EncodedFrame) + Send + 'static) {
-        if let Ok(mut slot) = self.0.lock() {
-            *slot = Some(Box::new(sink));
-        }
-    }
-
-    /// Drops frames until the next [`FrameTap::set`].
-    pub fn clear(&self) {
-        if let Ok(mut slot) = self.0.lock() {
-            *slot = None;
-        }
-    }
-
-    /// The callback to hand the capture.
-    pub fn sink(&self) -> impl FnMut(EncodedFrame) + Send + 'static {
-        let tap = self.clone();
-        move |frame| {
-            if let Ok(mut slot) = tap.0.lock()
-                && let Some(sink) = slot.as_mut()
-            {
-                sink(frame);
-            }
-        }
-    }
-}
 
 /// A capture that is already running, with the tap its frames go through.
 pub struct PreparedCapture {
@@ -76,7 +39,7 @@ pub struct VideoSource {
     /// (zero: no limit). The capture thread asks for one when it passes.
     keyframe_gap_ms: Arc<AtomicU32>,
     /// Present when the bitrate or framerate adapts to the network.
-    adaptation: Mutex<Option<Adaptation>>,
+    adaptation: Mutex<Option<Steering>>,
     /// The time each frame stands for, which follows the framerate.
     frame_ms: Arc<AtomicU32>,
     /// Renegotiation is being kept from the source (see
@@ -86,17 +49,6 @@ pub struct VideoSource {
     /// came (in milliseconds; zero before the first).
     started: Instant,
     last_frame_ms: Arc<std::sync::atomic::AtomicU64>,
-}
-
-/// The least time between forced keyframes. Viewers repeat their requests
-/// while frozen, and a keyframe per request would flood the stream.
-const KEYFRAME_SPACING: Duration = Duration::from_millis(750);
-
-#[derive(Default)]
-struct KeyframeRequests {
-    last: Option<Instant>,
-    /// A request is waiting for the spacing to pass.
-    deferred: bool,
 }
 
 /// Logs the format a capture's picture arrives in and the one it is
@@ -151,44 +103,14 @@ fn capture_formats(pipeline: &gst::Pipeline) -> (String, String) {
     (caps_at("videoconvert", "sink"), encoder)
 }
 
-/// Asks the encoder for a keyframe, at most one per `KEYFRAME_SPACING`; a
-/// request inside that time is not dropped but served when it ends.
-fn request_keyframe(pipeline: &gst::Pipeline, keyframes: &Arc<Mutex<KeyframeRequests>>) {
-    let wait = {
-        let Ok(mut state) = keyframes.lock() else {
-            return;
-        };
-        match state.last {
-            Some(last) if last.elapsed() < KEYFRAME_SPACING => {
-                if state.deferred {
-                    return;
-                }
-                state.deferred = true;
-                Some(KEYFRAME_SPACING - last.elapsed())
-            }
-            _ => {
-                state.last = Some(Instant::now());
-                None
-            }
+/// Asks the encoder for a keyframe, spaced out (see [`keyframes::request`]).
+fn request_keyframe(pipeline: &gst::Pipeline, requests: &Arc<Mutex<KeyframeRequests>>) {
+    let pipeline = pipeline.downgrade();
+    keyframes::request(requests, move || {
+        if let Some(pipeline) = pipeline.upgrade() {
+            send_keyframe_request(&pipeline);
         }
-    };
-    match wait {
-        None => send_keyframe_request(pipeline),
-        Some(wait) => {
-            let pipeline = pipeline.downgrade();
-            let keyframes = keyframes.clone();
-            std::thread::spawn(move || {
-                std::thread::sleep(wait);
-                if let Ok(mut state) = keyframes.lock() {
-                    state.deferred = false;
-                    state.last = Some(Instant::now());
-                }
-                if let Some(pipeline) = pipeline.upgrade() {
-                    send_keyframe_request(&pipeline);
-                }
-            });
-        }
-    }
+    });
 }
 
 /// Sends the force-key-unit event up the pipeline to the encoder.
@@ -214,216 +136,6 @@ fn send_keyframe_request(pipeline: &gst::Pipeline) {
         return;
     }
     tracing::warn!("could not send force-key-unit event upstream");
-}
-
-/// Encoder choice for a capture pipeline.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum EncoderPreference {
-    /// Prefer VA-API and fall back to x264 if it cannot start.
-    Auto,
-    /// Force the software x264 encoder.
-    Cpu,
-}
-
-/// Settings shared by camera and screen capture.
-#[derive(Clone, Debug)]
-pub struct VideoSettings {
-    pub width: u32,
-    pub height: u32,
-    pub fps: u32,
-    pub bitrate_kbps: u32,
-    /// Seconds between IDR keyframes.
-    /// Zero sends keyframes only when asked for (a viewer's request, or
-    /// lost packets), as WebRTC senders do.
-    pub keyframe_secs: u32,
-    /// Maximum extra delay before a captured frame is dropped instead of sent.
-    /// `0` disables dropping.
-    pub drop_frames_after_ms: u32,
-    /// Drop old buffers in the capture pipeline instead of building latency.
-    pub leaky_queue: bool,
-    /// How long sent packets stay available for retransmission after a
-    /// network dropout. `0` disables retransmission.
-    pub retransmit_ms: u32,
-    /// x264 preset; `zerolatency` tuning is always applied.
-    pub preset: String,
-    pub encoder: EncoderPreference,
-    /// Which of a camera's formats to capture.
-    pub camera_format: CameraFormat,
-    /// Lower the bitrate while packets are being lost and bring it back
-    /// when the connection is clean; `bitrate_kbps` is then the most used.
-    pub adaptive_bitrate: bool,
-    /// Least time between keyframes sent because packets were lost.
-    pub loss_keyframe_ms: u32,
-    /// Send a keyframe when none has gone out for this many seconds, so a
-    /// viewer who lost packets on their own connection recovers without
-    /// having to ask. Zero: only when asked or on loss.
-    pub keyframe_gap_secs: u32,
-    /// Send every video packet a second time, 20 ms later.
-    pub send_twice: bool,
-    /// The least an adapting bitrate goes down to, in kbit/s. Zero: three
-    /// tenths of `bitrate_kbps`.
-    pub bitrate_floor_kbps: u32,
-    /// Keep an adapting bitrate under the receiver's bandwidth estimate.
-    /// Off when the top of the range was set by hand: Discord's estimate
-    /// for a stream sits near 4 Mbit/s whatever the connection carries.
-    pub bitrate_follows_estimate: bool,
-    /// Let the framerate follow the network too, between this and `fps`.
-    /// Zero (or `fps` and above) keeps the framerate fixed.
-    pub fps_floor: u32,
-    /// With an adapting bitrate, the most it climbs to; `bitrate_kbps` is
-    /// what it starts at. Zero: `bitrate_kbps`.
-    pub bitrate_top_kbps: u32,
-    /// With both adapting, which is kept longest.
-    pub adapt_priority: AdaptPriority,
-}
-
-/// With the framerate adapting too, how readily it gives way when the
-/// bitrate comes down. (The bitrate itself always follows the network: held
-/// up, it would go on overloading the connection.)
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum AdaptPriority {
-    /// In step with the bitrate.
-    #[default]
-    Balanced,
-    /// Early: fewer frames, each one sharp.
-    Bitrate,
-    /// Late: motion stays smooth, the picture softens first.
-    Framerate,
-}
-
-/// Where the framerate stands in its range (1 at the top, 0 at the bottom)
-/// for the bitrate's `level` in its own.
-pub fn framerate_level(level: f64, priority: AdaptPriority) -> f64 {
-    let level = level.clamp(0.0, 1.0);
-    match priority {
-        AdaptPriority::Balanced => level,
-        AdaptPriority::Bitrate => ((level - 0.5) * 2.0).max(0.0),
-        AdaptPriority::Framerate => (level * 2.0).min(1.0),
-    }
-}
-
-/// Framerates an adapting capture moves between, besides the ends of its
-/// own range.
-const FRAMERATE_STEPS: [u32; 8] = [5, 10, 15, 20, 24, 30, 45, 60];
-/// The least time between changes of framerate: each one restarts the
-/// encoder's stream with a keyframe.
-const FRAMERATE_CHANGE_SPACING: Duration = Duration::from_secs(10);
-/// The least time between changes of a hardware encoder's bitrate. x264
-/// takes a new bitrate in its stride; `vah264enc` starts its stream over
-/// with a keyframe, and its keyframes are large (a third of a second of
-/// bitrate), so steps are gathered up rather than taken one by one.
-const HARDWARE_BITRATE_SPACING: Duration = Duration::from_secs(10);
-/// The same when it comes down: packets are being lost meanwhile.
-const HARDWARE_CUT_SPACING: Duration = Duration::from_secs(3);
-
-/// Whether a change last made at `changed` may be followed by another.
-fn spaced(changed: Option<Instant>, spacing: Duration) -> bool {
-    changed.is_none_or(|changed| changed.elapsed() >= spacing)
-}
-
-/// The framerate for a `level` of the connection (1 good, 0 at its worst)
-/// within `min..=max`: the highest step not above that share of the range.
-pub fn framerate_for(level: f64, min: u32, max: u32) -> u32 {
-    if min >= max {
-        return max;
-    }
-    let wanted = f64::from(min) + level.clamp(0.0, 1.0) * f64::from(max - min);
-    FRAMERATE_STEPS
-        .iter()
-        .copied()
-        .chain([min, max])
-        .filter(|step| (min..=max).contains(step) && f64::from(*step) <= wanted + 0.5)
-        .max()
-        .unwrap_or(min)
-}
-
-/// What a running capture adapts to the network, and where it stands.
-struct Adaptation {
-    controller: BitrateController,
-    /// The encoder's bitrate follows the controller. (With a fixed bitrate
-    /// the controller still runs, to steer the framerate.)
-    bitrate: bool,
-    follows_estimate: bool,
-    /// The framerate's range, when it adapts: lowest, highest.
-    fps: Option<(u32, u32)>,
-    current_fps: u32,
-    fps_changed: Option<Instant>,
-    /// With both adapting, which gives way first.
-    priority: AdaptPriority,
-    /// The bitrate the encoder was last given.
-    applied_kbps: u32,
-    bitrate_changed: Option<Instant>,
-    /// The encoder starts afresh at every change of bitrate, so they are
-    /// spaced out.
-    hardware: bool,
-}
-
-/// The format a camera is asked for.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum CameraFormat {
-    /// MJPEG at the wanted size and framerate, else raw video.
-    #[default]
-    Auto,
-    /// Compressed in the camera: full framerate at large sizes.
-    Mjpeg,
-    /// Uncompressed: no decoding, but most webcams slow down above 480p.
-    Raw,
-}
-
-impl VideoSettings {
-    /// Rough H.264 budget at 0.12 bits per pixel per frame, capped at 8 Mbps.
-    pub fn automatic_bitrate_kbps(width: u32, height: u32, fps: u32) -> u32 {
-        // About 2 Mbit/s for 720p30 and 4.4 for 1080p30. Discord's server
-        // has estimated 4.2 Mbit/s of room for a stream; aiming above what
-        // it will carry only gets packets dropped.
-        let kbps = (width as f64 * height as f64 * fps as f64 * 0.07 / 1000.0) as u32;
-        kbps.clamp(800, 6000)
-    }
-}
-
-impl Default for VideoSettings {
-    fn default() -> Self {
-        Self {
-            width: 1280,
-            height: 720,
-            fps: 30,
-            bitrate_kbps: Self::automatic_bitrate_kbps(1280, 720, 30),
-            keyframe_secs: 0,
-            drop_frames_after_ms: 250,
-            leaky_queue: true,
-            retransmit_ms: 2000,
-            preset: "ultrafast".into(),
-            encoder: EncoderPreference::Auto,
-            camera_format: CameraFormat::Auto,
-            adaptive_bitrate: true,
-            loss_keyframe_ms: 1000,
-            keyframe_gap_secs: 0,
-            send_twice: false,
-            bitrate_floor_kbps: 0,
-            bitrate_follows_estimate: true,
-            fps_floor: 0,
-            bitrate_top_kbps: 0,
-            adapt_priority: AdaptPriority::Balanced,
-        }
-    }
-}
-
-/// True when an Annex-B access unit contains an IDR or SPS NAL.
-pub fn is_keyframe(annexb: &[u8]) -> bool {
-    let mut index = 0;
-    while index + 3 <= annexb.len() {
-        if annexb[index] == 0 && annexb[index + 1] == 0 && annexb[index + 2] == 1 {
-            if let Some(kind) = annexb.get(index + 3).map(|byte| byte & 0x1F)
-                && (kind == 5 || kind == 7)
-            {
-                return true;
-            }
-            index += 3;
-        } else {
-            index += 1;
-        }
-    }
-    false
 }
 
 fn encoder_element() -> &'static str {
@@ -930,57 +642,23 @@ impl VideoSource {
         );
     }
 
-    /// Lets the capture follow the network as `settings` ask: the bitrate
-    /// (when it is automatic), the framerate (when it has a range), both
-    /// or neither. `memory` is what an earlier capture learned of the
-    /// connection; this one's own is kept otherwise.
+    /// Lets the capture follow the network as `settings` ask (see
+    /// [`Steering::start`]). `memory` is what an earlier capture learned of
+    /// the connection; this one's own is kept otherwise.
     pub fn adapt(&self, settings: &VideoSettings, memory: Option<Memory>) {
-        let fps = (settings.fps_floor > 0 && settings.fps_floor < settings.fps)
-            .then_some((settings.fps_floor, settings.fps));
-        let controller = if settings.adaptive_bitrate {
-            BitrateController::with_range(
-                settings.bitrate_floor_kbps,
-                settings.bitrate_kbps,
-                settings.bitrate_top_kbps,
-            )
-        } else {
-            // A fixed bitrate: the controller only steers the framerate,
-            // in units of its own.
-            BitrateController::with_range(300, 1000, 1000)
-        };
         let Ok(mut slot) = self.adaptation.lock() else {
             return;
         };
-        let controller = match memory.or_else(|| slot.as_ref().filter(|before| before.bitrate).map(|before| before.controller.memory().clone())) {
-            Some(memory) if settings.adaptive_bitrate => controller.remember(memory),
-            _ => controller,
-        };
-        let applied_kbps = if settings.adaptive_bitrate {
-            controller.current()
-        } else {
-            settings.bitrate_kbps
-        };
-        if applied_kbps != settings.bitrate_kbps || slot.is_some() {
-            self.set_bitrate(applied_kbps);
+        let (steering, bitrate) = Steering::start(settings, memory, slot.take(), self.encodes_in_hardware());
+        if let Some(kbps) = bitrate {
+            self.set_bitrate(kbps);
         }
-        *slot = (settings.adaptive_bitrate || fps.is_some()).then(|| Adaptation {
-            controller,
-            bitrate: settings.adaptive_bitrate,
-            follows_estimate: settings.bitrate_follows_estimate,
-            fps,
-            current_fps: settings.fps,
-            fps_changed: None,
-            priority: settings.adapt_priority,
-            applied_kbps,
-            bitrate_changed: None,
-            hardware: self.encodes_in_hardware(),
-        });
+        *slot = steering;
     }
 
     /// What was learned of the connection, for the capture after this one.
     pub fn memory(&self) -> Option<Memory> {
-        let slot = self.adaptation.lock().ok()?;
-        slot.as_ref().filter(|adaptation| adaptation.bitrate).map(|adaptation| adaptation.controller.memory().clone())
+        self.adaptation.lock().ok()?.as_ref()?.memory()
     }
 
     /// Changes the picture's size, framerate and bitrate, and how they
@@ -1013,64 +691,17 @@ impl VideoSource {
     /// Where an adapting capture stands: the bitrate it aims for (when
     /// the bitrate adapts) and its framerate (when that does).
     pub fn adapted(&self) -> (Option<u32>, Option<u32>) {
-        match self.adaptation.lock().ok().as_deref() {
-            Some(Some(adaptation)) => (
-                adaptation.bitrate.then_some(adaptation.applied_kbps),
-                adaptation.fps.map(|_| adaptation.current_fps),
-            ),
-            _ => (None, None),
-        }
+        self.adaptation.lock().ok().and_then(|slot| slot.as_ref().map(Steering::adapted)).unwrap_or_default()
     }
 
-    /// How the network treated the video lately (see [`crate::adapt`]);
-    /// changes the encoder's bitrate and the framerate when that calls for
-    /// it. Does nothing unless the capture adapts.
-    pub fn network_report(&self, mut report: Report) {
-        let Ok(mut slot) = self.adaptation.lock() else {
-            return;
-        };
-        let Some(adaptation) = slot.as_mut() else {
-            return;
-        };
-        if !adaptation.follows_estimate {
-            report.ceiling_kbps = 0;
-        }
-        adaptation.controller.report(report);
-        let kbps = adaptation.controller.current();
-        let spacing = match (adaptation.hardware, kbps < adaptation.applied_kbps) {
-            (false, _) => Duration::ZERO,
-            (true, true) => HARDWARE_CUT_SPACING,
-            (true, false) => HARDWARE_BITRATE_SPACING,
-        };
-        if adaptation.bitrate && kbps != adaptation.applied_kbps && spaced(adaptation.bitrate_changed, spacing) {
-            tracing::info!(
-                from_kbps = adaptation.applied_kbps,
-                to_kbps = kbps,
-                ?report,
-                memory = ?adaptation.controller.memory(),
-                "video bitrate adapted"
-            );
-            adaptation.applied_kbps = kbps;
-            adaptation.bitrate_changed = Some(Instant::now());
-            self.set_bitrate(kbps);
-        }
-        let Some((min, max)) = adaptation.fps else {
-            return;
-        };
-        // A priority only means something when both adapt.
-        let priority = if adaptation.bitrate { adaptation.priority } else { AdaptPriority::Balanced };
-        let wanted = framerate_for(framerate_level(adaptation.controller.level(), priority), min, max);
-        if wanted != adaptation.current_fps
-            && spaced(adaptation.fps_changed, FRAMERATE_CHANGE_SPACING)
-            && self.set_framerate(wanted)
+    /// How the network treated the video lately; changes the encoder's
+    /// bitrate and the framerate when that calls for it. Does nothing
+    /// unless the capture adapts.
+    pub fn network_report(&self, report: Report) {
+        if let Ok(mut slot) = self.adaptation.lock()
+            && let Some(steering) = slot.as_mut()
         {
-            tracing::info!(
-                from_fps = adaptation.current_fps,
-                to_fps = wanted,
-                "video framerate adapted"
-            );
-            adaptation.current_fps = wanted;
-            adaptation.fps_changed = Some(Instant::now());
+            steering.report(report, |kbps| self.set_bitrate(kbps), |fps| self.set_framerate(fps));
         }
     }
 
@@ -1642,34 +1273,6 @@ mod tests {
         println!("captured: {captured}\nencoded: {encoded}");
     }
 
-    #[test]
-    fn the_framerate_follows_the_level_in_steps_within_its_range() {
-        assert_eq!(framerate_for(1.0, 15, 30), 30);
-        assert_eq!(framerate_for(0.0, 15, 30), 15);
-        // Halfway between 15 and 30 is 22.5: the step below it.
-        assert_eq!(framerate_for(0.5, 15, 30), 20);
-        assert_eq!(framerate_for(0.7, 15, 30), 24);
-        // The ends of the range count even when they are not steps.
-        assert_eq!(framerate_for(0.0, 12, 50), 12);
-        assert_eq!(framerate_for(1.0, 12, 50), 50);
-        // No range, no change.
-        assert_eq!(framerate_for(0.2, 30, 30), 30);
-    }
-
-    #[test]
-    fn a_priority_decides_how_soon_the_framerate_gives_way() {
-        use AdaptPriority::*;
-        for priority in [Balanced, Bitrate, Framerate] {
-            assert_eq!(framerate_level(1.0, priority), 1.0);
-            assert_eq!(framerate_level(0.0, priority), 0.0);
-        }
-        assert_eq!(framerate_level(0.75, Balanced), 0.75);
-        assert_eq!(framerate_level(0.75, Bitrate), 0.5);
-        assert_eq!(framerate_level(0.75, Framerate), 1.0);
-        assert_eq!(framerate_level(0.25, Bitrate), 0.0);
-        assert_eq!(framerate_level(0.25, Framerate), 0.5);
-    }
-
     /// The framerate of a running capture drops and comes back as the
     /// network reports go, and frames keep coming throughout.
     #[test]
@@ -2109,32 +1712,6 @@ mod tests {
                 .iter()
                 .all(|input| input.contains("video/x-raw"))
         );
-    }
-
-    #[test]
-    fn a_frame_tap_can_be_redirected_while_running() {
-        let frame = || EncodedFrame {
-            data: vec![0, 0, 0, 1],
-            duration_ms: 33,
-        };
-        let tap = FrameTap::default();
-        let mut capture = tap.sink();
-        let preview = Arc::new(Mutex::new(0));
-        let stream = Arc::new(Mutex::new(0));
-
-        let seen = preview.clone();
-        tap.set(move |_| *seen.lock().unwrap() += 1);
-        capture(frame());
-        // Handed over: nothing goes anywhere until the stream takes it.
-        tap.clear();
-        capture(frame());
-        let seen = stream.clone();
-        tap.set(move |_| *seen.lock().unwrap() += 1);
-        capture(frame());
-        capture(frame());
-
-        assert_eq!(*preview.lock().unwrap(), 1);
-        assert_eq!(*stream.lock().unwrap(), 2);
     }
 
     #[test]

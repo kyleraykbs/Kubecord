@@ -9,7 +9,6 @@ use gstreamer_app::prelude::*;
 use opus2::{Application, Channels, Decoder, Encoder};
 use parking_lot::Mutex;
 use tokio::sync::mpsc;
-use tracing::debug;
 
 use crate::delay::DelayedSender;
 use crate::error::{Error, Result};
@@ -18,7 +17,7 @@ use crate::receive::{ReceiveStats, RemoteAudio};
 use crate::share_audio::{AudioShare, Linker, VirtualOutput};
 
 pub use kc_audio::send::{Sending, set_channel_bitrate, set_sending};
-use kc_audio::send::Microphone;
+use kc_audio::send::{Microphone, StreamEncoder, StreamGain};
 use kc_voice::VoiceHandle;
 
 const SAMPLE_RATE: u32 = 48_000;
@@ -376,11 +375,8 @@ static CAPTURE_COUNT: AtomicU32 = AtomicU32::new(0);
 pub struct ScreenAudio {
     _sound: SharedSound,
     voice: VoiceHandle,
-    /// Linear multiplier applied to each outgoing frame (`f32` bits), so
-    /// viewers can be made to hear the shared sound louder without touching
-    /// the user's own output. Read in the capture callback, so a change
-    /// takes effect on the next frame. `1.0` leaves the sound unchanged.
-    gain: Arc<AtomicU32>,
+    /// How loud viewers hear it, without touching the user's own output.
+    gain: StreamGain,
 }
 
 impl ScreenAudio {
@@ -391,34 +387,19 @@ impl ScreenAudio {
         share: AudioShare,
         gain: f32,
     ) -> Result<Self> {
-        let encoder = Arc::new(Mutex::new(
-            Encoder::new(SAMPLE_RATE, Channels::Stereo, Application::Audio)
-                .map_err(|error| Error::Message(format!("opus encoder: {error}")))?,
-        ));
-        if let Some(mut encoder) = encoder.try_lock() {
-            let _ = encoder.set_bitrate(opus2::Bitrate::Bits(bitrate as i32));
-            let _ = encoder.set_inband_fec(false);
-        }
-
+        let mut encoder = StreamEncoder::new(bitrate, gain)?;
+        let gain = encoder.gain();
         voice.set_speaking(2); // SOUNDSHARE
         let send_voice = voice.clone();
         let delayed = DelayedSender::start(
             std::time::Duration::from_millis(delay_ms),
             move |packet, frame_ms| send_voice.send_soundshare_audio(packet, frame_ms),
         );
-        let gain = Arc::new(AtomicU32::new(gain.max(0.0).to_bits()));
-        let frame_gain = gain.clone();
         let on_frame = move |mut frame: Vec<i16>| {
-            // Scale the viewers' copy only; this capture is a separate
-            // monitor tap, so the user's own playback is untouched.
-            crate::devices::apply_gain(
-                &mut frame,
-                f32::from_bits(frame_gain.load(Ordering::Relaxed)),
-            );
-            let mut encoder = encoder.lock();
-            match encoder.encode_vec(&frame, 4000) {
-                Ok(packet) => delayed.send(packet, 20),
-                Err(error) => debug!(%error, "screen audio encode failed"),
+            // The viewers' copy only: this capture is a separate monitor
+            // tap, so the user's own playback is untouched.
+            if let Some(packet) = encoder.encode(&mut frame) {
+                delayed.send(packet, 20);
             }
         };
         let sound = match SharedSound::start(&share, on_frame) {
@@ -438,7 +419,7 @@ impl ScreenAudio {
     /// Sets the outgoing gain (a linear multiplier, `1.0` = unchanged) while
     /// streaming. It applies to the next frame, without restarting.
     pub fn set_gain(&self, gain: f32) {
-        self.gain.store(gain.max(0.0).to_bits(), Ordering::Relaxed);
+        self.gain.set(gain);
     }
 }
 

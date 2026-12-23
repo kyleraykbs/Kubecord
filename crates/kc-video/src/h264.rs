@@ -70,7 +70,7 @@ fn rewrite_sps(unit: &[u8]) -> Option<Vec<u8>> {
     let (header, payload) = unit.split_first()?;
     let rbsp = without_emulation_prevention(payload);
     let mut source = Reader::new(&rbsp);
-    let max_num_ref_frames = read_sps_up_to_vui(&mut source)?;
+    let max_num_ref_frames = read_sps_up_to_vui(&mut source)?.max_num_ref_frames;
     // Everything before the flag that says whether a VUI follows is kept.
     let mut out = Writer::default();
     let mut head = Reader::new(&rbsp);
@@ -169,16 +169,30 @@ fn rewrite_sps(unit: &[u8]) -> Option<Vec<u8>> {
     Some(unit)
 }
 
-/// Reads an SPS up to the flag that says whether a VUI follows, and
-/// returns its `max_num_ref_frames`.
-fn read_sps_up_to_vui(source: &mut Reader) -> Option<u32> {
+/// The size of the picture a keyframe holds, from its SPS.
+pub fn picture_size(frame: &[u8]) -> Option<(u32, u32)> {
+    let unit = split_nalus(frame).into_iter().find(|unit| unit[0] & NAL_TYPE_MASK == SPS)?;
+    let rbsp = without_emulation_prevention(&unit[1..]);
+    read_sps_up_to_vui(&mut Reader::new(&rbsp)).map(|sps| sps.size)
+}
+
+/// What is read of an SPS.
+struct Sps {
+    max_num_ref_frames: u32,
+    /// The picture's size, without what is cropped away.
+    size: (u32, u32),
+}
+
+/// Reads an SPS up to the flag that says whether a VUI follows.
+fn read_sps_up_to_vui(source: &mut Reader) -> Option<Sps> {
+    let mut chroma_format = 1;
     let profile = source.bits(8)?;
     // constraint flags and reserved bits, level_idc
     source.bits(16)?;
     // seq_parameter_set_id
     source.ue()?;
     if HIGH_PROFILES.contains(&profile) {
-        let chroma_format = source.ue()?;
+        chroma_format = source.ue()?;
         if chroma_format == 3 {
             // separate_colour_plane_flag
             source.bit()?;
@@ -231,21 +245,33 @@ fn read_sps_up_to_vui(source: &mut Reader) -> Option<u32> {
     // gaps_in_frame_num_value_allowed_flag
     source.bit()?;
     // pic_width_in_mbs_minus1, pic_height_in_map_units_minus1
-    source.ue()?;
-    source.ue()?;
+    let width = source.ue()?.checked_add(1)?.checked_mul(16)?;
+    let height = source.ue()?.checked_add(1)?.checked_mul(16)?;
     // frame_mbs_only_flag, and mb_adaptive_frame_field_flag without it
-    if source.bit()? == 0 {
+    let fields = if source.bit()? == 0 {
         source.bit()?;
-    }
+        2
+    } else {
+        1
+    };
+    let height = height.checked_mul(fields)?;
     // direct_8x8_inference_flag
     source.bit()?;
-    // frame_cropping_flag and its four offsets
+    // frame_cropping_flag and its four offsets, in units of chroma samples
+    let mut crop = [0u32; 4];
     if source.bit()? == 1 {
-        for _ in 0..4 {
-            source.ue()?;
+        for offset in &mut crop {
+            *offset = source.ue()?;
         }
     }
-    Some(max_num_ref_frames)
+    let across = if matches!(chroma_format, 1 | 2) { 2 } else { 1 };
+    let down = if chroma_format == 1 { 2 } else { 1 } * fields;
+    let [left, right, top, bottom] = crop;
+    let cropped = |size: u32, a: u32, b: u32, unit: u32| size.saturating_sub(a.saturating_add(b).saturating_mul(unit));
+    Some(Sps {
+        max_num_ref_frames,
+        size: (cropped(width, left, right, across), cropped(height, top, bottom, down)),
+    })
 }
 
 /// The restriction a receiver writes where there is none: the defaults,
@@ -429,7 +455,7 @@ mod tests {
     fn buffering(sps: &[u8]) -> (u32, Option<(u32, u32)>) {
         let rbsp = without_emulation_prevention(&sps[1..]);
         let mut source = Reader::new(&rbsp);
-        let refs = read_sps_up_to_vui(&mut source).unwrap();
+        let refs = read_sps_up_to_vui(&mut source).unwrap().max_num_ref_frames;
         if source.bit().unwrap() == 0 {
             return (refs, None);
         }
@@ -501,6 +527,13 @@ mod tests {
         let mut expected = VAAPI_SPS;
         expected[28] = 0x50;
         assert_eq!(fixed, expected);
+    }
+
+    #[test]
+    fn the_size_is_read_from_a_keyframe() {
+        assert_eq!(picture_size(&frame(&[&[0x09, 0x10], &VAAPI_SPS, &[0x65, 1]])), Some((1280, 720)));
+        assert_eq!(picture_size(&frame(&[&X264_SPS])), Some((1280, 720)));
+        assert_eq!(picture_size(&frame(&[&[0x41, 1]])), None);
     }
 
     #[test]
