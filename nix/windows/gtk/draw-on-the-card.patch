@@ -9,6 +9,9 @@ Composition, as GTK did before; the desktop still blends it by its alpha.
   the frame clock keeps the pace, and waiting would hold up everything else,
   once for each window.
 
+- The first frames after a window is shown are drawn again: a swap from just
+  before it is on the screen can be lost, and a tooltip changes no more.
+
 It also says through GLib's log why a renderer is passed over: what GTK
 prints for GSK_DEBUG is lost in a program without a console.
 
@@ -95,7 +98,26 @@ prints for GSK_DEBUG is lost in a program without a console.
        GDK_GL_MAX_TRACKED_BUFFERS >= 1 &&
        context->old_updated_area[0])
      {
-@@ -137,6 +156,14 @@
+@@ -130,6 +149,18 @@
+     }
+ 
+   SwapBuffers (GetDC (GDK_WIN32_GL_CONTEXT (context)->handle));
++
++  if (draws_whole_frames (context_wgl))
++    {
++      GdkSurface *surface = gdk_draw_context_get_surface (draw_context);
++      GdkWin32Surface *impl = GDK_WIN32_SURFACE (surface);
++
++      if (impl->frames_after_show > 0)
++        {
++          impl->frames_after_show--;
++          gdk_surface_invalidate_rect (surface, NULL);
++        }
++    }
+ }
+ 
+ static cairo_region_t *
+@@ -137,6 +168,14 @@
  {
    GdkWin32GLContextWGL *self = GDK_WIN32_GL_CONTEXT_WGL (gl_context);
  
@@ -122,6 +144,27 @@ prints for GSK_DEBUG is lost in a program without a console.
                    * on WM_SIZE and WM_MOVE. Flicker, Performance!
                    */
    wcl.lpfnWndProc = _gdk_win32_surface_procedure;
+@@ -620,6 +621,8 @@
+   if (surface->destroyed)
+     return;
+ 
++  GDK_WIN32_SURFACE (surface)->frames_after_show = 2;
++
+   GDK_NOTE (MISC, g_print ("show_surface_internal: %p: %s%s\n",
+ 			   GDK_SURFACE_HWND (surface),
+ 			   _gdk_win32_surface_state_to_string (surface->state),
+--- a/gdk/win32/gdksurface-win32.h
++++ b/gdk/win32/gdksurface-win32.h
+@@ -136,6 +136,9 @@
+   IDCompositionTarget *dcomp_target;
+   IDCompositionVisual *dcomp_visual;
+ 
++  /* Frames to draw again after showing, whether or not anything changes */
++  guint frames_after_show;
++
+   HICON   hicon_big;
+   HICON   hicon_small;
+ 
 --- a/gsk/gskrenderer.c
 +++ b/gsk/gskrenderer.c
 @@ -583,6 +583,8 @@

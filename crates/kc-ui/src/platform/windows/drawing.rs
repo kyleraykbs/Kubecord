@@ -22,6 +22,12 @@ pub(crate) fn choose() {
     if std::env::var_os("GSK_RENDERER").is_some() {
         return;
     }
+    if !crate::settings::CapturePreferences::load().draw_on_card {
+        tracing::info!("the processor draws, as set");
+        // SAFETY: called before the threads that read variables start.
+        unsafe { std::env::set_var("GSK_RENDERER", "cairo") };
+        return;
+    }
     let Some(file) = file() else { return };
     let is_old = std::fs::metadata(&file)
         .and_then(|about| about.modified())
@@ -54,7 +60,8 @@ fn note(times: u32) {
     }
 }
 
-fn forget() {
+/// Forgets what went wrong, so that the card draws from the next start on.
+pub(crate) fn forget() {
     if let Some(file) = file() {
         let _ = std::fs::remove_file(file);
     }

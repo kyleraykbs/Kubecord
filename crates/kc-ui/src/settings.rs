@@ -200,6 +200,8 @@ pub struct CapturePreferences {
     /// Show Discord's captchas in kubecord instead of sending the user to
     /// the browser.
     pub captcha_in_app: bool,
+    /// Windows: the graphics card draws the window, from the next start on.
+    pub draw_on_card: bool,
     /// Ask before, and stop, the actions Discord's spam filter watches
     /// (new DMs, friend requests, server joins) past a safe pace. On by
     /// default; see `safety.rs`.
@@ -468,6 +470,7 @@ impl Default for CapturePreferences {
             arrival_motion: true,
             smooth_scrolling: true,
             captcha_in_app: true,
+            draw_on_card: true,
             safety_limits: true,
             send_typing: true,
             auto_idle: false,

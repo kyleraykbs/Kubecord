@@ -1928,6 +1928,27 @@ impl AppState {
         group.add(&test_row);
         page.append(&group);
 
+        #[cfg(windows)]
+        {
+            let group = adw::PreferencesGroup::new();
+            group.set_title("Drawing");
+            let on_card = adw::SwitchRow::new();
+            on_card.set_title("Draw on the Graphics Card");
+            mark_declared(&on_card, "draw_on_card");
+            on_card.set_subtitle(
+                "Faster. Turn it off if the window has black edges or looks wrong. Changes when Kubecord next starts.",
+            );
+            on_card.set_active(self.capture.borrow().draw_on_card);
+            let app = self.clone();
+            on_card.connect_active_notify(move |row| {
+                let active = row.is_active();
+                app.update_prefs(|prefs| prefs.draw_on_card = active);
+                crate::platform::try_card_again();
+            });
+            group.add(&on_card);
+            page.append(&group);
+        }
+
         // Debug: the log helps work out what went wrong in a call. It stays
         // on this computer.
         let group = adw::PreferencesGroup::new();

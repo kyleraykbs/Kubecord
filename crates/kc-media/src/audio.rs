@@ -59,7 +59,7 @@ fn microphone_line(processed: bool) -> String {
     tracing::info!(
         source = source.split_whitespace().next().unwrap_or_default(),
         chosen = ?crate::processing::current().noise_suppression,
-        runs = ?["webrtcdsp", "audiornnoise"].iter().filter(|name| chain.contains(**name)).collect::<Vec<_>>(),
+        webrtcdsp = chain.contains("webrtcdsp"),
         "microphone"
     );
     format!(
