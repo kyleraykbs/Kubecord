@@ -145,6 +145,9 @@ pub(crate) struct AppState {
     pub video_info: RefCell<crate::video_info::VideoInfo>,
     /// The ringing card for an incoming call, and its channel.
     pub incoming_call: RefCell<Option<(Snowflake, gtk::Popover)>>,
+    /// The open question whether a group's call rings everyone, and the
+    /// account and channel it is about.
+    pub call_question: RefCell<Option<(AccountId, Snowflake, adw::AlertDialog)>>,
     /// Desktop notifications shown, by account and channel, so opening the
     /// channel takes them away; and how many arrived while the window was
     /// not looked at (for the window title).
@@ -1063,6 +1066,7 @@ impl AppState {
             voice_demo: RefCell::new(None),
             video_info: RefCell::default(),
             incoming_call: RefCell::new(None),
+            call_question: RefCell::new(None),
             notifications: RefCell::new(Default::default()),
             sounds: Default::default(),
             user_volumes: RefCell::new(saved_volumes.users()),

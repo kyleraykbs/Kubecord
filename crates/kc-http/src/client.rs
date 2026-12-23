@@ -665,6 +665,14 @@ impl HttpClient {
         Ok(())
     }
 
+    /// Rings one person in a call already going on, as the web client's user
+    /// menu does.
+    pub async fn ring_person(&self, channel_id: Snowflake, user_id: Snowflake) -> Result<()> {
+        self.post(&format!("/channels/{channel_id}/call/ring"), ring_person_body(user_id))
+            .await?;
+        Ok(())
+    }
+
     /// Stops a DM call ringing: for `recipients` (declining is stopping it
     /// for yourself), or for everyone when `None`.
     pub async fn stop_ringing(
@@ -3523,6 +3531,10 @@ fn recipients_body(recipients: &[Snowflake]) -> Value {
     json!({ "recipients": ids })
 }
 
+fn ring_person_body(user_id: Snowflake) -> Value {
+    json!({ "recipients": [user_id.to_string()], "analytics_location": "user_context_menu" })
+}
+
 fn group_name_body(name: &str) -> Value {
     let name = name.trim();
     json!({ "name": (!name.is_empty()).then_some(name) })
@@ -4503,6 +4515,10 @@ mod tests {
             json!({"name": "Night Crew"})
         );
         assert_eq!(group_name_body("  "), json!({"name": null}));
+        assert_eq!(
+            ring_person_body(Snowflake::new(5)).to_string(),
+            r#"{"recipients":["5"],"analytics_location":"user_context_menu"}"#
+        );
     }
 
     #[test]

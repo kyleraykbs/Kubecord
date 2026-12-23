@@ -314,6 +314,8 @@ pub struct State {
     pub inbox_tab: Option<crate::settings_proto::InboxTab>,
     /// When the call in each occupied voice channel (or DM) began.
     pub call_starts: HashMap<Snowflake, CallStart>,
+    /// The calls going on in DMs and group DMs, by channel.
+    pub calls: HashMap<Snowflake, crate::calls::Call>,
 }
 
 /// When a call began, as far as this client knows.
@@ -386,6 +388,7 @@ impl State {
                 if let Some(id) = snowflake(data, "id") {
                     self.channels.remove(&id);
                     self.messages.remove(&id);
+                    self.calls.remove(&id);
                     events.push(StoreEvent::ChannelRemoved(id));
                 }
             }
@@ -804,7 +807,9 @@ impl State {
             // CALL_DELETE ends it. Discord only sends voice state updates
             // to those in the call, so someone who left before the others
             // relies on CALL_DELETE to clear them.
+            "CALL_UPDATE" => self.note_ringing(data),
             "CALL_CREATE" => {
+                self.note_ringing(data);
                 for value in data["voice_states"].as_array().into_iter().flatten() {
                     if let Ok(voice_state) = serde_json::from_value::<VoiceState>(value.clone()) {
                         events.push(StoreEvent::VoiceStateUpdated {
@@ -817,6 +822,7 @@ impl State {
             }
             "CALL_DELETE" => {
                 if let Some(channel_id) = snowflake(data, "channel_id") {
+                    self.calls.remove(&channel_id);
                     let gone: Vec<(Option<Snowflake>, Snowflake)> = self
                         .voice_states
                         .iter()
@@ -890,7 +896,17 @@ impl State {
         events
     }
 
+    fn note_ringing(&mut self, data: &Value) {
+        if let Some(channel_id) = snowflake(data, "channel_id") {
+            self.calls.entry(channel_id).or_default().ringing = crate::calls::ringing_in(data);
+        }
+    }
+
     fn ready(&mut self, data: &Value, events: &mut Vec<StoreEvent>) {
+        // Whom a call rang while we were away is not known.
+        for call in self.calls.values_mut() {
+            call.ringing.clear();
+        }
         self.session_id = data["session_id"].as_str().map(str::to_owned);
         if let Ok(user) = serde_json::from_value::<User>(data["user"].clone()) {
             self.users.insert(user.id, user.clone());
