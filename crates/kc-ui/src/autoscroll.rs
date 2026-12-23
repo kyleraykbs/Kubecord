@@ -153,14 +153,14 @@ fn taken_at(scroll: &gtk::ScrolledWindow, native: &gtk::Native, x: f64, y: f64) 
 }
 
 fn takes_middle_click(widget: &gtk::Widget) -> bool {
-    if let Some(label) = widget.downcast_ref::<gtk::Label>() {
-        // The link the pointer is on.
-        return label.current_uri().is_some();
+    // Labels and the chat's text views show a hand over a link. (A label's
+    // `current_uri` is only the link being clicked or focused.)
+    let on_link = || widget.cursor().and_then(|cursor| cursor.name()).is_some_and(|name| name == "pointer");
+    if widget.is::<gtk::Label>() {
+        return on_link();
     }
     if let Some(view) = widget.downcast_ref::<gtk::TextView>() {
-        // A text view of the chat shows a hand over its links.
-        let on_link = view.cursor().and_then(|cursor| cursor.name()).is_some_and(|name| name == "pointer");
-        return view.is_editable() || on_link;
+        return view.is_editable() || on_link();
     }
     if widget.is::<gtk::Text>() || widget.is::<gtk::Range>() || widget.is::<gtk::Scrollbar>() {
         return true;
@@ -629,6 +629,10 @@ mod tests {
         assert!(takes_middle_click(view.upcast_ref()), "a text view's link");
         view.set_cursor_from_name(Some("text"));
         assert!(!takes_middle_click(view.upcast_ref()));
+        let label = gtk::Label::new(Some("a link"));
+        assert!(!takes_middle_click(label.upcast_ref()));
+        label.set_cursor_from_name(Some("pointer"));
+        assert!(takes_middle_click(label.upcast_ref()), "a label's link");
     }
 
     #[gtk::test]

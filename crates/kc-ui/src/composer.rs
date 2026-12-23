@@ -4106,6 +4106,15 @@ mod member_search_tests {
             run();
             assert_eq!(pasted.get(), time);
         }
+        // A file copied in a file manager, likewise.
+        view.clipboard().set(&gtk::gdk::FileList::from_array(&[gtk::gio::File::for_path("/tmp/a-file")]));
+        view.activate_action("menu.popup", None).expect("the text view has a menu");
+        run();
+        let item = paste_item(view.upcast_ref()).expect("a Paste item");
+        assert!(item.is_sensitive(), "Paste is greyed out for a file");
+        item.emit_by_name::<()>("clicked", &[]);
+        run();
+        assert_eq!(pasted.get(), 3);
         // Nothing to paste: greyed out, as GTK has it.
         view.clipboard().set_content(None::<&gtk::gdk::ContentProvider>).expect("cleared");
         view.activate_action("menu.popup", None).expect("the text view has a menu");
