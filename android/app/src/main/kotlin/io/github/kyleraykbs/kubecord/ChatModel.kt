@@ -1,0 +1,228 @@
+package io.github.kyleraykbs.kubecord
+
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.serializer
+import org.json.JSONArray
+import org.json.JSONObject
+
+/** What Discord answered instead of what was asked for. */
+class Refused(message: String) : Exception(message)
+
+/** A conversation beyond its messages: suggestions, pickers, polls, apps,
+ * pins, search and moving about (`crates/kc-android/src/app/chat.rs`). */
+class ChatModel(
+    private val scope: CoroutineScope,
+    private val order: CoroutineDispatcher,
+    private val bridge: Bridge,
+    private val channel: () -> String?,
+) {
+    /** What could stand in place of the word being typed. */
+    var suggestions by mutableStateOf(Suggestions())
+        private set
+    private var before: String? = null
+
+    /** What was completed in each channel's draft (and in the edit): what it
+     * shows, and what that is sent as. */
+    val tokens = mutableStateMapOf<String, List<Pair<String, String>>>()
+
+    /** Whether the reply being written pings who it answers. */
+    var ping by mutableStateOf(true)
+
+    var form by mutableStateOf<AppForm?>(null)
+        private set
+
+    /** A message to bring into view. */
+    var jumpTo by mutableStateOf<String?>(null)
+
+    /** The GIFs marked with a star, once they were asked for. */
+    var favorites by mutableStateOf<List<Gif>?>(null)
+        private set
+
+    private val tickets = AtomicLong()
+    private val waiting = ConcurrentHashMap<Long, CompletableDeferred<JSONObject>>()
+
+    fun onEvent(type: String, text: String): Boolean {
+        when (type) {
+            "answer" -> {
+                val answer = JSONObject(text)
+                waiting.remove(answer.getLong("ticket"))?.complete(answer)
+            }
+            "completions" -> scope.launch { before?.let(::look) }
+            "form" -> scope.launch { form = json.decodeFromString(AppForm.serializer(), JSONObject(text).getJSONObject("form").toString()) }
+            "jump" -> scope.launch { if (JSONObject(text).getString("channel") == channel()) jumpTo = JSONObject(text).getString("message") }
+            "favorites" -> scope.launch { loadFavorites() }
+            else -> return false
+        }
+        return true
+    }
+
+    fun forget() {
+        suggestions = Suggestions()
+        before = null
+        tokens.clear()
+        form = null
+        jumpTo = null
+        favorites = null
+        for (ticket in waiting.keys) waiting.remove(ticket)?.cancel()
+    }
+
+    suspend inline fun <reified T : Any> read(what: String, vararg fields: Pair<String, Any?>): T? =
+        json.decodeFromString(serializer<T?>(), ask(what, *fields))
+
+    @PublishedApi internal suspend fun ask(what: String, vararg fields: Pair<String, Any?>): String =
+        withContext(order) { bridge.ask(what, *fields) }
+
+    private fun tell(what: String, vararg fields: Pair<String, Any?>) {
+        scope.launch(order) { bridge.ask(what, *fields) }
+    }
+
+    /** Asks something Discord has to answer. */
+    suspend inline fun <reified T : Any> find(what: String, vararg fields: Pair<String, Any?>): Result<T> = runCatching {
+        json.decodeFromString(serializer<T>(), later(what, *fields))
+    }.onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
+
+    @PublishedApi internal suspend fun later(what: String, vararg fields: Pair<String, Any?>): String {
+        val question = JSONObject().put("do", what)
+        for ((name, value) in fields) question.put(name, value ?: JSONObject.NULL)
+        val ticket = tickets.incrementAndGet()
+        val answer = CompletableDeferred<JSONObject>()
+        waiting[ticket] = answer
+        try {
+            tell("later", "ticket" to ticket, "ask" to question)
+            val came = answer.await()
+            if (came.has("error")) throw Refused(came.getString("error"))
+            return came.get("value").toString()
+        } finally {
+            waiting.remove(ticket)
+        }
+    }
+
+    // -- typing
+
+    /** Suggests for the text up to the cursor; none when it is not typed in. */
+    fun look(text: String?) {
+        before = text
+        val word = text?.substringAfterLast(' ')?.substringAfterLast('\n').orEmpty()
+        if (text == null || !text.startsWith("/") && word.firstOrNull() !in listOf('@', '#', ':')) {
+            suggestions = Suggestions()
+            return
+        }
+        scope.launch {
+            val found = read<Suggestions>("complete", "before" to text) ?: Suggestions()
+            if (before == text) suggestions = found
+        }
+    }
+
+    fun note(key: String, shown: String, sent: String) {
+        if (shown.isEmpty() || shown == sent) return
+        tokens[key] = tokens[key].orEmpty().filter { it.first != shown } + (shown to sent)
+    }
+
+    fun tokensFor(key: String) = JSONArray(tokens[key].orEmpty().map { JSONArray(listOf(it.first, it.second)) })
+
+    fun commandFile(option: String, file: Upload) = tell("commandFile", "option" to option, "file" to file.toJson())
+
+    // -- pickers
+
+    fun emojiOpened() = tell("emojiOpened")
+
+    fun gifsOpened() {
+        tell("gifsOpened")
+        if (favorites == null) scope.launch { loadFavorites() }
+    }
+
+    private suspend fun loadFavorites() {
+        find<List<Gif>>("favoriteGifs").onSuccess { favorites = it }
+    }
+
+    suspend fun gifs(query: String) = find<List<Gif>>("gifs", "query" to query.ifBlank { null })
+
+    fun isFavorite(gif: Gif) = favorites.orEmpty().any { it.url == gif.url || gif.src.isNotEmpty() && it.src == gif.src }
+
+    fun favorite(gif: Gif, on: Boolean) {
+        favorites = if (on) listOf(gif) + favorites.orEmpty()
+        else favorites.orEmpty().filterNot { it.url == gif.url || gif.src.isNotEmpty() && it.src == gif.src }
+        tell("favoriteGif", "gif" to gif.toJson(), "favorite" to on)
+    }
+
+    fun sendGif(gif: Gif, query: String, favorite: Boolean) =
+        tell("sendGif", "channel" to channel(), "gif" to gif.toJson(), "query" to query, "favorite" to favorite)
+
+    private fun Gif.toJson() = JSONObject(json.encodeToString(Gif.serializer(), this))
+
+    suspend fun stickers() = read<List<StickerGroup>>("stickers").orEmpty()
+    suspend fun stickerPacks() = find<List<StickerGroup>>("stickerPacks")
+
+    fun sendSticker(sticker: StickerChoice, replyTo: String?) =
+        tell("sendSticker", "channel" to channel(), "sticker" to sticker.id, "replyTo" to replyTo, "mention" to ping)
+
+    // -- apps
+
+    fun use(message: MessageRow, part: Part, values: List<String>? = null) = tell(
+        "useComponent", "channel" to channel(), "message" to message.id, "component" to part.component,
+        "id" to part.id, "values" to values?.let { JSONArray(it) },
+    )
+
+    /** [filled]: one for each field that is submitted, in order. */
+    fun submit(filled: List<JSONObject>) {
+        form = null
+        tell("submitForm", "fields" to JSONArray(filled))
+    }
+
+    fun closeForm() {
+        form = null
+    }
+
+    suspend fun messageCommands() = read<List<AppCommand>>("messageCommands").orEmpty()
+    fun run(command: AppCommand, message: MessageRow) =
+        tell("runMessageCommand", "command" to command.id, "message" to message.id)
+
+    fun dismiss(message: MessageRow) = tell("dismiss", "channel" to channel(), "message" to message.id)
+
+    // -- polls
+
+    fun vote(message: MessageRow, answers: Collection<Int>) =
+        tell("vote", "channel" to channel(), "message" to message.id, "answers" to JSONArray(answers))
+
+    fun endPoll(message: MessageRow) = tell("endPoll", "channel" to channel(), "message" to message.id)
+
+    fun createPoll(question: String, answers: List<Pair<String, String?>>, hours: Int, several: Boolean) = tell(
+        "createPoll", "channel" to channel(), "question" to question, "hours" to hours, "several" to several,
+        "answers" to JSONArray(answers.map { JSONObject().put("text", it.first).put("emoji", it.second ?: JSONObject.NULL) }),
+    )
+
+    // -- messages
+
+    fun pin(message: MessageRow, pinned: Boolean) =
+        tell("pin", "channel" to channel(), "message" to message.id, "pinned" to pinned)
+
+    fun removePreviews(message: MessageRow) = tell("removePreviews", "channel" to channel(), "message" to message.id)
+
+    suspend fun destinations(query: String) = read<List<Destination>>("destinations", "query" to query).orEmpty()
+
+    fun forward(message: MessageRow, to: Collection<String>, note: String) =
+        tell("forward", "channel" to channel(), "message" to message.id, "to" to JSONArray(to), "note" to note)
+
+    // -- moving about
+
+    fun jump(channel: String, message: String) = tell("jump", "channel" to channel, "message" to message)
+    fun loadNewer() = tell("newer", "channel" to channel())
+    fun toPresent() = tell("present", "channel" to channel())
+
+    suspend fun forum(id: String) = read<Forum>("forum", "channel" to id)
+
+    suspend fun searchHints(text: String, cursor: Int) =
+        read<List<SearchHint>>("searchHints", "text" to text, "cursor" to cursor).orEmpty()
+
+    fun answerRequest(accept: Boolean) = tell("answerRequest", "channel" to channel(), "accept" to accept)
+}

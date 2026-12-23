@@ -5,6 +5,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use gtk::prelude::*;
+use kc_app::forms;
 use kc_core::Snowflake;
 use libadwaita as adw;
 use libadwaita::prelude::*;
@@ -71,7 +72,7 @@ impl Field {
     fn submitted_with(&self, file_ids: &[String]) -> Value {
         match self {
             Field::Files { custom_id, .. } => {
-                json!({"type": 18, "component": {"type": 19, "custom_id": custom_id, "values": file_ids}})
+                forms::files(custom_id, file_ids)
             }
             _ => self.submitted(),
         }
@@ -86,15 +87,10 @@ impl Field {
                 labelled,
                 ..
             } => {
-                let input = json!({"type": 4, "custom_id": custom_id, "value": read()});
-                if *labelled {
-                    json!({"type": 18, "component": input})
-                } else {
-                    json!({"type": 1, "components": [input]})
-                }
+                forms::text(custom_id, &read(), *labelled)
             }
             Field::Select { kind, custom_id, read, .. } => {
-                json!({"type": 18, "component": {"type": kind, "custom_id": custom_id, "values": read()}})
+                forms::choice(*kind, custom_id, &read())
             }
             Field::Files { .. } => self.submitted_with(&[]),
         }
@@ -389,7 +385,7 @@ impl AppState {
                                     .with_session(|session| {
                                         let guild = session.selected_guild.filter(|_| !session.dm_mode);
                                         session.store.read(|state| {
-                                            crate::components::select_choices(kind, guild, state)
+                                            kc_app::components::select_choices(kind, guild, state)
                                         })
                                     })
                                     .unwrap_or_default();

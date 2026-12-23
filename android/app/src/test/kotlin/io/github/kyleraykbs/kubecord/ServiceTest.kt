@@ -67,6 +67,27 @@ class ServiceTest {
         assertEquals("Listening for messages", app.notifications.connected(Connection.State.CONNECTED).extras.getString("android.title"))
     }
 
+    /** Android holds the notification back at first, and does not list it. */
+    @Test
+    fun aConnectionMadeBeforeItIsUpIsSaid() {
+        logIn()
+        shadowOf(app).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
+        val system = app.getSystemService(NotificationManager::class.java)
+        fun said() = system.activeNotifications.firstOrNull { it.id == Notifications.CONNECTED_ID }
+            ?.notification?.extras?.getString("android.title")
+        val service = Robolectric.buildService(ConnectionService::class.java).create()
+        service.get().onStartCommand(null, 0, 1)
+        system.cancelAll()
+        assertNull(said())
+        app.happen("""{"type": "link", "state": "connected"}""")
+        assertEquals("Listening for messages", said())
+        // Stopped: nothing is put up again.
+        service.destroy()
+        system.cancelAll()
+        app.happen("""{"type": "link", "state": "down"}""")
+        assertNull(said())
+    }
+
     @Test
     fun theAlarmReachesTheCore() {
         AlarmReceiver().onReceive(app, Intent())

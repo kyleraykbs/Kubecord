@@ -3,6 +3,7 @@ package io.github.kyleraykbs.kubecord
 import android.app.Application
 import android.graphics.Bitmap
 import android.graphics.Canvas
+import android.os.Looper
 import androidx.activity.ComponentActivity
 import androidx.compose.material3.Surface
 import androidx.compose.ui.geometry.Offset
@@ -10,8 +11,8 @@ import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasText
-import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
@@ -71,7 +72,12 @@ class ScreensTest {
 
     private fun show(model: AppModel) {
         model.onEvent("""{"type": "changed", "what": ["session", "login", "servers", "dms"]}""")
-        compose.setContent { KubecordTheme { if (signedIn) HomeScreen(model) else LoginScreen(model) } }
+        compose.setContent {
+            KubecordTheme {
+                if (signedIn) HomeScreen(model) else LoginScreen(model)
+                if (model.settingsShown) SettingsScreen(model) { model.showSettings(false) }
+            }
+        }
         compose.waitForIdle()
     }
 
@@ -158,6 +164,69 @@ class ScreensTest {
         picture("call")
         compose.onNodeWithContentDescription("Deafen").performClick()
         compose.waitUntil { asked("deafen").single().getBoolean("deafened") }
+    }
+
+    /** Ann shares her screen, and nothing of anyone's starts by itself. */
+    private fun withAStream(): AppModel {
+        val app = RuntimeEnvironment.getApplication()
+        val model = model()
+        val center = CallCenter(app, model)
+        call = STREAMING
+        model.onEvent("""{"type": "callsChanged"}""")
+        compose.setContent { KubecordTheme { Surface { CallScreen(model.calls, center.sound, {}, {}) } } }
+        compose.waitUntilAtLeastOneExists(hasText("Watch Stream"))
+        assertTrue(listOf("watch", "camera", "share").all { asked(it).isEmpty() })
+        return model
+    }
+
+    @Test
+    fun aStreamIsWatchedOnlyWhenOpened() {
+        val model = withAStream()
+        picture("call-stream")
+        compose.onNodeWithText("Watch Stream").performClick()
+        compose.waitUntil { asked("watch").singleOrNull()?.getString("user") == "2" }
+        call = STREAMING.replace("\"share\": \"off\"", "\"share\": \"off\", \"watching\": \"2\"")
+        model.onEvent("""{"type": "callsChanged"}""")
+        compose.waitUntilAtLeastOneExists(hasText("Ann's Stream"), 5000)
+        picture("call-stream-open")
+        compose.onNodeWithContentDescription("Stop Watching").performClick()
+        compose.waitUntil { asked("stopWatching").size == 1 }
+    }
+
+    @Test
+    @Config(qualifiers = "w892dp-h412dp-land-420dpi")
+    fun aCallOnItsSide() {
+        withAStream()
+        picture("call-wide")
+    }
+
+    @Test
+    fun theCameraNeedsItsPermission() {
+        val model = withAStream()
+        compose.onNodeWithContentDescription("Turn Camera On").performClick()
+        compose.waitForIdle()
+        assertTrue(asked("camera").isEmpty())
+        shadowOf(RuntimeEnvironment.getApplication()).grantPermissions(android.Manifest.permission.CAMERA)
+        compose.onNodeWithContentDescription("Turn Camera On").performClick()
+        compose.waitUntil { asked("camera").singleOrNull()?.getJSONObject("quality")?.getInt("height") == 720 }
+        // The Rust side answered that it will not be tried: off again.
+        compose.waitUntilAtLeastOneExists(hasContentDescription("Turn Camera On"))
+        model.onEvent("""{"type": "callTrouble", "text": "The camera did not start: it is in use"}""")
+        compose.waitUntilAtLeastOneExists(hasText("The camera did not start: it is in use"))
+        picture("call-trouble")
+    }
+
+    @Test
+    fun choosingAVideoQuality() {
+        CallCenter(RuntimeEnvironment.getApplication(), model())
+        compose.setContent { KubecordTheme { Surface { VideoQualitySettings() } } }
+        picture("video-quality")
+        compose.onAllNodesWithText("1080p")[1].performClick()
+        compose.runOnIdle {
+            val choices = VideoChoices(RuntimeEnvironment.getApplication())
+            assertTrue(choices.share == VideoQuality(1080, 30) && choices.camera == VideoQuality())
+        }
+        assertTrue("nothing is shared", asked("tuneShare").isEmpty())
     }
 
     @Test
@@ -287,10 +356,62 @@ class ScreensTest {
         assertTrue(model.uploads["10"].isNullOrEmpty())
     }
 
+    @Test
+    fun settingsAreKept() {
+        val app = RuntimeEnvironment.getApplication()
+        Prefs.load(app)
+        val model = model()
+        show(model)
+        compose.onNodeWithContentDescription("Settings").performClick()
+        compose.waitUntil { model.settingsShown }
+        picture("settings")
+        for ((page, inside) in listOf("Appearance" to "Dark", "Chat" to "Play GIFs", "Notifications" to "Sound and Vibration", "Storage" to "Pictures and GIFs")) {
+            compose.onNodeWithText(page).performClick()
+            compose.waitUntilAtLeastOneExists(hasText(inside))
+            compose.waitForIdle()
+            picture("settings-${page.lowercase()}")
+            if (page == "Appearance") compose.onNodeWithText("Dark").performClick()
+            if (page == "Chat") {
+                compose.onNodeWithText("Show When You're Typing").performClick()
+                compose.onNodeWithText("24-Hour").performClick()
+            }
+            compose.onNodeWithContentDescription("Back").performClick()
+            compose.waitUntilAtLeastOneExists(hasText("Log Out"))
+        }
+        picture("settings-dark")
+        // Read back as after a restart.
+        Prefs.load(app)
+        assertTrue(Prefs.look == Prefs.Look.DARK && !Prefs.showTyping && Prefs.clock == Prefs.Clock.HOURS_24)
+        assertTrue(clock(1766390000000).length == 5)
+        // Typing is not told any more.
+        compose.runOnIdle {
+            model.openChannel("10")
+            model.edited("hello")
+        }
+        compose.waitUntil { asked("openChannel").isNotEmpty() }
+        compose.waitForIdle()
+        assertTrue(asked("typing").isEmpty())
+        compose.runOnIdle {
+            Prefs.look = Prefs.Look.SYSTEM
+            Prefs.showTyping = true
+            Prefs.clock = Prefs.Clock.SYSTEM
+        }
+        // A tapped notification shows its chat, not Settings over it.
+        assertTrue(model.settingsShown)
+        compose.runOnIdle { model.openFromOutside("10") }
+        compose.waitUntil {
+            // The model goes on on the main thread, which is this one.
+            shadowOf(Looper.getMainLooper()).idle()
+            !model.settingsShown
+        }
+    }
+
     private companion object {
         const val CALL = """{"channel": "14", "title": "Potting Shed", "server": "Garden Club", "state": "connected", "since": 1766390000000,
             "people": [{"id": "2", "name": "Ann"}, {"id": "1", "name": "Robin", "me": true},
                 {"id": "3", "name": "Sam", "muted": true, "deafened": true, "serverMuted": true}]}"""
+        const val STREAMING = """{"channel": "14", "title": "Potting Shed", "server": "Garden Club", "state": "connected", "share": "off",
+            "people": [{"id": "2", "name": "Ann", "streaming": true}, {"id": "1", "name": "Robin", "me": true}, {"id": "3", "name": "Sam"}]}"""
         const val EMOJIS = """[{"name": "Garden Club", "emojis": [{"key": "bee:5", "name": "bee", "url": "bee"}]},
             {"name": "Nature", "emojis": [{"key": "🌹", "name": "rose"}, {"key": "🌵", "name": "cactus"}]}]"""
         const val SERVERS = """[

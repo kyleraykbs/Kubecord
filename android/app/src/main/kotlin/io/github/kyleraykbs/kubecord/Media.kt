@@ -67,6 +67,14 @@ object Media {
         }
     }
 
+    /** What the pictures on disk take. */
+    suspend fun keptBytes(): Long = withContext(Dispatchers.IO) { folder?.listFiles().orEmpty().sumOf { it.length() } }
+
+    suspend fun clear() = withContext(Dispatchers.IO) {
+        memory.evictAll()
+        folder?.listFiles().orEmpty().forEach { it.delete() }
+    }
+
     fun ready(url: String): ImageBitmap? = memory.get(url)
 
     /** The picture, or nothing if it could not be loaded. */
@@ -93,7 +101,8 @@ object Media {
         val file = folder?.resolve(name(url))
         if (file != null && file.exists()) {
             file.setLastModified(System.currentTimeMillis())
-            decode(url, file.readBytes())?.let { return it }
+            // It may be cleared from Settings at this moment.
+            runCatching { file.readBytes() }.getOrNull()?.let { decode(url, it) }?.let { return it }
         }
         val bytes = downloads.withPermit { source(url) } ?: return null
         val picture = decode(url, bytes) ?: return null
@@ -124,7 +133,7 @@ object Media {
         load(url) ?: return null
         if (url !in moving) return null
         return withContext(Dispatchers.IO) {
-            val bytes = folder?.resolve(name(url))?.takeIf { it.exists() }?.readBytes()
+            val bytes = folder?.resolve(name(url))?.let { runCatching { it.readBytes() }.getOrNull() }
                 ?: downloads.withPermit { source(url) } ?: return@withContext null
             runCatching {
                 ImageDecoder.decodeDrawable(ImageDecoder.createSource(ByteBuffer.wrap(bytes))) { decoder, info, _ ->

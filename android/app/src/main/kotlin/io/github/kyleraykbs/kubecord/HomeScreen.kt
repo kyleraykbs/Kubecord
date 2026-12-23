@@ -40,14 +40,12 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -109,12 +107,18 @@ fun HomeScreen(model: AppModel) {
             Column(Modifier.weight(1f).fillMaxHeight()) {
                 Box(Modifier.weight(1f)) {
                     AnimatedContent(
-                        model.server?.id,
+                        model.server?.id to model.forum,
                         transitionSpec = {
                             (fadeIn() + slideInVertically(Motion.quick()) { it / 24 }) togetherWith fadeOut()
                         },
                         label = "list",
-                    ) { if (it == null) DmList(model) else ChannelList(model) }
+                    ) { (server, forum) ->
+                        when {
+                            server == null -> DmList(model)
+                            forum != null -> ForumList(model, forum) { ListTitle(model, it) }
+                            else -> ChannelList(model)
+                        }
+                    }
                 }
                 CallBar(model.calls)
                 Me(model)
@@ -381,7 +385,13 @@ private fun ChannelList(model: AppModel) {
                     val voice = channel.kind == "voice"
                     ListRow(
                         channel.id == model.channel,
-                        { if (voice) model.calls.look(channel.id) else model.openChannel(channel.id) },
+                        {
+                            when {
+                                voice -> model.calls.look(channel.id)
+                                channel.kind == "forum" -> model.showForum(channel.id)
+                                else -> model.openChannel(channel.id)
+                            }
+                        },
                         Modifier.animateItem().alpha(if (!(channel.opens || voice) || channel.muted) 0.5f else 1f), 44, channel.opens || voice,
                         hold = { model.people.show(Sheet.OfChannel(channel.id)) },
                     ) {
@@ -476,7 +486,6 @@ private fun Waiting(model: AppModel, empty: String) {
 /** The account, how its connection is doing, and the way out. */
 @Composable
 private fun Me(model: AppModel) {
-    var asking by remember { mutableStateOf(false) }
     val session = model.session
     Surface(color = MaterialTheme.colorScheme.surfaceContainer) {
         Row(
@@ -498,19 +507,7 @@ private fun Me(model: AppModel) {
                     )
                 }
             }
-            IconButton({ asking = true }) { Icon(painterResource(R.drawable.log_out), "Log Out") }
+            IconButton({ model.showSettings(true) }) { Icon(painterResource(R.drawable.settings), "Settings") }
         }
     }
-    if (asking) AlertDialog(
-        onDismissRequest = { asking = false },
-        title = { Text("Log out of ${session.name ?: "this account"}?") },
-        text = { Text("This removes the saved login from this phone. You will need to log in again to use it.") },
-        confirmButton = {
-            TextButton({
-                asking = false
-                model.logOut()
-            }) { Text("Log Out", color = MaterialTheme.colorScheme.error) }
-        },
-        dismissButton = { TextButton({ asking = false }) { Text("Cancel") } },
-    )
 }

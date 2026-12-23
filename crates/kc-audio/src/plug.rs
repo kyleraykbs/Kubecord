@@ -3,7 +3,7 @@
 //! play, and whichever call is on gets them. Between calls frames go nowhere
 //! and there is silence to play.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Weak};
 
 use parking_lot::{Mutex, RwLock};
@@ -83,6 +83,39 @@ pub fn capture_stopped() {
         let enabled = plug.enabled.swap(false, Ordering::Relaxed);
         plug.microphone.lock().frame(vec![0; PLAY_SAMPLES], Sensitivity::Automatic);
         plug.enabled.store(enabled, Ordering::Relaxed);
+    }
+}
+
+/// Where a shared screen's sound goes, while one is shared.
+static SHARED: Mutex<Option<(u64, SharedFrames)>> = Mutex::new(None);
+static SHARES: AtomicU64 = AtomicU64::new(0);
+
+type SharedFrames = Box<dyn FnMut(&mut [i16]) + Send>;
+
+/// Takes a shared screen's sound, until dropped.
+pub struct SharedPlug(u64);
+
+impl SharedPlug {
+    pub fn new(on_frame: impl FnMut(&mut [i16]) + Send + 'static) -> Self {
+        let id = SHARES.fetch_add(1, Ordering::Relaxed);
+        *SHARED.lock() = Some((id, Box::new(on_frame)));
+        Self(id)
+    }
+}
+
+impl Drop for SharedPlug {
+    fn drop(&mut self) {
+        SHARED.lock().take_if(|(id, _)| *id == self.0);
+    }
+}
+
+/// Takes one frame of what the other apps play (interleaved stereo,
+/// [`PLAY_SAMPLES`]).
+pub fn shared(stereo: &mut [i16]) {
+    if stereo.len() == PLAY_SAMPLES
+        && let Some((_, on_frame)) = SHARED.lock().as_mut()
+    {
+        on_frame(stereo);
     }
 }
 
@@ -168,5 +201,22 @@ mod tests {
 
         drop(plug);
         assert_eq!(level(80), -100.0, "nothing after the call");
+    }
+
+    #[test]
+    fn a_shared_screens_sound_ends_with_the_share() {
+        let heard = Arc::new(AtomicU32::new(0));
+        let count = heard.clone();
+        let first = SharedPlug::new(|_| {});
+        let second = SharedPlug::new(move |_| {
+            count.fetch_add(1, Ordering::Relaxed);
+        });
+        // The old one going late does not take the new one with it.
+        drop(first);
+        shared(&mut [0; PLAY_SAMPLES]);
+        shared(&mut [0; 7]);
+        drop(second);
+        shared(&mut [0; PLAY_SAMPLES]);
+        assert_eq!(heard.load(Ordering::Relaxed), 1);
     }
 }

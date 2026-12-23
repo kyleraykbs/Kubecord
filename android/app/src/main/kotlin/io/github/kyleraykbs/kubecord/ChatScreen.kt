@@ -1,25 +1,26 @@
 package io.github.kyleraykbs.kubecord
 
-import android.content.ClipData
 import android.content.Intent
 import android.text.format.Formatter
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
-import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.awaitHorizontalTouchSlopOrCancellation
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.horizontalDrag
 import androidx.compose.foundation.gestures.rememberTransformableState
 import androidx.compose.foundation.gestures.transformable
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -35,9 +36,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -46,26 +45,18 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LocalContentColor
-import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
@@ -75,26 +66,29 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.ClipEntry
-import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.KeyboardCapitalization
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -104,6 +98,7 @@ import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
@@ -116,10 +111,11 @@ private val GAP = 12.dp
 fun ChatScreen(model: AppModel) {
     var viewing by remember { mutableStateOf<Picture?>(null) }
     var chosen by remember { mutableStateOf<MessageRow?>(null) }
+    var overlay by remember(model.channel) { mutableStateOf<Overlay?>(null) }
     val chat = model.chat
     Box(Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize().imePadding()) {
-            Header(model)
+            Header(model) { overlay = it }
             CallBar(model.calls)
             BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
                 val width = (maxWidth - SIDE * 2 - AVATAR - GAP).value.toInt()
@@ -136,13 +132,18 @@ fun ChatScreen(model: AppModel) {
             }
             Composer(model, chat)
         }
+        if (overlay == Overlay.Search) SearchScreen(model) { overlay = null }
         viewing?.let { Viewer(it, model.calls) { viewing = null } }
     }
+    if (overlay == Overlay.Pins) PinsSheet(model) { overlay = null }
     chosen?.let { MessageMenu(model, it) { chosen = null } }
+    model.talk.form?.let { FormSheet(model, it) }
 }
 
+private enum class Overlay { Search, Pins }
+
 @Composable
-private fun Header(model: AppModel) {
+private fun Header(model: AppModel, show: (Overlay) -> Unit) {
     val chat = model.chat
     Surface(color = MaterialTheme.colorScheme.surfaceContainer) {
         Row(
@@ -161,6 +162,10 @@ private fun Header(model: AppModel) {
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
+            }
+            if (chat != null) {
+                IconButton({ show(Overlay.Search) }) { Icon(painterResource(R.drawable.search), "Search Messages") }
+                IconButton({ show(Overlay.Pins) }) { Icon(painterResource(R.drawable.pin), "Pinned Messages", Modifier.size(22.dp)) }
             }
             if (chat?.private == true) CallButton(model.calls, chat.id)
             // Who is here: one person's profile, or the member list.
@@ -188,10 +193,45 @@ private fun Messages(model: AppModel, chat: Chat, view: (Picture) -> Unit, choos
     LaunchedEffect(first?.key) {
         if (first == null || first.key == newest) return@LaunchedEffect
         newest = first.key
+        // Newer messages of an older stretch, not new ones.
+        if (chat.detached) return@LaunchedEffect
         if (list.firstVisibleItemIndex <= 1 || (first.mine && first.sent == "sending")) list.animateScrollToItem(0)
     }
-    LaunchedEffect(atBottom, model.chatShown) { model.reading(atBottom) }
+    LaunchedEffect(atBottom, chat.detached, model.chatShown) { model.reading(atBottom && !chat.detached) }
     LoadOlder(list, chat, model::loadOlder)
+    if (chat.detached && !chat.loading) LaunchedEffect(chat.messages.size) {
+        snapshotFlow { list.firstVisibleItemIndex < 8 }.distinctUntilChanged().collectLatest { if (it) model.talk.loadNewer() }
+    }
+
+    // A message looked for: put in the middle, and lit for a moment.
+    var lit by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(model.talk.jumpTo, rows) {
+        val index = rows.indexOfFirst { it.id == model.talk.jumpTo }
+        if (index < 0) return@LaunchedEffect
+        val target = rows[index].id
+        model.talk.jumpTo = null
+        scope.launch {
+            list.scrollToItem(index, -list.layoutInfo.viewportSize.height / 3)
+            lit = target
+            delay(1600)
+            if (lit == target) lit = null
+        }
+    }
+
+    // Where reading stopped: the first message after it that is not ours.
+    val firstNew = remember(chat.unreadAfter, rows) {
+        val read = chat.unreadAfter?.toULongOrNull() ?: return@remember null
+        rows.lastOrNull { (it.id.toULongOrNull() ?: 0uL) > read && !it.mine }
+            // Nothing older is loaded: the line may belong further up.
+            ?.takeIf { it !== rows.last() || chat.reachedTop }?.key
+    }
+    val newAbove by remember(rows, firstNew) {
+        derivedStateOf {
+            val last = list.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
+            firstNew != null && rows.indexOfFirst { it.key == firstNew } > last
+        }
+    }
+    var dismissed by remember { mutableStateOf(false) }
 
     Box(Modifier.fillMaxSize()) {
         LazyColumn(
@@ -203,7 +243,14 @@ private fun Messages(model: AppModel, chat: Chat, view: (Picture) -> Unit, choos
                 val newDay = above == null && chat.reachedTop || above != null && dayOf(above.millis) != day
                 Column(Modifier.animateItem(fadeInSpec = Motion.quick(), placementSpec = Motion.quick(), fadeOutSpec = Motion.quick())) {
                     if (newDay) DayLine(day)
-                    Message(row, row.continued && !newDay, view, { row.user?.let { model.people.openProfile(it, if (chat.private) null else model.server?.id) } }, { if (chat.canReact || it.mine) model.react(row, it.key, !it.mine, inline = true) }) { choose(row) }
+                    if (row.key == firstNew) NewLine()
+                    Message(
+                        row, row.continued && !newDay && row.key != firstNew, model.talk, chat.busy, view,
+                        { if (chat.canReact || it.mine) model.react(row, it.key, !it.mine, inline = true) },
+                        if (chat.canSend && row.system == null && row.sent == "sent") Modifier.swipeToReply { model.reply(row) } else Modifier,
+                        lit == row.id, { row.reply?.id?.let { model.goTo(chat.id, it) } },
+                        person = { row.user?.let { model.people.openProfile(it, if (chat.private) null else model.server?.id) } },
+                    ) { choose(row) }
                 }
             }
             if (chat.loading) item("loading") {
@@ -211,12 +258,13 @@ private fun Messages(model: AppModel, chat: Chat, view: (Picture) -> Unit, choos
             }
         }
         AnimatedVisibility(
-            !atBottom && list.firstVisibleItemIndex > 3,
+            chat.detached || !atBottom && list.firstVisibleItemIndex > 3,
             Modifier.align(Alignment.BottomEnd).padding(12.dp),
             scaleIn(Motion.bouncy()) + fadeIn(), scaleOut(Motion.quick()) + fadeOut(),
         ) {
             Surface(
                 Modifier.size(44.dp).pressable(sink = 0.88f) {
+                    if (chat.detached) model.talk.toPresent()
                     scope.launch {
                         // From far up, only the last stretch is animated.
                         if (list.firstVisibleItemIndex > 20) list.scrollToItem(20)
@@ -225,6 +273,23 @@ private fun Messages(model: AppModel, chat: Chat, view: (Picture) -> Unit, choos
                 },
                 CircleShape, MaterialTheme.colorScheme.secondaryContainer, shadowElevation = 4.dp,
             ) { Icon(painterResource(R.drawable.down), "Newest Messages", Modifier.padding(11.dp)) }
+        }
+        AnimatedVisibility(
+            newAbove && !dismissed, Modifier.align(Alignment.TopCenter).padding(10.dp),
+            scaleIn(Motion.bouncy()) + fadeIn(), scaleOut(Motion.quick()) + fadeOut(),
+        ) {
+            Surface(shape = CircleShape, color = MaterialTheme.colorScheme.primary, shadowElevation = 4.dp) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Jump to New Messages", Modifier.pressable {
+                        dismissed = true
+                        rows.firstOrNull { it.key == firstNew }?.let { model.talk.jumpTo = it.id }
+                    }.padding(start = 18.dp, top = 12.dp, bottom = 12.dp), style = MaterialTheme.typography.labelLarge)
+                    Icon(
+                        painterResource(R.drawable.close), "Dismiss",
+                        Modifier.pressable(sink = 0.85f) { dismissed = true }.padding(12.dp).size(18.dp),
+                    )
+                }
+            }
         }
     }
 }
@@ -262,10 +327,57 @@ private fun DayLine(day: LocalDate) {
     }
 }
 
+@Composable
+private fun NewLine() {
+    val color = MaterialTheme.colorScheme.error
+    Row(Modifier.fillMaxWidth().padding(horizontal = SIDE, vertical = 6.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
+        HorizontalDivider(Modifier.weight(1f), color = color)
+        Text("New", style = MaterialTheme.typography.labelMedium, color = color, fontWeight = FontWeight.Bold)
+    }
+}
+
+/** Dragging the message left answers it. */
+@Composable
+private fun Modifier.swipeToReply(reply: () -> Unit): Modifier {
+    val scope = rememberCoroutineScope()
+    val moved = remember { Animatable(0f) }
+    val feel = LocalHapticFeedback.current
+    val latest by rememberUpdatedState(reply)
+    val arrow = painterResource(R.drawable.reply)
+    val tint = MaterialTheme.colorScheme.primary
+    return pointerInput(Unit) {
+        val far = 72.dp.toPx()
+        awaitEachGesture {
+            val down = awaitFirstDown(requireUnconsumed = false)
+            // To the right is the chat's own way out.
+            val start = awaitHorizontalTouchSlopOrCancellation(down.id) { change, over -> if (over < 0) change.consume() }
+                ?: return@awaitEachGesture
+            var at = 0f
+            val done = horizontalDrag(start.id) {
+                val before = at
+                at = (at + it.positionChange().x).coerceIn(-far * 1.3f, 0f)
+                it.consume()
+                if (before > -far && at <= -far) feel.performHapticFeedback(HapticFeedbackType.GestureThresholdActivate)
+                scope.launch { moved.snapTo(at) }
+            }
+            if (done && at <= -far) latest()
+            scope.launch { moved.animateTo(0f, Motion.bouncy()) }
+        }
+    }.drawBehind {
+        val shown = (-moved.value / 72.dp.toPx()).coerceIn(0f, 1f)
+        if (shown > 0f) translate(size.width - 40.dp.toPx(), (size.height - 24.dp.toPx()) / 2) {
+            with(arrow) { draw(Size(24.dp.toPx(), 24.dp.toPx()), shown, ColorFilter.tint(tint)) }
+        }
+    }.graphicsLayer { translationX = moved.value }
+}
+
+/** One message. [talk]: none where its polls and buttons cannot be used. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun Message(
-    row: MessageRow, continued: Boolean, view: (Picture) -> Unit, person: () -> Unit, react: (ReactionChip) -> Unit, choose: () -> Unit,
+fun Message(
+    row: MessageRow, continued: Boolean, talk: ChatModel?, busy: List<String>, view: (Picture) -> Unit, react: (ReactionChip) -> Unit,
+    modifier: Modifier = Modifier, lit: Boolean = false, toReply: () -> Unit = {}, tap: () -> Unit = {}, person: () -> Unit = {},
+    choose: () -> Unit,
 ) {
     val dim = MaterialTheme.colorScheme.onSurfaceVariant
     if (row.system != null) {
@@ -277,10 +389,17 @@ private fun Message(
         return
     }
     val opacity by animateFloatAsState(if (row.sent == "sending") 0.55f else 1f, label = "sent")
-    val mark = if (row.mentionsMe) MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.45f) else Color.Transparent
+    val mark by animateColorAsState(
+        when {
+            lit -> MaterialTheme.colorScheme.primaryContainer
+            row.mentionsMe -> MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.45f)
+            else -> MaterialTheme.colorScheme.surface.copy(alpha = 0f)
+        },
+        label = "mark",
+    )
     Row(
-        Modifier.fillMaxWidth().padding(top = if (continued) 0.dp else 10.dp).background(mark)
-            .pressable(onLongClick = choose, sink = 0.985f) {}
+        Modifier.fillMaxWidth().padding(top = if (continued) 0.dp else 10.dp).background(mark).then(modifier)
+            .pressable(onLongClick = choose, sink = 0.985f, onClick = tap)
             .padding(horizontal = SIDE, vertical = 2.dp).alpha(opacity),
         Arrangement.spacedBy(GAP),
     ) {
@@ -297,6 +416,7 @@ private fun Message(
             row.reply?.let {
                 Text(
                     if (it.name.isEmpty()) it.text else "↱ ${it.name}  ${it.text}",
+                    Modifier.pressable(it.id != null, onClick = toReply),
                     style = MaterialTheme.typography.bodySmall, color = dim, maxLines = 1, overflow = TextOverflow.Ellipsis,
                 )
             }
@@ -312,18 +432,31 @@ private fun Message(
                 )
                 Text(clock(row.millis), style = MaterialTheme.typography.bodySmall, color = dim)
             }
+            if (row.forwarded) Text("↱ Forwarded", style = MaterialTheme.typography.bodySmall, color = dim)
+            if (row.thinking) Row(Modifier, Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
+                CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+                Text("${row.name} is thinking…", color = dim)
+            }
             if (row.text.isNotEmpty()) RichText(row.text, row.jumbo, row.edited)
             if (row.unsupported) Text("This message has something the phone app cannot show yet.", color = dim)
             if (row.pictures.isNotEmpty()) Mosaic(row.pictures, row.picturesHeight, view)
             for (sticker in row.stickers) {
-                if (sticker.url != null) RemotePicture(sticker.url, sticker.name, Modifier.size(150.dp), ContentScale.Fit)
-                else Text("Sticker: ${sticker.name}", color = dim)
+                StickerPicture(sticker, Modifier.size(150.dp))
             }
             for (file in row.files) FileCard(file, view)
             for (card in row.cards) EmbedCard(card, view)
+            Parts(row, row.parts, busy, talk, view)
+            row.poll?.let { PollCard(row, it, talk) }
             if (row.reactions.isNotEmpty()) FlowRow(
                 Modifier.padding(top = 2.dp), Arrangement.spacedBy(6.dp), Arrangement.spacedBy(6.dp),
             ) { for (reaction in row.reactions) Reaction(reaction) { react(reaction) } }
+            if (row.ephemeral) Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("Only you can see this", style = MaterialTheme.typography.bodySmall, color = dim)
+                if (talk != null) Text(
+                    "Dismiss", Modifier.pressable { talk.dismiss(row) }.padding(horizontal = 10.dp, vertical = 6.dp),
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary,
+                )
+            }
             if (row.sent == "failed") Text(
                 "Not sent. Hold to try again or delete it.",
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error,
@@ -351,7 +484,7 @@ private fun Reaction(reaction: ReactionChip, toggle: () -> Unit) {
 
 /** Pictures where kc-state's mosaic put them. */
 @Composable
-private fun Mosaic(pictures: List<Picture>, height: Int, view: (Picture) -> Unit) {
+fun Mosaic(pictures: List<Picture>, height: Int, view: (Picture) -> Unit) {
     Box(Modifier.fillMaxWidth().height(height.dp).clip(RoundedCornerShape(12.dp))) {
         for (picture in pictures) PictureTile(
             picture, Modifier.offset(picture.x.dp, picture.y.dp).size(picture.width.dp, picture.height.dp), view,
@@ -399,7 +532,7 @@ fun android.content.Context.open(url: String) {
 }
 
 @Composable
-private fun FileCard(file: FileRow, view: (Picture) -> Unit) {
+fun FileCard(file: FileRow, view: (Picture) -> Unit) {
     val context = LocalContext.current
     Row(
         Modifier.widthIn(max = 360.dp).fillMaxWidth().clip(RoundedCornerShape(12.dp))
@@ -458,132 +591,6 @@ private fun EmbedCard(card: Card, view: (Picture) -> Unit) {
     }
 }
 
-@Composable
-private fun Composer(model: AppModel, chat: Chat?) {
-    val channel = model.channel ?: return
-    val editing = model.editing
-    val text = if (editing != null) model.editText else model.drafts[channel].orEmpty()
-    val uploads = if (editing != null) emptyList() else model.uploads[channel].orEmpty()
-    val reply = model.replies[channel]
-    val canSend = chat?.canSend != false
-    Surface(color = MaterialTheme.colorScheme.surfaceContainer) {
-        Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 10.dp, vertical = 6.dp)) {
-            AnimatedVisibility(model.typing.isNotEmpty(), enter = expandVertically(Motion.quick()) + fadeIn(), exit = shrinkVertically(Motion.quick()) + fadeOut()) {
-                Text(
-                    model.typing, Modifier.padding(horizontal = 12.dp, vertical = 2.dp),
-                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1, overflow = TextOverflow.Ellipsis,
-                )
-            }
-            AnimatedVisibility(editing != null, enter = expandVertically(Motion.quick()) + fadeIn(), exit = shrinkVertically(Motion.quick()) + fadeOut()) {
-                Row(Modifier.fillMaxWidth().padding(start = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text("Editing Message", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
-                    IconButton({ model.edit(null) }) { Icon(painterResource(R.drawable.close), "Stop Editing", Modifier.size(20.dp)) }
-                }
-            }
-            if (uploads.isNotEmpty()) UploadTray(uploads, model::detach)
-            AnimatedVisibility(reply != null && editing == null, enter = expandVertically(Motion.quick()) + fadeIn(), exit = shrinkVertically(Motion.quick()) + fadeOut()) {
-                Row(Modifier.fillMaxWidth().padding(start = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                    // Keeps the name while it closes.
-                    var name by remember { mutableStateOf("") }
-                    if (reply != null) name = reply.name
-                    Text("Replying to $name", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    IconButton({ model.reply(null) }) { Icon(painterResource(R.drawable.close), "Stop Replying", Modifier.size(20.dp)) }
-                }
-            }
-            Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(8.dp), Alignment.Bottom) {
-                if (chat?.canAttach == true && editing == null) AttachButton(model)
-                BasicTextField(
-                    text, model::edited,
-                    Modifier.weight(1f).clip(RoundedCornerShape(24.dp)).background(MaterialTheme.colorScheme.surfaceContainerHighest)
-                        .animateContentSize(Motion.quick()).padding(horizontal = 16.dp, vertical = 13.dp),
-                    enabled = canSend,
-                    textStyle = LocalTextStyle.current.copy(color = MaterialTheme.colorScheme.onSurface, fontSize = 16.sp),
-                    cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                    keyboardOptions = KeyboardOptions(KeyboardCapitalization.Sentences),
-                    maxLines = 6,
-                    decorationBox = { field ->
-                        if (text.isEmpty()) Text(
-                            if (canSend) "Message ${if (chat?.private == false) "#" else ""}${chat?.title.orEmpty()}" else "You cannot send messages here",
-                            color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                        )
-                        field()
-                    },
-                )
-                AnimatedVisibility((text.isNotBlank() || uploads.isNotEmpty()) && canSend, enter = scaleIn(Motion.bouncy()) + fadeIn(), exit = scaleOut(Motion.quick()) + fadeOut()) {
-                    Box(
-                        Modifier.size(48.dp).pressable(sink = 0.85f, onClick = model::send).clip(CircleShape)
-                            .background(MaterialTheme.colorScheme.primary),
-                        Alignment.Center,
-                    ) { Icon(painterResource(R.drawable.send), "Send", Modifier.size(22.dp), MaterialTheme.colorScheme.onPrimary) }
-                }
-            }
-        }
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun MessageMenu(model: AppModel, row: MessageRow, close: () -> Unit) {
-    var choosing by remember { mutableStateOf(false) }
-    var deleting by remember { mutableStateOf(false) }
-    val react = { emoji: String ->
-        // A second time takes it off, as tapping it under the message does.
-        val mine = row.reactions.any { it.mine && it.key == emoji }
-        model.react(row, emoji, !mine, inline = false)
-    }
-    if (choosing) return EmojiSheet(model, react, close)
-    if (deleting) return AlertDialog(
-        close,
-        confirmButton = {
-            TextButton({
-                model.delete(row)
-                close()
-            }) { Text("Delete", color = MaterialTheme.colorScheme.error) }
-        },
-        dismissButton = { TextButton(close) { Text("Cancel") } },
-        title = { Text("Delete Message?") },
-        text = { Text("This cannot be undone.") },
-    )
-    val clipboard = LocalClipboard.current
-    val scope = rememberCoroutineScope()
-    @Composable
-    fun Choice(text: String, color: Color = LocalContentColor.current, act: () -> Unit) {
-        Text(
-            text,
-            Modifier.fillMaxWidth().pressable {
-                act()
-                close()
-            }.padding(horizontal = 24.dp, vertical = 15.dp),
-            color = color,
-        )
-    }
-    ModalBottomSheet(close) {
-        Column(Modifier.padding(bottom = 16.dp)) {
-            if (row.sent == "failed") {
-                Choice("Try Again") { model.retry(row) }
-                Choice("Delete", MaterialTheme.colorScheme.error) { model.discard(row) }
-            }
-            val chat = model.chat
-            val here = row.sent == "sent"
-            if (here && chat?.canReact == true) QuickReactions({
-                react(it)
-                close()
-            }) { choosing = true }
-            if (here && chat?.canSend == true) Choice("Reply") { model.reply(row) }
-            if (here && !row.raw.isNullOrEmpty()) Choice("Edit") { model.edit(row) }
-            val text = plainText(row.text)
-            if (text.isNotBlank()) Choice("Copy Text") {
-                scope.launch { clipboard.setClipEntry(ClipEntry(ClipData.newPlainText("Message", text))) }
-            }
-            if (here && (row.mine || chat?.canManage == true)) Text(
-                "Delete", Modifier.fillMaxWidth().pressable { deleting = true }.padding(horizontal = 24.dp, vertical = 15.dp),
-                color = MaterialTheme.colorScheme.error,
-            )
-        }
-    }
-}
-
 /** One picture over everything: pinch to zoom, tap to close. */
 @Composable
 fun Viewer(picture: Picture, calls: CallModel, close: () -> Unit) {
@@ -629,4 +636,11 @@ fun Viewer(picture: Picture, calls: CallModel, close: () -> Unit) {
 
 private val shortTime = DateTimeFormatter.ofLocalizedTime(FormatStyle.SHORT)
 
-fun clock(millis: Long): String = shortTime.format(Instant.ofEpochMilli(millis).atZone(ZoneId.systemDefault()))
+private val hours12 = DateTimeFormatter.ofPattern("h:mm a")
+private val hours24 = DateTimeFormatter.ofPattern("HH:mm")
+
+fun clock(millis: Long): String = when (Prefs.clock) {
+    Prefs.Clock.SYSTEM -> shortTime
+    Prefs.Clock.HOURS_12 -> hours12
+    Prefs.Clock.HOURS_24 -> hours24
+}.format(Instant.ofEpochMilli(millis).atZone(ZoneId.systemDefault()))

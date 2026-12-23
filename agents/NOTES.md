@@ -1617,10 +1617,9 @@ Demos: `KUBECORD_DEMO=places-…` (list at the top of `demo.rs`).
   in it, ever. kc-ui re-exports the old paths (`crate::session`,
   `crate::rich`, ...), so desktop code reads as before.
   - Media is behind `kc_app::media`: with the `gstreamer` feature (kc-ui turns
-    it on) that is kc-media itself; without, `media/none.rs`, where no camera,
-    screen or video can be opened, and `media/plugged.rs` for a call's sound.
-    A new platform adds its own module there; whatever `session.rs` newly uses of kc-media needs a stand-in in
-    `none.rs`, or only the Android build breaks.
+    it on) that is kc-media itself; without, `media/plugged.rs`, where the app
+    records, plays, captures and encodes. Whatever `session.rs` newly uses of
+    kc-media needs its counterpart there, or only the Android build breaks.
   - Test it with `cargo test -p kc-app --features kc-app/gstreamer`: one test
     needs a real `is_keyframe`.
   - Interface work from a task is `UiEvent::Run`, a closure over `&dyn Any`;
@@ -1689,8 +1688,7 @@ Demos: `KUBECORD_DEMO=places-…` (list at the top of `demo.rs`).
 
 ## Calls on Android (2026-12-22)
 
-Audio only: no video and no screen share, and no stage channels. Not yet
-tried in a real call.
+No stage channels. Video is under "Video on Android" below.
 
 - **kc-audio** is what both platforms do with sound and has no GStreamer: the
   gate, the encoder and its settings (`send.rs`), buffering, decoding and
@@ -1731,6 +1729,50 @@ tried in a real call.
   `adb shell am instrument -w io.github.kyleraykbs.kubecord.calltest.test/androidx.test.runner.AndroidJUnitRunner`.
   It is its own application, offline, beside the real one. It uses the
   microphone for a few seconds, and takes the audio focus (music pauses).
+
+## Video on Android (2026-12-22)
+
+Cameras, screen shares and watching streams. Tried on a phone without a call;
+not yet in a real one.
+
+- **kc-video** is what both platforms do with video and has no GStreamer: the
+  bitrate controller (`adapt.rs`), making a capture follow it (`steer.rs`),
+  keyframe spacing, `h264::conform`, the settings and `VideoFeed`. kc-media
+  re-exports it. `plug.rs` is for a platform with its own codecs: `Phone` is
+  told to start, change and stop captures and hands frames back (`encoded`);
+  arriving video waits in `Incoming` for `next`.
+- **All that is said to Discord is still `session.rs`'s**, the same commands as
+  the desktop's. The phone only passes a `PreparedCapture`, as the desktop's
+  share popup does. As on the desktop there are no Nitro limits; the phone
+  refuses by itself, saying why, where the account lacks the Video permission.
+- **Nothing starts by itself.** `cameraOn` and `screenOn` in `CallCapture.kt`
+  are set only by a tap, and `start` refuses a capture without them.
+- **One path for camera and screen** (`Capturing`): a `SurfaceTexture`, drawn
+  by OpenGL at a steady rate into the encoder, the last picture again when
+  nothing moved. Not the virtual display straight into the encoder: a still
+  screen gives no pictures, the session gives up a capture that is quiet for
+  10 s, and RTP time is counted in frames.
+- **Turning.** Android delivers a camera's pictures upright for the phone and
+  the front one mirrored; `cameraTurn` and `Projector.placing` undo the mirror
+  and turn by how the phone is held (also with rotation locked). Only our own
+  tile is mirrored. A turn, or another size or framerate, is a new encoder in
+  the same stream; a new bitrate is not.
+- **The screen**: consent, then the service with the mediaProjection type,
+  then `getMediaProjection`, in that order or Android throws; one virtual
+  display per consent, resized when the screen turns. Android's own stop
+  button arrives as `onStop`. App sound excludes our own uid, because the call
+  plays as media to Bluetooth and would echo.
+- **Our own camera tile is decoded from what is sent** (the sessions' own
+  preview). Our own screen is not shown: its feed is taken and dropped.
+- **Decoders** (`LivePictures.kt`) run as long as the video does, on screen or
+  not: a stopped one would wait for a keyframe nobody asks for.
+- `VideoChoices.kt` keeps the quality; `VideoQualitySettings()` is its part of
+  a settings page.
+- Leaving with something to watch makes a small window (picture in picture);
+  closing that, or the enlarged stream, stops watching.
+- Tests: `VideoOnPhoneTest` is part of the calltest build (it opens the camera
+  for a few seconds). Sharing the screen needs someone to agree, so it runs
+  only with `-e consent true`.
 
 ## Opening a DM without a hitch, one spinner, the rail's bar (2026-12-22)
 
@@ -1804,11 +1846,36 @@ tried in a real call.
   (emoji, stickers), unless the phone is set to remove animations.
 - Picked files are copied to `cache/uploads`, sent by path, and removed once
   sent or given up. A retry sends them again.
-- Editing shows Discord's own text (`<@id>` for a mention), unlike the desktop.
 - `kc_app::links` has the link rules both apps share.
 - In ScreensTest: sheets and dialogs are windows of their own, so `picture()`
   does not show them, and changes made off the main thread need a wait on
   something drawn, not on the model.
+
+## Android: everything in a conversation (2026-12-22)
+
+- **Shared with the desktop, in kc-app:** `compose.rs` (what a word completes
+  to, tokens, splitting), `slash.rs`, `search.rs`, `forward.rs`, `polls.rs`,
+  `components.rs`, `forms.rs`, `message_links.rs`, `link_tracking.rs`,
+  `emoji_usage.rs`, `emoji_text.rs`. Fix a rule there, not in one app.
+- **kc-android/src/app/chat.rs** answers the phone's requests about them
+  (`Request::Talk`), `view/parts.rs` has what is drawn: polls, apps' layouts,
+  forums, found messages. `ChatData.kt` mirrors it field for field.
+- **What Discord has to answer** goes through `later`: the phone sends a
+  `ticket`, an `answer` event brings it back. `ChatModel.find` hides that.
+- **Tokens.** The message box shows `@Ann`; `ChatModel.tokens` keeps that it
+  stands for `<@2>`, per channel, and `send`/`edit` hand them over. An edit
+  starts from `editText`, which does the reverse. `<:wave:5>` contains
+  `:wave:`, so "is that name already in the text" looks at the text without
+  the raw forms.
+- The box is a `TextFieldState`; it and `AppModel.drafts` follow each other in
+  `Composer`, with the last text handed over telling whose change it was.
+- A **forum** lists the posts the store has and asks for nothing: the desktop
+  has no forum view and no capture covers one. Making posts and threads, and
+  marking unread, are left out for the same reason.
+- A jump into older messages leaves the chat `detached`: scrolling down loads
+  newer ones, nothing is marked read, and the arrow goes to the present.
+- Sheets are windows of their own, so `ChatTest` draws what they hold
+  (`Pins`, `NewPoll`, `Form`, `Pickers`) without the sheet.
 
 ## Android: people, servers, the inbox and several accounts (2026-12-22)
 

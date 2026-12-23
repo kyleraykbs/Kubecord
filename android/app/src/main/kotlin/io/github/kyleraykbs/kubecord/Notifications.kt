@@ -271,7 +271,7 @@ class Notifications(private val context: Context, private val bridge: Bridge, pr
 
     /** Only while the service has it up. */
     fun showConnected(state: Connection.State) {
-        if (system.activeNotifications.any { it.id == CONNECTED_ID }) notify(null, CONNECTED_ID, connected(state))
+        if (ConnectionService.up) notify(null, CONNECTED_ID, connected(state))
     }
 
     /** Whose it is, where that is not plain. */

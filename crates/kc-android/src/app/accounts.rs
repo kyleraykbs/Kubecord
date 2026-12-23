@@ -255,6 +255,7 @@ impl Shared {
             let mut inner = self.lock();
             inner.park();
             inner.unpark(account);
+            inner.talk = Default::default();
             inner.people = Default::default();
             inner.servers = Default::default();
             inner.admin.leave();
@@ -330,6 +331,7 @@ impl Shared {
             None if front => {
                 {
                     let mut inner = self.lock();
+                    inner.talk = Default::default();
                     inner.people = Default::default();
                     inner.servers = Default::default();
                     inner.admin.leave();

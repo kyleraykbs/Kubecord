@@ -15,6 +15,8 @@ open class KubecordApp : Application() {
     protected open fun startCore(config: String) {
         Media.source = Core::media
         RemoteFile.source = Core::mediaPart
+        LivePictures.source = CallVideo::next
+        CallVideo.use(calls.capture)
         Core.start(config, ::onEvent)
     }
 
@@ -33,6 +35,7 @@ open class KubecordApp : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        Prefs.load(this)
         Upload.clear(this)
         Media.cacheIn(cacheDir.resolve("media"))
         tokens = TokenStore(this)

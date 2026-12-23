@@ -123,7 +123,7 @@ fn code_ranges(text: &str) -> Vec<(usize, usize)> {
 
 /// `text` with tracking parameters removed from its links (see the module
 /// documentation). Returns the text unchanged when nothing tracks.
-pub(crate) fn strip_tracking(text: &str) -> String {
+pub fn strip_tracking(text: &str) -> String {
     // A link ends before whitespace and `<`/`>`, and not on closing
     // punctuation (as Discord's own link rule reads it).
     static LINK: LazyLock<Regex> = LazyLock::new(|| {

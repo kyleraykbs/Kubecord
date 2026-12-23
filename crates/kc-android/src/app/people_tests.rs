@@ -76,7 +76,7 @@ fn pretend(answers: Vec<(&'static str, Value)>) -> (String, Arc<Mutex<Vec<String
 impl Phone {
     /// Signed in as `me` (its own number, as some things are kept by it).
     fn new(me: u64, answers: Vec<(&'static str, Value)>) -> Self {
-        let dir = std::env::temp_dir().join(format!("kc-android-tests-{}", std::process::id()));
+        let dir = crate::app::test_folder();
         let _ = std::fs::create_dir_all(&dir);
         let said: Said = Arc::default();
         let heard = said.clone();
@@ -442,4 +442,33 @@ fn signing_in_again_takes_the_old_logins_place() {
     let accounts = phone.ask(json!({"do": "accounts"}));
     assert_eq!(accounts.as_array().unwrap().len(), 2);
     assert_eq!((&accounts[1]["key"], &accounts[1]["front"]), (&json!("second"), &json!(true)));
+}
+
+#[test]
+fn what_is_sent_stays_with_the_account_it_was_written_on() {
+    let taken = |channel: &str| {
+        json!({"id": "9000", "channel_id": channel, "type": 0, "content": "", "timestamp": "2026-12-22T10:00:00.000000+00:00",
+            "author": {"id": "2", "username": "ann"}})
+    };
+    let phone = Phone::new(1012, vec![("POST /channels/10/messages", taken("10"))]);
+    let second = phone.with_second();
+    let (base, theirs) = pretend(vec![("POST /channels/90/messages", taken("90"))]);
+    let http = kc_http::HttpClient::with_base(Token::new("another-made-up"), base);
+    phone.app.shared.lock().parked.get_mut(&second).unwrap().session.http = http;
+
+    // Two parts, and the account is switched before they are out.
+    let long = format!("{} {}", "a".repeat(1990), "b".repeat(1990));
+    assert_eq!(phone.ask(json!({"do": "send", "channel": "10", "text": long, "replyTo": null})), true);
+    phone.ask(json!({"do": "switchAccount", "account": "second"}));
+    let sends = |asked: &Mutex<Vec<String>>, channel: &str| {
+        let start = format!("POST /channels/{channel}/messages");
+        asked.lock().unwrap().iter().filter(|asked| asked.starts_with(&start)).count()
+    };
+    Phone::wait("both parts from the first", || sends(&phone.asked, "10") == 2);
+
+    // An answer in a notification goes out as the one it was for.
+    phone.ask(json!({"do": "switchAccount", "account": "first"}));
+    phone.ask(json!({"do": "reply", "account": "second", "channel": "90", "text": "I am"}));
+    Phone::wait("the answer from the second", || sends(&theirs, "90") == 1);
+    assert_eq!((sends(&theirs, "10"), sends(&phone.asked, "90")), (0, 0));
 }

@@ -173,3 +173,43 @@ impl Microphone {
         heard
     }
 }
+
+/// The sound sent with a shared screen: gain and Opus, in stereo.
+pub struct StreamEncoder {
+    encoder: Encoder,
+    gain: Arc<AtomicU32>,
+}
+
+/// How loud viewers hear a shared screen; changes the next frame.
+#[derive(Clone)]
+pub struct StreamGain(Arc<AtomicU32>);
+
+impl StreamGain {
+    /// A linear multiplier, `1.0` = unchanged.
+    pub fn set(&self, gain: f32) {
+        self.0.store(gain.max(0.0).to_bits(), Ordering::Relaxed);
+    }
+}
+
+impl StreamEncoder {
+    pub fn new(bitrate: u32, gain: f32) -> Result<Self> {
+        let mut encoder = Encoder::new(SAMPLE_RATE, Channels::Stereo, Application::Audio)
+            .map_err(|error| Error(format!("opus encoder: {error}")))?;
+        let _ = encoder.set_bitrate(opus2::Bitrate::Bits(bitrate as i32));
+        let _ = encoder.set_inband_fec(false);
+        Ok(Self { encoder, gain: Arc::new(AtomicU32::new(gain.max(0.0).to_bits())) })
+    }
+
+    pub fn gain(&self) -> StreamGain {
+        StreamGain(self.gain.clone())
+    }
+
+    /// One frame (20 ms of interleaved stereo at 48 kHz) as a packet.
+    pub fn encode(&mut self, frame: &mut [i16]) -> Option<Vec<u8>> {
+        crate::gain::apply_gain(frame, f32::from_bits(self.gain.load(Ordering::Relaxed)));
+        self.encoder
+            .encode_vec(frame, 4000)
+            .inspect_err(|error| debug!(%error, "screen audio encode failed"))
+            .ok()
+    }
+}

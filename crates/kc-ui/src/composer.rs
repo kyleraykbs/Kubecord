@@ -10,8 +10,11 @@ use std::time::{Duration, Instant};
 use gtk::prelude::*;
 
 use kc_core::Snowflake;
+use kc_app::compose::{
+    COMPLETIONS, Completion, MEMBER_SEARCH_PAUSE, MESSAGE_LIMIT, MESSAGE_LIMIT_NITRO, member_search_due, split_message,
+    word_matches,
+};
 use kc_http::{Outgoing, cdn};
-use kc_state::ChannelType;
 
 use crate::app::TYPING_THROTTLE;
 use crate::session::{Command, Upload};
@@ -21,8 +24,6 @@ use crate::widgets::{clear_box, clear_list, label, paragraph};
 /// Emoji size in the picker, when drawn in Discord's art.
 const PICKER_EMOJI_SIZE: i32 = 28;
 const MIB: usize = 1024 * 1024;
-/// Rows offered by autocomplete.
-const COMPLETIONS: usize = 8;
 /// Custom emoji drawn in the picker before the search has to narrow it.
 const PICKER_EMOJI: usize = 400;
 /// How many tiles to render per scroll page. Discord's GIF endpoints return a
@@ -43,25 +44,6 @@ pub(crate) struct OutgoingDraft {
     pub reply_to: Option<Snowflake>,
     pub mention_reply: bool,
     pub uploads: Vec<Upload>,
-}
-
-/// One autocomplete suggestion.
-pub(crate) struct Completion {
-    /// Shown in the list.
-    pub(crate) title: String,
-    pub(crate) detail: String,
-    pub(crate) icon: Option<String>,
-    /// A standard emoji shown instead of an icon.
-    pub(crate) glyph: Option<String>,
-    /// Text placed in the composer.
-    pub(crate) display: String,
-    /// What `display` becomes when the message is sent.
-    pub(crate) raw: String,
-    /// The buffer range `display` replaces; `None` for the `@`/`#`/`:`
-    /// word at the cursor.
-    pub(crate) span: Option<(i32, i32)>,
-    /// Whether a space follows what is put in.
-    pub(crate) trail: bool,
 }
 
 /// The most emoji the picker's Frequently Used section may show.
@@ -997,35 +979,14 @@ impl AppState {
     /// The draft as it will be sent: display tokens (`@Name`, `:emoji:`)
     /// swapped for what Discord expects, and `:name:` shortcodes expanded.
     fn outgoing_content(self: &Rc<Self>, typed: &str) -> String {
-        let mut content = typed.trim().to_owned();
-        // Swap display tokens (`@Name`, `:emoji:`) for what Discord expects.
-        TOKENS.with_borrow(|tokens| {
-            for (display, raw) in tokens {
-                content = content.replace(display, raw);
-            }
-        });
-        // `:name:` typed or pasted without the list: standard emoji, then
-        // this server's (or, with Nitro, any) emoji of that name.
         let server_emoji = self
             .with_session(|session| {
                 let guild = session.selected_guild.filter(|_| !session.dm_mode);
                 let nitro = session.user.as_ref().is_some_and(|user| user.has_nitro());
-                session.store.read(|state| {
-                    state
-                        .sendable_emojis(guild, nitro)
-                        .into_iter()
-                        .flat_map(|(_, emojis)| emojis)
-                        .map(|emoji| (emoji.name.clone(), emoji.mention()))
-                        .collect::<Vec<_>>()
-                })
+                session.store.read(|state| kc_app::compose::server_emoji(state, guild, nitro))
             })
             .unwrap_or_default();
-        expand_shortcodes(&content, &|name| {
-            server_emoji
-                .iter()
-                .find(|(known, _)| known == name)
-                .map(|(_, mention)| mention.clone())
-        })
+        TOKENS.with_borrow(|tokens| kc_app::compose::outgoing(typed, tokens, &server_emoji))
     }
 
     pub(crate) fn send_current(self: &Rc<Self>) {
@@ -2736,27 +2697,7 @@ impl AppState {
         let before = buffer
             .slice(&buffer.start_iter(), &cursor, true)
             .to_string();
-        let start = before
-            .char_indices()
-            .rev()
-            .take_while(|(_, ch)| !ch.is_whitespace())
-            .last()
-            .map(|(index, _)| index)?;
-        let token = &before[start..];
-        let trigger = token.chars().next()?;
-        if !matches!(trigger, '@' | '#' | ':') {
-            return None;
-        }
-        let query = &token[trigger.len_utf8()..];
-        // `:` needs two characters so smileys do not open the list.
-        if trigger == ':' && query.chars().count() < 2 {
-            return None;
-        }
-        if query.contains(['@', '#', ':']) {
-            return None;
-        }
-        let offset = before[..start].chars().count() as i32;
-        Some((trigger, query.to_lowercase(), offset))
+        kc_app::compose::word_at(&before)
     }
 
     /// Shows suggestions again for what is typed now.
@@ -2783,107 +2724,7 @@ impl AppState {
                 let guild = session.selected_guild.filter(|_| !session.dm_mode);
                 let nitro = session.user.as_ref().is_some_and(|user| user.has_nitro());
                 Some(session.store.read(|state| {
-                    match trigger {
-                        '@' => {
-                            let mut users: Vec<&kc_state::User> = match guild {
-                                Some(guild) => state
-                                    .guild_members
-                                    .get(&guild)
-                                    .into_iter()
-                                    .flatten()
-                                    .filter_map(|id| state.users.get(id))
-                                    .collect(),
-                                None => state
-                                    .channels
-                                    .get(&channel_id)
-                                    .and_then(|channel| channel.recipients.as_ref())
-                                    .into_iter()
-                                    .flatten()
-                                    .collect(),
-                            };
-                            users.sort_by_key(|user| user.username.clone());
-                            users
-                                .into_iter()
-                                .filter_map(|user| {
-                                    let name = state.display_name(guild, user);
-                                    let hit = name.to_lowercase().contains(&query)
-                                        || user.username.to_lowercase().contains(&query);
-                                    hit.then(|| Completion {
-                                        display: format!("@{name}"),
-                                        raw: format!("<@{}>", user.id),
-                                        span: None,
-                                        trail: true,
-                                        detail: user.username.clone(),
-                                        glyph: None,
-                                        icon: Some(cdn::user_avatar(
-                                            user.id,
-                                            user.avatar.as_deref(),
-                                            48,
-                                        )),
-                                        title: name,
-                                    })
-                                })
-                                .take(COMPLETIONS)
-                                .collect()
-                        }
-                        '#' => guild
-                            .map(|guild| state.channel_tree(guild))
-                            .unwrap_or_default()
-                            .into_iter()
-                            .flat_map(|section| section.channels)
-                            .filter(|channel| {
-                                matches!(
-                                    channel.kind,
-                                    ChannelType::GuildText
-                                        | ChannelType::GuildAnnouncement
-                                        | ChannelType::GuildForum
-                                ) || channel.kind.is_thread()
-                            })
-                            .filter(|channel| {
-                                channel.display_name().to_lowercase().contains(&query)
-                            })
-                            .take(COMPLETIONS)
-                            .map(|channel| Completion {
-                                title: format!("#{}", channel.display_name()),
-                                detail: String::new(),
-                                icon: None,
-                                glyph: None,
-                                display: format!("#{}", channel.display_name()),
-                                raw: format!("<#{}>", channel.id),
-                                span: None,
-                                trail: true,
-                            })
-                            .collect(),
-                        // Your most used first; otherwise server emoji, then
-                        // standard ones by shortcode (those that start with
-                        // the query before the rest).
-                        _ => {
-                            let mut found: Vec<(String, Completion)> = state
-                                .sendable_emojis(guild, nitro)
-                                .into_iter()
-                                .flat_map(|(_, emojis)| emojis)
-                                .filter(|emoji| emoji.name.to_lowercase().contains(&query))
-                                .map(|emoji| (crate::emoji_usage::custom_key(emoji.id), Completion {
-                                    title: format!(":{}:", emoji.name),
-                                    detail: String::new(),
-                                    icon: Some(cdn::emoji(emoji.id, false, 48)),
-                                    glyph: None,
-                                    display: format!(":{}:", emoji.name),
-                                    raw: emoji.mention(),
-                                    span: None,
-                                    trail: true,
-                                }))
-                                .collect();
-                            found.extend(
-                                standard_emoji_matches(&query, usize::MAX)
-                                    .into_iter()
-                                    .map(|found| (crate::emoji_usage::standard_key(&found.raw), found)),
-                            );
-                            // Stable: unused ones keep the order above.
-                            found.sort_by_cached_key(|(key, _)| crate::emoji_usage::rank(key));
-                            found.into_iter().take(COMPLETIONS).map(|(_, found)| found).collect()
-                        }
-                    }
+                    word_matches(state, guild, channel_id, nitro, trigger, &query)
                 }))
             })
             .flatten()
@@ -2966,7 +2807,7 @@ impl AppState {
         let buffer = self.composer.buffer();
         // "Choose a File…" for a command's file option.
         if let (Some((_, raw)), Some((Some(span), _))) = (chosen.as_ref(), span)
-            && let Some(option) = raw.strip_prefix(crate::slash::PICK_FILE)
+            && let Some(option) = raw.strip_prefix(kc_app::slash::PICK_FILE)
         {
             self.completion.popdown();
             self.pick_command_file(option.to_owned(), span);
@@ -3148,75 +2989,6 @@ fn standard_emoji_button(emoji: &'static emojis::Emoji, on_pick: &Rc<dyn Fn(&str
     let pick = on_pick.clone();
     button.connect_clicked(move |_| pick(text));
     button
-}
-
-/// Standard emoji whose shortcode holds `query`, those starting with it
-/// first, at most `limit`.
-fn standard_emoji_matches(query: &str, limit: usize) -> Vec<Completion> {
-    let mut hits: Vec<(bool, &str, &'static emojis::Emoji)> = emojis::iter()
-        .filter(|emoji| emoji.skin_tone().is_none_or(|tone| tone == emojis::SkinTone::Default))
-        .filter_map(|emoji| {
-            let code = emoji.shortcodes().find(|code| code.contains(query))?;
-            Some((!code.starts_with(query), code, emoji))
-        })
-        .collect();
-    hits.sort_by_key(|(later, code, _)| (*later, code.len()));
-    hits.into_iter()
-        .take(limit)
-        .map(|(_, code, emoji)| Completion {
-            title: format!(":{code}:"),
-            detail: String::new(),
-            icon: None,
-            glyph: Some(emoji.as_str().to_owned()),
-            display: emoji.as_str().to_owned(),
-            raw: emoji.as_str().to_owned(),
-            span: None,
-            trail: true,
-        })
-        .collect()
-}
-
-/// `:name:` shortcodes in `text` made emoji: standard ones become the
-/// emoji, `custom(name)` gives others (server emoji) their `<:name:id>`.
-/// Code (`inline` and fenced) is left alone, as Discord does.
-fn expand_shortcodes(text: &str, custom: &dyn Fn(&str) -> Option<String>) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut rest = text;
-    while !rest.is_empty() {
-        // Code spans pass through untouched.
-        if let Some(after) = rest.strip_prefix("```") {
-            let end = after.find("```").map_or(rest.len(), |end| end + 6);
-            out.push_str(&rest[..end]);
-            rest = &rest[end..];
-            continue;
-        }
-        if let Some(after) = rest.strip_prefix('`') {
-            let end = after.find('`').map_or(rest.len(), |end| end + 2);
-            out.push_str(&rest[..end]);
-            rest = &rest[end..];
-            continue;
-        }
-        if let Some(after) = rest.strip_prefix(':') {
-            let name_len = after
-                .find(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '+')))
-                .unwrap_or(after.len());
-            let name = &after[..name_len];
-            if !name.is_empty() && after[name_len..].starts_with(':') {
-                let found = emojis::get_by_shortcode(name)
-                    .map(|emoji| emoji.as_str().to_owned())
-                    .or_else(|| custom(name));
-                if let Some(found) = found {
-                    out.push_str(&found);
-                    rest = &after[name_len + 1..];
-                    continue;
-                }
-            }
-        }
-        let c = rest.chars().next().unwrap_or(' ');
-        out.push(c);
-        rest = &rest[c.len_utf8()..];
-    }
-    out
 }
 
 /// The standard emoji for a `:name:` that has just been closed at the end
@@ -3569,76 +3341,8 @@ pub(crate) fn set_composer_tokens(tokens: Vec<(String, String)>) {
     TOKENS.with_borrow_mut(|current| *current = tokens);
 }
 
-/// The longest message Discord takes: 2000 characters, 4000 with Nitro.
-const MESSAGE_LIMIT: usize = 2000;
-const MESSAGE_LIMIT_NITRO: usize = 4000;
 /// How close to the limit the counter starts showing what is left.
 const LIMIT_WARNING: usize = 200;
-
-/// `text` cut into messages of at most `limit` characters each, at the
-/// best place available: a blank line, else a line break, else a space
-/// (none of them in the first half of a part), else exactly at the limit;
-/// never inside a `<...>` mention or custom emoji. A code block cut in two
-/// is closed at the end of one part and reopened (with its language) at the
-/// start of the next, so both still show as code.
-pub(crate) fn split_message(text: &str, limit: usize) -> Vec<String> {
-    let mut parts = Vec::new();
-    let mut rest: String = text.to_owned();
-    // The fence a part has to reopen: "```" plus its language.
-    let mut reopen: Option<String> = None;
-    while !rest.is_empty() {
-        let mut part = String::new();
-        if let Some(fence) = &reopen {
-            part.push_str(fence);
-            part.push('\n');
-        }
-        // Room left in this part, keeping four characters to close a code
-        // block that is still open where it is cut.
-        let room = limit.saturating_sub(part.chars().count()).saturating_sub(4).max(1);
-        if part.chars().count() + rest.chars().count() <= limit {
-            part.push_str(&rest);
-            parts.push(part);
-            break;
-        }
-        let chars: Vec<(usize, char)> = rest.char_indices().collect();
-        let hard = chars.get(room).map_or(rest.len(), |(byte, _)| *byte);
-        let window = &rest[..hard];
-        let half = window.len() / 2;
-        let cut = [window.rfind("\n\n"), window.rfind('\n'), window.rfind(char::is_whitespace)]
-            .into_iter()
-            .flatten()
-            .find(|at| *at >= half && *at > 0)
-            .unwrap_or(hard);
-        // Not inside <@123>, <#123>, <:name:123> and the like.
-        let cut = match (window[..cut].rfind('<'), window[..cut].rfind('>')) {
-            (Some(open), close) if close.is_none_or(|close| close < open) && open > 0 => open,
-            _ => cut,
-        };
-        let (head, tail) = rest.split_at(cut);
-        part.push_str(head.trim_end());
-        // Is a code block open at the end of this part? (A reopened one
-        // starts the part, so its fence line counts like any other.)
-        let mut fence: Option<String> = None;
-        for line in part.lines() {
-            if let Some(after) = line.trim_start().strip_prefix("```") {
-                fence = match fence {
-                    Some(_) => None,
-                    None => Some(format!("```{}", after.split_whitespace().next().unwrap_or(""))),
-                };
-            }
-        }
-        if fence.is_some() {
-            part.push_str("\n```");
-        }
-        parts.push(part);
-        reopen = fence;
-        rest = tail.trim_start_matches([' ', '\t']).trim_start_matches('\n').to_owned();
-        if reopen.is_none() {
-            rest = rest.trim_start().to_owned();
-        }
-    }
-    parts
-}
 
 #[cfg(test)]
 mod tests {
@@ -3665,66 +3369,6 @@ mod tests {
     }
 
     #[test]
-    fn no_text_is_no_parts() {
-        // send_current turns this into one empty part for the files.
-        assert!(split_message("", 2000).is_empty());
-    }
-
-    #[test]
-    fn short_messages_stay_whole() {
-        assert_eq!(split_message("hello", 2000), ["hello"]);
-        assert_eq!(split_message(&"a".repeat(2000), 2000).len(), 1);
-    }
-
-    #[test]
-    fn long_messages_split_at_paragraphs_then_lines_then_spaces() {
-        let text = format!("{}\n\n{}", "a".repeat(1500), "b".repeat(1500));
-        assert_eq!(split_message(&text, 2000), ["a".repeat(1500), "b".repeat(1500)]);
-        let words = "word ".repeat(1000);
-        let parts = split_message(words.trim(), 2000);
-        assert_eq!(parts.len(), 3);
-        assert!(parts.iter().all(|part| part.chars().count() <= 2000));
-        assert!(parts.iter().all(|part| !part.starts_with(' ') && !part.ends_with(' ')));
-        assert_eq!(parts.join(" "), words.trim());
-    }
-
-    #[test]
-    fn text_without_spaces_is_cut_at_the_limit() {
-        let parts = split_message(&"x".repeat(4500), 2000);
-        assert_eq!(parts.len(), 3);
-        assert!(parts.iter().all(|part| part.chars().count() <= 2000));
-        assert_eq!(parts.concat(), "x".repeat(4500));
-    }
-
-    #[test]
-    fn mentions_and_custom_emoji_are_never_cut() {
-        let text = format!("{}<:blob:123456789012345678> tail", "y".repeat(1990));
-        let parts = split_message(&text, 2000);
-        assert!(parts[1].starts_with("<:blob:123456789012345678>"), "{parts:?}");
-    }
-
-    #[test]
-    fn a_code_block_cut_in_two_is_closed_and_reopened() {
-        let code: String = (0..300).map(|n| format!("let line_{n} = {n};\n")).collect();
-        let text = format!("look:\n```rust\n{code}```\ndone");
-        let parts = split_message(&text, 2000);
-        assert!(parts.len() > 1);
-        assert!(parts.iter().all(|part| part.chars().count() <= 2000), "{:?}", parts.iter().map(|p| p.chars().count()).collect::<Vec<_>>());
-        assert!(parts[0].ends_with("\n```"));
-        assert!(parts[1].starts_with("```rust\n"));
-        for part in &parts {
-            assert_eq!(part.matches("```").count() % 2, 0, "unbalanced: {part}");
-        }
-    }
-
-    #[test]
-    fn unicode_counts_characters_not_bytes() {
-        let parts = split_message(&"é".repeat(3000), 2000);
-        assert_eq!(parts.iter().map(|part| part.chars().count()).collect::<Vec<_>>().iter().sum::<usize>(), 3000);
-        assert!(parts.iter().all(|part| part.chars().count() <= 2000));
-    }
-
-    #[test]
     fn previews_keep_the_whole_picture_at_its_shape() {
         assert_eq!(preview_fit(1200, 400), (PREVIEW_MAX_WIDTH, 120));
         assert_eq!(preview_fit(300, 900), (53, PREVIEW_HEIGHT));
@@ -3741,29 +3385,11 @@ mod tests {
     }
 
     #[test]
-    fn shortcodes_become_emoji_outside_code() {
-        let custom = |name: &str| (name == "kubecord").then(|| "<:kubecord:42>".to_owned());
-        assert_eq!(
-            expand_shortcodes("hi :smile: and :kubecord: :nope: 12:30:45", &custom),
-            "hi 😄 and <:kubecord:42> :nope: 12:30:45"
-        );
-        assert_eq!(expand_shortcodes("`:smile:` ```\n:smile:\n```", &custom), "`:smile:` ```\n:smile:\n```");
-        assert_eq!(expand_shortcodes(":+1: :thumbsup:", &custom), "👍 👍");
-    }
-
-    #[test]
     fn a_closing_colon_finishes_a_shortcode() {
         assert_eq!(closed_shortcode("well :smile:"), Some(("😄", 7)));
         assert_eq!(closed_shortcode("well :nope:"), None);
         assert_eq!(closed_shortcode("`code :smile:"), None);
         assert_eq!(closed_shortcode("time 12:"), None);
-    }
-
-    #[test]
-    fn standard_emoji_complete_by_shortcode() {
-        let found = standard_emoji_matches("smile", 5);
-        assert_eq!(found.first().map(|c| c.title.as_str()), Some(":smile:"));
-        assert!(found.iter().all(|c| c.glyph.is_some() && c.display == c.raw));
     }
 
     #[test]
@@ -3817,33 +3443,12 @@ mod tests {
     }
 }
 
-/// How long typing must pause before a member search goes to Discord.
-const MEMBER_SEARCH_PAUSE: Duration = Duration::from_millis(400);
-/// A search already sent is not sent again for this long.
-const MEMBER_SEARCH_REMEMBER: Duration = Duration::from_secs(10 * 60);
 
 thread_local! {
     /// Member searches sent lately: (server, query) and when.
     static MEMBER_SEARCHES: RefCell<HashMap<(Snowflake, String), Instant>> = RefCell::default();
     /// The search waiting for typing to pause.
     static MEMBER_SEARCH_TIMER: RefCell<Option<gtk::glib::SourceId>> = const { RefCell::new(None) };
-}
-
-/// Whether `query` in `guild` is worth asking Discord about: not asked in
-/// the last few minutes. Notes it as asked when it is.
-fn member_search_due(
-    searches: &mut HashMap<(Snowflake, String), Instant>,
-    guild: Snowflake,
-    query: &str,
-    now: Instant,
-) -> bool {
-    searches.retain(|_, sent| now.duration_since(*sent) < MEMBER_SEARCH_REMEMBER);
-    let key = (guild, query.to_lowercase());
-    if searches.contains_key(&key) {
-        return false;
-    }
-    searches.insert(key, now);
-    true
 }
 
 /// Asks Discord for the members of `guild` matching `query` (gateway op 8)
@@ -3865,21 +3470,4 @@ pub(crate) fn search_members_soon(account: crate::session::AccountId, guild: Sno
             }
         }));
     });
-}
-
-#[cfg(test)]
-mod member_search_tests {
-    use super::*;
-
-    #[test]
-    fn a_search_is_sent_once_until_it_is_old() {
-        let mut searches = HashMap::new();
-        let start = Instant::now();
-        let guild = Snowflake(1);
-        assert!(member_search_due(&mut searches, guild, "jo", start));
-        assert!(!member_search_due(&mut searches, guild, "JO", start + Duration::from_secs(5)));
-        assert!(member_search_due(&mut searches, guild, "joh", start));
-        assert!(member_search_due(&mut searches, Snowflake(2), "jo", start));
-        assert!(member_search_due(&mut searches, guild, "jo", start + MEMBER_SEARCH_REMEMBER));
-    }
 }

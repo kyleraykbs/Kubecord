@@ -2,6 +2,7 @@
 //! Kotlin as JSON. Ids are strings (they do not fit a JSON number), lengths
 //! are in dp, pictures' addresses are for the screen's own pixels.
 
+use kc_app::emoji_usage::{self, Used};
 use kc_app::links;
 use kc_app::rich::{self, Mention, Piece};
 use kc_app::session::Session;
@@ -9,6 +10,8 @@ use kc_core::Snowflake;
 use kc_http::cdn;
 use kc_state::{permissions, Channel, ChannelType, GuildEntry, Message, SendState, State};
 use serde::Serialize;
+
+pub mod parts;
 
 /// Icons are asked for at this many pixels, enough for 48 dp on any phone.
 const ICON: u32 = 128;
@@ -79,7 +82,7 @@ pub struct ChannelRow {
     pub name: String,
     /// `text`, `announcement`, `thread`, `voice`, `stage` or `forum`.
     pub kind: &'static str,
-    /// Whether the phone can open it: it shows text channels so far.
+    /// Whether it opens in the chat (or as a list of posts).
     pub opens: bool,
     /// The account may not view it.
     pub hidden: bool,
@@ -107,12 +110,14 @@ fn kind_name(kind: ChannelType) -> &'static str {
     }
 }
 
-/// Whether the phone can show a channel: text channels, threads and DMs.
+/// Whether the phone can show a channel: text channels, forums, threads and
+/// DMs.
 pub fn opens(kind: ChannelType) -> bool {
     matches!(
         kind,
         ChannelType::GuildText | ChannelType::GuildAnnouncement | ChannelType::Dm | ChannelType::GroupDm
     ) || kind.is_thread()
+        || parts::is_forum(kind)
 }
 
 /// With `hidden`, also those the account may not view.
@@ -346,6 +351,22 @@ pub struct File {
     pub url: String,
 }
 
+impl File {
+    fn of(file: &kc_state::Attachment) -> Self {
+        Self {
+            name: file.filename.clone(),
+            plays: file.is_audio() || file.is_video(),
+            size: file.size,
+            url: file.url.clone(),
+        }
+    }
+}
+
+/// Whether a file is shown as a picture (or a video's still).
+fn is_shown(file: &kc_state::Attachment) -> bool {
+    (file.is_image() || file.is_video()) && file.width.is_some() && file.height.is_some()
+}
+
 #[derive(Debug, Serialize)]
 pub struct Field {
     pub name: String,
@@ -374,6 +395,12 @@ pub struct Sticker {
     pub url: Option<String>,
 }
 
+impl Sticker {
+    pub(crate) fn new(id: Snowflake, format: u8, name: &str) -> Self {
+        Self { name: name.to_owned(), url: cdn::sticker(id, format) }
+    }
+}
+
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ReactionChip {
@@ -388,6 +415,8 @@ pub struct ReactionChip {
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Reply {
+    /// The message replied to, while it exists.
+    pub id: Option<String>,
     pub name: String,
     pub text: String,
 }
@@ -420,8 +449,19 @@ pub struct MessageRow {
     pub files: Vec<File>,
     pub cards: Vec<Card>,
     pub stickers: Vec<Sticker>,
-    /// It holds only something the phone has no drawing for yet (a poll, a
-    /// bot's buttons).
+    pub poll: Option<parts::PollView>,
+    /// An app's buttons, menus and layout.
+    pub parts: Vec<parts::Part>,
+    /// What it shows was written elsewhere.
+    pub forwarded: bool,
+    pub pinned: bool,
+    /// An app is still working on its answer.
+    pub thinking: bool,
+    /// Only this account sees it, and Discord keeps no copy.
+    pub ephemeral: bool,
+    /// Has link previews this account may take off.
+    pub removable: bool,
+    /// It holds only something the phone has no drawing for.
     pub unsupported: bool,
     pub reactions: Vec<ReactionChip>,
     /// `sent`, `sending` or `failed`.
@@ -431,6 +471,8 @@ pub struct MessageRow {
     pub mine: bool,
     /// The text to edit, of a message that can be.
     pub raw: Option<String>,
+    /// The text as Discord has it.
+    pub source: String,
 }
 
 #[derive(Debug, Serialize)]
@@ -461,7 +503,7 @@ pub fn chat(session: &Session, channel: &Channel, width: i32, scale: f32) -> Cha
     let history = session.history.get(&channel.id).copied().unwrap_or_default();
     session.store.read(|state| {
         let messages = state.messages.get(&channel.id).map(|buffer| buffer.messages());
-        let screen = Screen { width: width.max(120), scale: scale.clamp(1.0, 4.0) };
+        let screen = Screen::new(width, scale);
         let list = messages.unwrap_or_default();
         let granted = state.permissions_in(channel.id);
         Chat {
@@ -517,7 +559,32 @@ pub struct EmojiChoice {
     pub name: String,
     /// A server emoji's picture.
     pub url: Option<String>,
+    /// What it is in a message, where that is not the key.
+    pub raw: Option<String>,
 }
+
+impl EmojiChoice {
+    fn server(emoji: &kc_state::Emoji) -> Self {
+        Self {
+            key: format!("{}:{}", emoji.name, emoji.id),
+            name: emoji.name.clone(),
+            url: Some(cdn::emoji(emoji.id, false, 64)),
+            raw: Some(emoji.mention()),
+        }
+    }
+
+    fn standard(emoji: &emojis::Emoji) -> Self {
+        Self {
+            key: emoji.as_str().to_owned(),
+            name: std::iter::once(emoji.name()).chain(emoji.shortcodes()).collect::<Vec<_>>().join(" "),
+            url: None,
+            raw: None,
+        }
+    }
+}
+
+/// Emoji shown as frequently used, as on the desktop.
+const FREQUENT: usize = 20;
 
 /// The servers' emoji usable in the open channel, then the standard ones.
 pub fn emojis(session: &Session) -> Vec<EmojiGroup> {
@@ -529,14 +596,7 @@ pub fn emojis(session: &Session) -> Vec<EmojiGroup> {
             .into_iter()
             .map(|(guild, emojis)| EmojiGroup {
                 name: guild.name.clone(),
-                emojis: emojis
-                    .into_iter()
-                    .map(|emoji| EmojiChoice {
-                        key: format!("{}:{}", emoji.name, emoji.id),
-                        name: emoji.name.clone(),
-                        url: Some(cdn::emoji(emoji.id, false, 64)),
-                    })
-                    .collect(),
+                emojis: emojis.into_iter().map(EmojiChoice::server).collect(),
             })
             .filter(|group| !group.emojis.is_empty())
             .collect()
@@ -560,13 +620,25 @@ pub fn emojis(session: &Session) -> Vec<EmojiGroup> {
                 emoji.skin_tone().is_none_or(|tone| tone == emojis::SkinTone::Default)
                     && emoji.unicode_version() <= emojis::UnicodeVersion::new(15, 1)
             })
-            .map(|emoji| EmojiChoice {
-                key: emoji.as_str().to_owned(),
-                name: std::iter::once(emoji.name()).chain(emoji.shortcodes()).collect::<Vec<_>>().join(" "),
-                url: None,
-            })
+            .map(EmojiChoice::standard)
             .collect(),
     }));
+    let used: Vec<EmojiChoice> = session.store.read(|state| {
+        let usable = state.sendable_emojis(guild, nitro);
+        emoji_usage::most_used()
+            .into_iter()
+            .filter_map(|used| match used {
+                Used::Standard(emoji) => emojis::get(&emoji).map(EmojiChoice::standard),
+                Used::Custom(id) => {
+                    usable.iter().flat_map(|(_, emojis)| emojis).find(|emoji| emoji.id == id).map(|emoji| EmojiChoice::server(emoji))
+                }
+            })
+            .take(FREQUENT)
+            .collect()
+    });
+    if !used.is_empty() {
+        groups.insert(0, EmojiGroup { name: "Frequently Used".to_owned(), emojis: used });
+    }
     groups
 }
 
@@ -577,6 +649,10 @@ struct Screen {
 }
 
 impl Screen {
+    fn new(width: i32, scale: f32) -> Self {
+        Self { width: width.max(120), scale: scale.clamp(1.0, 4.0) }
+    }
+
     fn pixels(self, dp: i32) -> u32 {
         (dp.max(1) as f32 * self.scale).round() as u32
     }
@@ -606,10 +682,12 @@ fn row(state: &State, guild: Option<Snowflake>, message: &Message, above: Option
         .chain(forwarded.into_iter().flat_map(|snapshot| &snapshot.attachments))
         .collect();
     let pieces = rich::parse(content);
-    let shown = |file: &&&kc_state::Attachment| {
-        (file.is_image() || file.is_video()) && file.width.is_some() && file.height.is_some()
-    };
-    let (pictures, pictures_height) = mosaic(&attachments.iter().filter(shown).copied().collect::<Vec<_>>(), screen);
+    let (shown, listed): (Vec<&kc_state::Attachment>, Vec<_>) = attachments.iter().partition(|file| is_shown(file));
+    let (pictures, pictures_height) = mosaic(&shown, screen);
+    let embeds = message.embeds.iter().chain(forwarded.into_iter().flat_map(|snapshot| &snapshot.embeds));
+    let poll = parts::poll(message);
+    let app_parts = parts::components(message, state, guild, &names, screen);
+    let thinking = message.flags & Message::FLAG_LOADING != 0 && content.is_empty();
     let me = state.my_id();
     let nonce = message.nonce.as_ref().and_then(|nonce| nonce.as_str()).map(str::to_owned);
     let name = state.display_name(guild, &message.author);
@@ -619,45 +697,53 @@ fn row(state: &State, guild: Option<Snowflake>, message: &Message, above: Option
         user: message.webhook_id.is_none().then(|| message.author.id.to_string()),
         color: guild.and_then(|guild| state.member_color(guild, message.author.id)),
         avatar: cdn::user_avatar(message.author.id, message.author.avatar.as_deref(), ICON),
-        bot: message.author.bot == Some(true),
+        bot: message.author.bot == Some(true) || message.webhook_id.is_some(),
         millis: kc_state::time::iso_to_unix_millis(&message.timestamp).unwrap_or(0),
         continued: above.is_some_and(|above| continues(above, message)),
         system: (message.is_system()).then(|| system_text(message, &name)),
         reply: message.is_reply().then(|| match &message.referenced_message {
             Some(to) => Reply {
+                id: Some(to.id.to_string()),
                 name: state.display_name(guild, &to.author),
                 text: preview(to, &Names { state, guild, mentions: &to.mentions }),
             },
-            None => Reply { name: String::new(), text: "The original message was deleted".to_owned() },
+            None => Reply { id: None, name: String::new(), text: "The original message was deleted".to_owned() },
         }),
         text: if only_a_media_link(message, screen) { Vec::new() } else { spans(&pieces, &names) },
         jumbo: rich::is_emoji_only(&pieces),
         edited: message.edited_timestamp.is_some(),
         pictures,
         pictures_height,
-        files: attachments
-            .iter()
-            .filter(|file| !shown(file))
-            .map(|file| File { name: file.filename.clone(), plays: file.is_audio() || file.is_video(), size: file.size, url: file.url.clone() })
-            .collect(),
+        files: listed.into_iter().map(File::of).collect(),
         cards: if message.flags & Message::FLAG_SUPPRESS_EMBEDS != 0 {
             Vec::new()
         } else {
-            message.embeds.iter().filter_map(|embed| card(embed, &names, screen)).collect()
+            embeds.filter_map(|embed| card(embed, &names, screen)).collect()
         },
         stickers: message
             .sticker_items
             .iter()
-            .map(|sticker| Sticker {
-                name: sticker.name.clone(),
-                url: cdn::sticker(sticker.id, sticker.format_type),
-            })
+            .map(|sticker| Sticker::new(sticker.id, sticker.format_type, &sticker.name))
             .collect(),
+        forwarded: forwarded.is_some(),
+        pinned: message.pinned,
+        ephemeral: message.flags & Message::FLAG_EPHEMERAL != 0,
+        removable: !message.embeds.is_empty()
+            && message.flags & Message::FLAG_SUPPRESS_EMBEDS == 0
+            && (me == Some(message.author.id)
+                || state.permissions_in(message.channel_id) & permissions::MANAGE_MESSAGES != 0),
         unsupported: !message.is_system()
+            && !thinking
+            && poll.is_none()
+            && app_parts.is_empty()
             && content.trim().is_empty()
             && attachments.is_empty()
+            && forwarded.is_none_or(|snapshot| snapshot.embeds.is_empty())
             && message.embeds.is_empty()
             && message.sticker_items.is_empty(),
+        poll,
+        parts: app_parts,
+        thinking,
         reactions: message
             .reactions
             .iter()
@@ -686,6 +772,7 @@ fn row(state: &State, guild: Option<Snowflake>, message: &Message, above: Option
             && matches!(message.kind, Message::DEFAULT | Message::REPLY)
             && message.message_snapshots.is_empty())
         .then(|| message.content.clone()),
+        source: content.to_owned(),
         name,
     }
 }

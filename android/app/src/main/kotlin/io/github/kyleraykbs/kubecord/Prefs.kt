@@ -1,0 +1,68 @@
+package io.github.kyleraykbs.kubecord
+
+import android.content.Context
+import android.content.SharedPreferences
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.core.content.edit
+import kotlin.properties.ReadWriteProperty
+import kotlin.reflect.KProperty
+
+/** What is chosen in Settings. Screens that read one are drawn again when it
+ * changes. Set from the main thread. */
+object Prefs {
+    enum class Look(val label: String) { SYSTEM("Same as Phone"), LIGHT("Light"), DARK("Dark") }
+    enum class Clock(val label: String) { SYSTEM("Same as Phone"), HOURS_12("12-Hour"), HOURS_24("24-Hour") }
+
+    private var store: SharedPreferences? = null
+    private val all = mutableListOf<Kept<*>>()
+
+    var look by choice("look", Look.SYSTEM)
+    /** The phone's own colours (Android 12 and later), not Kubecord's. */
+    var phoneColors by switch("phone-colors", true)
+    var textSize by Kept("text-size", 1f, { key, default -> getFloat(key, default) }, { key, value -> putFloat(key, value) })
+    var clock by choice("clock", Clock.SYSTEM)
+    var playGifs by switch("play-gifs", true)
+    /** Whether others see that you are typing. */
+    var showTyping by switch("show-typing", true)
+
+    fun load(context: Context) {
+        val opened = context.getSharedPreferences("settings", Context.MODE_PRIVATE)
+        store = opened
+        for (kept in all) kept.read(opened)
+    }
+
+    private fun switch(key: String, default: Boolean) =
+        Kept(key, default, { name, value -> getBoolean(name, value) }, { name, value -> putBoolean(name, value) })
+
+    private inline fun <reified T : Enum<T>> choice(key: String, default: T) = Kept(
+        key, default,
+        { name, value -> enumValues<T>().firstOrNull { it.name == getString(name, null) } ?: value },
+        { name, value -> putString(name, value.name) },
+    )
+
+    private class Kept<T>(
+        private val key: String,
+        private val default: T,
+        private val get: SharedPreferences.(String, T) -> T,
+        private val put: SharedPreferences.Editor.(String, T) -> Unit,
+    ) : ReadWriteProperty<Prefs, T> {
+        private var value by mutableStateOf(default)
+
+        init {
+            all += this
+        }
+
+        fun read(from: SharedPreferences) {
+            value = from.get(key, default)
+        }
+
+        override fun getValue(thisRef: Prefs, property: KProperty<*>) = value
+
+        override fun setValue(thisRef: Prefs, property: KProperty<*>, value: T) {
+            this.value = value
+            store?.edit { put(key, value) }
+        }
+    }
+}

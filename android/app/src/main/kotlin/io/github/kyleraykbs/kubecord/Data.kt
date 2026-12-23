@@ -169,10 +169,16 @@ data class EmojiGroup(val name: String, val emojis: List<EmojiChoice>)
 
 /** [name] is what it is found by; [url] a server emoji's picture. */
 @Immutable @Serializable
-data class EmojiChoice(val key: String, val name: String, val url: String? = null)
+data class EmojiChoice(
+    val key: String,
+    val name: String,
+    val url: String? = null,
+    /** What it is in a message, where that is not [key]. */
+    val raw: String? = null,
+)
 
 @Immutable @Serializable
-data class Reply(val name: String, val text: String)
+data class Reply(val name: String, val text: String, /** While it exists. */ val id: String? = null)
 
 @Immutable @Serializable
 data class MessageRow(
@@ -196,6 +202,14 @@ data class MessageRow(
     val files: List<FileRow> = emptyList(),
     val cards: List<Card> = emptyList(),
     val stickers: List<Sticker> = emptyList(),
+    val poll: Poll? = null,
+    val parts: List<Part> = emptyList(),
+    val forwarded: Boolean = false,
+    val pinned: Boolean = false,
+    val thinking: Boolean = false,
+    val ephemeral: Boolean = false,
+    /** Has link previews this account may take off. */
+    val removable: Boolean = false,
     val unsupported: Boolean = false,
     val reactions: List<ReactionChip> = emptyList(),
     val sent: String = "sent",
@@ -204,6 +218,8 @@ data class MessageRow(
     val mine: Boolean = false,
     /** The text to edit, of a message that can be. */
     val raw: String? = null,
+    /** The text as Discord has it. */
+    val source: String? = null,
 )
 
 @Immutable @Serializable
@@ -220,6 +236,20 @@ data class Chat(
     val loading: Boolean = false,
     val reachedTop: Boolean = false,
     val loaded: Boolean = false,
+    /** The server it is in; none for a DM. */
+    val server: String? = null,
+    val canPin: Boolean = false,
+    val canPoll: Boolean = false,
+    /** The messages stop short of the newest ones. */
+    val detached: Boolean = false,
+    val slowmode: Int? = null,
+    val slowUntil: Long? = null,
+    /** A message request, and whether Discord takes it for spam. */
+    val request: Boolean? = null,
+    /** The last message read before the channel was opened. */
+    val unreadAfter: String? = null,
+    /** Buttons and menus whose app has not answered yet. */
+    val busy: List<String> = emptyList(),
     val messages: List<MessageRow> = emptyList(),
 )
 

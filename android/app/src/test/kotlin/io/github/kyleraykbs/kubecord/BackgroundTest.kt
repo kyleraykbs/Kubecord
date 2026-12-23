@@ -214,4 +214,11 @@ class BackgroundTest {
         assertEquals(Connection.State.STOPPED, connection.state)
     }
 
+    /** There is no Keystore on the PC, as when a phone's does not answer. */
+    @Test
+    fun aLoginSurvivesAKeystoreThatDoesNotAnswer() {
+        context.getSharedPreferences("login", 0).edit().putString("token", "bm90IGEgdG9rZW4gYXQgYWxs").commit()
+        assertTrue(TokenStore(context).load().isEmpty())
+        assertTrue(TokenStore(context).saved)
+    }
 }
