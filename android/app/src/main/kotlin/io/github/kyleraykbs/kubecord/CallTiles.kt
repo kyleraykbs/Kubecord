@@ -151,12 +151,11 @@ private fun TileCard(
     val live = LivePictures[tile.video]?.takeIf { it.begun }
     Box(
         modifier.fillMaxWidth().pressable(onLongClick = hold, onClick = click).clip(shape)
-            .background(MaterialTheme.colorScheme.surfaceContainerHigh),
+            .background(if (live != null) Color.Black else MaterialTheme.colorScheme.surfaceContainerHigh),
         Alignment.Center,
     ) {
         when {
-            // A camera fills its tile; of a screen nothing may be cut off.
-            live != null -> LiveView(live, !tile.stream, mirrored, Modifier.fillMaxSize())
+            live != null -> LiveView(live, mirrored, Modifier.fillMaxSize())
             tile.stream && person.me -> Text("You're Live", style = MaterialTheme.typography.titleMedium)
             tile.stream && watching -> CircularProgressIndicator()
             tile.stream -> Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -220,7 +219,7 @@ fun FullTile(calls: CallModel, tile: Tile, mirrored: Boolean, close: () -> Unit,
     ) {
         if (live != null) {
             LiveView(
-                live, false, mirrored,
+                live, mirrored,
                 Modifier.fillMaxSize().graphicsLayer {
                     scaleX = zoom
                     scaleY = zoom
@@ -264,7 +263,7 @@ fun FullTile(calls: CallModel, tile: Tile, mirrored: Boolean, close: () -> Unit,
 fun SmallTile(call: Call, tile: Tile?, mirrored: Boolean) {
     val live = LivePictures[tile?.video]?.takeIf { it.begun }
     Box(Modifier.fillMaxSize().background(Color.Black), Alignment.Center) {
-        if (live != null) LiveView(live, false, mirrored, Modifier.fillMaxSize())
+        if (live != null) LiveView(live, mirrored, Modifier.fillMaxSize())
         else Text(call.title, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }

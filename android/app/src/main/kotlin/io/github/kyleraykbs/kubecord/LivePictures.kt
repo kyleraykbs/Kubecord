@@ -183,12 +183,12 @@ class LivePicture(private val id: Long, private val source: (Long, Int, IntArray
     }
 }
 
-/** [picture], filling the space ([cover]) or whole within it. */
+/** [picture], as large as fits whole: filling the space would cut off a phone held upright, or its sides. */
 @Composable
-fun LiveView(picture: LivePicture, cover: Boolean, mirrored: Boolean, modifier: Modifier = Modifier) {
+fun LiveView(picture: LivePicture, mirrored: Boolean, modifier: Modifier = Modifier) {
     BoxWithConstraints(modifier.clipToBounds(), Alignment.Center) {
         val shape = picture.shape.takeIf { it > 0f } ?: (16f / 9)
-        val across: Dp = if (cover == (maxWidth / maxHeight > shape)) maxWidth else maxHeight * shape
+        val across: Dp = if (maxWidth / maxHeight > shape) maxHeight * shape else maxWidth
         AndroidView(
             { context -> TextureView(context).apply { surfaceTextureListener = Shower() } },
             Modifier.requiredSize(across, across / shape).graphicsLayer { if (mirrored) scaleX = -1f },

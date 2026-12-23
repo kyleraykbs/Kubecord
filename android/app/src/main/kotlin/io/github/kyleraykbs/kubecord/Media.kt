@@ -195,6 +195,7 @@ fun RemotePicture(
     modifier: Modifier = Modifier,
     scale: ContentScale = ContentScale.Crop,
     still: Boolean = !rememberMotionAllowed(),
+    onShown: () -> Unit = {},
 ) {
     var picture by remember(url) { mutableStateOf(Media.ready(url)) }
     val shown = remember(url) { Animatable(if (picture != null) 1f else 0f) }
@@ -203,6 +204,7 @@ fun RemotePicture(
             picture = Media.load(url)
             shown.animateTo(1f, tween(160))
         }
+        if (picture != null) onShown()
     }
     picture?.let {
         val playing = if (still) null else rememberPlayer(url)
@@ -210,4 +212,20 @@ fun RemotePicture(
         if (playing != null) Image(playing, description, shape, contentScale = scale)
         else Image(it, description, shape, contentScale = scale)
     }
+}
+
+/** The picture at [url], with the one at [first] in its place until it is in.
+ * Not under it: that would show through where the picture is transparent. */
+@Composable
+fun RemotePicture(
+    first: String,
+    url: String,
+    description: String?,
+    modifier: Modifier = Modifier,
+    scale: ContentScale = ContentScale.Crop,
+    still: Boolean = !rememberMotionAllowed(),
+) {
+    var arrived by remember(url) { mutableStateOf(Media.ready(url) != null) }
+    if (!arrived) RemotePicture(first, description, modifier, scale, still = true)
+    RemotePicture(url, description.takeIf { arrived }, modifier, scale, still) { arrived = true }
 }

@@ -527,11 +527,9 @@ private fun PictureTile(picture: Picture, modifier: Modifier, view: (Picture) ->
         } else {
             val moves = rememberMotionAllowed()
             val name = picture.alt ?: if (picture.video) "Video" else if (picture.clip != null || picture.moving != null) "GIF" else "Picture"
-            RemotePicture(picture.url, name, Modifier.fillMaxSize(), still = !moves || picture.moving != null)
-            if (moves) {
-                picture.moving?.let { RemotePicture(it, null, Modifier.fillMaxSize()) }
-                picture.clip?.let { Clip(it, Modifier.fillMaxSize()) }
-            }
+            if (moves && picture.moving != null) RemotePicture(picture.url, picture.moving, name, Modifier.fillMaxSize())
+            else RemotePicture(picture.url, name, Modifier.fillMaxSize(), still = !moves)
+            if (moves) picture.clip?.let { Clip(it, Modifier.fillMaxSize()) }
             if (picture.video) Icon(
                 painterResource(R.drawable.play), null,
                 Modifier.size(48.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.6f)).padding(10.dp), Color.White,
@@ -653,12 +651,11 @@ fun Viewer(picture: Picture, calls: CallModel, close: () -> Unit) {
             translationX = moved.x
             translationY = moved.y
         }
-        // The tile's copy until the whole picture is in.
-        RemotePicture(picture.url, picture.alt, shape, ContentScale.Fit)
         // A GIF opened on purpose plays even when animations are off.
-        if (picture.clip != null) Box(shape, Alignment.Center) {
-            Clip(picture.clip, Modifier.aspectRatio(picture.width.toFloat() / picture.height))
-        } else RemotePicture(picture.moving ?: picture.full, picture.alt, shape, ContentScale.Fit, still = false)
+        if (picture.clip != null) {
+            RemotePicture(picture.url, picture.alt, shape, ContentScale.Fit)
+            Box(shape, Alignment.Center) { Clip(picture.clip, Modifier.aspectRatio(picture.width.toFloat() / picture.height)) }
+        } else RemotePicture(picture.url, picture.moving ?: picture.full, picture.alt, shape, ContentScale.Fit, still = false)
         Row(Modifier.align(Alignment.TopEnd).statusBarsPadding().padding(4.dp)) { SaveButtons(picture.savable()) }
     }
 }

@@ -131,7 +131,7 @@ abstract class ChatBench {
     protected val box get() = compose.onNode(hasSetTextAction())
 
     /** The views of every window up, the one in front last. */
-    private fun windows(): List<View> {
+    protected fun windows(): List<View> {
         val global = Class.forName("android.view.WindowManagerGlobal")
         val views = global.getDeclaredField("mViews").apply { isAccessible = true }.get(global.getMethod("getInstance").invoke(null))
         return (views as List<*>).filterIsInstance<View>().filter { it.width > 0 && it.isShown }

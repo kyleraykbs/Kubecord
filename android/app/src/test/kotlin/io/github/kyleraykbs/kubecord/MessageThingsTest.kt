@@ -361,6 +361,30 @@ class MessageThingsTest : ChatBench() {
         assertNull("still", Apng.parse(ByteArrayOutputStream().also { Bitmap.createBitmap(4, 4, Bitmap.Config.ARGB_8888).compress(Bitmap.CompressFormat.PNG, 100, it) }.toByteArray()))
     }
 
+    /** The still is red all over, the moving one blue on the left and nothing on the right. */
+    @Test
+    fun aStillDoesNotShowThroughItsMovingPicture() {
+        fun png(right: Int) = ByteArrayOutputStream().also { out ->
+            Bitmap.createBitmap(40, 40, Bitmap.Config.ARGB_8888).apply {
+                eraseColor(if (right == 0) Color.BLUE else right)
+                if (right == 0) for (x in 20 until 40) for (y in 0 until 40) setPixel(x, y, 0)
+            }.compress(Bitmap.CompressFormat.PNG, 100, out)
+        }.toByteArray()
+        Media.source = { if ("still-under" in it) png(Color.RED) else png(0) }
+        compose.setContent {
+            KubecordTheme { Mosaic(listOf(Picture(0, 0, 100, 100, "https://x/still-under", "https://x/f", moving = "https://x/moving-over")), 100) {} }
+        }
+        until { Media.ready("https://x/moving-over") != null && Media.ready("https://x/still-under") != null }
+        compose.mainClock.advanceTimeBy(1000)
+        compose.waitForIdle()
+        val view = windows().last()
+        val drawn = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)
+        compose.runOnUiThread { view.draw(android.graphics.Canvas(drawn)) }
+        val side = (100 * view.resources.displayMetrics.density).toInt()
+        assertEquals(Color.BLUE, drawn.getPixel(side / 4, side / 2))
+        assertTrue("the still shows through", drawn.getPixel(side * 3 / 4, side / 2).let { Color.red(it) < 100 || Color.blue(it) > 100 })
+    }
+
     // -- the message log
 
     @Test
