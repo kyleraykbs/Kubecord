@@ -191,6 +191,10 @@ data class ServerMenu(
     val muteEvents: Boolean = false,
     val hideMuted: Boolean = false,
     val mobilePush: Boolean = true,
+    val settings: Boolean = false,
+    /** Whether channels can be made and moved. */
+    val channels: Boolean = false,
+    val me: String? = null,
 )
 
 @Immutable @Serializable
@@ -203,6 +207,9 @@ data class ChannelMenu(
     val level: Int = 3,
     val canInvite: Boolean = false,
     val server: String? = null,
+    val manage: Boolean = false,
+    val roles: Boolean = false,
+    val me: String? = null,
 )
 
 @Immutable @Serializable

@@ -26,6 +26,8 @@ object Prefs {
     var playGifs by switch("play-gifs", true)
     /** Whether others see that you are typing. */
     var showTyping by switch("show-typing", true)
+    /** Channels the account may not view are listed too, locked. */
+    var hiddenChannels by switch("hidden-channels", false)
 
     fun load(context: Context) {
         val opened = context.getSharedPreferences("settings", Context.MODE_PRIVATE)

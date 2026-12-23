@@ -9,8 +9,10 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.serializer
 import org.json.JSONArray
+import org.json.JSONObject
 
 /** A screen over the lists and the chat. */
 sealed interface Page {
@@ -23,6 +25,8 @@ sealed interface Page {
     data class Pick(val group: String? = null, val with: String? = null) : Page
     /** The account's profile, its own or in a server. */
     data class EditProfile(val server: String? = null) : Page
+    /** Running a server: see [AdminPage]. */
+    data class Admin(val place: JsonObject) : Page
 }
 
 /** What slides up from the bottom. */
@@ -35,6 +39,7 @@ sealed interface Sheet {
     data class OfChannel(val id: String) : Sheet
     data class OfDm(val dm: DmRow) : Sheet
     data class Invite(val server: String, val channel: String?) : Sheet
+    data class Admin(val place: JsonObject) : Sheet
 }
 
 /** The safety limits asked: [again] does it anyway. */
@@ -45,6 +50,7 @@ private data class Told(val ask: Question? = null, val refused: String? = null, 
 
 @Serializable
 private data class PeopleEvent(
+    val place: JsonObject? = null,
     val channel: String = "",
     val server: String = "",
     val text: String = "",
@@ -97,6 +103,12 @@ class PeopleModel(
     var onMentions by mutableStateOf<Boolean?>(null)
         private set
 
+    /** Counts what changed on the screens of [AdminPage]. */
+    var adminChanges by mutableStateOf(0)
+        private set
+    var mfa by mutableStateOf<MfaQuestion?>(null)
+        private set
+
     private val due = mutableSetOf<String>()
 
     // -- moving around
@@ -131,6 +143,7 @@ class PeopleModel(
         pages = emptyList()
         sheet = null
         asked = null
+        mfa = null
         friends = null
         profile = null
         members = null
@@ -190,6 +203,9 @@ class PeopleModel(
                 "openServer" -> goToServer(told.server)
                 "myBio" -> mine = mine?.copy(bio = told.text)
                 "invite" -> invite = told.link
+                "adminGo" -> told.place?.let { open(Page.Admin(it)) }
+                "adminGone" -> told.place?.let(::adminGone)
+                "mfa" -> mfa = json.decodeFromString<MfaQuestion>(event)
                 "invited" -> invited = json.decodeFromString<Invited>(event)
             }
         }
@@ -198,6 +214,7 @@ class PeopleModel(
 
     /** Something changed: read again if it shows, a few times a second at most. */
     fun changed(what: String) {
+        if (what in ADMIN && (sheet is Sheet.Admin || pages.any { it is Page.Admin })) adminChanges++
         val wanted = when (what) {
             "members" -> pages.any { it is Page.MemberList }
             "profile" -> sheet == Sheet.Person
@@ -337,7 +354,54 @@ class PeopleModel(
     }
 
     fun joinServer() = attempt("joinServer")
-    fun createServer(name: String) = tell("createServer", "name" to name)
+    fun createServer(name: String, community: Boolean) = tell("createServer", "name" to name, "community" to community)
+
+    // -- running a server
+
+    private fun JsonObject.sent() = JSONObject(toString())
+
+    fun adminOpen(place: JsonObject) = tell("adminOpen", "place" to place.sent())
+    fun adminSearch(place: JsonObject, query: String) = tell("adminSearch", "place" to place.sent(), "query" to query)
+
+    suspend fun adminPage(place: JsonObject, query: String): AdminPage? =
+        read<AdminPage>("admin", "place" to place.sent(), "query" to query)
+
+    /** False when it could not be asked for as it was filled in. */
+    suspend fun adminDo(place: JsonObject, id: String, value: Any?): Boolean =
+        read<Boolean>("adminDo", "place" to place.sent(), "id" to id, "value" to value) == true
+
+    /** A place is no more: its screen closes, and those opened from it. */
+    fun adminGone(place: JsonObject) {
+        if ((sheet as? Sheet.Admin)?.place == place) closeSheet()
+        val at = pages.indexOf(Page.Admin(place))
+        if (at >= 0) while (pages.size > at) back()
+    }
+
+    fun answerMfa(method: String?, code: String?) {
+        mfa = null
+        tell("mfa", "method" to method, "code" to code)
+    }
+
+    fun moveChannel(server: String, held: String, on: String, fraction: Float) =
+        tell("moveChannel", "server" to server, "dragged" to held, "target" to on, "fraction" to fraction.toDouble())
+
+    /** The folder made, when one was. [held] and [on]: `folder-id`, or a server's id. */
+    suspend fun moveServer(held: String, on: String, fraction: Float, open: Boolean): String? {
+        val item = { key: String ->
+            if (key.startsWith("folder-")) JSONObject().put("folder", key.removePrefix("folder-")) else JSONObject().put("server", key)
+        }
+        return read<String>(
+            "moveServer", "dragged" to item(held), "target" to item(on), "fraction" to fraction.toDouble(), "open" to open,
+        )
+    }
+
+    fun movePin(channel: String, target: String, after: Boolean) =
+        tell("movePin", "channel" to channel, "target" to target, "after" to after)
+
+    fun showHidden(on: Boolean) {
+        Prefs.hiddenChannels = on
+        tell("showHidden", "on" to on)
+    }
 
     // -- the inbox
 
@@ -357,7 +421,9 @@ class PeopleModel(
     )
 
     private companion object {
-        val EVENTS = setOf("openChannel", "openServer", "myBio", "invite", "invited")
+        val EVENTS = setOf("openChannel", "openServer", "myBio", "invite", "invited", "adminGo", "adminGone", "mfa")
+
+        val ADMIN = setOf("admin", "servers", "channels")
 
         val SLOWER = setOf("members", "people", "session")
 

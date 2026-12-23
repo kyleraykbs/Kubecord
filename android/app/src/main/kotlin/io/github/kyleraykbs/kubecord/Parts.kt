@@ -129,12 +129,14 @@ fun SheetRow(text: String, color: Color = Color.Unspecified, detail: String? = n
 }
 
 @Composable
-fun SwitchRow(text: String, on: Boolean, detail: String? = null, change: (Boolean) -> Unit) {
+fun SwitchRow(text: String, on: Boolean, detail: String? = null, enabled: Boolean = true, change: (Boolean) -> Unit) {
     // Moves at once; what Discord answers follows.
     var shown by remember(on) { mutableStateOf(on) }
     val turn = {
-        shown = !shown
-        change(shown)
+        if (enabled) {
+            shown = !shown
+            change(shown)
+        }
     }
     Row(
         Modifier.fillMaxWidth().heightIn(min = 56.dp).pressable(sink = 0.98f, onClick = turn).padding(horizontal = 24.dp, vertical = 6.dp),
@@ -144,7 +146,7 @@ fun SwitchRow(text: String, on: Boolean, detail: String? = null, change: (Boolea
             Text(text)
             if (detail != null) Dim(detail)
         }
-        Switch(shown, { turn() })
+        Switch(shown, { turn() }, enabled = enabled)
     }
 }
 

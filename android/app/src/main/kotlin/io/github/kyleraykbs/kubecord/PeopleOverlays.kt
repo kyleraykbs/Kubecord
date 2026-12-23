@@ -16,6 +16,7 @@ fun PeopleOverlays(model: AppModel) {
             is Page.MemberList -> MembersPage(model, page)
             is Page.Pick -> PickPage(model, page)
             is Page.EditProfile -> EditProfilePage(model, page)
+            is Page.Admin -> AdminScreen(model, page.place)
         }
     }
     when (val sheet = people.sheet) {
@@ -31,11 +32,13 @@ fun PeopleOverlays(model: AppModel) {
                     is Sheet.ServerNotifications -> ServerNotificationsView(people)
                     is Sheet.OfChannel -> ChannelMenuView(model)
                     is Sheet.Invite -> InviteView(people, sheet)
+                    is Sheet.Admin -> AdminSheet(model, sheet.place)
                     is Sheet.OfDm -> {}
                 }
             }
         }
     }
+    people.mfa?.let { key(it) { MfaSheet(people, it) } }
     people.asked?.let {
         Confirm(it.title, it.text, "Do It Anyway", danger = false, close = { people.asked = null }, act = it.again)
     }

@@ -20,6 +20,7 @@ import androidx.compose.material3.ExposedDropdownMenuDefaults
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -60,6 +61,18 @@ fun ServerMenuView(model: AppModel) {
             people.setServer(server.id, "muted", it)
         }
         SheetRow("Notification Settings") { people.show(Sheet.ServerNotifications(server.id)) }
+        if (server.settings) SheetRow("Server Settings") { people.open(Page.Admin(place("server", "server" to server.id))) }
+        if (server.channels) {
+            SheetRow("Create Channel") { people.show(Sheet.Admin(place("newChannel", "server" to server.id))) }
+            SheetRow("Create Category") { people.show(Sheet.Admin(place("newCategory", "server" to server.id))) }
+            SheetRow("Channel Order") { people.open(Page.Admin(place("order", "server" to server.id))) }
+        }
+        SheetRow("Your Permissions") {
+            people.open(Page.Admin(place("allowed", "server" to server.id, "user" to server.me)))
+        }
+        SwitchRow("Show Hidden Channels", Prefs.hiddenChannels, "In every server. What is in them stays hidden.") {
+            people.showHidden(it)
+        }
         SheetRow("Edit Server Profile") { people.open(Page.EditProfile(server.id)) }
         if (!server.owner) SheetRow("Leave Server", MaterialTheme.colorScheme.error) { leaving = true }
     }
@@ -104,6 +117,16 @@ fun ChannelMenuView(model: AppModel) {
         Heading("Notifications", Modifier.padding(start = 8.dp))
         for ((name, level) in LEVELS) {
             RadioRow(name, channel.level == level) { people.channelLevel(channel.id, level) }
+        }
+        val kind = if (channel.category) "Category" else "Channel"
+        val here = place("channel", "channel" to channel.id)
+        if (channel.manage && channel.category) SheetRow("Create Channel") {
+            people.show(Sheet.Admin(place("newChannel", "server" to channel.server, "category" to channel.id)))
+        }
+        if (channel.manage) SheetRow("Edit $kind") { people.open(Page.Admin(here)) }
+        if (channel.roles) SheetRow("Permissions") { people.open(Page.Admin(place("overwrites", "channel" to channel.id))) }
+        if (channel.server != null) SheetRow("Your Permissions Here") {
+            people.open(Page.Admin(place("allowed", "server" to channel.server, "user" to channel.me, "channel" to channel.id)))
         }
     }
 }
@@ -176,6 +199,7 @@ fun Choose(title: String, from: List<String>, at: Int, pick: (Int) -> Unit) {
 fun AddServerView(people: PeopleModel) {
     var link by remember { mutableStateOf("") }
     var name by remember { mutableStateOf("") }
+    var community by remember { mutableStateOf(false) }
     var looking by remember { mutableStateOf(false) }
     val invited = people.invited
     LaunchedEffect(invited) { if (invited != null) looking = false }
@@ -205,9 +229,16 @@ fun AddServerView(people: PeopleModel) {
         OutlinedTextField(
             name, { name = it.take(100) }, Modifier.fillMaxWidth(), label = { Text("Server Name") }, singleLine = true,
         )
+        Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("Community Server")
+                Dim("Adds rules and moderator channels, and Discord's safety settings.")
+            }
+            Switch(community, { community = it })
+        }
         Button({
             people.closeSheet()
-            people.createServer(name)
+            people.createServer(name, community)
         }, enabled = name.isNotBlank()) { Text("Create") }
     }
 }

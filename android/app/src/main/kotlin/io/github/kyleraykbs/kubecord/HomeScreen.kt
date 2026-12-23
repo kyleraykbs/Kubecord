@@ -37,7 +37,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyItemScope
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
@@ -63,6 +65,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.onLongClick
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -151,8 +156,29 @@ private val bars @Composable get() = WindowInsets.systemBars.asPaddingValues()
 @Composable
 private fun Rail(model: AppModel) {
     val open = remember { mutableStateMapOf<String, Boolean>() }
+    val scope = rememberCoroutineScope()
+    val list = rememberLazyListState()
+    val moves = { key: String -> key != "dms" && key != "add" }
+    val (dragging, drag) = rememberDragging(
+        list, moves, takes = { _, on -> moves(on) },
+        hold = { key ->
+            if (key.startsWith("folder-")) model.people.show(Sheet.Admin(place("folder", "folder" to key.removePrefix("folder-"))))
+            else if (moves(key)) model.people.show(Sheet.OfServer(key))
+        },
+    ) { held, on, fraction ->
+        scope.launch {
+            // Two servers made a folder: it opens.
+            model.people.moveServer(held, on, fraction, open[on.removePrefix("folder-")] == true)?.let { open[it] = true }
+        }
+    }
+    val mark = MaterialTheme.colorScheme.primary
+    // Beside those in a folder, not into them.
+    val line: LazyItemScope.(String, Boolean) -> Modifier = { key, inside ->
+        dragged(dragging, key, mark) { !inside && it in INTO && dragging.held?.startsWith("folder-") == false }
+    }
     LazyColumn(
-        Modifier.width(72.dp).fillMaxHeight().background(MaterialTheme.colorScheme.surfaceContainerLowest),
+        drag.width(72.dp).fillMaxHeight().background(MaterialTheme.colorScheme.surfaceContainerLowest),
+        state = list,
         contentPadding = PaddingValues(top = bars.calculateTopPadding() + 8.dp, bottom = bars.calculateBottomPadding() + 8.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -168,7 +194,7 @@ private fun Rail(model: AppModel) {
         for (entry in model.servers) {
             val folder = entry.folder
             if (folder == null) {
-                items(entry.servers, { it.id }) { ServerSlot(model, it, Modifier.animateItem()) }
+                items(entry.servers, { it.id }) { ServerSlot(model, it, line(it.id, false)) }
                 continue
             }
             item("folder-$folder") {
@@ -177,11 +203,12 @@ private fun Rail(model: AppModel) {
                     unread = entry.servers.any { it.unread },
                     mentions = entry.servers.sumOf { it.mentions },
                     click = { open[folder] = open[folder] != true },
-                    modifier = Modifier.animateItem(),
+                    modifier = line("folder-$folder", false)
+                        .held { model.people.show(Sheet.Admin(place("folder", "folder" to folder))) },
                 ) { FolderFace(entry, open[folder] == true) }
             }
             if (open[folder] == true) {
-                items(entry.servers, { it.id }) { ServerSlot(model, it, Modifier.animateItem()) }
+                items(entry.servers, { it.id }) { ServerSlot(model, it, line(it.id, true)) }
             }
         }
         item("add") {
@@ -195,9 +222,20 @@ private fun Rail(model: AppModel) {
 @Composable
 private fun ServerSlot(model: AppModel, server: Server, modifier: Modifier) {
     RailSlot(
-        model.server?.id == server.id, server.unread, server.mentions, { model.showServer(server) }, modifier,
-        hold = { model.people.show(Sheet.OfServer(server.id)) },
+        model.server?.id == server.id, server.unread, server.mentions, { model.showServer(server) },
+        modifier.held { model.people.show(Sheet.OfServer(server.id)) },
     ) { Face(server.icon, server.name, Modifier.fillMaxSize()) }
+}
+
+/** Where on a server another one joins it in a folder: as in `server_order.rs`. */
+private val INTO = 0.25f..0.75f
+
+/** The list notices the hold itself; this tells TalkBack of it. */
+private fun Modifier.held(open: () -> Unit) = semantics {
+    onLongClick {
+        open()
+        true
+    }
 }
 
 /** Four small icons, or the folder's colour while it is open. */
@@ -208,7 +246,8 @@ private fun FolderFace(folder: RailItem, open: Boolean) {
         if (open) {
             Icon(painterResource(R.drawable.chevron), folder.name ?: "Folder", Modifier.size(28.dp).rotate(180f), tint)
         } else {
-            Column(Modifier.padding(7.dp), Arrangement.spacedBy(3.dp)) {
+            val name = folder.name ?: "Folder"
+            Column(Modifier.semantics { contentDescription = name }.padding(7.dp), Arrangement.spacedBy(3.dp)) {
                 for (row in folder.servers.take(4).chunked(2)) {
                     Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
                         for (server in row) Face(server.icon, server.name, Modifier.size(15.dp).clip(CircleShape), 8)
@@ -227,7 +266,6 @@ private fun RailSlot(
     mentions: Int,
     click: () -> Unit,
     modifier: Modifier = Modifier,
-    hold: (() -> Unit)? = null,
     face: @Composable () -> Unit,
 ) {
     val corner by animateDpAsState(if (selected) 15.dp else 24.dp, Motion.bouncy(), label = "corner")
@@ -239,7 +277,7 @@ private fun RailSlot(
                 .background(MaterialTheme.colorScheme.onSurface),
         )
         Box(
-            Modifier.align(Alignment.Center).size(48.dp).pressable(sink = 0.88f, onLongClick = hold, onClick = click)
+            Modifier.align(Alignment.Center).size(48.dp).pressable(sink = 0.88f, onClick = click)
                 .clip(RoundedCornerShape(corner.coerceAtLeast(0.dp)))
                 .background(MaterialTheme.colorScheme.surfaceContainerHigh),
             Alignment.Center,
@@ -313,11 +351,20 @@ private fun DmList(model: AppModel) {
             Shortcut(R.drawable.mail, "Message Requests", friends!!.requests) { model.people.open(Page.Requests) }
         }
         if (model.dms.isEmpty()) return@Column Waiting(model, "No conversations yet")
-        LazyColumn(contentPadding = PaddingValues(horizontal = 8.dp)) {
+        val list = rememberLazyListState()
+        val pinned = { id: String -> model.dms.any { it.id == id && it.pinned } }
+        val (dragging, drag) = rememberDragging(
+            list, pinned, takes = { _, on -> pinned(on) },
+            hold = { id -> model.dms.firstOrNull { it.id == id }?.let { model.people.show(Sheet.OfDm(it)) } },
+        ) { held, on, fraction -> model.people.movePin(held, on, after = fraction >= 0.5f) }
+        val mark = MaterialTheme.colorScheme.primary
+        LazyColumn(drag, list, PaddingValues(horizontal = 8.dp)) {
             items(model.dms, { it.id }) { dm ->
                 ListRow(
-                    dm.id == model.channel, { model.openChannel(dm.id) }, Modifier.animateItem().alpha(if (dm.muted) 0.5f else 1f), 56,
-                    hold = { model.people.show(Sheet.OfDm(dm)) },
+                    dm.id == model.channel, { model.openChannel(dm.id) }, 
+                    dragged(dragging, dm.id, mark).held { model.people.show(Sheet.OfDm(dm)) }
+                        .alpha(if (dm.muted) 0.5f else 1f),
+                    56,
                 ) {
                     Box {
                         Face(dm.avatar, dm.name, Modifier.size(40.dp).clip(CircleShape))
@@ -387,12 +434,14 @@ private fun ChannelList(model: AppModel) {
                         channel.id == model.channel,
                         {
                             when {
+                                channel.hidden -> model.people.open(Page.Admin(place("hidden", "channel" to channel.id)))
                                 voice -> model.calls.look(channel.id)
                                 channel.kind == "forum" -> model.showForum(channel.id)
                                 else -> model.openChannel(channel.id)
                             }
                         },
-                        Modifier.animateItem().alpha(if (!(channel.opens || voice) || channel.muted) 0.5f else 1f), 44, channel.opens || voice,
+                        Modifier.animateItem().alpha(if (!(channel.opens || voice) || channel.muted || channel.hidden) 0.5f else 1f),
+                        44, channel.opens || voice || channel.hidden,
                         hold = { model.people.show(Sheet.OfChannel(channel.id)) },
                     ) {
                         if (channel.kind == "thread") Spacer(Modifier.width(12.dp))
@@ -409,6 +458,9 @@ private fun ChannelList(model: AppModel) {
                             null, Modifier.size(20.dp), MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                         RowName(channel.name, channel.unread, Modifier.weight(1f))
+                        if (channel.hidden) Icon(
+                            painterResource(R.drawable.lock), "Hidden", Modifier.size(16.dp), MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
                         if (voice) VoiceFaces(model.calls, channel.id)
                         Badge(channel.mentions)
                     }

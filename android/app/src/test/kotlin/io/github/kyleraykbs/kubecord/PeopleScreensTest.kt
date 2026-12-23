@@ -234,6 +234,10 @@ class PeopleScreensTest {
         assertTrue(wait("inboxTab").has("mentions"))
         compose.onNodeWithContentDescription("Remove Mention").performClick()
         assertEquals("900", wait("removeMention").getString("message"))
+        // Tapped, it opens at the message.
+        compose.onNodeWithText("Sunday", substring = true).performClick()
+        assertEquals("20", wait("openChannel").getString("channel"))
+        compose.waitUntil { model.people.pages.isEmpty() && model.talk.jumpTo == "900" || asked.any { "900" in it.toString() && it.getString("do") != "removeMention" } }
     }
 
     @Test

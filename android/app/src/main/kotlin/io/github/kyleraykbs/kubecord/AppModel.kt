@@ -121,6 +121,7 @@ class AppModel(
     fun resume() {
         scope.launch {
             withContext(order) {
+                if (Prefs.hiddenChannels) bridge.ask("showHidden", "on" to true)
                 tokens.load().forEachIndexed { index, login ->
                     bridge.ask(
                         "resume", "token" to login.token, "name" to login.name, "key" to login.account, "front" to (index == 0),

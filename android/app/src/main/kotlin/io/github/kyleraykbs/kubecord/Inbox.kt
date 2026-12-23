@@ -86,7 +86,10 @@ private fun MentionList(model: AppModel) {
     if (found.mentions.isEmpty() && !found.loading) return Nothing(found.error ?: "No mentions")
     LazyColumn(contentPadding = PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         items(found.mentions, { it.message.id }) { mention ->
-            Card(Modifier.animateItem(), { people.go(mention.channel) }) {
+            Card(Modifier.animateItem(), {
+                while (people.pages.isNotEmpty()) people.back()
+                model.goTo(mention.channel, mention.message.id)
+            }) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Place(mention.place, Modifier.weight(1f))
                     IconButton({ people.removeMention(mention.message.id) }) {

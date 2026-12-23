@@ -205,6 +205,9 @@ private fun PersonMenu(model: AppModel, profile: Profile, close: () -> Unit) {
         SheetTitle(name)
         if (profile.relation == "friend") SheetRow("Friend Nickname") { asking = "friendNick" }
         if (profile.canNick) SheetRow("Server Nickname") { asking = "nick" }
+        if (profile.serverId != null) SheetRow("Member Options") {
+            people.show(Sheet.Admin(place("member", "server" to profile.serverId, "user" to profile.id)))
+        }
         if (!profile.bot && profile.relation != "blocked") SheetRow("New Group with $name") {
             close()
             people.open(Page.Pick(with = profile.id))

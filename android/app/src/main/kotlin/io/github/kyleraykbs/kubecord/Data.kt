@@ -67,6 +67,8 @@ data class ChannelRow(
     val unread: Boolean = false,
     val mentions: Int = 0,
     val muted: Boolean = false,
+    /** The account may not view it. */
+    val hidden: Boolean = false,
 )
 
 @Immutable @Serializable

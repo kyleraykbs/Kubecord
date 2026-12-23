@@ -185,3 +185,53 @@ fn two_servers_make_a_folder() {
     phone.asked("PATCH /users/@me/settings-proto/1");
     assert_eq!(phone.asked.lock().unwrap().iter().filter(|asked| asked.contains("settings-proto")).count(), 1);
 }
+
+/// The screens the Kotlin tests draw are what this side says. To write them
+/// anew: `KUBECORD_WRITE_PAGES=1 cargo test -p kc-android the_kotlin_tests`.
+#[test]
+fn the_kotlin_tests_draw_what_is_sent() {
+    let phone = owner(1, vec![
+        ("GET /guilds/5/bans", json!([{"reason": "spam", "user": {"id": "9", "username": "zed", "global_name": "Zed"}}])),
+        ("GET /guilds/5/invites", json!([{"code": "roses", "uses": 3, "max_uses": 10, "max_age": 0, "temporary": false,
+            "inviter": {"id": "2", "username": "ann", "global_name": "Ann"}, "channel": {"id": "20", "type": 0, "name": "general"}}])),
+        ("GET /guilds/5/audit-logs", json!({"users": [{"id": "2", "username": "ann", "global_name": "Ann"}],
+            "audit_log_entries": [{"id": "1300000000000000000", "user_id": "2", "target_id": "20", "action_type": 11,
+                "changes": [{"key": "name", "old_value": "chat", "new_value": "general"}]}]})),
+    ]);
+    phone.store().apply("GUILD_EMOJIS_UPDATE", &json!({"guild_id": "5", "emojis": [
+        {"id": "70", "name": "bee", "animated": false, "available": true}, {"id": "71", "name": "wave", "animated": true, "available": true}]}));
+    let places = [
+        json!({"at": "server", "server": "5"}),
+        json!({"at": "overview", "server": "5"}),
+        json!({"at": "roles", "server": "5"}),
+        json!({"at": "role", "server": "5", "role": "50"}),
+        json!({"at": "members", "server": "5"}),
+        json!({"at": "member", "server": "5", "user": "2"}),
+        json!({"at": "ban", "server": "5", "user": "2"}),
+        json!({"at": "emoji", "server": "5"}),
+        json!({"at": "bans", "server": "5"}),
+        json!({"at": "invites", "server": "5"}),
+        json!({"at": "audit", "server": "5"}),
+        json!({"at": "deleteServer", "server": "5"}),
+        json!({"at": "allowed", "server": "5", "user": "2"}),
+        json!({"at": "newChannel", "server": "5"}),
+        json!({"at": "channel", "channel": "32"}),
+        json!({"at": "overwrite", "channel": "20", "target": "50"}),
+        json!({"at": "order", "server": "5"}),
+    ];
+    let mut pages = serde_json::Map::new();
+    for place in &places {
+        phone.ask(json!({"do": "adminOpen", "place": place}));
+        Phone::wait("the page", || read(&phone, place)["loading"] == false);
+        let mut page = read(&phone, place);
+        page["drawn"] = json!(0);
+        pages.insert(place["at"].as_str().unwrap().to_owned(), page);
+    }
+    let file = concat!(env!("CARGO_MANIFEST_DIR"), "/../../android/app/src/test/resources/admin.json");
+    if std::env::var_os("KUBECORD_WRITE_PAGES").is_some() {
+        let lines: Vec<String> = pages.iter().map(|(at, page)| format!("{}: {page}", json!(at))).collect();
+        std::fs::write(file, format!("{{\n{}\n}}\n", lines.join(",\n"))).unwrap();
+    }
+    let kept: Value = serde_json::from_str(&std::fs::read_to_string(file).unwrap()).unwrap();
+    assert!(kept == Value::Object(pages), "the pages changed: write them anew");
+}
