@@ -63,7 +63,23 @@ pub enum Place {
     /// A server's channels, to drag into order.
     Order { server: Snowflake },
 
-    Folder { folder: i64 },
+    Folder {
+        #[serde(with = "as_text")]
+        folder: i64,
+    },
+}
+
+/// Ids go over as text, as the interface's numbers are not wide enough.
+mod as_text {
+    use serde::{Deserialize, Deserializer, Serializer, de::Error};
+
+    pub fn serialize<S: Serializer>(id: &i64, to: S) -> Result<S::Ok, S::Error> {
+        to.collect_str(id)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(from: D) -> Result<i64, D::Error> {
+        String::deserialize(from)?.parse().map_err(D::Error::custom)
+    }
 }
 
 #[derive(Debug, Default, Serialize)]

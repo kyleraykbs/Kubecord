@@ -36,6 +36,8 @@ mod chat;
 mod people;
 mod servers;
 #[cfg(test)]
+mod admin_tests;
+#[cfg(test)]
 mod people_tests;
 
 /// How long changes gather before the interface hears of them, so a burst

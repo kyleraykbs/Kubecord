@@ -10,14 +10,14 @@ use super::*;
 
 const ME: AccountId = 1;
 
-type Said = Arc<Mutex<Vec<Value>>>;
+pub(super) type Said = Arc<Mutex<Vec<Value>>>;
 
-struct Phone {
-    app: App,
+pub(super) struct Phone {
+    pub(super) app: App,
     /// The events told.
-    said: Said,
+    pub(super) said: Said,
     /// The requests made, as `METHOD path body`.
-    asked: Arc<Mutex<Vec<String>>>,
+    pub(super) asked: Arc<Mutex<Vec<String>>>,
 }
 
 /// Answers every request from `answers` (the first whose start fits), else
@@ -55,12 +55,17 @@ fn pretend(answers: Vec<(&'static str, Value)>) -> (String, Arc<Mutex<Vec<String
                     let mut body = vec![0; length];
                     reader.read_exact(&mut body).unwrap();
                     heard.lock().unwrap().push(format!("{request} {}", String::from_utf8_lossy(&body)).trim().to_owned());
-                    let answer = answers.iter().find(|(start, _)| request.starts_with(start)).map(|(_, answer)| answer.to_string());
+                    let answer = answers.iter().find(|(start, _)| request.starts_with(start)).map(|(_, answer)| answer);
                     let reply = match answer {
-                        Some(answer) => format!(
-                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{answer}",
-                            answer.len()
-                        ),
+                        Some(answer) => {
+                            // `refused` is the status it is refused with.
+                            let status = answer["refused"].as_u64().map_or("200 OK".to_owned(), |status| format!("{status} No"));
+                            let answer = answer.to_string();
+                            format!(
+                                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{answer}",
+                                answer.len()
+                            )
+                        }
                         None => "HTTP/1.1 204 No Content\r\n\r\n".to_owned(),
                     };
                     if reader.get_mut().write_all(reply.as_bytes()).is_err() {
@@ -75,7 +80,7 @@ fn pretend(answers: Vec<(&'static str, Value)>) -> (String, Arc<Mutex<Vec<String
 
 impl Phone {
     /// Signed in as `me` (its own number, as some things are kept by it).
-    fn new(me: u64, answers: Vec<(&'static str, Value)>) -> Self {
+    pub(super) fn new(me: u64, answers: Vec<(&'static str, Value)>) -> Self {
         let dir = crate::app::test_folder();
         let _ = std::fs::create_dir_all(&dir);
         let said: Said = Arc::default();
@@ -114,11 +119,11 @@ impl Phone {
         Self { app, said, asked }
     }
 
-    fn ask(&self, request: Value) -> Value {
+    pub(super) fn ask(&self, request: Value) -> Value {
         serde_json::from_str(&self.app.call(&request.to_string())).unwrap()
     }
 
-    fn wait(what: &str, mut until: impl FnMut() -> bool) {
+    pub(super) fn wait(what: &str, mut until: impl FnMut() -> bool) {
         for _ in 0..500 {
             if until() {
                 return;
@@ -129,19 +134,19 @@ impl Phone {
     }
 
     /// Waits for a request that starts like this, and gives it whole.
-    fn asked(&self, start: &str) -> String {
+    pub(super) fn asked(&self, start: &str) -> String {
         let find = || self.asked.lock().unwrap().iter().find(|asked| asked.starts_with(start)).cloned();
         Self::wait(&format!("{start} among {:?}, said {:?}", self.asked, self.said), || find().is_some());
         find().unwrap()
     }
 
-    fn told(&self, kind: &str) -> Value {
+    pub(super) fn told(&self, kind: &str) -> Value {
         let find = || self.said.lock().unwrap().iter().find(|said| said["type"] == kind).cloned();
         Self::wait(kind, || find().is_some());
         find().unwrap()
     }
 
-    fn store(&self) -> kc_state::Store {
+    pub(super) fn store(&self) -> kc_state::Store {
         self.app.shared.lock().session.as_ref().unwrap().store.clone()
     }
 }
