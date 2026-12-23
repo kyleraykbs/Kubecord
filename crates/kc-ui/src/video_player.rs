@@ -32,11 +32,7 @@ impl AppState {
         let poster = gtk::Picture::new();
         poster.set_content_fit(gtk::ContentFit::Contain);
         self.images.set_picture(&poster, preview_url);
-        let spinner = gtk::Spinner::new();
-        spinner.set_halign(gtk::Align::Center);
-        spinner.set_valign(gtk::Align::Center);
-        spinner.set_size_request(48, 48);
-        spinner.start();
+        let spinner = crate::widgets::loader(48);
         let loading = gtk::Overlay::new();
         loading.set_child(Some(&poster));
         loading.add_overlay(&spinner);
@@ -134,12 +130,8 @@ impl AppState {
         for widget in &cover {
             widget.set_visible(false);
         }
-        let spinner = gtk::Spinner::new();
-        spinner.set_size_request(40, 40);
-        spinner.set_halign(gtk::Align::Center);
-        spinner.set_valign(gtk::Align::Center);
-        spinner.add_css_class("osd");
-        spinner.start();
+        let spinner = crate::widgets::loader(48);
+        spinner.add_css_class("kc-loader-over");
         frame.add_overlay(&spinner);
 
         let restore = {

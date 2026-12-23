@@ -194,11 +194,7 @@ impl AppState {
         frame.set_overflow(gtk::Overflow::Hidden);
         frame.set_size_request(PREVIEW_SIZE.0, PREVIEW_SIZE.1);
 
-        let spinner = gtk::Spinner::new();
-        spinner.set_spinning(true);
-        spinner.set_size_request(24, 24);
-        spinner.set_halign(gtk::Align::Center);
-        spinner.set_valign(gtk::Align::Center);
+        let spinner = crate::widgets::loader(28);
         frame.set_child(Some(&spinner));
 
         let picture = gtk::Picture::new();

@@ -1608,3 +1608,27 @@ Demos: `KUBECORD_DEMO=places-…` (list at the top of `demo.rs`).
   (2026-12-22). Push it with the NDK's `libc++_shared.so` to
   `/data/local/tmp` and run with `LD_LIBRARY_PATH=.`; the app has to bundle
   that library too.
+
+## Opening a DM without a hitch, one spinner, the rail's bar (2026-12-22)
+
+- A click on a DM held the window 90-160 ms (dev build, 200 DMs, 60 loaded
+  messages); now ~20 ms. `KUBECORD_DEMO=dm-open` measures it, and prints
+  FAULT when the highlight or the list's order is wrong. What changed:
+  - The DM list is updated in place (`update_dm_rows`, `dm_rows`): the
+    highlight moves, changed or new rows are built, moved ones are moved.
+    It was rebuilt whole at every click and every new message.
+  - A channel opens with the rows that fill the window (`first_rows`); up
+    to `INITIAL_ROWS` follow a few a frame (`build_older`, which with
+    `go_on` false asks Discord for nothing). So a loaded message may have no
+    row yet: jumps call `build_down_to` first.
+  - The message log is merged off the main thread (`merge_logged_later`).
+- Following the bottom gives way to a glide up (`gliding_up`): within 48 px
+  of the bottom, rows going in pulled the view back.
+- Every spinner is `widgets::loader(size)` (accent arc, fades in late so
+  quick loads show none; `kc-loader-over` puts it on a disc). The chat's
+  was never shown for an empty chat: it waited for a height.
+- The rail's bar is `rail_pill.rs`: slots are rebuilt on each change, so
+  heights are kept per server and the new bar springs from the old height.
+  `KUBECORD_DEMO=rail-bar` prints them frame by frame.
+- `a_value_set_while_the_list_is_laid_out_…` failed once with a demo window
+  running beside the tests, and passed on every run alone.

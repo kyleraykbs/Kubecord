@@ -122,7 +122,7 @@ pub(crate) struct AppState {
     /// Everything scrolled: the history and the list. Places of messages
     /// are measured in it.
     pub messages_column: gtk::Box,
-    pub history_spinner: gtk::Spinner,
+    pub history_spinner: adw::Spinner,
     pub chat_placeholder: gtk::Box,
     pub voice_view: gtk::Box,
     /// Participant tiles of the open voice view, for speaking updates.
@@ -230,6 +230,9 @@ pub(crate) struct AppState {
     pub rail_fingerprint: Cell<Option<u64>>,
     /// Hash of what the channel list last drew, for the same reason.
     pub channels_fingerprint: Cell<Option<u64>>,
+    /// The DM list as built: what its order depends on, and each DM's row
+    /// with a hash of what it shows, to redraw only the rows that changed.
+    pub dm_rows: RefCell<crate::sidebar::DmList>,
     /// Cached guild tiles by id, with a hash of their drawn state, so a rail
     /// rebuild reuses the tiles (and their loaded avatars) that did not
     /// change instead of recreating one per server.
@@ -583,13 +586,9 @@ impl AppState {
         messages_list.add_css_class("kc-messages");
         messages_list.set_valign(gtk::Align::End);
 
-        // Older messages loading: floats over the top of the chat (in the
+        // Messages loading: floats over the middle of the chat (in the
         // list's column it pushed every message down as it came and went).
-        let history_spinner = gtk::Spinner::new();
-        history_spinner.add_css_class("kc-history-spinner");
-        history_spinner.set_halign(gtk::Align::Center);
-        history_spinner.set_valign(gtk::Align::Start);
-        history_spinner.set_margin_top(12);
+        let history_spinner = crate::widgets::loader(40);
         history_spinner.set_can_target(false);
         history_spinner.set_visible(false);
 
@@ -1117,6 +1116,7 @@ impl AppState {
             sidebar_shown: Cell::new(None),
             rail_fingerprint: Cell::new(None),
             channels_fingerprint: Cell::new(None),
+            dm_rows: RefCell::default(),
             guild_slots: RefCell::new(HashMap::new()),
             players: RefCell::new(Vec::new()),
             players_update_queued: Cell::new(false),

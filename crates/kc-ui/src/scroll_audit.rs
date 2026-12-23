@@ -276,6 +276,114 @@ impl AppState {
         std::process::exit(0);
     }
 
+    /// `KUBECORD_DEMO=dm-open`: opens DMs one after another from a list of
+    /// 200, each with 60 messages of every kind already loaded, and prints
+    /// how long each click held the window and the longest gap between
+    /// frames while its messages came in.
+    pub(crate) fn dm_open_timings(self: &Rc<Self>, store: &kc_state::Store) {
+        const DMS: u64 = 200;
+        const OPENED: u64 = 12;
+        let dir = std::env::temp_dir().join(format!("kubecord-audit-{}", std::process::id()));
+        let pictures = make_pictures(&dir, 12);
+        let now = ((std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |elapsed| elapsed.as_millis() as u64))
+            - 1_420_070_400_000)
+            << 22;
+        for dm in 0..DMS {
+            let channel = CHANNEL + dm;
+            store.apply(
+                "CHANNEL_CREATE",
+                &json!({"id": channel.to_string(), "type": 1,
+                    "last_message_id": (now - (dm << 32)).to_string(),
+                    "recipients": [{"id": (90_000 + dm).to_string(), "username": format!("friend{dm}")}]}),
+            );
+            if dm >= OPENED {
+                continue;
+            }
+            let mut previous: Option<Value> = None;
+            let mut messages: Vec<kc_state::Message> = Vec::new();
+            for index in (0..60).rev() {
+                let id = now - (index + 1) * (60_000u64 << 22) - dm;
+                let mut value = varied(index, id, &pictures, previous.as_ref());
+                value["channel_id"] = json!(channel.to_string());
+                messages.extend(parse(&value));
+                previous = Some(value);
+            }
+            store.load_history(Snowflake::new(channel), messages);
+            self.with_session_mut(|session| session.fetched.insert(Snowflake::new(channel)));
+        }
+        self.open_home();
+        let last_frame = Rc::new(Cell::new(None::<Instant>));
+        let longest = Rc::new(Cell::new(Duration::ZERO));
+        {
+            let (last_frame, longest) = (last_frame.clone(), longest.clone());
+            self.messages_scroll.root().inspect(|root| {
+                root.add_tick_callback(move |_, _| {
+                    let at = Instant::now();
+                    if let Some(before) = last_frame.replace(Some(at)) {
+                        longest.set(longest.get().max(at - before));
+                    }
+                    glib::ControlFlow::Continue
+                });
+            });
+        }
+        let app = self.clone();
+        let store = store.clone();
+        let next = Cell::new(0u64);
+        let clicks = RefCell::new(Vec::new());
+        glib::timeout_add_local(Duration::from_millis(1200), move || {
+            let index = next.get();
+            next.set(index + 1);
+            // The first ticks let the window and the list settle.
+            if index < 3 {
+                return glib::ControlFlow::Continue;
+            }
+            if index > 3 {
+                let click: Duration = clicks.borrow().last().copied().unwrap_or_default();
+                let rows = app.messages_shown();
+                let view = app.messages_scroll.vadjustment();
+                let open = Snowflake::new(CHANNEL + (index - 4) % OPENED);
+                if app.highlighted_dms() != [open] {
+                    eprintln!("dm-open: FAULT the highlight is on {:?}, not {open}", app.highlighted_dms());
+                }
+                let wanted: Vec<Snowflake> = store.read(|state| state.dm_channels().iter().map(|dm| dm.id).collect());
+                if app.dms_in_order() != wanted {
+                    eprintln!("dm-open: FAULT the list is out of order");
+                }
+                let below = view.upper() - view.page_size() - view.value();
+                eprintln!(
+                    "dm-open: click {:6.1} ms, longest frame gap {:6.1} ms, {rows} rows, {below:.0} px from the bottom",
+                    click.as_secs_f64() * 1000.0,
+                    longest.get().as_secs_f64() * 1000.0
+                );
+            }
+            // Twice round: the second time each is met again.
+            if index - 3 >= OPENED * 2 {
+                let _ = std::fs::remove_dir_all(&dir);
+                std::process::exit(0);
+            }
+            let id = Snowflake::new(CHANNEL + (index - 3) % OPENED);
+            // Every other one has something new, so its row changes too.
+            if index % 2 == 0 {
+                let newest = store.read(|state| state.messages.get(&id).and_then(|buffer| buffer.messages().last().map(|m| m.id.get())));
+                if let Some(newest) = newest {
+                    let mut value = varied(1, newest + (1 << 22), &[], None);
+                    value["channel_id"] = json!(id.to_string());
+                    store.apply("MESSAGE_CREATE", &value);
+                }
+            }
+            if let Some(channel) = store.read(|state| state.channels.get(&id).cloned()) {
+                longest.set(Duration::ZERO);
+                last_frame.set(Some(Instant::now()));
+                let started = Instant::now();
+                app.open_channel(channel);
+                clicks.borrow_mut().push(started.elapsed());
+            }
+            glib::ControlFlow::Continue
+        });
+    }
+
     /// Runs the audit (see the module).
     pub(crate) fn scroll_audit(self: &Rc<Self>, store: &kc_state::Store) {
         let profile = match std::env::var("KUBECORD_AUDIT_PROFILE").as_deref() {

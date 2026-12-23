@@ -10,6 +10,7 @@ use kc_core::Snowflake;
 use kc_http::cdn;
 use kc_state::{Channel, ChannelType, GuildEntry, State, VoiceActivity};
 
+use crate::rail_pill::Beside;
 use crate::rail_drag::RailItem;
 use crate::shell::AppState;
 use crate::widgets::{badge, clear_box, first_icon, hex_color};
@@ -186,7 +187,7 @@ impl AppState {
         home.set_tooltip_text(Some("Direct Messages"));
         let app = self.clone();
         home.connect_clicked(move |_| app.open_home());
-        self.guild_box.append(&rail_slot(&home, dm_mode, false, 0, None));
+        self.guild_box.append(&rail_slot(&home, Some(Beside::Home), dm_mode, false, 0, None));
 
         // Settings → Features → Read All Button: every server read at once.
         if read_all {
@@ -203,7 +204,7 @@ impl AppState {
             button.set_sensitive(any_unread);
             let app = self.clone();
             button.connect_clicked(move |_| app.read_all_servers());
-            self.guild_box.append(&rail_slot(&button, false, false, 0, None));
+            self.guild_box.append(&rail_slot(&button, None, false, false, 0, None));
         }
 
         for (channel, title, icon, count) in unread_dms {
@@ -213,9 +214,10 @@ impl AppState {
             button.set_child(Some(&self.images.avatar(ICON, &title, icon.as_deref())));
             button.set_tooltip_text(Some(&title));
             let app = self.clone();
+            let id = channel.id;
             button.connect_clicked(move |_| app.open_channel(channel.clone()));
             self.guild_box
-                .append(&rail_slot(&button, false, true, count, None));
+                .append(&rail_slot(&button, Some(Beside::Dm(id)), false, true, count, None));
         }
 
         let separator = gtk::Separator::new(gtk::Orientation::Horizontal);
@@ -232,7 +234,7 @@ impl AppState {
         add.set_tooltip_text(Some("Add a Server"));
         let app = self.clone();
         add.connect_clicked(move |_| app.add_server_dialog());
-        self.guild_box.append(&rail_slot(&add, false, false, 0, None));
+        self.guild_box.append(&rail_slot(&add, None, false, false, 0, None));
 
         // How the list is ordered: Settings → Server List.
         let order = gtk::Button::new();
@@ -243,7 +245,7 @@ impl AppState {
         order.set_tooltip_text(Some("Server List Settings"));
         let app = self.clone();
         order.connect_clicked(move |_| app.show_settings_page("servers"));
-        self.guild_box.append(&rail_slot(&order, false, false, 0, None));
+        self.guild_box.append(&rail_slot(&order, None, false, false, 0, None));
 
         // Forget cached tiles for servers no longer present, so the cache
         // does not grow without bound.
@@ -367,7 +369,7 @@ impl AppState {
                     group.add_css_class("kc-folder");
                     group.set_margin_start(4);
                     group.set_margin_end(4);
-                    let header = rail_slot(&folder, false, false, 0, None);
+                    let header = rail_slot(&folder, None, false, false, 0, None);
                     self.attach_rail_drop(&header, RailItem::Folder(id), true);
                     if let Some(pinned) = pin {
                         self.add_pin(&header, RailItem::Folder(id), pinned);
@@ -379,7 +381,7 @@ impl AppState {
                     }
                     self.guild_box.append(&group);
                 } else {
-                    let slot = rail_slot(&folder, contains_selected, unread, mentions, voice);
+                    let slot = rail_slot(&folder, Some(Beside::Folder(id)), contains_selected, unread, mentions, voice);
                     self.attach_rail_drop(&slot, RailItem::Folder(id), false);
                     if let Some(pinned) = pin {
                         self.add_pin(&slot, RailItem::Folder(id), pinned);
@@ -480,7 +482,7 @@ impl AppState {
             let avatar = images.avatar(32, &card_name, card_icon.as_deref());
             crate::channel_drag::drag_card(avatar.upcast(), &card_name).upcast()
         });
-        let slot = rail_slot(&button, selected, guild.unread, guild.mentions, guild.voice);
+        let slot = rail_slot(&button, Some(Beside::Guild(id)), selected, guild.unread, guild.mentions, guild.voice);
         self.attach_rail_drop(&slot, RailItem::Guild(id), false);
         if let Some(pinned) = guild.pin {
             self.add_pin(&slot, RailItem::Guild(id), pinned);
@@ -964,6 +966,7 @@ fn voice_badge(voice: RailVoice) -> gtk::Widget {
 /// the bottom one.
 fn rail_slot(
     button: &gtk::Button,
+    beside: Option<Beside>,
     selected: bool,
     unread: bool,
     mentions: u32,
@@ -973,13 +976,8 @@ fn rail_slot(
     let slot = gtk::Overlay::new();
     slot.set_child(Some(button));
 
-    if selected || unread {
-        let pill = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        pill.add_css_class("kc-pill");
-        pill.set_halign(gtk::Align::Start);
-        pill.set_valign(gtk::Align::Center);
-        pill.set_height_request(if selected { 36 } else { 8 });
-        slot.add_overlay(&pill);
+    if let Some(beside) = beside {
+        slot.add_overlay(&crate::rail_pill::new(beside, selected, unread));
     }
     if mentions > 0 {
         let count = badge(mentions);

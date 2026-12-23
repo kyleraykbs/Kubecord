@@ -627,11 +627,7 @@ impl MediaOverlay {
             app.images.set_picture(&poster, &item.preview);
         }
         frame.set_child(Some(&poster));
-        let spinner = gtk::Spinner::new();
-        spinner.set_size_request(40, 40);
-        spinner.set_halign(gtk::Align::Center);
-        spinner.set_valign(gtk::Align::Center);
-        spinner.start();
+        let spinner = crate::widgets::loader(48);
         frame.add_overlay(&spinner);
 
         let video = crate::video_controls::Player::new();

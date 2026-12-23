@@ -190,11 +190,7 @@ impl AppState {
         let view = adw::ToolbarView::new();
         view.add_top_bar(&header);
         let stack = gtk::Stack::new();
-        let spinner = gtk::Spinner::new();
-        spinner.set_spinning(true);
-        spinner.set_size_request(32, 32);
-        spinner.set_halign(gtk::Align::Center);
-        spinner.set_valign(gtk::Align::Center);
+        let spinner = crate::widgets::loader(40);
         stack.add_named(&spinner, Some("loading"));
         view.set_content(Some(&stack));
         dialog.set_child(Some(&view));

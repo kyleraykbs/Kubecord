@@ -131,6 +131,11 @@ pub(crate) fn apply(prefs: &CapturePreferences) {
     });
 }
 
+/// How long motion takes at the chosen speed, 1.0 being normal.
+pub(crate) fn pace() -> f64 {
+    factor(MOTION.get().map_or(MotionSpeed::Normal, |motion| motion.speed))
+}
+
 fn factor(speed: MotionSpeed) -> f64 {
     match speed {
         MotionSpeed::Fast => 0.6,

@@ -2271,6 +2271,34 @@ impl AppState {
                     });
                 });
             }
+            // `rail-bar`: the home page, then the demo server clicked: prints
+            // how tall the bars beside both are, frame by frame.
+            "rail-bar" => {
+                self.open_home();
+                let app = self.clone();
+                glib::timeout_add_local_once(Duration::from_millis(2500), move || {
+                    app.select_guild(general.guild_id.unwrap_or(Snowflake::new(0)));
+                    let frames = std::cell::Cell::new(0);
+                    app.window.add_tick_callback(move |_, _| {
+                        eprintln!("rail-bar: {}", crate::rail_pill::heights());
+                        frames.set(frames.get() + 1);
+                        if frames.get() < 60 { glib::ControlFlow::Continue } else { glib::ControlFlow::Break }
+                    });
+                });
+            }
+            // `dm-loading`: a DM whose messages have not come yet.
+            "dm-loading" => {
+                let dm = Snowflake::new(DM);
+                self.with_session_mut(|session| {
+                    session.fetched.insert(dm);
+                    session.history.entry(dm).or_default().loading = true;
+                });
+                if let Some(channel) = store.read(|state| state.channels.get(&dm).cloned()) {
+                    self.open_channel(channel);
+                }
+            }
+            // `dm-open`: times opening DMs (see `scroll_audit`).
+            "dm-open" => self.dm_open_timings(&store),
             // `scroll-audit`: see `scroll_audit`.
             "scroll-audit" => self.scroll_audit(&store),
             // `person-settings`: Ada's settings dialog (from the cog on her

@@ -33,6 +33,11 @@ pub(crate) fn initial_page(window_height: i32) -> u8 {
     (1.05 * (viewport / 91.0).ceil()).ceil().clamp(10.0, 30.0) as u8
 }
 
+/// How many rows a channel opens with: enough to fill the window.
+fn first_rows(window_height: i32) -> usize {
+    (usize::from(initial_page(window_height)) * 3 / 2).min(INITIAL_ROWS)
+}
+
 /// The page fetched when scrolling past what is loaded: twice the first, as
 /// the web client did in a capture (10, then 20).
 fn scroll_page(window_height: i32) -> u8 {
@@ -79,6 +84,8 @@ pub(crate) struct ChatView {
     older_queued: bool,
     /// Rows of older messages are being built, a few each frame.
     building_older: bool,
+    /// Messages of the open channel are on their way (the spinner).
+    history_loading: bool,
     /// Bumped whenever the list is rebuilt: a build of older rows under
     /// way for the list before stops.
     list_epoch: u64,
@@ -505,10 +512,18 @@ impl AppState {
             }
             app.chat.borrow_mut().pin = None;
             let adjustment = app.messages_scroll.vadjustment();
-            if app.chat.borrow().at_bottom {
+            if app.chat.borrow().at_bottom && !app.gliding_up() {
                 adjustment.set_value(adjustment.upper() - adjustment.page_size());
             }
         });
+    }
+
+    /// A scroll up is under way. Its first frames are still near enough to
+    /// the bottom to count as there; following the bottom then (rows going
+    /// in above, a picture arriving) pulled the view back.
+    fn gliding_up(&self) -> bool {
+        crate::smooth_scroll::glide_state(&self.messages_scroll)
+            .is_some_and(|(target, _)| target < self.messages_scroll.vadjustment().value() - 1.0)
     }
 
     /// Keeps what is on screen in place while the chat's width changes (a
@@ -633,6 +648,11 @@ impl AppState {
         self.message_stack.set_visible_child_name("placeholder");
     }
 
+    /// How many messages the chat has rows for.
+    pub(crate) fn messages_shown(&self) -> usize {
+        self.chat.borrow().rows.len()
+    }
+
     fn show_message_list(&self) {
         self.message_stack.set_visible_child_name("messages");
     }
@@ -641,7 +661,9 @@ impl AppState {
         self.share_channel_changed(channel_id);
         if let Some((account, ..)) = self.active() {
             crate::logger::set_viewed(account, Some(channel_id));
-            self.merge_logged(account, channel_id);
+            // Off the main thread: the log is big, and a click must not wait
+            // for it. What it adds comes a moment after.
+            self.merge_logged_later(account, channel_id);
         }
         self.hide_toolbar();
         clear_list(&self.messages_list);
@@ -667,13 +689,17 @@ impl AppState {
             })
             .unwrap_or(false);
 
+        // What fills the window now; the rest a few each frame after it.
+        let first = first_rows(self.window.height());
+        let mut unbuilt = false;
         let entries = store.read(|state| {
             let messages = state
                 .messages
                 .get(&channel_id)
                 .map(|buffer| buffer.messages())
                 .unwrap_or(&[]);
-            let start = messages.len().saturating_sub(INITIAL_ROWS);
+            let start = messages.len().saturating_sub(first);
+            unbuilt = start > 0;
             let mut entries = Vec::with_capacity(messages.len() - start);
             for index in start..messages.len() {
                 let previous = (index > 0).then(|| &messages[index - 1]);
@@ -691,14 +717,16 @@ impl AppState {
         } else {
             self.show_message_list();
         }
-        self.history_spinner.set_spinning(loading);
-        self.sync_history_spinner();
         for entry in &entries {
             self.messages_list.append(&entry.row);
         }
         self.chat.borrow_mut().rows = entries;
+        self.set_history_loading(loading);
         self.scroll_to_bottom();
         self.update_present();
+        if unbuilt {
+            self.build_older(channel_id, INITIAL_ROWS.saturating_sub(first), false);
+        }
     }
 
     /// Whether the open channel's window stops short of the present.
@@ -1035,7 +1063,7 @@ impl AppState {
             let chat = self.chat.borrow();
             let pinned = chat.pin.is_some_and(|(_, until)| std::time::Instant::now() < until);
             let anchored = chat.keeper.borrow().anchor().is_some();
-            (hold(pinned, chat.at_bottom, anchored), chat.keeper.clone())
+            (hold(pinned, chat.at_bottom && !self.gliding_up(), anchored), chat.keeper.clone())
         };
         let moved = settle(&keeper, &self.messages_scroll, how);
         if moved != 0.0 {
@@ -1062,8 +1090,7 @@ impl AppState {
         if self.chat.borrow().channel != Some(channel_id) {
             return;
         }
-        self.history_spinner.set_spinning(false);
-        self.sync_history_spinner();
+        self.set_history_loading(false);
 
         if self.chat.borrow().rows.is_empty() {
             // First page for this channel.
@@ -1076,14 +1103,16 @@ impl AppState {
         // from the store; drop the matching rows first (they are below the
         // viewport, so this frees memory without moving the view).
         self.trim_to_store(channel_id);
-        self.build_older(channel_id);
+        self.build_older(channel_id, PAGE as usize, true);
     }
 
-    /// Builds the rows of up to a page of the messages the store has from
+    /// Builds the rows of up to `most` of the messages the store has from
     /// before the oldest one shown, a few each frame: all at once, a page
     /// held the window for several frames in the middle of a scroll. The
-    /// view holds its place through each (`scroll_anchor`).
-    fn build_older(self: &Rc<Self>, channel_id: Snowflake) {
+    /// view holds its place through each (`scroll_anchor`). With `go_on`,
+    /// more is asked for if the view is near the top when done; a channel
+    /// just opened asks Discord for nothing until it is scrolled.
+    fn build_older(self: &Rc<Self>, channel_id: Snowflake, most: usize, go_on: bool) {
         let epoch = {
             let mut chat = self.chat.borrow_mut();
             if std::mem::replace(&mut chat.building_older, true) {
@@ -1091,7 +1120,7 @@ impl AppState {
             }
             chat.list_epoch
         };
-        let left = std::cell::Cell::new(PAGE as usize);
+        let left = std::cell::Cell::new(most);
         let first = std::cell::Cell::new(true);
         let app = Rc::downgrade(self);
         self.messages_scroll.add_tick_callback(move |_, clock| {
@@ -1119,7 +1148,7 @@ impl AppState {
             // else would ask (only when rows did go in: an empty page asks
             // for nothing more).
             let adjustment = app.messages_scroll.vadjustment();
-            if built > 0 && adjustment.value() < prefetch_distance(adjustment.page_size()) {
+            if go_on && built > 0 && adjustment.value() < prefetch_distance(adjustment.page_size()) {
                 app.queue_load_older();
             }
             glib::ControlFlow::Break
@@ -1183,6 +1212,28 @@ impl AppState {
         count
     }
 
+    /// Builds the rows down to `message_id` at once when it is loaded but
+    /// not shown yet (a jump to it cannot wait for the frames after).
+    fn build_down_to(self: &Rc<Self>, message_id: Snowflake) {
+        let (Some(channel_id), Some(oldest_shown), Some((_, _, store))) = (
+            self.chat.borrow().channel,
+            self.chat.borrow().rows.first().map(|entry| entry.id),
+            self.active(),
+        ) else {
+            return;
+        };
+        let missing = store.read(|state| {
+            let messages = state.messages.get(&channel_id)?.messages();
+            let target = messages.binary_search_by_key(&message_id, |message| message.id).ok()?;
+            let shown = messages.partition_point(|message| message.id < oldest_shown);
+            (target < shown).then(|| shown - target)
+        });
+        if let Some(missing) = missing {
+            // A few above it too, to centre it by.
+            self.build_older_slice(channel_id, missing + NEAR_TOP_ROWS, std::time::Duration::MAX, true);
+        }
+    }
+
     /// Removes rows newer than the store keeps, after a slide unloaded the
     /// distant end. A no-op while the window still reaches the present.
     fn trim_to_store(self: &Rc<Self>, channel_id: Snowflake) {
@@ -1214,12 +1265,29 @@ impl AppState {
         }
     }
 
+    /// Whether messages of the open channel are on their way.
+    fn set_history_loading(&self, loading: bool) {
+        self.chat.borrow_mut().history_loading = loading;
+        self.sync_history_spinner();
+    }
+
     /// Shows the loading spinner while older messages load and the view is
     /// within a screen of the top (loading starts sooner, out of sight).
     pub(crate) fn sync_history_spinner(&self) {
         let adjustment = self.messages_scroll.vadjustment();
         let near_top = adjustment.value() < adjustment.page_size();
-        let show = self.history_spinner.is_spinning() && near_top;
+        let (loading, over_messages) = {
+            let chat = self.chat.borrow();
+            (chat.history_loading, !chat.rows.is_empty())
+        };
+        // An empty chat may have no size yet, to be near the top of.
+        let show = loading && (near_top || !over_messages);
+        // On a disc of its own where messages are behind it.
+        if over_messages {
+            self.history_spinner.add_css_class("kc-loader-over");
+        } else {
+            self.history_spinner.remove_css_class("kc-loader-over");
+        }
         if self.history_spinner.is_visible() != show {
             self.history_spinner.set_visible(show);
         }
@@ -1267,8 +1335,7 @@ impl AppState {
         if !start {
             return;
         }
-        self.history_spinner.set_spinning(true);
-        self.sync_history_spinner();
+        self.set_history_loading(true);
         let page = scroll_page(self.window.height());
         // Tests and demos: older pages from a stand-in, after its delay.
         if let Some(source) = HISTORY_SOURCE.with_borrow(|source| source.clone()) {
@@ -1299,8 +1366,7 @@ impl AppState {
                     app.with_session_mut(|session| {
                         session.history.entry(channel_id).or_default().loading = false;
                     });
-                    app.history_spinner.set_spinning(false);
-                    app.sync_history_spinner();
+                    app.set_history_loading(false);
                     app.set_status(&format!("Could not load older messages: {error}"));
                 }
             },
@@ -1310,6 +1376,7 @@ impl AppState {
     /// Scrolls to a message that is already shown, centring it, and flashes
     /// it. Returns false when the message is not loaded.
     pub(crate) fn jump_to_message(self: &Rc<Self>, message_id: Snowflake) -> bool {
+        self.build_down_to(message_id);
         let found = self
             .chat
             .borrow()
@@ -1753,8 +1820,7 @@ impl AppState {
         // The app is still working on its answer.
         if message.flags & Message::FLAG_LOADING != 0 && message.content.is_empty() {
             let thinking = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-            let spinner = gtk::Spinner::new();
-            spinner.start();
+            let spinner = crate::widgets::loader(16);
             thinking.append(&spinner);
             thinking.append(&label(
                 &format!("{} is thinking…", state.display_name(guild, &message.author)),
@@ -1963,9 +2029,7 @@ impl AppState {
             SendState::Sending => {
                 body.add_css_class("kc-sending");
                 let footer = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-                let spinner = gtk::Spinner::new();
-                spinner.set_valign(gtk::Align::Center);
-                spinner.start();
+                let spinner = crate::widgets::loader(14);
                 footer.append(&spinner);
                 footer.append(&label("Sending…", &["caption", "dim-label"]));
                 column.append(&footer);

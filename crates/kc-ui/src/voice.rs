@@ -816,9 +816,7 @@ impl AppState {
                 centred(&[avatar.upcast()]).upcast()
             }
             Face::Connecting => {
-                let spinner = gtk::Spinner::new();
-                spinner.set_spinning(true);
-                spinner.set_size_request(28, 28);
+                let spinner = crate::widgets::loader(32);
                 let mut children = vec![spinner.upcast::<gtk::Widget>()];
                 if role != Role::Mini {
                     children.push(caption("Connecting to stream…"));

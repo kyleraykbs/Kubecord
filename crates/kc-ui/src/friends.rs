@@ -166,9 +166,7 @@ impl AppState {
             .with_session(|session| !matches!(session.connection, crate::session::ConnState::Ready))
             .unwrap_or(false);
         if rows.is_empty() && loading {
-            let spinner = gtk::Spinner::new();
-            spinner.set_spinning(true);
-            spinner.set_size_request(32, 32);
+            let spinner = crate::widgets::loader(40);
             let page = adw::StatusPage::new();
             page.set_title("Logging In…");
             page.set_description(Some("Your friends show up once Discord has sent your account."));

@@ -162,10 +162,9 @@ toolbarview.kc-pane-chat > .top-bar .collapse-spacing headerbar.kc-chat-header,
     color: #ffffff;
 }
 
+/* Drawn in this color by rail_pill.rs. */
 .kc-pill {
-    min-width: 4px;
-    border-radius: 0 4px 4px 0;
-    background-color: @window_fg_color;
+    color: @window_fg_color;
 }
 
 /* The inbox's tabs, as Discord draws them: words, the open one underlined. */
@@ -731,12 +730,23 @@ button.kc-link-button:hover {
 }
 
 /* The triangle is drawn centred (play_glyph.rs): no nudge. */
-.kc-history-spinner {
-    min-width: 20px;
-    min-height: 20px;
-    padding: 8px;
+.kc-loader {
+    color: @accent_color;
+    animation: kc-loader-in 320ms ease-out;
+}
+
+/* Unseen at first: what loads quickly never flashes one. */
+@keyframes kc-loader-in {
+    from { opacity: 0; }
+    40% { opacity: 0; }
+    to { opacity: 1; }
+}
+
+/* Over messages or a video: on a disc, to be seen on anything. */
+.kc-loader.kc-loader-over {
+    padding: 10px;
     border-radius: 9999px;
-    background-color: alpha(black, 0.45);
+    background-color: alpha(black, 0.6);
     color: white;
 }
 

@@ -273,6 +273,18 @@ pub fn paragraph(text: &str, classes: &[&str]) -> gtk::Label {
     paragraph
 }
 
+/// Something loading: a turning arc in the accent color, `size` across, in
+/// the middle of the room it is given. It fades in after a moment, so what
+/// loads at once shows none.
+pub(crate) fn loader(size: i32) -> libadwaita::Spinner {
+    let loader = libadwaita::Spinner::new();
+    loader.set_size_request(size, size);
+    loader.set_halign(gtk::Align::Center);
+    loader.set_valign(gtk::Align::Center);
+    loader.add_css_class("kc-loader");
+    loader
+}
+
 /// A red count badge; hidden when the count is zero.
 pub fn badge(count: u32) -> gtk::Label {
     let text = if count > 99 {

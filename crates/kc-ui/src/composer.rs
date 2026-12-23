@@ -2191,10 +2191,7 @@ impl AppState {
 
         // A spinner centred over the grid while a fetch is in flight, so the
         // panel is never just blank while loading.
-        let spinner = gtk::Spinner::new();
-        spinner.set_halign(gtk::Align::Center);
-        spinner.set_valign(gtk::Align::Center);
-        spinner.set_size_request(32, 32);
+        let spinner = crate::widgets::loader(36);
         spinner.set_visible(false);
         let overlay = gtk::Overlay::new();
         overlay.set_child(Some(&scroll));
@@ -2379,11 +2376,6 @@ impl AppState {
         GIF_SPINNER.with_borrow(|slot| {
             if let Some(spinner) = slot {
                 spinner.set_visible(loading);
-                if loading {
-                    spinner.start();
-                } else {
-                    spinner.stop();
-                }
             }
         });
     }
@@ -3029,7 +3021,7 @@ thread_local! {
     /// How many tiles of `GIF_BUFFER` have been rendered so far.
     static GIF_RENDERED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// The picker's loading spinner, shown while a fetch is in flight.
-    static GIF_SPINNER: std::cell::RefCell<Option<gtk::Spinner>> = const { std::cell::RefCell::new(None) };
+    static GIF_SPINNER: std::cell::RefCell<Option<libadwaita::Spinner>> = const { std::cell::RefCell::new(None) };
 }
 
 /// Whether `url` points at a video the pixbuf still-loader cannot render (so a

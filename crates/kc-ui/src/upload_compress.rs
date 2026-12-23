@@ -277,8 +277,7 @@ impl AppState {
         content.set_margin_bottom(24);
         content.set_margin_start(24);
         content.set_margin_end(24);
-        let spinner = adw::Spinner::new();
-        spinner.set_size_request(32, 32);
+        let spinner = crate::widgets::loader(40);
         content.append(&spinner);
         let text = gtk::Label::new(Some(&format!("Fitting {name} under {}…", size(limit))));
         text.set_wrap(true);
@@ -373,7 +372,7 @@ impl AppState {
 
         let result_row = adw::ActionRow::new();
         result_row.set_title("File Size");
-        let spinner = adw::Spinner::new();
+        let spinner = crate::widgets::loader(16);
         result_row.add_suffix(&spinner);
         let result = gtk::Label::new(Some("Reading the picture…"));
         result.add_css_class("numeric");

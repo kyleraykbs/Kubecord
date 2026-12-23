@@ -1155,24 +1155,10 @@ impl crate::shell::AppState {
         self.model.borrow().sessions.get(&account).map(|session| session.store.clone())
     }
 
-    /// Adds the logged deleted messages of `channel` that fall in its loaded
-    /// stretch (after history replaced or grew it), and the earlier versions
-    /// of the edited ones. Waits for the log: for a channel opening, before
-    /// its rows are built (see [`AppState::merge_logged_later`]).
-    pub(crate) fn merge_logged(&self, account: AccountId, channel: Snowflake) {
-        let Some(store) = self.store_of(account) else {
-            return;
-        };
-        let Some((low, high)) = store.read(|state| logged_span(state, channel)) else {
-            return;
-        };
-        let found = (deleted_between(channel, low, high), edits_between(channel, low, high));
-        store.write(|state| apply_logged(state, channel, found));
-    }
-
-    /// [`AppState::merge_logged`] with the log asked off the main thread
-    /// (a page of history: the log is big, and another pass may be using
-    /// it), and what it adds then put in the chat if it is open.
+    /// Puts what the log keeps of `channel` (deleted messages, earlier
+    /// versions) with the messages loaded, and in the chat if it is open.
+    /// The log is asked off the main thread: it is big, and another pass
+    /// may be using it.
     pub(crate) fn merge_logged_later(self: &Rc<Self>, account: AccountId, channel: Snowflake) {
         let Some(store) = self.store_of(account) else {
             return;

@@ -98,6 +98,38 @@ struct DmRow {
     pinned: bool,
 }
 
+impl DmRow {
+    /// A hash of all the row shows, but for being the one open.
+    fn looks(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        self.channel.id.hash(&mut hasher);
+        self.channel.kind.hash(&mut hasher);
+        self.title.hash(&mut hasher);
+        self.subtitle.hash(&mut hasher);
+        self.icon.hash(&mut hasher);
+        self.status.hash(&mut hasher);
+        self.unread.hash(&mut hasher);
+        self.mentions.hash(&mut hasher);
+        self.pinned.hash(&mut hasher);
+        hasher.finish()
+    }
+}
+
+/// The DM list on screen (see `AppState::dm_rows`).
+#[derive(Default)]
+pub struct DmList {
+    /// Hashes what is above the DMs, and how many are pinned.
+    above: u64,
+    /// Every row is in (a long list fills in over a few frames).
+    filled: bool,
+    pinned_heading: Option<gtk::Widget>,
+    heading: Option<gtk::Widget>,
+    friends: Option<gtk::Button>,
+    /// Each DM's row: a hash of what it shows, the row, its button.
+    rows: std::collections::HashMap<Snowflake, (u64, gtk::Overlay, gtk::Button)>,
+}
+
 thread_local! {
     /// Who was in each voice channel when last drawn, to bring in those who
     /// join (or are dragged there).
@@ -253,7 +285,7 @@ impl AppState {
 
         // Pinned DMs (Pin DMs) first, in pin order, in a section of their own.
         let pins = self.dm_pins();
-        let (mut pinned, rows): (Vec<DmRow>, Vec<DmRow>) =
+        let (mut pinned, mut rows): (Vec<DmRow>, Vec<DmRow>) =
             rows.into_iter().partition(|row| pins.contains(&row.channel.id));
         pinned.sort_by_key(|row| pins.iter().position(|id| *id == row.channel.id));
         for row in &mut pinned {
@@ -277,26 +309,32 @@ impl AppState {
             use std::hash::{Hash, Hasher};
             let mut hasher = std::collections::hash_map::DefaultHasher::new();
             "dm".hash(&mut hasher);
-            selected.hash(&mut hasher);
             pending.hash(&mut hasher);
             self.message_request_counts().hash(&mut hasher);
             pins.hash(&mut hasher);
+            pinned.len().hash(&mut hasher);
+            let above = hasher.finish();
             for row in pinned.iter().chain(&rows) {
-                row.channel.id.hash(&mut hasher);
-                row.channel.kind.hash(&mut hasher);
-                row.title.hash(&mut hasher);
-                row.subtitle.hash(&mut hasher);
-                row.icon.hash(&mut hasher);
-                row.status.hash(&mut hasher);
-                row.unread.hash(&mut hasher);
-                row.mentions.hash(&mut hasher);
+                row.looks().hash(&mut hasher);
             }
-            hasher.finish()
+            (above, hasher.finish())
         };
+        let (above, fingerprint) = fingerprint;
+        // Another DM opened: only the highlight moves. The list is long, and
+        // building it again held the window at every click.
         if self.channels_fingerprint.get() == Some(fingerprint) {
+            self.select_dm(selected);
+            return;
+        }
+        // Otherwise only the rows that changed (one read, a status, one new)
+        // are built, and those that moved are moved.
+        if self.channels_fingerprint.get().is_some() && self.update_dm_rows(above, &mut pinned, &mut rows, selected) {
+            self.channels_fingerprint.set(Some(fingerprint));
+            self.select_dm(selected);
             return;
         }
         self.channels_fingerprint.set(Some(fingerprint));
+        self.dm_rows.replace(DmList { above, ..DmList::default() });
 
         self.guild_name_label.set_label("Direct Messages");
         // No server menu in the DM view.
@@ -308,6 +346,7 @@ impl AppState {
 
         let friends = gtk::Button::new();
         friends.set_focus_on_click(false);
+        self.dm_rows.borrow_mut().friends = Some(friends.clone());
         friends.add_css_class("flat");
         friends.add_css_class("kc-channel");
         if selected.is_none() {
@@ -362,6 +401,7 @@ impl AppState {
             heading.set_margin_top(12);
             heading.set_margin_bottom(4);
             self.channel_box.append(&heading);
+            self.dm_rows.borrow_mut().pinned_heading = Some(heading.upcast());
             for row in pinned {
                 self.channel_box.append(&self.dm_row(row, selected));
             }
@@ -385,6 +425,7 @@ impl AppState {
         create.connect_clicked(move |_| app.group_dm_dialog(None));
         heading_row.append(&create);
         self.channel_box.append(&heading_row);
+        self.dm_rows.borrow_mut().heading = Some(heading_row.upcast());
 
         // A screenful now, the rest a batch at a time between frames, so
         // a long list (hundreds of DMs) shows at once instead of holding
@@ -399,6 +440,7 @@ impl AppState {
         }
         let rest: Vec<DmRow> = rows.collect();
         if rest.is_empty() {
+            self.dm_rows.borrow_mut().filled = true;
             return;
         }
         let rest = std::cell::RefCell::new(rest.into_iter());
@@ -409,11 +451,14 @@ impl AppState {
             }
             let mut rest = rest.borrow_mut();
             let mut added = 0;
+            // The DM open now: another may have been since the list began.
+            let selected = app.with_session(|session| session.selected_channel).flatten();
             for row in rest.by_ref().take(BATCH) {
                 app.channel_box.append(&app.dm_row(row, selected));
                 added += 1;
             }
             if added < BATCH {
+                app.dm_rows.borrow_mut().filled = true;
                 glib::ControlFlow::Break
             } else {
                 glib::ControlFlow::Continue
@@ -424,6 +469,7 @@ impl AppState {
     /// One DM's row: avatar with status, name and status line, mention
     /// badge, and the × to close it laid over the end.
     fn dm_row(self: &Rc<Self>, row: DmRow, selected: Option<Snowflake>) -> gtk::Overlay {
+        let (id, looks) = (row.channel.id, row.looks());
         let button = gtk::Button::new();
         button.set_focus_on_click(false);
         button.add_css_class("flat");
@@ -486,7 +532,107 @@ impl AppState {
         if row.pinned {
             self.decorate_pinned_dm(&item, &button, row.channel.id, &row.title);
         }
+        self.dm_rows.borrow_mut().rows.insert(id, (looks, item.clone(), button));
         item
+    }
+
+    /// Moves the highlight in the DM list to `selected` (the Friends row
+    /// when none is open).
+    fn select_dm(&self, selected: Option<Snowflake>) {
+        let list = self.dm_rows.borrow();
+        let set = |button: &gtk::Button, on: bool| {
+            if on {
+                button.add_css_class("kc-selected");
+            } else {
+                button.remove_css_class("kc-selected");
+            }
+        };
+        if let Some(friends) = &list.friends {
+            set(friends, selected.is_none());
+        }
+        for (id, (_, _, button)) in &list.rows {
+            set(button, selected == Some(*id));
+        }
+    }
+
+    /// The DMs shown highlighted in the list (for `dm-open`: one, the open).
+    pub(crate) fn highlighted_dms(&self) -> Vec<Snowflake> {
+        let list = self.dm_rows.borrow();
+        list.rows
+            .iter()
+            .filter(|(_, (_, _, button))| button.has_css_class("kc-selected"))
+            .map(|(id, _)| *id)
+            .collect()
+    }
+
+    /// The DMs in the list, from the top (for `dm-open`).
+    pub(crate) fn dms_in_order(&self) -> Vec<Snowflake> {
+        let list = self.dm_rows.borrow();
+        let mut order = Vec::new();
+        let mut child = self.channel_box.first_child();
+        while let Some(widget) = child {
+            order.extend(list.rows.iter().find(|(_, (_, item, _))| *item == widget).map(|(id, _)| *id));
+            child = widget.next_sibling();
+        }
+        order
+    }
+
+    /// Makes the DM list on screen show `pinned` and `rows`: builds the rows
+    /// that look different or are new, takes away those gone and moves those
+    /// whose place changed. Returns false, changing nothing, when that will
+    /// not do: something above the DMs changed, or the list is still filling
+    /// in or not on screen.
+    fn update_dm_rows(
+        self: &Rc<Self>,
+        above: u64,
+        pinned: &mut Vec<DmRow>,
+        rows: &mut Vec<DmRow>,
+        selected: Option<Snowflake>,
+    ) -> bool {
+        let shown = self.channel_box.clone().upcast::<gtk::Widget>();
+        let (pinned_heading, heading) = {
+            let list = self.dm_rows.borrow();
+            let Some(heading) = list.heading.clone().filter(|heading| heading.parent().as_ref() == Some(&shown)) else {
+                return false;
+            };
+            if !list.filled || list.above != above {
+                return false;
+            }
+            (list.pinned_heading.clone(), heading)
+        };
+        let ids: std::collections::HashSet<Snowflake> =
+            pinned.iter().chain(rows.iter()).map(|row| row.channel.id).collect();
+        self.dm_rows.borrow_mut().rows.retain(|id, (_, item, _)| {
+            let stays = ids.contains(id);
+            if !stays {
+                self.channel_box.remove(item);
+            }
+            stays
+        });
+        for (start, section) in [(pinned_heading, std::mem::take(pinned)), (Some(heading), std::mem::take(rows))] {
+            let mut before = start;
+            for row in section {
+                let old = self.dm_rows.borrow().rows.get(&row.channel.id).map(|(looks, item, _)| (*looks, item.clone()));
+                let item = match old {
+                    Some((looks, item)) if looks == row.looks() => {
+                        if item.prev_sibling() != before {
+                            self.channel_box.reorder_child_after(&item, before.as_ref());
+                        }
+                        item
+                    }
+                    old => {
+                        let item = self.dm_row(row, selected);
+                        self.channel_box.insert_child_after(&item, before.as_ref());
+                        if let Some((_, old)) = old {
+                            self.channel_box.remove(&old);
+                        }
+                        item
+                    }
+                };
+                before = Some(item.upcast());
+            }
+        }
+        true
     }
 
     fn render_guild_channels(self: &Rc<Self>, guild_id: Snowflake, selected: Option<Snowflake>) {

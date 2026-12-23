@@ -606,8 +606,9 @@ impl AppState {
         match cached {
             Some(apps) => fill(&apps),
             None => {
-                let spinner = gtk::Spinner::new();
-                spinner.start();
+                let spinner = crate::widgets::loader(28);
+                spinner.set_margin_top(24);
+                spinner.set_margin_bottom(24);
                 list.append(&spinner);
                 crate::video_setup::spawn_local(
                     self,

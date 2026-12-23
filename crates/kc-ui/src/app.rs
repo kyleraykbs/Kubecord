@@ -1758,8 +1758,7 @@ impl AppState {
                 _ => None,
             };
             if let Some(what) = busy {
-                let spinner = gtk::Spinner::new();
-                spinner.set_spinning(true);
+                let spinner = crate::widgets::loader(14);
                 spinner.set_tooltip_text(Some(what));
                 spinner.add_css_class("kc-account-spinner");
                 row.append(&spinner);

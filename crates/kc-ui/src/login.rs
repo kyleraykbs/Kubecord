@@ -390,7 +390,7 @@ impl LoginPage {
         label_row.set_title("Label (optional)");
         let label_list = boxed(&[label_row.upcast_ref()]);
 
-        let spinner = adw::Spinner::new();
+        let spinner = crate::widgets::loader(16);
         spinner.set_visible(false);
         let submit_label = gtk::Label::new(Some("Log In"));
         let submit_content = gtk::Box::new(gtk::Orientation::Horizontal, 8);

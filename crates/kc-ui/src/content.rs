@@ -1168,11 +1168,9 @@ impl AppState {
             return max_width(&frame, INVITE_WIDTH).upcast();
         }
 
-        let spinner = gtk::Spinner::new();
-        spinner.set_halign(gtk::Align::Center);
+        let spinner = crate::widgets::loader(24);
         spinner.set_margin_top(12);
         spinner.set_margin_bottom(12);
-        spinner.start();
         frame.append(&spinner);
 
         let Some((_, http, _)) = self.active() else {
