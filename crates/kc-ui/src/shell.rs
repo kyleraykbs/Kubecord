@@ -207,6 +207,8 @@ pub(crate) struct AppState {
     pub ui_tx: async_channel::Sender<UiEvent>,
     pub images: ImageCache,
     pub capture: RefCell<CapturePreferences>,
+    /// The Go Live that is running, as it was started and changed since.
+    pub live_stream: RefCell<Option<crate::share_menu::LiveStream>>,
     pub window_identifier: RefCell<Option<Arc<ashpd::WindowIdentifier>>>,
     pub chat: RefCell<ChatView>,
     pub show_members: Cell<bool>,
@@ -1103,6 +1105,7 @@ impl AppState {
             ui_tx,
             images,
             capture: RefCell::new(capture),
+            live_stream: RefCell::new(None),
             window_identifier: RefCell::new(None),
             chat: RefCell::new(ChatView::default()),
             show_members: Cell::new(true),

@@ -1515,9 +1515,9 @@ impl AppState {
             "Turn On Camera"
         }));
         self.voice_screen.set_tooltip_text(Some(if streaming {
-            "Stop Sharing"
+            "Stop Sharing (right-click for options)"
         } else {
-            "Share Your Screen"
+            "Share Your Screen (right-click for options)"
         }));
         if streaming {
             self.voice_screen.add_css_class("suggested-action");
@@ -1527,10 +1527,10 @@ impl AppState {
 
         let mut state = Vec::new();
         if camera {
-            state.push("Camera on");
+            state.push("Camera on".to_owned());
         }
         if streaming {
-            state.push("Sharing screen with desktop audio");
+            state.push(self.sharing_text());
         }
         if state.is_empty() {
             self.voice_status_label.set_visible(false);
@@ -2165,6 +2165,12 @@ impl AppState {
                     self.refresh_voice_view();
                 }
             }
+            UiEvent::StreamSwitched { account } => {
+                if let Some(live) = self.live_stream.borrow_mut().as_mut().filter(|live| live.account == account) {
+                    live.camera = false;
+                }
+                self.set_status("Now sharing your new choice");
+            }
             UiEvent::StreamStarted { account } => {
                 let started = {
                     let mut model = self.model.borrow_mut();
@@ -2189,6 +2195,7 @@ impl AppState {
             }
             UiEvent::StreamStopped { account } => {
                 self.own_stream_ended(account);
+                self.live_stream.borrow_mut().take_if(|live| live.account == account);
                 let stopped = {
                     let mut model = self.model.borrow_mut();
                     if let Some(session) = model.sessions.get_mut(&account)
@@ -2494,6 +2501,7 @@ fn event_label(event: &UiEvent) -> &'static str {
         UiEvent::CallRinging { .. } => "call-ringing",
         UiEvent::AccountChange { .. } => "account-change",
         UiEvent::Interaction { .. } => "interaction",
+        UiEvent::StreamSwitched { .. } => "stream-switched",
         UiEvent::StreamStarted { .. } => "stream-started",
         UiEvent::StreamStopped { .. } => "stream-stopped",
         UiEvent::StreamPreview { .. } => "stream-preview",

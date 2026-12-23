@@ -1,5 +1,6 @@
 //! Camera and screen capture to H.264 Annex-B access units.
 
+use crate::adapt::{BitrateController, Memory, Report};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -269,44 +270,35 @@ pub struct VideoSettings {
     /// Let the framerate follow the network too, between this and `fps`.
     /// Zero (or `fps` and above) keeps the framerate fixed.
     pub fps_floor: u32,
-    /// With an adapting framerate, the one used while the connection is
-    /// clean; `fps` is then the most it climbs to after a long clean
-    /// spell. Zero: `fps`. (The capture is built for `fps` and starts at
-    /// this.)
-    pub fps_target: u32,
-    /// With an adapting bitrate, the most it climbs to after a long clean
-    /// spell; `bitrate_kbps` is what it starts at and comes back to. Zero:
-    /// `bitrate_kbps`.
+    /// With an adapting bitrate, the most it climbs to; `bitrate_kbps` is
+    /// what it starts at. Zero: `bitrate_kbps`.
     pub bitrate_top_kbps: u32,
     /// With both adapting, which is kept longest.
     pub adapt_priority: AdaptPriority,
 }
 
-/// When both the bitrate and the framerate adapt, which gives way first.
+/// With the framerate adapting too, how readily it gives way when the
+/// bitrate comes down. (The bitrate itself always follows the network: held
+/// up, it would go on overloading the connection.)
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum AdaptPriority {
-    /// Both go down together.
+    /// In step with the bitrate.
     #[default]
     Balanced,
-    /// Keep the bitrate: the framerate goes down first, so each frame stays
-    /// sharp.
+    /// Early: fewer frames, each one sharp.
     Bitrate,
-    /// Keep the framerate: the bitrate goes down first, so motion stays
-    /// smooth.
+    /// Late: motion stays smooth, the picture softens first.
     Framerate,
 }
 
-/// Where the bitrate and the framerate stand in their ranges (1 at the
-/// top, 0 at the bottom) for the connection's `level`. With a priority,
-/// the other one takes the first half of the way down on its own.
-pub fn split_level(level: f64, priority: AdaptPriority) -> (f64, f64) {
+/// Where the framerate stands in its range (1 at the top, 0 at the bottom)
+/// for the bitrate's `level` in its own.
+pub fn framerate_level(level: f64, priority: AdaptPriority) -> f64 {
     let level = level.clamp(0.0, 1.0);
-    let upper = ((level - 0.5) * 2.0).max(0.0);
-    let lower = (level * 2.0).min(1.0);
     match priority {
-        AdaptPriority::Balanced => (level, level),
-        AdaptPriority::Bitrate => (lower, upper),
-        AdaptPriority::Framerate => (upper, lower),
+        AdaptPriority::Balanced => level,
+        AdaptPriority::Bitrate => ((level - 0.5) * 2.0).max(0.0),
+        AdaptPriority::Framerate => (level * 2.0).min(1.0),
     }
 }
 
@@ -321,6 +313,8 @@ const FRAMERATE_CHANGE_SPACING: Duration = Duration::from_secs(10);
 /// with a keyframe, and its keyframes are large (a third of a second of
 /// bitrate), so steps are gathered up rather than taken one by one.
 const HARDWARE_BITRATE_SPACING: Duration = Duration::from_secs(10);
+/// The same when it comes down: packets are being lost meanwhile.
+const HARDWARE_CUT_SPACING: Duration = Duration::from_secs(3);
 
 /// Whether a change last made at `changed` may be followed by another.
 fn spaced(changed: Option<Instant>, spacing: Duration) -> bool {
@@ -350,8 +344,8 @@ struct Adaptation {
     /// the controller still runs, to steer the framerate.)
     bitrate: bool,
     follows_estimate: bool,
-    /// The framerate's range, when it adapts: lowest, target, highest.
-    fps: Option<(u32, u32, u32)>,
+    /// The framerate's range, when it adapts: lowest, highest.
+    fps: Option<(u32, u32)>,
     current_fps: u32,
     fps_changed: Option<Instant>,
     /// With both adapting, which gives way first.
@@ -359,133 +353,9 @@ struct Adaptation {
     /// The bitrate the encoder was last given.
     applied_kbps: u32,
     bitrate_changed: Option<Instant>,
-    /// The least time between changes of bitrate.
-    bitrate_spacing: Duration,
-}
-
-/// Follows how the network treats the video and picks a bitrate for it:
-/// down quickly when packets are lost in numbers, back up slowly when the
-/// connection has been clean. The occasional small burst of loss that any
-/// connection has does not count as trouble.
-#[derive(Clone, Debug)]
-pub struct BitrateController {
-    /// Where it sits while the connection is clean.
-    target: u32,
-    floor: u32,
-    /// The most it climbs to after a long clean spell.
-    top: u32,
-    current: u32,
-    /// Recent reports, as (sent, lost).
-    recent: std::collections::VecDeque<(u32, u32)>,
-}
-
-impl BitrateController {
-    /// Loss in one report that means the connection is over its limit.
-    const TROUBLE: f64 = 0.02;
-    /// Loss over `CLEAN_REPORTS` reports below which it has room again.
-    const CLEAN: f64 = 0.008;
-    const CLEAN_REPORTS: usize = 5;
-    /// Clean reports needed per step above the target: a long clean spell
-    /// (30 s), so it only goes past what was asked for on a connection
-    /// that has shown it has room.
-    const CLEAN_REPORTS_ABOVE: usize = 15;
-
-    pub fn new(target_kbps: u32) -> Self {
-        Self::with_floor(target_kbps, 0)
-    }
-
-    /// Adapts between `floor_kbps` and `target_kbps`; a floor of zero is
-    /// three tenths of the target.
-    pub fn with_floor(target_kbps: u32, floor_kbps: u32) -> Self {
-        Self::with_range(floor_kbps, target_kbps, target_kbps)
-    }
-
-    /// Starts at `target_kbps`, drops toward `floor_kbps` (zero: three
-    /// tenths of the target) on loss, and climbs above the target toward
-    /// `top_kbps` only after a long clean spell.
-    pub fn with_range(floor_kbps: u32, target_kbps: u32, top_kbps: u32) -> Self {
-        let floor = match floor_kbps {
-            0 => (target_kbps * 3 / 10).max(300),
-            floor => floor,
-        };
-        Self {
-            target: target_kbps,
-            floor: floor.min(target_kbps),
-            top: top_kbps.max(target_kbps),
-            current: target_kbps,
-            recent: Default::default(),
-        }
-    }
-
-    pub fn current(&self) -> u32 {
-        self.current
-    }
-
-    /// The range below the target: `(floor, target)`.
-    pub fn range(&self) -> (u32, u32) {
-        (self.floor, self.target)
-    }
-
-    /// Where it stands between the floor and the target: 1 at the target
-    /// (or above), 0 at the floor.
-    pub fn level(&self) -> f64 {
-        if self.target <= self.floor {
-            return 1.0;
-        }
-        (f64::from(self.current.saturating_sub(self.floor)) / f64::from(self.target - self.floor))
-            .min(1.0)
-    }
-
-    /// How far above the target it has climbed: 0 at the target (or
-    /// below), 1 at the top.
-    pub fn headroom(&self) -> f64 {
-        if self.top <= self.target {
-            return 0.0;
-        }
-        f64::from(self.current.saturating_sub(self.target)) / f64::from(self.top - self.target)
-    }
-
-    /// Takes one report; returns the new bitrate when it changes.
-    /// `ceiling_kbps` is the receiver's estimate of what fits (zero if
-    /// unknown).
-    pub fn report(&mut self, sent: u32, lost: u32, ceiling_kbps: u32) -> Option<u32> {
-        if sent < 50 {
-            // Too little sent to judge by.
-            return None;
-        }
-        let before = self.current;
-        let loss = f64::from(lost) / f64::from(sent);
-        if loss >= Self::TROUBLE {
-            self.current = (self.current * 85 / 100).max(self.floor);
-            self.recent.clear();
-        } else {
-            self.recent.push_back((sent, lost));
-            // Back to the target readily; past it only after a long spell.
-            let (needed, limit) = if self.current < self.target {
-                (Self::CLEAN_REPORTS, self.target)
-            } else {
-                (Self::CLEAN_REPORTS_ABOVE, self.top)
-            };
-            if self.recent.len() >= needed {
-                let (sent, lost) = self
-                    .recent
-                    .iter()
-                    .fold((0u64, 0u64), |(s, l), (sent, lost)| {
-                        (s + u64::from(*sent), l + u64::from(*lost))
-                    });
-                if (lost as f64) < sent as f64 * Self::CLEAN && self.current < limit {
-                    self.current = (self.current * 110 / 100).max(self.current + 1).min(limit);
-                }
-                // One step up per run of clean reports.
-                self.recent.clear();
-            }
-        }
-        if ceiling_kbps > 0 {
-            let ceiling = (ceiling_kbps * 95 / 100).max(self.floor);
-            self.current = self.current.min(ceiling.max(self.floor));
-        }
-        (self.current != before).then_some(self.current)
-    }
+    /// The encoder starts afresh at every change of bitrate, so they are
+    /// spaced out.
+    hardware: bool,
 }
 
 /// The format a camera is asked for.
@@ -532,7 +402,6 @@ impl Default for VideoSettings {
             bitrate_floor_kbps: 0,
             bitrate_follows_estimate: true,
             fps_floor: 0,
-            fps_target: 0,
             bitrate_top_kbps: 0,
             adapt_priority: AdaptPriority::Balanced,
         }
@@ -743,7 +612,7 @@ fn screen_description(settings: &VideoSettings, hardware: bool) -> String {
          ! queue max-size-buffers=8{leaky} \
          ! videoconvert \
          ! videoscale \
-         ! capsfilter caps=video/x-raw,format={format},width={width},height={height} \
+         ! capsfilter name=size caps=video/x-raw,format={format},width={width},height={height} \
          ! {encoder} \
          ! h264parse config-interval=-1 \
          ! capsfilter caps=video/x-h264,profile=constrained-baseline,stream-format=byte-stream,alignment=au \
@@ -1063,18 +932,11 @@ impl VideoSource {
 
     /// Lets the capture follow the network as `settings` ask: the bitrate
     /// (when it is automatic), the framerate (when it has a range), both
-    /// or neither.
-    pub fn adapt(&self, settings: &VideoSettings) {
-        let top_fps = settings.fps;
-        let target_fps = match settings.fps_target {
-            0 => top_fps,
-            target => target.min(top_fps),
-        };
-        let fps = (settings.fps_floor > 0 && settings.fps_floor < top_fps).then_some((
-            settings.fps_floor,
-            target_fps.max(settings.fps_floor),
-            top_fps,
-        ));
+    /// or neither. `memory` is what an earlier capture learned of the
+    /// connection; this one's own is kept otherwise.
+    pub fn adapt(&self, settings: &VideoSettings, memory: Option<Memory>) {
+        let fps = (settings.fps_floor > 0 && settings.fps_floor < settings.fps)
+            .then_some((settings.fps_floor, settings.fps));
         let controller = if settings.adaptive_bitrate {
             BitrateController::with_range(
                 settings.bitrate_floor_kbps,
@@ -1084,36 +946,68 @@ impl VideoSource {
         } else {
             // A fixed bitrate: the controller only steers the framerate,
             // in units of its own.
-            BitrateController::with_range(300, 1000, 2000)
+            BitrateController::with_range(300, 1000, 1000)
         };
-        // The capture is built for the highest framerate and starts at the
-        // target.
-        let mut current_fps = top_fps;
-        if let Some((_, target, _)) = fps
-            && target < top_fps
-            && self.set_framerate(target)
-        {
-            current_fps = target;
+        let Ok(mut slot) = self.adaptation.lock() else {
+            return;
+        };
+        let controller = match memory.or_else(|| slot.as_ref().filter(|before| before.bitrate).map(|before| before.controller.memory().clone())) {
+            Some(memory) if settings.adaptive_bitrate => controller.remember(memory),
+            _ => controller,
+        };
+        let applied_kbps = if settings.adaptive_bitrate {
+            controller.current()
+        } else {
+            settings.bitrate_kbps
+        };
+        if applied_kbps != settings.bitrate_kbps || slot.is_some() {
+            self.set_bitrate(applied_kbps);
         }
-        let adaptation = (settings.adaptive_bitrate || fps.is_some()).then_some(Adaptation {
+        *slot = (settings.adaptive_bitrate || fps.is_some()).then(|| Adaptation {
             controller,
             bitrate: settings.adaptive_bitrate,
             follows_estimate: settings.bitrate_follows_estimate,
             fps,
-            current_fps,
+            current_fps: settings.fps,
             fps_changed: None,
             priority: settings.adapt_priority,
-            applied_kbps: settings.bitrate_kbps,
+            applied_kbps,
             bitrate_changed: None,
-            bitrate_spacing: if self.encodes_in_hardware() {
-                HARDWARE_BITRATE_SPACING
-            } else {
-                Duration::ZERO
-            },
+            hardware: self.encodes_in_hardware(),
         });
-        if let Ok(mut slot) = self.adaptation.lock() {
-            *slot = adaptation;
+    }
+
+    /// What was learned of the connection, for the capture after this one.
+    pub fn memory(&self) -> Option<Memory> {
+        let slot = self.adaptation.lock().ok()?;
+        slot.as_ref().filter(|adaptation| adaptation.bitrate).map(|adaptation| adaptation.controller.memory().clone())
+    }
+
+    /// Changes the picture's size, framerate and bitrate, and how they
+    /// adapt, while the capture runs. (The encoder and a camera's size stay
+    /// as they were built.)
+    pub fn retune(&self, settings: &VideoSettings) {
+        self.set_size(settings.width, settings.height);
+        self.set_framerate(settings.fps);
+        self.set_bitrate(settings.bitrate_kbps);
+        self.set_keyframe_gap(Duration::from_secs(u64::from(settings.keyframe_gap_secs)));
+        self.adapt(settings, None);
+        self.force_keyframe();
+    }
+
+    /// Changes the size a screen is sent in: the scaler ahead of the
+    /// encoder is renegotiated.
+    fn set_size(&self, width: u32, height: u32) {
+        let Some(size) = self.pipeline.by_name("size") else {
+            return;
+        };
+        self.hold_source_format();
+        let mut caps = size.property::<gst::Caps>("caps");
+        for structure in caps.make_mut().iter_mut() {
+            structure.set("width", width as i32);
+            structure.set("height", height as i32);
         }
+        size.set_property("caps", &caps);
     }
 
     /// Where an adapting capture stands: the bitrate it aims for (when
@@ -1128,64 +1022,44 @@ impl VideoSource {
         }
     }
 
-    /// How the network treated the video lately (see
-    /// [`BitrateController::report`]); changes the encoder's bitrate and
-    /// the framerate when that calls for it. Does nothing unless the
-    /// capture adapts.
-    pub fn network_report(&self, sent: u32, lost: u32, estimate_kbps: u32) {
+    /// How the network treated the video lately (see [`crate::adapt`]);
+    /// changes the encoder's bitrate and the framerate when that calls for
+    /// it. Does nothing unless the capture adapts.
+    pub fn network_report(&self, mut report: Report) {
         let Ok(mut slot) = self.adaptation.lock() else {
             return;
         };
         let Some(adaptation) = slot.as_mut() else {
             return;
         };
-        let ceiling = if adaptation.follows_estimate {
-            estimate_kbps
-        } else {
-            0
-        };
-        adaptation.controller.report(sent, lost, ceiling);
-        // A priority only means something when both adapt.
-        let priority = if adaptation.bitrate && adaptation.fps.is_some() {
-            adaptation.priority
-        } else {
-            AdaptPriority::Balanced
-        };
-        let (bitrate_level, fps_level) = split_level(adaptation.controller.level(), priority);
-        // Above the target both climb together, toward their highest.
-        let headroom = adaptation.controller.headroom();
-        if adaptation.bitrate {
-            let (floor, target) = adaptation.controller.range();
-            let kbps = if headroom > 0.0 {
-                adaptation.controller.current()
-            } else {
-                floor + (bitrate_level * f64::from(target - floor)).round() as u32
-            };
-            if kbps != adaptation.applied_kbps
-                && spaced(adaptation.bitrate_changed, adaptation.bitrate_spacing)
-            {
-                tracing::info!(
-                    from_kbps = adaptation.applied_kbps,
-                    to_kbps = kbps,
-                    sent,
-                    lost,
-                    ceiling_kbps = ceiling,
-                    ?priority,
-                    "video bitrate adapted"
-                );
-                adaptation.applied_kbps = kbps;
-                adaptation.bitrate_changed = Some(Instant::now());
-                self.set_bitrate(kbps);
-            }
+        if !adaptation.follows_estimate {
+            report.ceiling_kbps = 0;
         }
-        let Some((min, target, max)) = adaptation.fps else {
+        adaptation.controller.report(report);
+        let kbps = adaptation.controller.current();
+        let spacing = match (adaptation.hardware, kbps < adaptation.applied_kbps) {
+            (false, _) => Duration::ZERO,
+            (true, true) => HARDWARE_CUT_SPACING,
+            (true, false) => HARDWARE_BITRATE_SPACING,
+        };
+        if adaptation.bitrate && kbps != adaptation.applied_kbps && spaced(adaptation.bitrate_changed, spacing) {
+            tracing::info!(
+                from_kbps = adaptation.applied_kbps,
+                to_kbps = kbps,
+                ?report,
+                memory = ?adaptation.controller.memory(),
+                "video bitrate adapted"
+            );
+            adaptation.applied_kbps = kbps;
+            adaptation.bitrate_changed = Some(Instant::now());
+            self.set_bitrate(kbps);
+        }
+        let Some((min, max)) = adaptation.fps else {
             return;
         };
-        let wanted = if headroom > 0.0 {
-            framerate_for(headroom, target, max)
-        } else {
-            framerate_for(fps_level, min, target)
-        };
+        // A priority only means something when both adapt.
+        let priority = if adaptation.bitrate { adaptation.priority } else { AdaptPriority::Balanced };
+        let wanted = framerate_for(framerate_level(adaptation.controller.level(), priority), min, max);
         if wanted != adaptation.current_fps
             && spaced(adaptation.fps_changed, FRAMERATE_CHANGE_SPACING)
             && self.set_framerate(wanted)
@@ -1263,7 +1137,6 @@ impl VideoSource {
         true
     }
 
-    /// Changes the encoder's bitrate while it runs.
     /// True when the VA-API encoder is the one running.
     fn encodes_in_hardware(&self) -> bool {
         self.pipeline
@@ -1272,6 +1145,7 @@ impl VideoSource {
             .is_some_and(|factory| factory.name() == "vah264enc")
     }
 
+    /// Changes the encoder's bitrate while it runs.
     fn set_bitrate(&self, kbps: u32) {
         if let Some(encoder) = self.pipeline.by_name("enc")
             && encoder.find_property("bitrate").is_some()
@@ -1703,32 +1577,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn bitrate_backs_off_on_heavy_loss_and_climbs_back_when_clean() {
-        let mut controller = BitrateController::new(4000);
-        // The odd small burst is not trouble.
-        assert_eq!(controller.report(1000, 5, 0), None);
-        // Two percent is: down fifteen percent each time, to a floor.
-        assert_eq!(controller.report(1000, 25, 0), Some(3400));
-        assert_eq!(controller.report(1000, 40, 0), Some(2890));
-        for _ in 0..20 {
-            controller.report(1000, 100, 0);
-        }
-        assert_eq!(controller.current(), 1200);
-        // Clean for five reports: one step up; then back to the target.
-        for _ in 0..4 {
-            assert_eq!(controller.report(1000, 2, 0), None);
-        }
-        assert_eq!(controller.report(1000, 2, 0), Some(1320));
-        for _ in 0..200 {
-            controller.report(1000, 0, 0);
-        }
-        assert_eq!(controller.current(), 4000);
-        // The receiver's estimate caps it; too little sent says nothing.
-        assert_eq!(controller.report(1000, 0, 3000), Some(2850));
-        assert_eq!(controller.report(10, 10, 0), None);
-    }
-
     /// With nobody asking, a keyframe still goes out when none has for the
     /// set time; with no such time set, only the first frame is one.
     #[test]
@@ -1809,68 +1657,17 @@ mod tests {
     }
 
     #[test]
-    fn a_priority_decides_which_gives_way_first() {
+    fn a_priority_decides_how_soon_the_framerate_gives_way() {
         use AdaptPriority::*;
-        // Clean, and at the very bottom: the same whatever the priority.
         for priority in [Balanced, Bitrate, Framerate] {
-            assert_eq!(split_level(1.0, priority), (1.0, 1.0));
-            assert_eq!(split_level(0.0, priority), (0.0, 0.0));
+            assert_eq!(framerate_level(1.0, priority), 1.0);
+            assert_eq!(framerate_level(0.0, priority), 0.0);
         }
-        // Three quarters of the way up: Balanced lowers both a little; a
-        // priority keeps its own at the top and lowers the other by half.
-        assert_eq!(split_level(0.75, Balanced), (0.75, 0.75));
-        assert_eq!(split_level(0.75, Bitrate), (1.0, 0.5));
-        assert_eq!(split_level(0.75, Framerate), (0.5, 1.0));
-        // A quarter of the way: the other is at its bottom, and the kept
-        // one is on its way down.
-        assert_eq!(split_level(0.25, Bitrate), (0.5, 0.0));
-        assert_eq!(split_level(0.25, Framerate), (0.0, 0.5));
-    }
-
-    #[test]
-    fn the_target_is_kept_and_the_top_reached_only_after_a_long_clean_spell() {
-        let mut controller = BitrateController::with_range(2000, 4000, 8000);
-        assert_eq!(controller.current(), 4000);
-        assert_eq!((controller.level(), controller.headroom()), (1.0, 0.0));
-        // Ten seconds clean is not enough to go past the target.
-        for _ in 0..5 {
-            controller.report(1000, 0, 0);
-        }
-        assert_eq!(controller.current(), 4000);
-        // Thirty seconds is: one step up.
-        for _ in 0..10 {
-            controller.report(1000, 0, 0);
-        }
-        assert_eq!(controller.current(), 4400);
-        assert!(controller.headroom() > 0.0);
-        // A long clean run reaches the top and stops there.
-        for _ in 0..600 {
-            controller.report(1000, 0, 0);
-        }
-        assert_eq!((controller.current(), controller.headroom()), (8000, 1.0));
-        // Loss brings it down past the target toward the floor; it comes
-        // back to the target readily.
-        for _ in 0..20 {
-            controller.report(1000, 100, 0);
-        }
-        assert_eq!(controller.current(), 2000);
-        for _ in 0..40 {
-            controller.report(1000, 0, 0);
-        }
-        assert_eq!(controller.current(), 4000);
-    }
-
-    #[test]
-    fn a_bitrate_range_set_by_hand_is_kept_to() {
-        let mut controller = BitrateController::with_floor(6000, 2000);
-        assert_eq!(controller.level(), 1.0);
-        for _ in 0..30 {
-            controller.report(1000, 100, 0);
-        }
-        assert_eq!(controller.current(), 2000);
-        assert_eq!(controller.level(), 0.0);
-        // A floor above the top is the top.
-        assert_eq!(BitrateController::with_floor(1000, 5000).current(), 1000);
+        assert_eq!(framerate_level(0.75, Balanced), 0.75);
+        assert_eq!(framerate_level(0.75, Bitrate), 0.5);
+        assert_eq!(framerate_level(0.75, Framerate), 1.0);
+        assert_eq!(framerate_level(0.25, Bitrate), 0.0);
+        assert_eq!(framerate_level(0.25, Framerate), 0.5);
     }
 
     /// The framerate of a running capture drops and comes back as the
@@ -1906,7 +1703,7 @@ mod tests {
             |_| Ok(()),
         )
         .unwrap();
-        source.adapt(&settings);
+        source.adapt(&settings, None);
         let count = |seconds: u64| {
             std::thread::sleep(Duration::from_millis(600));
             frames.lock().unwrap().clear();
@@ -1918,11 +1715,11 @@ mod tests {
             )
         };
         let (full, full_ms) = count(2);
-        // Heavy loss: the first report takes it one step down, to 24. More
+        // Heavy loss: the first report takes it two steps down, to 20. More
         // reports change nothing yet: changes are spaced out, since each
         // one costs a keyframe.
         for _ in 0..30 {
-            source.network_report(1000, 100, 0);
+            source.network_report(Report { sent: 1000, lost: 100, ..Report::default() });
         }
         let (low, low_ms) = count(2);
         drop(source);
@@ -1932,10 +1729,75 @@ mod tests {
         );
         assert_eq!(full_ms, 33);
         assert!(
-            (22..=26).contains(&low),
-            "expected about 24 fps, got {low} (hardware: {hardware})"
+            (18..=22).contains(&low),
+            "expected about 20 fps, got {low} (hardware: {hardware})"
         );
-        assert_eq!(low_ms, 41);
+        assert_eq!(low_ms, 50);
+    }
+
+    /// Size, framerate and bitrate change while the capture runs, and the
+    /// frames keep coming, the next a whole one at the new size.
+    #[test]
+    fn a_running_capture_takes_new_settings() {
+        gst::init().unwrap();
+        for hardware in [false, true] {
+            if hardware && gst::ElementFactory::find("vah264enc").is_none() {
+                continue;
+            }
+            let settings = VideoSettings {
+                encoder: EncoderPreference::Cpu,
+                width: 1280,
+                height: 720,
+                fps: 30,
+                ..VideoSettings::default()
+            };
+            let description = screen_description(&settings, hardware).replace(
+                "pipewiresrc name=src do-timestamp=true keepalive-time=1000 resend-last=true",
+                "videotestsrc is-live=true name=src",
+            );
+            let frames = Arc::new(Mutex::new(Vec::<Vec<u8>>::new()));
+            let seen = frames.clone();
+            let source = VideoSource::start_pipeline_with(
+                &description,
+                33,
+                move |frame: EncodedFrame| seen.lock().unwrap().push(frame.data),
+                |_| Ok(()),
+            )
+            .unwrap();
+            source.adapt(&settings, None);
+            std::thread::sleep(Duration::from_millis(1500));
+            assert!(!frames.lock().unwrap().is_empty());
+            source.retune(&VideoSettings {
+                width: 854,
+                height: 480,
+                fps: 15,
+                bitrate_kbps: 1000,
+                ..settings
+            });
+            std::thread::sleep(Duration::from_millis(1000));
+            frames.lock().unwrap().clear();
+            source.force_keyframe();
+            std::thread::sleep(Duration::from_secs(2));
+            let failure = source.failed();
+            let caps = source
+                .pipeline
+                .by_name("sink")
+                .and_then(|sink| sink.static_pad("sink"))
+                .and_then(|pad| pad.current_caps())
+                .unwrap();
+            let encoded = caps.structure(0).unwrap();
+            let size = (encoded.get::<i32>("width").unwrap(), encoded.get::<i32>("height").unwrap());
+            drop(source);
+            let frames = frames.lock().unwrap();
+            assert!(failure.is_none(), "{failure:?} (hardware: {hardware})");
+            assert!(
+                (26..=34).contains(&frames.len()),
+                "{} frames in 2 s at 15 fps (hardware: {hardware})",
+                frames.len()
+            );
+            assert_eq!(size, (854, 480), "hardware: {hardware}");
+            assert!(frames.iter().any(|frame| is_keyframe(frame)));
+        }
     }
 
     /// What either encoder sends is what a receiver keeps: no SPS it would
@@ -2052,10 +1914,10 @@ mod tests {
                 |_| Ok(()),
             )
             .unwrap();
-            source.adapt(&settings);
+            source.adapt(&settings, None);
             let mut seen = vec![4000];
             for _ in 0..3 {
-                source.network_report(1000, 100, 0);
+                source.network_report(Report { sent: 1000, lost: 100, ..Report::default() });
                 let kbps = source.adapted().0.unwrap();
                 if seen.last() != Some(&kbps) {
                     seen.push(kbps);
@@ -2107,7 +1969,6 @@ mod tests {
                 width: 640,
                 height: 360,
                 fps: 30,
-                fps_target: 24,
                 fps_floor: 10,
                 adaptive_bitrate: false,
                 ..VideoSettings::default()
@@ -2127,26 +1988,34 @@ mod tests {
                 |_| Ok(()),
             )
             .unwrap();
-            source.adapt(&settings);
+            source.adapt(&settings, None);
             std::thread::sleep(Duration::from_secs(2));
             let before = frames.swap(0, Ordering::Relaxed);
-            source.network_report(1000, 100, 0);
+            source.network_report(Report { sent: 1000, lost: 100, ..Report::default() });
             std::thread::sleep(Duration::from_millis(1000));
             frames.store(0, Ordering::Relaxed);
             std::thread::sleep(Duration::from_secs(2));
             let after = frames.load(Ordering::Relaxed);
+            // And through new settings: smaller, slower.
+            source.retune(&VideoSettings { width: 320, height: 180, fps: 15, ..settings });
+            std::thread::sleep(Duration::from_millis(1000));
+            frames.store(0, Ordering::Relaxed);
+            std::thread::sleep(Duration::from_secs(2));
+            let retuned = frames.load(Ordering::Relaxed);
+            println!("frames in 2 s at the new settings (15 fps): {retuned}");
             let failure = source.failure.lock().unwrap().clone();
             drop(source);
+            assert!((24..=36).contains(&retuned), "{retuned} frames, {failure:?}");
             (before, after, failure)
         });
         let _ = provider.kill();
         let _ = provider.wait();
         let (before, after, failure) = outcome.expect("the test source did not appear");
         println!("frames in 2 s before the change: {before}, after: {after}, error: {failure:?}");
-        // About 48 at the target of 24, then about 40 a step down (20).
+        // About 60 at 30, then about 40 after heavy loss (20).
         assert!(
-            (42..=52).contains(&before),
-            "capture never ran at its target: {before}"
+            (52..=64).contains(&before),
+            "capture never ran at its full rate: {before}"
         );
         assert!(
             after > 30,

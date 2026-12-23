@@ -16,6 +16,7 @@ use crate::widgets::{
     avatar_with_status, clear_box, empty_state, icon_button, label, status_label,
 };
 
+#[derive(Hash)]
 struct FriendRow {
     id: Snowflake,
     name: String,
@@ -24,6 +25,52 @@ struct FriendRow {
     status: String,
     summary: Option<String>,
     kind: u8,
+}
+
+/// The friends list on screen, so a change redraws the rows it changed.
+struct Shown {
+    tab: FriendsTab,
+    /// The account it is of.
+    account: Option<crate::session::AccountId>,
+    /// The Removals button is there.
+    removals: bool,
+    count: gtk::Label,
+    list: gtk::ListBox,
+    /// How many have rows (more as it is scrolled), and how many there are.
+    limit: usize,
+    total: usize,
+    /// The rows, in order: whose, a hash of what each shows, and the row.
+    rows: Vec<(Snowflake, u64, adw::ActionRow)>,
+}
+
+thread_local! {
+    static SHOWN: std::cell::RefCell<Option<Shown>> = const { std::cell::RefCell::new(None) };
+}
+
+fn looks(row: &FriendRow) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    row.hash(&mut hasher);
+    hasher.finish()
+}
+
+/// The friends in the list, and their rows (for the `long-lists` demo).
+pub(crate) fn shown_friends() -> Vec<u64> {
+    SHOWN.with_borrow(|shown| shown.iter().flat_map(|shown| &shown.rows).map(|(id, _, _)| id.get()).collect())
+}
+
+pub(crate) fn shown_rows() -> Vec<adw::ActionRow> {
+    SHOWN.with_borrow(|shown| shown.iter().flat_map(|shown| &shown.rows).map(|(_, _, row)| row.clone()).collect())
+}
+
+fn heading(tab: FriendsTab, count: usize) -> String {
+    let name = match tab {
+        FriendsTab::Online => "ONLINE",
+        FriendsTab::All => "ALL FRIENDS",
+        FriendsTab::Pending => "PENDING",
+        FriendsTab::Blocked => "BLOCKED",
+    };
+    format!("{name} — {count}")
 }
 
 impl AppState {
@@ -51,8 +98,8 @@ impl AppState {
     pub(crate) fn render_friends(self: &Rc<Self>) {
         // Drawn now: a queued redraw has nothing left to do.
         self.friends_redraw_queued.set(false);
-        clear_box(&self.friends_box);
         let Some(tab) = self.with_session(|session| session.friends_tab) else {
+            clear_box(&self.friends_box);
             return;
         };
 
@@ -86,6 +133,15 @@ impl AppState {
                 })
             })
             .unwrap_or_default();
+
+        // The tab on screen keeps its rows, but for those that changed: built
+        // again whole at every friend's status, it held the window (and lost
+        // what was typed above it).
+        if self.update_friends(tab, &rows) {
+            return;
+        }
+        SHOWN.take();
+        clear_box(&self.friends_box);
 
         // Tabs.
         let tabs = gtk::Box::new(gtk::Orientation::Horizontal, 0);
@@ -187,13 +243,7 @@ impl AppState {
             return;
         }
 
-        let heading = match tab {
-            FriendsTab::Online => "ONLINE",
-            FriendsTab::All => "ALL FRIENDS",
-            FriendsTab::Pending => "PENDING",
-            FriendsTab::Blocked => "BLOCKED",
-        };
-        let count = label(&format!("{heading} — {}", rows.len()), &["kc-category"]);
+        let count = label(&heading(tab, rows.len()), &["kc-category"]);
         count.set_margin_start(20);
         count.set_margin_bottom(6);
         self.friends_box.append(&count);
@@ -205,47 +255,79 @@ impl AppState {
         list.set_margin_end(16);
         list.set_margin_bottom(16);
         self.friends_box.append(&list);
-        // Shown from the top, a screenful now and the rest a batch at a
-        // time between frames: hundreds of friends built at once held the
-        // window still. Scrolled down, the list is built whole so it does
-        // not shrink under the reader. A redraw meanwhile takes the list
-        // off the page, which stops the filling of this one.
-        const FIRST: usize = 30;
-        const BATCH: usize = 40;
-        // Only a tab newly shown fills in batches; a redraw of the tab on
-        // screen (a presence change) is built whole, so it doesn't shrink
-        // and jump under the reader.
-        thread_local! {
-            static SHOWN: std::cell::Cell<Option<FriendsTab>> = const { std::cell::Cell::new(None) };
-        }
-        let fresh = SHOWN.replace(Some(tab)) != Some(tab);
-        let first = crate::widgets::rows_now(rows.len(), fresh, FIRST);
-        let mut rows = rows.into_iter();
-        for row in rows.by_ref().take(first) {
-            list.append(&self.friend_row(&row));
-        }
-        let rest: Vec<FriendRow> = rows.collect();
-        if rest.is_empty() {
-            return;
-        }
-        let rest = std::cell::RefCell::new(rest.into_iter());
-        let app = self.clone();
-        gtk::glib::idle_add_local(move || {
-            if list.parent().is_none() {
-                return gtk::glib::ControlFlow::Break;
+        SHOWN.set(Some(Shown {
+            tab,
+            account: self.model.borrow().active,
+            removals: self.capture.borrow().relationship_notifier,
+            count,
+            list,
+            limit: crate::widgets::LIST_FIRST,
+            total: 0,
+            rows: Vec::new(),
+        }));
+        self.update_friends(tab, &rows);
+    }
+
+    /// Makes the list on screen show `rows`. False when it is not a list of
+    /// this tab, or there is nobody to list.
+    fn update_friends(self: &Rc<Self>, tab: FriendsTab, rows: &[FriendRow]) -> bool {
+        let account = self.model.borrow().active;
+        let removals = self.capture.borrow().relationship_notifier;
+        SHOWN.with_borrow_mut(|shown| {
+            let Some(shown) = shown.as_mut().filter(|shown| {
+                (shown.tab, shown.account, shown.removals) == (tab, account, removals)
+                    && shown.list.parent().is_some()
+                    && !rows.is_empty()
+            }) else {
+                return false;
+            };
+            shown.total = rows.len();
+            shown.count.set_label(&heading(tab, rows.len()));
+            let rows = &rows[..rows.len().min(shown.limit)];
+            let wanted: std::collections::HashSet<Snowflake> = rows.iter().map(|row| row.id).collect();
+            shown.rows.retain(|(id, _, row)| {
+                let stays = wanted.contains(id);
+                if !stays {
+                    shown.list.remove(row);
+                }
+                stays
+            });
+            for (at, friend) in rows.iter().enumerate() {
+                let looks = looks(friend);
+                let old = shown.rows.iter().position(|(id, _, _)| *id == friend.id);
+                if old == Some(at) && shown.rows[at].1 == looks {
+                    continue;
+                }
+                let kept = old.map(|old| {
+                    let (_, before, row) = shown.rows.remove(old);
+                    shown.list.remove(&row);
+                    (before, row)
+                });
+                let row = match kept {
+                    Some((before, row)) if before == looks => row,
+                    _ => self.friend_row(friend),
+                };
+                shown.list.insert(&row, at as i32);
+                shown.rows.insert(at, (friend.id, looks, row));
             }
-            let mut rest = rest.borrow_mut();
-            let mut added = 0;
-            for row in rest.by_ref().take(BATCH) {
-                list.append(&app.friend_row(&row));
-                added += 1;
-            }
-            if added < BATCH {
-                gtk::glib::ControlFlow::Break
-            } else {
-                gtk::glib::ControlFlow::Continue
-            }
+            true
+        })
+    }
+
+    /// The Friends page was scrolled near its end: more rows, if it has any.
+    pub(crate) fn more_friends(self: &Rc<Self>) {
+        let more = SHOWN.with_borrow_mut(|shown| {
+            shown.as_mut().is_some_and(|shown| {
+                let more = shown.limit < shown.total && shown.list.is_mapped();
+                if more {
+                    shown.limit += crate::widgets::LIST_MORE;
+                }
+                more
+            })
         });
+        if more {
+            self.render_friends();
+        }
     }
 
     fn friend_row(self: &Rc<Self>, friend: &FriendRow) -> adw::ActionRow {

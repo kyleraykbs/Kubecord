@@ -34,6 +34,9 @@
 //!   `rail-sorted`: the same, sorted by use with two items pinned.
 //! - `stream-viewers`: you and Ada live, with people watching each stream
 //!   (their faces on the stream tiles), and the rail's voice badge.
+//! - `call-menus`: opens each menu of the call bar and times it.
+//! - `share-menu`, `share-settings`: sharing a screen, with the share
+//!   button's menu, or all the stream's settings, open.
 //! - `stream-menu`: watching Ada's screen share; her user menu (saved like
 //!   the other menus) offers Stop Watching and a Stream Volume slider.
 //! - `mod-menu`, `mod-menu-higher`, `mod-move`: the user menu (saved to
@@ -1465,7 +1468,7 @@ impl AppState {
                     app.side_chat_toggle.set_active(true);
                 });
             }
-            "voice-joined" => {
+            "voice-joined" | "share-menu" | "share-settings" | "call-menus" => {
                 store.apply(
                     "VOICE_STATE_UPDATE",
                     &json!({"user_id": ME.to_string(), "channel_id": LOUNGE.to_string(),
@@ -1486,9 +1489,37 @@ impl AppState {
                 if let Some(lounge) = channel(LOUNGE) {
                     self.open_channel(lounge);
                 }
+                if mode.starts_with("share-") {
+                    // Sharing, with the share button's menu or dialog open.
+                    self.with_session_mut(|session| {
+                        if let Some(voice) = &mut session.voice {
+                            voice.streaming = true;
+                        }
+                    });
+                    let account = self.model.borrow().active;
+                    *self.live_stream.borrow_mut() = account.map(|account| crate::share_menu::LiveStream {
+                        account,
+                        prefs: self.capture.borrow().clone(),
+                        camera: false,
+                    });
+                }
                 self.render_voice_panel();
                 // The call controls, as hovering the call shows them.
                 self.call_bar.show_now();
+                if mode == "call-menus" {
+                    self.demo_call_menus();
+                }
+                if mode == "share-settings" {
+                    self.show_live_settings();
+                } else if mode == "share-menu" {
+                    let app = self.clone();
+                    glib::timeout_add_local_once(Duration::from_millis(1200), move || {
+                        app.call_bar.show_now();
+                        if let Some(menu) = app.call_bar.open_share_menu() {
+                            save_menu(menu);
+                        }
+                    });
+                }
             }
             "profile" => {
                 // Ada's profile: on her phone and the web (the phone for a
@@ -2299,6 +2330,8 @@ impl AppState {
             }
             // `dm-open`: times opening DMs (see `scroll_audit`).
             "dm-open" => self.dm_open_timings(&store),
+            // `long-lists`: see `long_lists`.
+            "long-lists" => self.long_lists(&store),
             // `scroll-audit`: see `scroll_audit`.
             "scroll-audit" => self.scroll_audit(&store),
             // `person-settings`: Ada's settings dialog (from the cog on her
@@ -3834,6 +3867,75 @@ impl AppState {
     }
 
     /// Prints where a scrolled window stands.
+    /// Opens each menu of the call bar, and the share dialog, twice, and
+    /// prints how long each takes to its first painted frame and whether it
+    /// is still open after the pointer has left the call.
+    fn demo_call_menus(self: &Rc<Self>) {
+        let app = self.clone();
+        glib::spawn_future_local(async move {
+            glib::timeout_future(Duration::from_millis(1500)).await;
+            let painted = |app: &Rc<Self>| {
+                let (tx, rx) = async_channel::bounded::<()>(1);
+                if let Some(clock) = app.window.frame_clock() {
+                    let id = Rc::new(std::cell::RefCell::new(None));
+                    let slot = id.clone();
+                    *id.borrow_mut() = Some(clock.connect_after_paint(move |clock| {
+                        let _ = tx.try_send(());
+                        if let Some(id) = slot.borrow_mut().take() {
+                            clock.disconnect(id);
+                        }
+                    }));
+                    clock.request_phase(gtk::gdk::FrameClockPhase::PAINT);
+                }
+                rx
+            };
+            for round in ["first", "again"] {
+                for (name, button) in app.call_bar.menus() {
+                    app.call_bar.show_now();
+                    glib::timeout_future(Duration::from_millis(400)).await;
+                    let start = std::time::Instant::now();
+                    if let Some(menu) = button.downcast_ref::<gtk::MenuButton>() {
+                        menu.popup();
+                    } else if let Some(button) = button.downcast_ref::<gtk::Button>() {
+                        button.emit_clicked();
+                    }
+                    let built = start.elapsed();
+                    let _ = painted(&app).recv().await;
+                    let shown = start.elapsed();
+                    app.call_bar.pointer_left();
+                    glib::timeout_future(Duration::from_millis(500)).await;
+                    let mut open = None;
+                    let mut child = button.first_child();
+                    while let Some(this) = child {
+                        child = this.next_sibling();
+                        open = open.or(this.downcast::<gtk::Popover>().ok());
+                    }
+                    let open = open.filter(|popover| popover.is_mapped());
+                    eprintln!("demo: menu {name} ({round}): built {built:.1?}, painted {shown:.1?}, stays open: {}", open.is_some());
+                    if let Some(open) = open {
+                        open.popdown();
+                    }
+                    glib::timeout_future(Duration::from_millis(250)).await;
+                }
+                let Some(account) = app.model.borrow().active else { return };
+                let start = std::time::Instant::now();
+                app.show_share_popup(account);
+                let built = start.elapsed();
+                let _ = painted(&app).recv().await;
+                eprintln!("demo: share dialog ({round}): built {built:.1?}, painted {:.1?}", start.elapsed());
+                glib::timeout_future(Duration::from_millis(400)).await;
+                {
+                    use adw::prelude::{AdwApplicationWindowExt as _, AdwDialogExt as _};
+                    if let Some(dialog) = app.window.visible_dialog() {
+                        dialog.force_close();
+                    }
+                }
+                glib::timeout_future(Duration::from_millis(400)).await;
+            }
+            eprintln!("demo: menus done");
+        });
+    }
+
     fn demo_report(what: &str, scroll: &gtk::ScrolledWindow) {
         let adjustment = scroll.vadjustment();
         eprintln!(

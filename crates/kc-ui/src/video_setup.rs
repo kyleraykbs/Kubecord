@@ -23,16 +23,17 @@ use crate::live::LiveVideo;
 use crate::session::{AccountId, CameraPurpose, Command};
 use crate::settings::{
     BITRATE_FLOORS, BITRATES, CAMERA_FORMATS, CapturePreferences, DROP_AFTER_MS, FRAMERATE_FLOORS,
-    FRAMERATES, KEYFRAME_GAPS, KEYFRAME_INTERVALS, LOSS_KEYFRAME_SPACINGS_MS, RESOLUTIONS,
-    RETRANSMIT_WINDOWS_MS, SHARE_SOURCES, STREAM_DELAYS,
+    FRAMERATES, KEYFRAME_GAPS, LOSS_KEYFRAME_SPACINGS_MS, RESOLUTIONS,
+    RETRANSMIT_WINDOWS_MS, STREAM_DELAYS,
 };
 use crate::shell::AppState;
 
-/// Index of "Camera" in the share popup's source list, after the screen
-/// choices.
-const CAMERA_SOURCE: u32 = SHARE_SOURCES.len() as u32;
+/// What the share popup offers. The screen picker that follows has the
+/// screens and the windows (Settings can narrow it to one kind).
+const SOURCES: [&str; 2] = ["Screen or Window", "Camera"];
+const CAMERA_SOURCE: u32 = 1;
 
-const ONE_TIME_NOTE: &str = "Changes here apply this time only. To change them permanently, go to Settings → Voice &amp; Video.";
+const ONE_TIME_NOTE: &str = "For this time only. Settings → Voice &amp; Video changes them for good.";
 
 // -- preview -----------------------------------------------------------------
 
@@ -268,11 +269,24 @@ pub(crate) struct QualityControls {
     pub show: Rc<dyn Fn(&CapturePreferences)>,
 }
 
-/// Resolution, framerate, bitrate, the encoder and, for streams, the Go Live
-/// delay; plus the advanced settings as separate rows.
+/// What the quality controls are for, which decides the ones shown.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum QualityFor {
+    /// Settings: everything.
+    Settings,
+    /// Turning the camera on.
+    Camera,
+    /// Going live with a screen, or a camera.
+    Stream,
+    /// The stream that is running: what can change while it does.
+    Running,
+}
+
+/// Resolution, framerate, bitrate and so on, for `purpose`; plus the
+/// advanced settings as separate rows.
 pub(crate) fn quality_controls(
     initial: &CapturePreferences,
-    stream: bool,
+    purpose: QualityFor,
     apply: Apply,
 ) -> QualityControls {
     let resolution_names: Vec<&str> = RESOLUTIONS.iter().map(|(_, _, name)| *name).collect();
@@ -288,9 +302,6 @@ pub(crate) fn quality_controls(
         .collect();
     let fps_min = string_dropdown(&fps_floor_names);
     let fps_max = string_dropdown(&fps_names);
-    let mut fps_target_names = vec!["Automatic".to_owned()];
-    fps_target_names.extend(fps_names.iter().cloned());
-    let fps_target = string_dropdown(&fps_target_names);
     let mut bitrate_names = vec!["Automatic".to_owned()];
     bitrate_names.extend(BITRATES.iter().map(|kbps| format!("{kbps} kbps")));
     let bitrate = string_dropdown(&bitrate_names);
@@ -300,42 +311,28 @@ pub(crate) fn quality_controls(
     floor_names.extend(BITRATE_FLOORS.iter().map(|kbps| format!("{kbps} kbps")));
     let bitrate_min = string_dropdown(&floor_names);
     let bitrate_max = string_dropdown(&bitrate_names);
-    let bitrate_target = string_dropdown(&bitrate_names);
     let fps_range = range_row(
         "Framerate Range",
-        &fps_target,
         &fps_min,
         &fps_max,
-        "Target is used while the connection is clean. It drops toward Lowest while packets are being lost, and climbs toward Highest only after 30 seconds without loss. Automatic Target is Highest. Fewer frames leave more of the bitrate for each one.",
+"Lowest while packets are being lost, highest otherwise.",
     );
     let bitrate_range = range_row(
         "Bitrate Range",
-        &bitrate_target,
         &bitrate_min,
         &bitrate_max,
-        "Target is used while the connection is clean. It drops toward Lowest while packets are being lost, and climbs toward Highest only after 30 seconds without loss. Left on Automatic, Target and Highest are the same: one set by hand stands for the other, and with neither set it is worked out from the resolution and framerate and kept under Discord's own estimate (about 4 Mbit/s for a stream). Values set here are used even above that estimate. Automatic Lowest is three tenths of Target.",
+"How far it may move. A highest set here overrides Discord's own limit.",
     );
     let priority = gtk::DropDown::from_strings(&ADAPT_PRIORITIES);
     let priority_row = setting_row("When the Connection Struggles", &priority);
     priority_row.set_subtitle(
-        "With both on Automatic: Prefer Bitrate lowers the framerate first, keeping each frame sharp. Prefer Framerate lowers the bitrate first, keeping motion smooth. Balanced lowers both together.",
+"What to keep when both are automatic.",
     );
     priority_row.set_subtitle_lines(0);
     let delay = gtk::DropDown::from_strings(&["None", "0.5 s", "1 s", "2 s", "3 s"]);
     let cpu_encoder = gtk::Switch::new();
     let camera_format = gtk::DropDown::from_strings(&CAMERA_FORMATS);
 
-    let keyframe_names: Vec<String> = KEYFRAME_INTERVALS
-        .iter()
-        .map(|seconds| match seconds {
-            0 => "Only when needed".to_owned(),
-            seconds => format!("Every {seconds} s"),
-        })
-        .collect();
-    let keyframe = string_dropdown(&keyframe_names);
-    keyframe.set_tooltip_text(Some(
-        "For Go Live: whether full frames are also sent on a schedule. One is always sent when a viewer asks or packets are lost, which is all the official client does; scheduled ones made viewers hitch. Your camera never schedules them.",
-    ));
     let retransmit_names: Vec<String> = RETRANSMIT_WINDOWS_MS
         .iter()
         .map(|ms| {
@@ -347,9 +344,6 @@ pub(crate) fn quality_controls(
         })
         .collect();
     let retransmit = string_dropdown(&retransmit_names);
-    retransmit.set_tooltip_text(Some(
-        "How much recently sent audio and video is kept so it can be resent after a network dropout. Longer windows repair longer dropouts; Off never resends.",
-    ));
     let drop_names: Vec<String> = DROP_AFTER_MS
         .iter()
         .map(|ms| {
@@ -378,10 +372,6 @@ pub(crate) fn quality_controls(
         .collect();
     let keyframe_gap = string_dropdown(&gap_names);
     let send_twice = gtk::Switch::new();
-    let leaky = gtk::Switch::new();
-    leaky.set_tooltip_text(Some(
-        "Leaky queue: when the encoder is slow, discard old frames instead of letting latency build.",
-    ));
 
     let show: Rc<dyn Fn(&CapturePreferences)> = {
         let resolution = resolution.clone();
@@ -389,19 +379,16 @@ pub(crate) fn quality_controls(
         let bitrate = bitrate.clone();
         let (fps_min, fps_max) = (fps_min.clone(), fps_max.clone());
         let (bitrate_min, bitrate_max) = (bitrate_min.clone(), bitrate_max.clone());
-        let (fps_target, bitrate_target) = (fps_target.clone(), bitrate_target.clone());
         let (fps_range, bitrate_range) = (fps_range.clone(), bitrate_range.clone());
         let (priority, priority_row) = (priority.clone(), priority_row.clone());
         let delay = delay.clone();
         let cpu_encoder = cpu_encoder.clone();
         let camera_format = camera_format.clone();
-        let keyframe = keyframe.clone();
         let retransmit = retransmit.clone();
         let drop_late = drop_late.clone();
         let loss_keyframes = loss_keyframes.clone();
         let keyframe_gap = keyframe_gap.clone();
         let send_twice = send_twice.clone();
-        let leaky = leaky.clone();
         Rc::new(move |prefs: &CapturePreferences| {
             resolution.set_selected(
                 RESOLUTIONS
@@ -426,8 +413,6 @@ pub(crate) fn quality_controls(
             bitrate.set_selected(listed(&BITRATES, prefs.bitrate_kbps));
             bitrate_min.set_selected(listed(&BITRATE_FLOORS, prefs.auto_bitrate_min));
             bitrate_max.set_selected(listed(&BITRATES, prefs.auto_bitrate_max));
-            bitrate_target.set_selected(listed(&BITRATES, prefs.auto_bitrate_target));
-            fps_target.set_selected(listed(&FRAMERATES, prefs.fps_auto_target));
             // The ranges only mean something on Automatic.
             fps_range.set_visible(prefs.fps_auto);
             bitrate_range.set_visible(prefs.bitrate_kbps.is_none());
@@ -436,7 +421,6 @@ pub(crate) fn quality_controls(
             delay.set_selected(position(&STREAM_DELAYS, &prefs.stream_delay_ms, 0));
             cpu_encoder.set_active(prefs.cpu_encoder);
             camera_format.set_selected(prefs.camera_format.min(2));
-            keyframe.set_selected(position(&KEYFRAME_INTERVALS, &prefs.keyframe_secs, 0));
             retransmit.set_selected(position(&RETRANSMIT_WINDOWS_MS, &prefs.retransmit_ms, 2));
             drop_late.set_selected(position(&DROP_AFTER_MS, &prefs.drop_frames_after_ms, 2));
             loss_keyframes.set_selected(position(
@@ -446,7 +430,6 @@ pub(crate) fn quality_controls(
             ));
             keyframe_gap.set_selected(position(&KEYFRAME_GAPS, &prefs.keyframe_gap_secs, 0));
             send_twice.set_active(prefs.send_twice);
-            leaky.set_active(prefs.leaky_queue);
         })
     };
     // Show the starting values before the handlers exist, so they do not
@@ -485,22 +468,6 @@ pub(crate) fn quality_controls(
                 prefs.fps = fps;
             }
         });
-    });
-    let target = apply.clone();
-    fps_target.connect_selected_notify(move |dropdown| {
-        let fps = match dropdown.selected() as usize {
-            0 => None,
-            index => FRAMERATES.get(index - 1).copied(),
-        };
-        target(&move |prefs| prefs.fps_auto_target = fps);
-    });
-    let target = apply.clone();
-    bitrate_target.connect_selected_notify(move |dropdown| {
-        let kbps = match dropdown.selected() as usize {
-            0 => None,
-            index => BITRATES.get(index - 1).copied(),
-        };
-        target(&move |prefs| prefs.auto_bitrate_target = kbps);
     });
     let target = apply.clone();
     fps_min.connect_selected_notify(move |dropdown| {
@@ -564,15 +531,6 @@ pub(crate) fn quality_controls(
         target(&move |prefs| prefs.camera_format = format);
     });
     let target = apply.clone();
-    keyframe.connect_selected_notify(move |dropdown| {
-        if let Some(seconds) = KEYFRAME_INTERVALS
-            .get(dropdown.selected() as usize)
-            .copied()
-        {
-            target(&move |prefs| prefs.keyframe_secs = seconds);
-        }
-    });
-    let target = apply.clone();
     retransmit.connect_selected_notify(move |dropdown| {
         if let Some(ms) = RETRANSMIT_WINDOWS_MS
             .get(dropdown.selected() as usize)
@@ -602,17 +560,11 @@ pub(crate) fn quality_controls(
             target(&move |prefs| prefs.keyframe_gap_secs = seconds);
         }
     });
-    let target = apply.clone();
+    let target = apply;
     send_twice.connect_active_notify(move |switch| {
         let active = switch.is_active();
         target(&move |prefs| prefs.send_twice = active);
     });
-    let target = apply;
-    leaky.connect_active_notify(move |switch| {
-        let active = switch.is_active();
-        target(&move |prefs| prefs.leaky_queue = active);
-    });
-
     // Each row says what the setting trades, and which way to move it.
     let guided = |title: &str, widget: &gtk::DropDown, guide: &str| {
         let row = setting_row(title, widget);
@@ -624,96 +576,111 @@ pub(crate) fn quality_controls(
         guided(
             "Resolution",
             &resolution,
-            "1280 × 720 is the dependable choice. 1920 × 1080 is sharper but needs about twice the upload, and lost packets show more.",
+            "1080p needs about twice the upload of 720p.",
         )
         .upcast(),
         guided(
             "Framerate",
             &framerate,
-            "30 fps suits calls and most screens. 60 fps is for games and fast motion; it doubles the upload and the encoding work. Automatic drops the framerate while packets are being lost and brings it back when the connection is clean, within the range below.",
+            "60 fps needs about twice the upload of 30.",
         )
         .upcast(),
         fps_range.upcast(),
         guided(
             "Bitrate",
             &bitrate,
-            "Automatic backs off while packets are being lost and climbs back when the connection is clean, within the range below. A fixed value is kept to whatever happens.",
+            "Automatic finds what your connection can carry.",
         )
         .upcast(),
         bitrate_range.upcast(),
         priority_row.upcast(),
     ];
-    if stream {
+    if matches!(purpose, QualityFor::Settings | QualityFor::Stream) {
         rows.push(
             guided(
                 "Go Live Delay",
                 &delay,
-                "Holds your stream back so frames leave at an even pace. It also holds back the full frame that repairs a freeze, so with a delay every such freeze lasts at least that long. None is best for most; add delay only if the picture stutters without it.",
+                "Evens out stutter, but makes freezes last longer.",
             )
             .upcast(),
         );
     }
     let encoder_row = setting_row("Use Software Encoder (x264)", &cpu_encoder);
     encoder_row.set_subtitle(
-        "The dependable choice. Off uses your graphics card when it can, which saves processor time, but its full frames are about three times as large and it sends one at least every 1,024 frames and at every change of bitrate, so an Automatic bitrate moves at most once in 10 seconds.",
+        "Off uses your graphics card: less processor time, larger full frames.",
     );
     encoder_row.set_subtitle_lines(0);
     encoder_row.set_activatable_widget(Some(&cpu_encoder));
-    rows.push(encoder_row.upcast());
+    // The encoder is built with the capture.
+    if purpose != QualityFor::Running {
+        rows.push(encoder_row.upcast());
+    }
     let format_row = setting_row("Camera Format", &camera_format);
     format_row.set_subtitle(
-        "Leave on Automatic. MJPEG keeps a webcam at full framerate at large sizes (raw 720p is often only 10 fps); Automatic tries it first, then raw.",
+        "Automatic tries MJPEG first, then raw.",
     );
     format_row.set_subtitle_lines(0);
-    rows.push(format_row.upcast());
+    if matches!(purpose, QualityFor::Settings | QualityFor::Camera) {
+        rows.push(format_row.upcast());
+    }
 
     let drop_row = guided(
         "Drop Late Frames After",
         &drop_late,
-        "A frame that waits this long past the Go Live delay is skipped instead of sent late, so the stream stays current. 250 ms is a good default; Never sends everything, however late.",
+        "Skips frames that would arrive this late.",
     );
     let twice_row = setting_row("Send Packets Twice", &send_twice);
     twice_row.set_subtitle(
-        "Sends every video packet again 20 ms later, so a lost one is usually replaced before viewers notice. It doubles your video upload: use it when the connection drops packets but has room to spare, and not to rescue a bitrate that is already too high.",
+        "Hides lost packets, for twice the upload.",
     );
     twice_row.set_subtitle_lines(0);
     twice_row.set_activatable_widget(Some(&send_twice));
-    let leaky_row = setting_row("Drop Old Frames in the Capture Queue", &leaky);
-    leaky_row.set_subtitle(
-        "When encoding falls behind, skip to the newest picture instead of building up delay. Leave on.",
-    );
-    leaky_row.set_subtitle_lines(0);
-    leaky_row.set_activatable_widget(Some(&leaky));
-    let advanced = vec![
-        guided(
-            "Scheduled Keyframes",
-            &keyframe,
-            "Leave on Only when needed: a full frame is sent when a viewer asks or a lost packet could not be replaced. Scheduled ones made viewers hitch.",
-        ),
+    let mut advanced = vec![
         guided(
             "Dropout Recovery Window",
             &retransmit,
-            "How long sent audio and video is kept so it can be sent again after a network dropout. 2 s covers most; Off never resends.",
+            "How long lost packets can still be sent again.",
         ),
         guided(
             "Fastest Loss Recovery",
             &loss_keyframes,
-            "Lost packets are sent again, which repairs the picture by itself. When a resend is lost too, a full frame repairs it; this is the least time between those. Shorter recovers sooner, but on a connection near its limit full frames cause more loss. 1 s is a good default; go longer if freezes come in clusters.",
+            "Least time between full frames sent to repair loss.",
         ),
         guided(
             "Full Frame at Least",
             &keyframe_gap,
-            "Sends a full frame whenever none has gone out for this long, as a safety net for a viewer who is stuck and whose request never reaches you. Each full frame shows as a brief pulse of compression artifacts, so a regular one makes the picture pulse at that rhythm. Leave Off unless a viewer keeps freezing until they turn your video off and on.",
+            "For viewers who stay frozen. Makes the picture pulse; best left off.",
         ),
         twice_row,
-        drop_row,
-        leaky_row,
     ];
+    if purpose != QualityFor::Running {
+        advanced.push(drop_row);
+    }
+    for row in rows.iter().chain(advanced.iter().map(|row| row.upcast_ref())) {
+        if let Some(titled) = row.downcast_ref::<adw::PreferencesRow>() {
+            row.set_tooltip_text(setting_detail(&titled.title()));
+        }
+    }
     QualityControls {
         rows,
         advanced,
         show,
     }
+}
+
+/// More about a setting than its row says, for its tooltip.
+fn setting_detail(title: &str) -> Option<&'static str> {
+    Some(match title {
+        "Bitrate" => "It backs off when packets are lost, remembers where that happened and stays under it, and tries for more only after a calm spell. A fixed value is kept to whatever happens.",
+        "Bitrate Range" => "It starts at what the picture needs. Automatic Highest is about 4 Mbps for a stream at most; Automatic Lowest is three tenths of where it starts.",
+        "When the Connection Struggles" => "Sharp Picture gives up frames early, so each keeps its detail. Smooth Motion keeps the framerate and lets the picture soften first. Balanced lowers both together.",
+        "Go Live Delay" => "The delay also holds back the full frame that repairs a freeze, so every such freeze lasts at least that long.",
+        "Use Software Encoder (x264)" => "The graphics card's full frames are about three times as large, and it sends one at every change of bitrate, so an automatic bitrate changes less often with it.",
+        "Send Packets Twice" => "Each packet goes out again 20 ms later. Use it when the connection drops packets but has room to spare.",
+        "Fastest Loss Recovery" => "Shorter recovers sooner, but near a connection's limit full frames cause more loss. 1 s suits most.",
+        "Full Frame at Least" => "A safety net for a viewer whose picture stays frozen until you turn your video off and on.",
+        _ => return None,
+    })
 }
 
 /// Where a stream's sound can come from, in the order of
@@ -728,9 +695,9 @@ const AUDIO_MODES: [&str; 4] = [
 /// What each of [`AUDIO_MODES`] does.
 const AUDIO_MODE_HELP: [&str; 4] = [
     "The stream is silent.",
-    "Everything playing to your default output, except Kubecord itself, so viewers don't hear the call back.",
-    "Only the program chosen below, wherever it plays. Programs are listed while they have sound open; Refresh looks again.",
-    "Adds an output named kubecord Go Live while you stream. Connect anything to it in your patchbay, or choose it as a program's output; viewers hear what reaches it.",
+    "Everything you hear, except the call.",
+    "Only the program chosen below.",
+    "Connect anything to the \"kubecord Go Live\" output.",
 ];
 
 /// The Shared Audio Boost slider's range, as a percentage of the captured
@@ -772,13 +739,12 @@ pub(crate) fn setting_row(title: &str, widget: &impl IsA<gtk::Widget>) -> adw::A
 
 /// What gives way first when both bitrate and framerate are automatic, in
 /// the order of `CapturePreferences::adapt_priority`.
-const ADAPT_PRIORITIES: [&str; 3] = ["Balanced", "Prefer Bitrate", "Prefer Framerate"];
+const ADAPT_PRIORITIES: [&str; 3] = ["Balanced", "Sharp Picture", "Smooth Motion"];
 
-/// A setting with a target and a low and a high end, chosen side by side
+/// A setting with a low and a high end, chosen side by side
 /// under its title and explanation.
 fn range_row(
     title: &str,
-    aim: &gtk::DropDown,
     lowest: &gtk::DropDown,
     highest: &gtk::DropDown,
     guide: &str,
@@ -800,7 +766,7 @@ fn range_row(
     let ends = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     ends.set_homogeneous(true);
     ends.set_margin_top(6);
-    for (name, dropdown) in [("Target", aim), ("Lowest", lowest), ("Highest", highest)] {
+    for (name, dropdown) in [("Lowest", lowest), ("Highest", highest)] {
         let end = gtk::Box::new(gtk::Orientation::Vertical, 4);
         let label = gtk::Label::new(Some(name));
         label.set_xalign(0.0);
@@ -842,7 +808,7 @@ struct Popout {
 fn popout(title: &str, action: &str) -> Popout {
     let dialog = adw::Dialog::new();
     dialog.set_title(title);
-    dialog.set_content_width(480);
+    dialog.set_content_width(640);
     dialog.set_content_height(680);
     let page = gtk::Box::new(gtk::Orientation::Vertical, 12);
     page.set_margin_top(6);
@@ -898,7 +864,7 @@ fn one_time_settings(
     group.add(&quality);
     let advanced = adw::ExpanderRow::new();
     advanced.set_title("Advanced");
-    advanced.set_subtitle("Keyframes, dropout recovery and frame dropping");
+    advanced.set_subtitle("Recovery from lost packets");
     for row in &controls.advanced {
         advanced.add_row(row);
     }
@@ -999,7 +965,7 @@ impl AppState {
                 restart();
             })
         };
-        let controls = quality_controls(&prefs.borrow().clone(), false, apply);
+        let controls = quality_controls(&prefs.borrow().clone(), QualityFor::Camera, apply);
         page.append(&one_time_settings(
             self,
             &dialog,
@@ -1066,18 +1032,26 @@ impl AppState {
         }
     }
 
-    /// The Go Live popout: what to share, an optional preview, and one-time
-    /// stream settings. A previewed screen goes live without asking again.
     /// Where the stream's sound comes from: a choice of none, all desktop
     /// sound, one program, or a node for a patchbay. With one program, a
     /// list of programs that have sound and a button to look again. The
     /// choice is kept for next time.
-    fn stream_audio_controls(
+    pub(crate) fn stream_audio_controls(
         self: &Rc<Self>,
         account: AccountId,
         prefs: Rc<RefCell<CapturePreferences>>,
     ) -> gtk::Box {
         let group = gtk::Box::new(gtk::Orientation::Vertical, 6);
+        // A stream that is running takes each choice at once.
+        let changed: Rc<dyn Fn()> = {
+            let app = Rc::downgrade(self);
+            let prefs = prefs.clone();
+            Rc::new(move || {
+                if let Some(app) = app.upgrade() {
+                    app.stream_audio_changed(account, &prefs.borrow());
+                }
+            })
+        };
         group.append(&caption("Stream Audio"));
         let saved_gain = prefs.borrow().stream_audio_gain;
         let modes: Vec<String> = AUDIO_MODES.iter().map(|name| (*name).to_owned()).collect();
@@ -1118,7 +1092,9 @@ impl AppState {
             let shown = shown.clone();
             let filling = filling.clone();
             let prefs = prefs.clone();
+            let changed = changed.clone();
             Rc::new(move || {
+                let changed = changed.clone();
                 list.set_sensitive(false);
                 let list = list.clone();
                 let shown = shown.clone();
@@ -1195,6 +1171,7 @@ impl AppState {
                             && let Some(first) = first
                         {
                             remember_program(app, &prefs, &first);
+                            changed();
                         }
                     },
                 );
@@ -1205,12 +1182,14 @@ impl AppState {
             let app = self.clone();
             let shown = shown.clone();
             let prefs = prefs.clone();
+            let changed = changed.clone();
             list.connect_selected_notify(move |list| {
                 if filling.get() {
                     return;
                 }
                 if let Some(chosen) = shown.borrow().get(list.selected() as usize) {
                     remember_program(&app, &prefs, chosen);
+                    changed();
                 }
             });
         }
@@ -1228,6 +1207,7 @@ impl AppState {
                 help.set_label(AUDIO_MODE_HELP[chosen as usize]);
                 prefs.borrow_mut().share_audio = chosen;
                 app.update_prefs(|prefs| prefs.share_audio = chosen);
+                changed();
                 program.set_visible(chosen == 2);
                 if chosen == 2 && !listed.replace(true) {
                     fill();
@@ -1254,15 +1234,14 @@ impl AppState {
             f64::from(STREAM_AUDIO_BOOST_MAX),
         );
         boost.set_value(start_percent);
-        boost.add_mark(100.0, gtk::PositionType::Bottom, Some("100%"));
-        boost.set_draw_value(true);
+                boost.set_draw_value(true);
         boost.set_value_pos(gtk::PositionType::Right);
         boost.add_css_class("kc-setting-slider");
         boost.set_format_value_func(|_, value| format!("{value:.0}%"));
         boost.set_hexpand(true);
         boost_box.append(&boost);
         let boost_help = gtk::Label::new(Some(
-            "Makes viewers hear the shared sound louder without changing your own volume. Too much will distort or clip the audio.",
+            "Louder for viewers only. Too much distorts.",
         ));
         boost_help.set_xalign(0.0);
         boost_help.set_wrap(true);
@@ -1285,6 +1264,8 @@ impl AppState {
         group
     }
 
+    /// The Go Live popout: what to share, an optional preview, and one-time
+    /// stream settings. A previewed screen goes live without asking again.
     pub(crate) fn show_share_popup(self: &Rc<Self>, account: AccountId) {
         let Popout {
             dialog,
@@ -1295,13 +1276,8 @@ impl AppState {
         let (preview, frame) = Preview::new("Choose & Preview", 230);
         page.append(&frame);
 
-        let mut source_names: Vec<String> = SHARE_SOURCES
-            .iter()
-            .map(|name| (*name).to_owned())
-            .collect();
-        source_names.push("Camera".to_owned());
-        let source = string_dropdown(&source_names);
-        source.set_selected(prefs.borrow().share_source.min(CAMERA_SOURCE - 1));
+        let screens = ShareSources::from_index(self.capture.borrow().share_source);
+        let source = gtk::DropDown::from_strings(&SOURCES);
         page.append(&caption("Share"));
         page.append(&source);
 
@@ -1347,7 +1323,7 @@ impl AppState {
                     start_screen_preview(
                         &app,
                         &preview,
-                        ShareSources::from_index(source.selected()),
+                        screens,
                         settings,
                     );
                 }
@@ -1379,7 +1355,7 @@ impl AppState {
                 restart();
             })
         };
-        let controls = quality_controls(&prefs.borrow().clone(), true, apply);
+        let controls = quality_controls(&prefs.borrow().clone(), QualityFor::Stream, apply);
         page.append(&one_time_settings(
             self,
             &dialog,
@@ -1504,12 +1480,17 @@ impl AppState {
                     parent,
                     settings,
                     delay_ms,
-                    sources: ShareSources::from_index(source.selected()),
+                    sources: screens,
                     capture,
                     audio,
                 });
                 app.set_status("Starting screen share…");
             }
+            *app.live_stream.borrow_mut() = Some(crate::share_menu::LiveStream {
+                account,
+                prefs: prefs.borrow().clone(),
+                camera: source.selected() == CAMERA_SOURCE,
+            });
             done.set(true);
             parent.close();
         });

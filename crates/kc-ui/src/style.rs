@@ -1274,6 +1274,11 @@ button.kc-dm-close:focus-visible {
     opacity: 1;
 }
 
+.kc-dm-row:hover label.kc-channel-name,
+.kc-channel:hover label.kc-channel-name {
+    opacity: 1;
+}
+
 /* The row stays lit while the pointer is on its ×. */
 .kc-dm-row:hover > button.kc-channel:not(.kc-selected) {
     background-color: alpha(currentColor, 0.07);

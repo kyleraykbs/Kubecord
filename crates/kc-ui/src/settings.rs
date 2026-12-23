@@ -19,10 +19,6 @@ pub const FRAMERATE_FLOORS: [u32; 6] = [5, 10, 15, 20, 24, 30];
 /// The lowest bitrate an automatic bitrate may go down to, in kbit/s.
 pub const BITRATE_FLOORS: [u32; 8] = [300, 500, 800, 1000, 1500, 2000, 3000, 4000];
 
-/// Seconds between scheduled Go Live keyframes; zero sends them only when
-/// needed.
-pub const KEYFRAME_INTERVALS: [u32; 5] = [0, 2, 4, 6, 10];
-
 /// How far one person's volume can be turned up, as a multiple of normal.
 pub const VOLUME_BOOST_CAPS: [u32; 5] = [1, 2, 3, 4, 5];
 
@@ -101,8 +97,8 @@ pub struct CapturePreferences {
     pub fps_auto: bool,
     pub fps_auto_min: u32,
     pub fps_auto_max: u32,
-    /// The framerate used while the connection is clean; `None` is the
-    /// highest.
+    /// From before the range was just a lowest and a highest: read, and
+    /// folded into those by `normalize`.
     pub fps_auto_target: Option<u32>,
     /// `None` means automatic: the bitrate follows the network.
     pub bitrate_kbps: Option<u32>,
@@ -111,14 +107,14 @@ pub struct CapturePreferences {
     /// bottom at three tenths of the top.
     pub auto_bitrate_min: Option<u32>,
     pub auto_bitrate_max: Option<u32>,
-    /// The bitrate used while the connection is clean; `None` is the
-    /// highest (or, with no highest set, worked out from the picture).
+    /// Read and folded away like `fps_auto_target`.
     pub auto_bitrate_target: Option<u32>,
     /// With both automatic, which is kept longest when the connection
     /// struggles: 0 balanced, 1 bitrate, 2 framerate.
     pub adapt_priority: u32,
-    /// Seconds between scheduled Go Live keyframes; zero sends them only
-    /// when a viewer asks or packets are lost.
+    /// Seconds between scheduled Go Live keyframes: folded into
+    /// `keyframe_gap_secs`, which does the same without sending one that
+    /// is not needed.
     /// Stored under a new name so the old two-second default, which made
     /// viewers hitch, does not carry over.
     #[serde(rename = "stream_keyframe_secs")]
@@ -544,39 +540,26 @@ impl Default for CapturePreferences {
 impl CapturePreferences {
     pub fn video_settings(&self) -> VideoSettings {
         // An automatic framerate starts at the top of its range.
-        // An automatic framerate's capture is built for its highest and
-        // starts at its target.
         let fps = if self.fps_auto {
             self.fps_auto_max
         } else {
             self.fps
         };
-        let fps_target = if self.fps_auto {
-            self.fps_auto_target.unwrap_or(fps).min(fps)
-        } else {
-            fps
-        };
         let automatic = self.bitrate_kbps.is_none();
-        // An automatic bitrate's highest, and its target: either one set by
-        // hand stands for the other when left automatic; with neither, it
-        // is worked out from the picture and there is nothing above it.
+        // An automatic bitrate starts at what the picture needs and climbs
+        // to its highest as the connection proves itself.
+        let needed = VideoSettings::automatic_bitrate_kbps(self.width, self.height, fps);
         let (target, top) = match self.bitrate_kbps {
             Some(fixed) => (fixed, fixed),
             None => {
-                let top = self
-                    .auto_bitrate_max
-                    .or(self.auto_bitrate_target)
-                    .unwrap_or_else(|| {
-                        VideoSettings::automatic_bitrate_kbps(self.width, self.height, fps_target)
-                    });
-                (self.auto_bitrate_target.unwrap_or(top).min(top), top)
+                let top = self.auto_bitrate_max.unwrap_or(needed);
+                (needed.max(self.auto_bitrate_min.unwrap_or(0)).min(top), top)
             }
         };
         VideoSettings {
             width: self.width,
             height: self.height,
             fps,
-            fps_target,
             bitrate_kbps: target,
             bitrate_top_kbps: top,
             bitrate_floor_kbps: match self.auto_bitrate_min {
@@ -584,8 +567,7 @@ impl CapturePreferences {
                 _ => 0,
             },
             // A bitrate set by hand is trusted over Discord's estimate.
-            bitrate_follows_estimate: !(automatic
-                && (self.auto_bitrate_max.is_some() || self.auto_bitrate_target.is_some())),
+            bitrate_follows_estimate: !(automatic && self.auto_bitrate_max.is_some()),
             adapt_priority: match self.adapt_priority {
                 1 => kc_media::video::AdaptPriority::Bitrate,
                 2 => kc_media::video::AdaptPriority::Framerate,
@@ -816,18 +798,16 @@ impl CapturePreferences {
         {
             self.auto_bitrate_max = None;
         }
-        if self
-            .fps_auto_target
-            .is_some_and(|fps| !FRAMERATES.contains(&fps))
+        // Settings that said the same as others: what they held goes on in
+        // those.
+        self.fps_auto_target = None;
+        if let Some(target) = self.auto_bitrate_target.take()
+            && self.auto_bitrate_max.is_none()
+            && BITRATES.contains(&target)
         {
-            self.fps_auto_target = None;
+            self.auto_bitrate_max = Some(target);
         }
-        if self
-            .auto_bitrate_target
-            .is_some_and(|kbps| !BITRATES.contains(&kbps))
-        {
-            self.auto_bitrate_target = None;
-        }
+        self.leaky_queue = true;
         if self.adapt_priority > 2 {
             self.adapt_priority = 0;
         }
@@ -838,9 +818,6 @@ impl CapturePreferences {
         }
         if !STREAM_DELAYS.contains(&self.stream_delay_ms) {
             self.stream_delay_ms = 0;
-        }
-        if !KEYFRAME_INTERVALS.contains(&self.keyframe_secs) {
-            self.keyframe_secs = 0;
         }
         if !DROP_AFTER_MS.contains(&self.drop_frames_after_ms) {
             self.drop_frames_after_ms = 250;
@@ -858,6 +835,13 @@ impl CapturePreferences {
         }
         if !KEYFRAME_GAPS.contains(&self.keyframe_gap_secs) {
             self.keyframe_gap_secs = 0;
+        }
+        let scheduled = std::mem::take(&mut self.keyframe_secs);
+        if scheduled > 0 && self.keyframe_gap_secs == 0 {
+            self.keyframe_gap_secs = KEYFRAME_GAPS
+                .into_iter()
+                .find(|gap| *gap >= scheduled)
+                .unwrap_or(0);
         }
         if !VOLUME_BOOST_CAPS.contains(&self.volume_boost_cap) {
             self.volume_boost_cap = 3;
@@ -1074,22 +1058,11 @@ mod tests {
         let settings = prefs.video_settings();
         assert!(settings.adaptive_bitrate && !settings.bitrate_follows_estimate);
         assert_eq!(
-            (settings.bitrate_floor_kbps, settings.bitrate_kbps),
-            (2000, 6000)
+            (settings.bitrate_floor_kbps, settings.bitrate_kbps, settings.bitrate_top_kbps),
+            // Starts at the lowest: the picture needs less than that.
+            (2000, 2000, 6000)
         );
         assert_eq!((settings.fps_floor, settings.fps), (15, 24));
-
-        // A target inside the range: started at, above it only later.
-        prefs.auto_bitrate_target = Some(4000);
-        prefs.fps_auto_target = Some(20);
-        let settings = prefs.video_settings();
-        assert_eq!(
-            (settings.bitrate_kbps, settings.bitrate_top_kbps),
-            (4000, 6000)
-        );
-        assert_eq!((settings.fps_target, settings.fps), (20, 24));
-        prefs.auto_bitrate_target = None;
-        prefs.fps_auto_target = None;
 
         // A fixed bitrate has no range; a floor above the top is the top.
         prefs.bitrate_kbps = Some(2500);
@@ -1122,10 +1095,22 @@ mod tests {
         prefs.normalize();
         assert_eq!(prefs.keyframe_secs, 0);
         assert_eq!(prefs.video_settings().keyframe_secs, 0);
-        // A schedule chosen since then is kept.
-        let chosen = r#"{"stream_keyframe_secs":4}"#;
-        let prefs: CapturePreferences = serde_json::from_str(chosen).unwrap();
-        assert_eq!(prefs.keyframe_secs, 4);
+    }
+
+    #[test]
+    fn settings_that_said_the_same_are_folded_together() {
+        let old = r#"{"fps_auto":true,"fps_auto_max":30,"fps_auto_target":24,"auto_bitrate_target":4000,"stream_keyframe_secs":4,"leaky_queue":false}"#;
+        let mut prefs: CapturePreferences = serde_json::from_str(old).unwrap();
+        prefs.normalize();
+        assert_eq!((prefs.fps_auto_target, prefs.auto_bitrate_target), (None, None));
+        assert_eq!((prefs.fps_auto_max, prefs.auto_bitrate_max), (30, Some(4000)));
+        assert_eq!((prefs.keyframe_secs, prefs.keyframe_gap_secs), (0, 5));
+        assert!(prefs.leaky_queue);
+        // What is set by hand is kept.
+        let both = r#"{"auto_bitrate_max":20000,"auto_bitrate_target":10000,"full_frame_gap_secs":3,"stream_keyframe_secs":10}"#;
+        let mut prefs: CapturePreferences = serde_json::from_str(both).unwrap();
+        prefs.normalize();
+        assert_eq!((prefs.auto_bitrate_max, prefs.keyframe_gap_secs), (Some(20000), 3));
     }
 
     #[test]

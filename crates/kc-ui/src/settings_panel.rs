@@ -18,7 +18,7 @@ use crate::settings::{CapturePreferences, SHARE_SOURCES};
 use crate::shell::AppState;
 use crate::theme;
 use crate::video_setup::{
-    Apply, CameraPick, Preview, quality_controls, spawn_local, start_camera_preview,
+    Apply, CameraPick, Preview, QualityFor, quality_controls, spawn_local, start_camera_preview,
     start_screen_preview, string_dropdown,
 };
 
@@ -2656,12 +2656,12 @@ impl AppState {
         let current = self.capture.borrow().clone();
         let app = self.clone();
         let apply: Apply = Rc::new(move |change| app.update_prefs(|prefs| change(prefs)));
-        let controls = quality_controls(&current, true, apply);
+        let controls = quality_controls(&current, QualityFor::Settings, apply);
 
         let quality = adw::PreferencesGroup::new();
         quality.set_title("Stream Quality");
         quality.set_description(Some(
-            "Used for your camera and Go Live, from the next time you start one. The defaults are a good place to stay: change one thing at a time, and Reset Video Settings below puts them back.",
+            "Used the next time you turn on your camera or go live.",
         ));
         let rows = controls.rows.iter().cloned();
         for row in rows.chain(controls.advanced.iter().map(|row| row.clone().upcast())) {
@@ -2677,7 +2677,7 @@ impl AppState {
         let advanced = adw::PreferencesGroup::new();
         let expander = adw::ExpanderRow::new();
         expander.set_title("Advanced");
-        expander.set_subtitle("Keyframes, dropout recovery and frame dropping");
+        expander.set_subtitle("Recovery from lost packets");
         for row in &controls.advanced {
             expander.add_row(row);
         }
@@ -2965,9 +2965,9 @@ fn demo_level() -> Option<kc_media::processing::InputLevel> {
 fn video_setting_keys(title: &str) -> &'static [&'static str] {
     match title {
         "Resolution" => &["width", "height"],
-        "Framerate" => &["fps", "fps_auto", "fps_auto_target"],
+        "Framerate" => &["fps", "fps_auto"],
         "Framerate Range" => &["fps_auto_min", "fps_auto_max"],
-        "Bitrate" => &["bitrate_kbps", "auto_bitrate_target"],
+        "Bitrate" => &["bitrate_kbps"],
         "Bitrate Range" => &["auto_bitrate_min", "auto_bitrate_max"],
         "When the Connection Struggles" => &["adapt_priority"],
         "Go Live Delay" => &["go_live_delay_ms"],
@@ -2975,8 +2975,6 @@ fn video_setting_keys(title: &str) -> &'static [&'static str] {
         "Camera Format" => &["camera_format"],
         "Drop Late Frames After" => &["drop_frames_after_ms"],
         "Send Packets Twice" => &["send_twice"],
-        "Drop Old Frames in the Capture Queue" => &["leaky_queue"],
-        "Scheduled Keyframes" => &["stream_keyframe_secs"],
         "Dropout Recovery Window" => &["retransmit_ms"],
         "Fastest Loss Recovery" => &["loss_keyframe_ms"],
         "Full Frame at Least" => &["full_frame_gap_secs"],

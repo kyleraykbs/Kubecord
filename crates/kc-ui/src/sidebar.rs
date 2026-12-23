@@ -121,8 +121,10 @@ impl DmRow {
 pub struct DmList {
     /// Hashes what is above the DMs, and how many are pinned.
     above: u64,
-    /// Every row is in (a long list fills in over a few frames).
-    filled: bool,
+    /// How many of the unpinned DMs have rows (more as it is scrolled), and
+    /// how many there are.
+    limit: usize,
+    total: usize,
     pinned_heading: Option<gtk::Widget>,
     heading: Option<gtk::Widget>,
     friends: Option<gtk::Button>,
@@ -302,6 +304,16 @@ impl AppState {
             })
             .unwrap_or(0);
 
+        // Only as many as were scrolled to; a list newly shown starts over.
+        let limit = if batched { 0 } else { self.dm_rows.borrow().limit }.max(crate::widgets::LIST_FIRST);
+        let total = rows.len();
+        rows.truncate(limit);
+        {
+            let mut list = self.dm_rows.borrow_mut();
+            list.limit = limit;
+            list.total = total;
+        }
+
         // Skip the rebuild when the DM list would look the same (a message or
         // presence event that changed nothing shown here). Hashes only the
         // displayed fields, not the raw channel.
@@ -334,7 +346,7 @@ impl AppState {
             return;
         }
         self.channels_fingerprint.set(Some(fingerprint));
-        self.dm_rows.replace(DmList { above, ..DmList::default() });
+        self.dm_rows.replace(DmList { above, limit, total, ..DmList::default() });
 
         self.guild_name_label.set_label("Direct Messages");
         // No server menu in the DM view.
@@ -427,43 +439,22 @@ impl AppState {
         self.channel_box.append(&heading_row);
         self.dm_rows.borrow_mut().heading = Some(heading_row.upcast());
 
-        // A screenful now, the rest a batch at a time between frames, so
-        // a long list (hundreds of DMs) shows at once instead of holding
-        // the window still while every row is built. A newer list (its
-        // fingerprint differs) stops the filling of this one.
-        const FIRST: usize = 30;
-        const BATCH: usize = 40;
-        let first = crate::widgets::rows_now(rows.len(), batched, FIRST);
-        let mut rows = rows.into_iter();
-        for row in rows.by_ref().take(first) {
+        for row in rows {
             self.channel_box.append(&self.dm_row(row, selected));
         }
-        let rest: Vec<DmRow> = rows.collect();
-        if rest.is_empty() {
-            self.dm_rows.borrow_mut().filled = true;
-            return;
+    }
+
+    /// The DM list was scrolled near its end: more rows, if it has more.
+    pub(crate) fn more_dms(self: &Rc<Self>) {
+        let dms = self.with_session(|session| session.dm_mode || session.selected_guild.is_none()).unwrap_or(false);
+        {
+            let mut list = self.dm_rows.borrow_mut();
+            if !dms || list.heading.is_none() || list.limit >= list.total {
+                return;
+            }
+            list.limit += crate::widgets::LIST_MORE;
         }
-        let rest = std::cell::RefCell::new(rest.into_iter());
-        let app = self.clone();
-        glib::idle_add_local(move || {
-            if app.channels_fingerprint.get() != Some(fingerprint) {
-                return glib::ControlFlow::Break;
-            }
-            let mut rest = rest.borrow_mut();
-            let mut added = 0;
-            // The DM open now: another may have been since the list began.
-            let selected = app.with_session(|session| session.selected_channel).flatten();
-            for row in rest.by_ref().take(BATCH) {
-                app.channel_box.append(&app.dm_row(row, selected));
-                added += 1;
-            }
-            if added < BATCH {
-                app.dm_rows.borrow_mut().filled = true;
-                glib::ControlFlow::Break
-            } else {
-                glib::ControlFlow::Continue
-            }
-        });
+        self.render_channels();
     }
 
     /// One DM's row: avatar with status, name and status line, mention
@@ -580,8 +571,7 @@ impl AppState {
     /// Makes the DM list on screen show `pinned` and `rows`: builds the rows
     /// that look different or are new, takes away those gone and moves those
     /// whose place changed. Returns false, changing nothing, when that will
-    /// not do: something above the DMs changed, or the list is still filling
-    /// in or not on screen.
+    /// not do: something above the DMs changed, or the list is not on screen.
     fn update_dm_rows(
         self: &Rc<Self>,
         above: u64,
@@ -595,7 +585,7 @@ impl AppState {
             let Some(heading) = list.heading.clone().filter(|heading| heading.parent().as_ref() == Some(&shown)) else {
                 return false;
             };
-            if !list.filled || list.above != above {
+            if list.above != above {
                 return false;
             }
             (list.pinned_heading.clone(), heading)

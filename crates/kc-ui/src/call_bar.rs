@@ -30,6 +30,7 @@ pub(crate) struct CallBar {
     camera: gtk::ToggleButton,
     camera_menu: gtk::MenuButton,
     screen: gtk::ToggleButton,
+    screen_menu: gtk::MenuButton,
     activities: gtk::Button,
     soundboard: gtk::Button,
     more: gtk::MenuButton,
@@ -82,6 +83,7 @@ impl CallBar {
         let camera = bar_toggle(first_icon(&["camera-disabled-symbolic", CAMERA_ON]), "Turn On Camera");
         let camera_menu = arrow("Video Options");
         let screen = bar_toggle("video-display-symbolic", "Share Your Screen");
+        let screen_menu = arrow("Screen Share Options");
         let activities = bar_button(
             first_icon(&["applications-games-symbolic", "input-gaming-symbolic", "starred-symbolic"]),
             "Activities",
@@ -101,9 +103,9 @@ impl CallBar {
         bar.add_css_class("kc-call-bar");
         bar.append(&split(&mute, &mute_menu));
         bar.append(&split(&camera, &camera_menu));
+        bar.append(&split(&screen, &screen_menu));
         let middle = gtk::Box::new(gtk::Orientation::Horizontal, 4);
         middle.add_css_class("kc-call-group");
-        middle.append(&screen);
         middle.append(&activities);
         middle.append(&soundboard);
         middle.append(&more);
@@ -136,6 +138,7 @@ impl CallBar {
             camera,
             camera_menu,
             screen,
+            screen_menu,
             activities,
             soundboard,
             more,
@@ -162,10 +165,7 @@ impl CallBar {
         let bar_state = Rc::downgrade(&this);
         motion.connect_leave(move |_| {
             if let Some(bar) = bar_state.upgrade() {
-                // Not while one of its menus is open.
-                if !bar.menu_open() {
-                    bar.set_shown(false);
-                }
+                bar.pointer_left();
             }
         });
         this.overlay.add_controller(motion);
@@ -216,10 +216,44 @@ impl CallBar {
         this
     }
 
+    /// The pointer went off the call, which opening a menu does too: hiding
+    /// the bar would close the menu with it.
+    pub(crate) fn pointer_left(&self) {
+        if !self.menu_open() {
+            self.set_shown(false);
+        }
+    }
+
+    /// Whether a menu is open from any of its buttons, its own ▾ or not
+    /// (the soundboard and the Activities).
     fn menu_open(&self) -> bool {
-        [&self.mute_menu, &self.camera_menu, &self.more]
-            .iter()
-            .any(|menu| menu.is_active())
+        fn open_below(widget: &gtk::Widget) -> bool {
+            let mut child = widget.first_child();
+            while let Some(this) = child {
+                if this.is::<gtk::Popover>() {
+                    if this.is_visible() {
+                        return true;
+                    }
+                } else if open_below(&this) {
+                    return true;
+                }
+                child = this.next_sibling();
+            }
+            false
+        }
+        open_below(self.revealer.upcast_ref())
+    }
+
+    /// Its buttons that open menus, for the demo that times them.
+    pub(crate) fn menus(&self) -> Vec<(&'static str, gtk::Widget)> {
+        vec![
+            ("microphone", self.mute_menu.clone().upcast()),
+            ("camera", self.camera_menu.clone().upcast()),
+            ("share", self.screen_menu.clone().upcast()),
+            ("more", self.more.clone().upcast()),
+            ("activities", self.activities.clone().upcast()),
+            ("soundboard", self.soundboard.clone().upcast()),
+        ]
     }
 
     fn set_shown(&self, shown: bool) {
@@ -246,7 +280,10 @@ impl CallBar {
         let source = glib::timeout_add_local_once(IDLE_HIDE, move || {
             let Some(bar) = bar.upgrade() else { return };
             bar.idle.borrow_mut().take();
-            if !bar.over_bar.get() && !bar.menu_open() {
+            if bar.menu_open() {
+                // Looks again once the menu may have closed.
+                bar.poke();
+            } else if !bar.over_bar.get() {
                 bar.set_shown(false);
             }
         });
@@ -262,6 +299,12 @@ impl CallBar {
         }
     }
 
+    /// Opens the share button's menu (the demo's screenshot).
+    pub(crate) fn open_share_menu(&self) -> Option<gtk::Popover> {
+        self.screen_menu.popup();
+        self.screen_menu.popover()
+    }
+
     /// Shown now, without waiting for the pointer (the demo's screenshot).
     pub(crate) fn show_now(&self) {
         self.set_shown(true);
@@ -272,6 +315,22 @@ impl AppState {
     /// The bar's buttons: its toggles bound to the voice panel's, the rest
     /// doing what the panel's do.
     pub(crate) fn connect_call_bar(self: &Rc<Self>) {
+        self.connect_share_menu();
+        crate::paint_watch::install(&self.window);
+        for (list, more) in [
+            (self.channel_box.upcast_ref::<gtk::Widget>(), Self::more_dms as fn(&Rc<Self>)),
+            (self.friends_box.upcast_ref(), Self::more_friends),
+        ] {
+            let Some(scroll) = list.ancestor(gtk::ScrolledWindow::static_type()).and_downcast::<gtk::ScrolledWindow>() else {
+                continue;
+            };
+            let app = Rc::downgrade(self);
+            crate::widgets::near_the_end(&scroll, move || {
+                if let Some(app) = app.upgrade() {
+                    more(&app);
+                }
+            });
+        }
         let bar = self.call_bar.clone();
         for (mine, panel) in [
             (&bar.mute, &self.voice_mute),
@@ -306,6 +365,12 @@ impl AppState {
         bar.camera_menu.set_create_popup_func(move |menu| {
             if let Some(app) = app.upgrade() {
                 menu.set_popover(Some(&app.settings_menu(&[("Video Settings", "video")])));
+            }
+        });
+        let app = Rc::downgrade(self);
+        bar.screen_menu.set_create_popup_func(move |menu| {
+            if let Some(app) = app.upgrade() {
+                menu.set_popover(Some(&app.share_menu()));
             }
         });
         let app = Rc::downgrade(self);
@@ -366,18 +431,42 @@ impl AppState {
         let Some(list) = popover.child().and_downcast::<gtk::Box>() else {
             return popover;
         };
+        list.prepend(&gtk::Separator::new(gtk::Orientation::Horizontal));
+        list.prepend(&self.deafen_item(&popover));
+        let devices = gtk::Box::new(gtk::Orientation::Vertical, 2);
+        list.prepend(&devices);
+        // Listing them asks the sound server, which can take a tenth of a
+        // second: not while the menu is opening.
+        crate::video_setup::spawn_local(
+            self,
+            async {
+                tokio::task::spawn_blocking(|| (kc_media::devices::inputs(), kc_media::devices::outputs()))
+                    .await
+                    .unwrap_or_default()
+            },
+            move |app, (inputs, outputs)| app.list_devices(&devices, inputs, outputs),
+        );
+        popover
+    }
+
+    /// Fills the microphone's menu with the devices to choose from.
+    fn list_devices(
+        self: &Rc<Self>,
+        list: &gtk::Box,
+        inputs: Vec<kc_media::devices::AudioDevice>,
+        outputs: Vec<kc_media::devices::AudioDevice>,
+    ) {
         let current = self.capture.borrow().clone();
-        let mut sections: Vec<gtk::Widget> = Vec::new();
         for (heading, devices, chosen, output) in [
-            ("Input Device", kc_media::devices::inputs(), current.input_device.clone(), false),
-            ("Output Device", kc_media::devices::outputs(), current.output_device.clone(), true),
+            ("Input Device", inputs, current.input_device, false),
+            ("Output Device", outputs, current.output_device, true),
         ] {
             let title = gtk::Label::new(Some(heading));
             title.set_xalign(0.0);
             title.add_css_class("kc-category");
             title.set_margin_start(6);
             title.set_margin_top(4);
-            sections.push(title.upcast());
+            list.append(&title);
             let mut group: Option<gtk::CheckButton> = None;
             let choices = std::iter::once((String::new(), "Default".to_owned()))
                 .chain(devices.into_iter().map(|device| (device.name, device.label)));
@@ -401,15 +490,9 @@ impl AppState {
                         app.update_prefs(|prefs| prefs.input_device = name);
                     }
                 });
-                sections.push(check.upcast());
+                list.append(&check);
             }
-            sections.push(gtk::Separator::new(gtk::Orientation::Horizontal).upcast());
+            list.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
         }
-        sections.push(self.deafen_item(&popover).upcast());
-        sections.push(gtk::Separator::new(gtk::Orientation::Horizontal).upcast());
-        for widget in sections.iter().rev() {
-            list.prepend(widget);
-        }
-        popover
     }
 }

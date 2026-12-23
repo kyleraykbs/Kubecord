@@ -276,6 +276,73 @@ impl AppState {
         std::process::exit(0);
     }
 
+    /// `long-lists`: 200 DMs and 200 friends. Prints how many rows each list
+    /// starts with, that scrolling brings in the rest in order, and that one
+    /// friend's change touches only their row. FAULT where it does not.
+    pub(crate) fn long_lists(self: &Rc<Self>, store: &kc_state::Store) {
+        const MANY: u64 = 200;
+        for index in 0..MANY {
+            let user = json!({"id": (90_000 + index).to_string(), "username": format!("friend{index:03}")});
+            store.apply(
+                "CHANNEL_CREATE",
+                &json!({"id": (CHANNEL + index).to_string(), "type": 1,
+                    "last_message_id": (9_000_000_000 - index).to_string(), "recipients": [user]}),
+            );
+            store.apply("RELATIONSHIP_ADD", &json!({"id": (90_000 + index).to_string(), "type": 1, "user": user}));
+        }
+        self.with_session_mut(|session| session.friends_tab = crate::session::FriendsTab::All);
+        self.open_home();
+        self.render_friends();
+        let (app, store) = (self.clone(), store.clone());
+        glib::spawn_future_local(async move {
+            let wait = |ms| glib::timeout_future(Duration::from_millis(ms));
+            let fault = |bad: bool| if bad { "FAULT " } else { "" };
+            wait(2500).await;
+            for name in ["DMs", "friends"] {
+                let rows = |app: &Rc<Self>| match name {
+                    "DMs" => app.dms_in_order().iter().map(|id| id.get()).collect::<Vec<_>>(),
+                    _ => crate::friends::shown_friends(),
+                };
+                let list: &gtk::Widget = if name == "DMs" { app.channel_box.upcast_ref() } else { app.friends_box.upcast_ref() };
+                let Some(scroll) = list.ancestor(gtk::ScrolledWindow::static_type()).and_downcast::<gtk::ScrolledWindow>() else {
+                    continue;
+                };
+                let start = rows(&app).len();
+                eprintln!("demo: {}{name}: {start} rows at the start", fault(start as u64 >= MANY || start == 0));
+                let adjustment = scroll.vadjustment();
+                for _ in 0..30 {
+                    adjustment.set_value(adjustment.upper());
+                    wait(120).await;
+                }
+                let all = rows(&app);
+                // The demo has a DM or two and friends of its own.
+                let first = if name == "DMs" { CHANNEL } else { 90_000 };
+                let ours: Vec<u64> = all.iter().copied().filter(|id| (first..first + MANY).contains(id)).collect();
+                let mut sorted = ours.clone();
+                sorted.sort_unstable();
+                sorted.dedup();
+                eprintln!(
+                    "demo: {}{name}: {} rows after scrolling down, in order: {}",
+                    fault((ours.len() as u64) < MANY || sorted != ours),
+                    all.len(),
+                    sorted == ours
+                );
+            }
+            let list = crate::friends::shown_rows();
+            let started = Instant::now();
+            store.apply(
+                "RELATIONSHIP_UPDATE",
+                &json!({"id": "90100", "type": 1, "user": {"id": "90100", "username": "friend100", "global_name": "friend100 renamed"}}),
+            );
+            app.render_friends();
+            let took = started.elapsed();
+            let after = crate::friends::shown_rows();
+            let changed = list.iter().zip(&after).filter(|(before, after)| before != after).count();
+            eprintln!("demo: {}one friend renamed: {changed} of {} rows redrawn in {took:.1?}", fault(changed > 1), after.len());
+            eprintln!("demo: lists done");
+        });
+    }
+
     /// `KUBECORD_DEMO=dm-open`: opens DMs one after another from a list of
     /// 200, each with 60 messages of every kind already loaded, and prints
     /// how long each click held the window and the longest gap between
@@ -348,7 +415,9 @@ impl AppState {
                     eprintln!("dm-open: FAULT the highlight is on {:?}, not {open}", app.highlighted_dms());
                 }
                 let wanted: Vec<Snowflake> = store.read(|state| state.dm_channels().iter().map(|dm| dm.id).collect());
-                if app.dms_in_order() != wanted {
+                // Only the first are in the list until it is scrolled.
+                let shown = app.dms_in_order();
+                if shown.is_empty() || !wanted.starts_with(&shown) {
                     eprintln!("dm-open: FAULT the list is out of order");
                 }
                 let below = view.upper() - view.page_size() - view.value();

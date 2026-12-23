@@ -1632,3 +1632,35 @@ Demos: `KUBECORD_DEMO=places-…` (list at the top of `demo.rs`).
   `KUBECORD_DEMO=rail-bar` prints them frame by frame.
 - `a_value_set_while_the_list_is_laid_out_…` failed once with a demo window
   running beside the tests, and passed on every run alone.
+
+## Live stream changes, a bitrate that remembers, long lists (2026-12-22)
+
+- Tests and demos draw on a hidden Weston display: `cargo test` goes through
+  `scripts/headless` (`.cargo/config.toml`), and demos are run as
+  `scripts/headless ./target/debug/kubecord`. `KC_ON_DESKTOP=1` shows them.
+  It has no GPU: the first paint of new widgets there includes a second of
+  shader building; `GSK_RENDERER=cairo` leaves that out of timings.
+- `kc-media/src/adapt.rs` picks the bitrate. It remembers where packets were
+  lost (the wall), stays under it, and tests past it only after a calm spell
+  that doubles with each failure. On a simulated 3 Mbit/s line that spills
+  when overrun: about 10 spells of loss an hour, where the one before had 187.
+  Not yet seen on a real bad connection; "video bitrate adapted" logs each
+  change with what it knows.
+- A running stream changes without stopping: `SetStreamAudio`,
+  `RetuneStream` (size, framerate, bitrate), `SwitchStream` (the old picture
+  stays until the new capture has produced a frame). The encoder and the
+  delay are built with the stream. `StreamConnection::frames` is the tap any
+  capture feeds. `AppState::live_stream` holds what the running one uses.
+- `fps_auto_target`, `auto_bitrate_target`, `stream_keyframe_secs` and
+  `leaky_queue` said the same as other settings; they still load and
+  `normalize` folds them into those.
+- A call reports itself joined from the session loop (`VoiceReady`), not from
+  its event task: hung up while connecting, it came back as a ghost.
+- Hiding the call bar closes any menu open from it, so `menu_open` looks for
+  popovers under it, whoever made them.
+- The DM and Friends lists have rows for the first 30 and more as they are
+  scrolled (`near_the_end`); Friends updates changed rows in place.
+  `KUBECORD_DEMO=long-lists` and `call-menus` check these.
+- Kyle saw the window stop painting until resized. Cause unknown:
+  `paint_watch.rs` logs "a click has not been painted" and whether the window
+  was busy or the desktop gave no frame.

@@ -1,5 +1,7 @@
 //! Small widget builders shared by the interface modules.
 
+use std::rc::Rc;
+
 use gtk::prelude::*;
 use libadwaita as adw;
 
@@ -69,13 +71,32 @@ pub(crate) fn after_next_paint(widget: &impl IsA<gtk::Widget>, work: impl FnOnce
 /// How long [`after_next_paint`] waits for a frame before running anyway.
 const PAINT_FALLBACK: std::time::Duration = std::time::Duration::from_millis(150);
 
-/// How many of a list's `count` rows to build at once: all of them for a
-/// list already on screen (redrawn for a status or unread change, often
-/// several a second), a screenful (`first`) for a list newly shown, the
-/// rest then following a batch at a time between frames. Refilling a list
-/// on screen in batches made it shrink and grow and the view jump.
-pub(crate) fn rows_now(count: usize, newly_shown: bool, first: usize) -> usize {
-    if newly_shown { count.min(first) } else { count }
+/// Rows a long list starts with, and how many follow when the reader nears
+/// the end of those: every row in a list costs something at each redraw and
+/// restyle, seen or not.
+pub(crate) const LIST_FIRST: usize = 30;
+pub(crate) const LIST_MORE: usize = 30;
+
+/// Calls `more` (between frames) whenever `scroll` is within a screenful and
+/// a half of its end. `more` adds rows if the list has any left.
+pub(crate) fn near_the_end(scroll: &gtk::ScrolledWindow, more: impl Fn() + 'static) {
+    let more = Rc::new(more);
+    let queued = Rc::new(std::cell::Cell::new(false));
+    let look = move |adjustment: &gtk::Adjustment| {
+        let left = adjustment.upper() - adjustment.value() - adjustment.page_size();
+        if adjustment.page_size() <= 0.0 || left > adjustment.page_size() * 1.5 || queued.replace(true) {
+            return;
+        }
+        let (more, queued) = (more.clone(), queued.clone());
+        glib::idle_add_local_once(move || {
+            queued.set(false);
+            more();
+        });
+    };
+    let adjustment = scroll.vadjustment();
+    adjustment.connect_value_changed(look.clone());
+    // Its height changed: rows were added, or the window grew.
+    adjustment.connect_changed(look);
 }
 
 /// Asks for a redraw coalesced with any already asked for: true only for
@@ -479,21 +500,6 @@ pub fn status_emoji_widget(
 mod batching_tests {
     use super::*;
     use std::cell::Cell;
-
-    /// The bug: the DM list, rebuilt on screen for each status change,
-    /// refilled in batches and jumped.
-    #[test]
-    fn a_list_on_screen_is_rebuilt_whole() {
-        assert_eq!(rows_now(500, false, 30), 500);
-        assert_eq!(rows_now(12, false, 30), 12);
-    }
-
-    /// The login freeze: hundreds of rows built at once held the window.
-    #[test]
-    fn a_list_newly_shown_starts_with_a_screenful() {
-        assert_eq!(rows_now(500, true, 30), 30);
-        assert_eq!(rows_now(12, true, 30), 12);
-    }
 
     /// The login freeze: a presence for each of 300 friends redrew the
     /// Friends page 300 times.

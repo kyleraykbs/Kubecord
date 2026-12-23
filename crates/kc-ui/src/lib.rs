@@ -94,6 +94,8 @@ mod server_sort;
 mod server_settings;
 mod session;
 mod settings;
+mod paint_watch;
+mod share_menu;
 mod settings_panel;
 mod share;
 mod shell;

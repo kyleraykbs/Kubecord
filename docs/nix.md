@@ -284,19 +284,15 @@ Kubecord uses when neither the app nor your configuration sets a value.
 | `fps_auto` | `false` | Let the framerate follow the network, between `fps_auto_min` and `fps_auto_max`. |
 | `fps_auto_min` | `15` | Lowest automatic framerate: `5`, `10`, `15`, `20`, `24` or `30`. |
 | `fps_auto_max` | `30` | Highest automatic framerate: `60`, `30`, `24` or `15`. |
-| `fps_auto_target` | `null` | Framerate while the connection is clean; `null` for the highest. |
 | `bitrate_kbps` | `null` | Fixed bitrate in kbit/s; `null` lets it follow the network. |
-| `auto_bitrate_min` | `null` | Lowest automatic bitrate in kbit/s (`300`, `500`, `800`, `1000`, `1500`, `2000`, `3000` or `4000`); `null` for three tenths of the top. |
+| `auto_bitrate_min` | `null` | Lowest automatic bitrate in kbit/s (`300`, `500`, `800`, `1000`, `1500`, `2000`, `3000` or `4000`); `null` for three tenths of where it starts. |
 | `auto_bitrate_max` | `null` | Highest automatic bitrate in kbit/s; `null` to work it out from resolution and framerate. |
-| `auto_bitrate_target` | `null` | Bitrate while the connection is clean; `null` for the highest. |
-| `adapt_priority` | `0` | With both automatic, what is kept when the connection struggles: `0` balanced, `1` bitrate, `2` framerate. |
+| `adapt_priority` | `0` | With both automatic, what is kept when the connection struggles: `0` balanced, `1` a sharp picture, `2` smooth motion. |
 | `go_live_delay_ms` | `0` | Fixed stream buffering delay in milliseconds. |
 | `cpu_encoder` | `true` | Use the software x264 encoder instead of trying the GPU (VA-API) first. |
-| `stream_keyframe_secs` | `0` | Seconds between scheduled keyframes; `0` sends them only when needed. |
 | `full_frame_gap_secs` | `0` | Send a full frame when none has gone out for this many seconds; `0` only when needed. |
 | `loss_keyframe_ms` | `1000` | Least time between keyframes sent because packets were lost, in ms. |
 | `drop_frames_after_ms` | `250` | Drop a frame that waited this long beyond the delay; `0` never drops. |
-| `leaky_queue` | `true` | Drop old frames in the capture queue instead of building up latency. |
 | `retransmit_ms` | `2000` | How long sent packets are kept to repair a dropout, in ms; `0` disables it. |
 | `send_twice` | `false` | Send every video packet a second time, 20 ms later. |
 

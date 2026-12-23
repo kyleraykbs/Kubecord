@@ -20,7 +20,7 @@ use kc_media::decode::VideoFeed;
 use kc_media::delay::DelayedSender;
 use kc_media::portal::{CameraAccess, ShareSources};
 use kc_media::share_audio::AudioShare;
-use kc_media::video::{EncodedFrame, PreparedCapture, VideoSettings, VideoSource, is_keyframe};
+use kc_media::video::{EncodedFrame, FrameTap, PreparedCapture, VideoSettings, VideoSource, is_keyframe};
 use kc_state::{Guild, Store, StoreEvent, User};
 use kc_voice::{self, VoiceEvent, VoiceHandle, VoiceParams};
 use tokio::sync::broadcast::error::RecvError;
@@ -263,6 +263,19 @@ pub enum VoiceCommand {
         audio: Option<AudioShare>,
     },
     StopStream,
+    /// Changes where the running stream's sound comes from.
+    SetStreamAudio {
+        audio: Option<AudioShare>,
+    },
+    /// Changes the running stream's picture (size, framerate, bitrate) and
+    /// how it is protected.
+    RetuneStream {
+        settings: VideoSettings,
+    },
+    /// Asks for another screen or window for the running stream.
+    SwitchStream {
+        parent: Option<Arc<ashpd::WindowIdentifier>>,
+    },
     /// Grab a still of our Go Live for its preview now.
     RefreshStreamPreview,
     /// Tune into the stream of someone in the current voice channel.
@@ -467,6 +480,21 @@ pub enum Command {
     StopStream {
         account: AccountId,
     },
+    /// Where our Go Live's sound comes from, from now on.
+    SetStreamAudio {
+        account: AccountId,
+        audio: Option<AudioShare>,
+    },
+    /// The picture settings for our Go Live, from now on.
+    RetuneStream {
+        account: AccountId,
+        settings: VideoSettings,
+    },
+    /// Pick another screen or window for our Go Live.
+    SwitchStream {
+        account: AccountId,
+        parent: Option<Arc<ashpd::WindowIdentifier>>,
+    },
     /// Send a fresh still of our Go Live as its preview now.
     RefreshStreamPreview {
         account: AccountId,
@@ -573,6 +601,10 @@ pub enum UiEvent {
         /// Whether the call is ringing anyone at all (when we call, our
         /// ring stops once nobody is rung any more).
         anyone: bool,
+    },
+    /// The running stream now shows the screen or window just picked.
+    StreamSwitched {
+        account: AccountId,
     },
     StreamStarted {
         account: AccountId,
@@ -843,6 +875,15 @@ async fn run_command(command: Command, ui: async_channel::Sender<UiEvent>) {
         Command::StopStream { account } => {
             forward_voice(account, VoiceCommand::StopStream, ui).await;
         }
+        Command::SetStreamAudio { account, audio } => {
+            forward_voice(account, VoiceCommand::SetStreamAudio { audio }, ui).await;
+        }
+        Command::RetuneStream { account, settings } => {
+            forward_voice(account, VoiceCommand::RetuneStream { settings }, ui).await;
+        }
+        Command::SwitchStream { account, parent } => {
+            forward_voice(account, VoiceCommand::SwitchStream { parent }, ui).await;
+        }
         Command::RefreshStreamPreview { account } => {
             forward_voice(account, VoiceCommand::RefreshStreamPreview, ui).await;
         }
@@ -969,6 +1010,7 @@ fn spawn_account(
             stream_capture: None,
             stream_audio: Some(AudioShare::Desktop),
             stream_audio_gain: 1.0,
+            stream_switching: false,
             stream_pending: false,
             streaming: false,
             stream_generation: 0,
@@ -1301,6 +1343,8 @@ struct VoiceRuntime {
     /// viewers can hear it louder. `1.0` is unchanged. Applied when a stream
     /// starts and live while one runs.
     stream_audio_gain: f32,
+    /// The picker is open to change what the running stream shows.
+    stream_switching: bool,
     stream_pending: bool,
     streaming: bool,
     stream_generation: u64,
@@ -1496,6 +1540,9 @@ struct StreamConnection {
     /// Takes the stills for the stream's preview. Shared with the
     /// capture's frame callback; carried with the capture.
     preview: Arc<PreviewGrab>,
+    /// Where the capture's frames go, whichever capture it is: what is
+    /// shared can change while the stream runs.
+    frames: FrameTap,
 }
 
 /// How soon after a Go Live is ready its first preview is taken; the web
@@ -1645,6 +1692,13 @@ enum VoiceControl {
         sent: u32,
         lost: u32,
         remb_kbps: u32,
+        rtt_ms: Option<u32>,
+    },
+    /// Another screen was picked for the running stream, and its capture
+    /// runs (or the picker was closed, or it failed).
+    StreamSwitched {
+        attempt: u64,
+        result: Result<Box<PreparedCapture>, String>,
     },
     WatchClosed {
         generation: u64,
@@ -1728,6 +1782,12 @@ async fn handle_voice_control(
                     connection.handle.set_video(true);
                     camera.force_keyframe();
                 }
+                let _ = ui
+                    .send(UiEvent::VoiceJoined {
+                        account,
+                        channel_id: connection.channel_id,
+                    })
+                    .await;
             }
             restart_carried_stream(voice, control_tx);
         }
@@ -1758,6 +1818,7 @@ async fn handle_voice_control(
             sent,
             lost,
             remb_kbps,
+            rtt_ms,
         } => {
             let source = if stream {
                 (generation == voice.stream_generation)
@@ -1771,7 +1832,12 @@ async fn handle_voice_control(
                     .and_then(|connection| connection.camera.as_ref())
             };
             if let Some(source) = source {
-                source.network_report(sent, lost, remb_kbps);
+                source.network_report(kc_media::adapt::Report {
+                    sent,
+                    lost,
+                    ceiling_kbps: remb_kbps,
+                    rtt_ms,
+                });
             }
             let (target_kbps, fps) = source.map(VideoSource::adapted).unwrap_or_default();
             // The capture said it failed, or has simply gone quiet.
@@ -1906,37 +1972,14 @@ async fn handle_voice_control(
             }
             match result {
                 Ok(source) => {
-                    let delay_ms = voice.stream_delay_ms;
-                    let share_audio = voice.stream_audio.clone();
-                    let gain = voice.stream_audio_gain;
                     if let Some(connection) = &mut voice.stream_connection {
                         tracing::info!("stream source ready");
-                        source.adapt(&voice.stream_settings);
+                        source.adapt(&voice.stream_settings, None);
                         source.set_keyframe_gap(Duration::from_secs(u64::from(
                             voice.stream_settings.keyframe_gap_secs,
                         )));
                         connection.source = Some(*source);
-                        if connection.audio.is_none()
-                            && let Some(share) = share_audio
-                        {
-                            match ScreenAudio::start(
-                                connection.handle.clone(),
-                                128_000,
-                                delay_ms,
-                                share,
-                                gain,
-                            ) {
-                                Ok(audio) => connection.audio = Some(audio),
-                                Err(error) => {
-                                    let _ = ui
-                                        .send(UiEvent::Error {
-                                            account: Some(account),
-                                            message: format!("screen audio unavailable: {error}"),
-                                        })
-                                        .await;
-                                }
-                            }
-                        }
+                        start_stream_audio(voice, account, ui).await;
                     } else {
                         tracing::warn!("stream source ready but no stream connection");
                     }
@@ -1951,6 +1994,52 @@ async fn handle_voice_control(
                     stop_stream(voice, account, ui, true).await;
                 }
             }
+        }
+        VoiceControl::StreamSwitched { attempt, result } => {
+            voice.stream_switching = false;
+            let prepared = match result {
+                Ok(prepared) => *prepared,
+                Err(message) => {
+                    // The stream goes on with what it showed.
+                    if message != PICKER_CANCELLED {
+                        let _ = ui
+                            .send(UiEvent::Error {
+                                account: Some(account),
+                                message: format!("Could not change what is shared: {message}"),
+                            })
+                            .await;
+                    }
+                    return;
+                }
+            };
+            // The stream ended meanwhile: the new capture is dropped here.
+            if attempt != voice.stream_attempt {
+                return;
+            }
+            let settings = voice.stream_settings.clone();
+            let Some(connection) = &mut voice.stream_connection else {
+                return;
+            };
+            // Quiet first, so two encoders never mix in one stream.
+            let memory = connection.source.take().and_then(|old| old.memory());
+            let mut send = connection.frames.sink();
+            let mut begun = false;
+            prepared.tap.set(move |frame: EncodedFrame| {
+                // Its first frame has to be a whole one.
+                begun = begun || is_keyframe(&frame.data);
+                if begun {
+                    send(frame);
+                }
+            });
+            let source = prepared.source;
+            // The settings may have changed while the picker was open.
+            source.retune(&settings);
+            source.adapt(&settings, memory);
+            connection.source = Some(source);
+            connection.preview.refresh.notify_one();
+            voice.stream_camera = None;
+            tracing::info!("the stream shows another screen");
+            let _ = ui.send(UiEvent::StreamSwitched { account }).await;
         }
         VoiceControl::ForceKeyframe { generation } => {
             if generation == voice.stream_generation
@@ -1968,6 +2057,63 @@ async fn handle_voice_control(
             }
         }
     }
+}
+
+/// Starts the stream's sound from where `stream_audio` says, unless it is
+/// on already.
+async fn start_stream_audio(voice: &mut VoiceRuntime, account: AccountId, ui: &async_channel::Sender<UiEvent>) {
+    let Some(share) = voice.stream_audio.clone() else {
+        return;
+    };
+    let Some(connection) = voice.stream_connection.as_mut().filter(|connection| connection.audio.is_none()) else {
+        return;
+    };
+    match ScreenAudio::start(
+        connection.handle.clone(),
+        128_000,
+        voice.stream_delay_ms,
+        share,
+        voice.stream_audio_gain,
+    ) {
+        Ok(audio) => connection.audio = Some(audio),
+        Err(error) => {
+            let _ = ui
+                .send(UiEvent::Error {
+                    account: Some(account),
+                    message: format!("screen audio unavailable: {error}"),
+                })
+                .await;
+        }
+    }
+}
+
+/// Opens the screen picker and starts capturing the choice, its frames held
+/// back until its tap is set. Returns once it has produced a picture, so
+/// what is on air never goes dark for it.
+async fn pick_capture(
+    parent: Option<Arc<ashpd::WindowIdentifier>>,
+    settings: VideoSettings,
+) -> Result<PreparedCapture, String> {
+    let request = kc_media::portal::request_sources(parent.as_deref(), ShareSources::ScreenOrWindow);
+    let portal = match tokio::time::timeout(Duration::from_secs(120), request).await {
+        Ok(Ok(portal)) => portal,
+        Ok(Err(kc_media::Error::Cancelled)) => return Err(PICKER_CANCELLED.to_owned()),
+        Ok(Err(error)) => return Err(error.to_string()),
+        Err(_) => return Err("the screen picker timed out".to_owned()),
+    };
+    let tap = FrameTap::default();
+    let source = VideoSource::screen(portal, settings, tap.sink()).map_err(|error| error.to_string())?;
+    let started = Instant::now();
+    while source.quiet_for().is_none() {
+        if let Some(error) = source.failed() {
+            return Err(error);
+        }
+        if started.elapsed() > Duration::from_secs(8) {
+            return Err("it produced no picture".to_owned());
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    Ok(PreparedCapture { source, tap })
 }
 
 async fn handle_voice_state(
@@ -2349,8 +2495,8 @@ async fn connect_stream(
                 }
                 None => (new_handle, None),
             };
-            let (source, audio, preview) = carried
-                .map(|carried| (carried.source, carried.audio, carried.preview))
+            let (source, audio, preview, frames) = carried
+                .map(|carried| (carried.source, carried.audio, carried.preview, carried.frames))
                 .unwrap_or_default();
             let carrying = source.is_some();
             voice.stream_connection = Some(StreamConnection {
@@ -2359,6 +2505,7 @@ async fn connect_stream(
                 audio,
                 key,
                 preview: preview.clone(),
+                frames: frames.clone(),
             });
 
             // Readiness enables the video track and tells the UI.
@@ -2395,6 +2542,7 @@ async fn connect_stream(
                             sent,
                             lost,
                             remb_kbps,
+                            rtt_ms,
                         } => {
                             let _ = control.send(VoiceControl::VideoNetwork {
                                 generation,
@@ -2402,6 +2550,7 @@ async fn connect_stream(
                                 sent,
                                 lost,
                                 remb_kbps,
+                                rtt_ms,
                             });
                         }
                         // A Closed always follows; it decides what next.
@@ -2457,68 +2606,33 @@ async fn connect_stream(
                 LocalPreview::new(account, voice.self_user_id, true, source_ui.clone());
             let still = preview;
             tokio::spawn(async move {
+                let frame_count = Arc::new(AtomicUsize::new(0));
+                let watchdog_frames = frame_count.clone();
+                let mut preview = stream_preview;
+                frames.set(move |frame: EncodedFrame| {
+                    if let Ok(mut last) = last_frame.lock() {
+                        let gap = last.elapsed();
+                        if gap > Duration::from_millis(500) {
+                            tracing::warn!(gap_ms = gap.as_millis(), "encoded stream frame gap");
+                        }
+                        *last = Instant::now();
+                    }
+                    if frame_count.fetch_add(1, Ordering::Relaxed) == 0 {
+                        tracing::info!(bytes = frame.data.len(), "stream first encoded video frame");
+                    }
+                    preview.push(&frame.data);
+                    still.offer(&frame.data);
+                    video_delay.send(frame.data, frame.duration_ms);
+                });
                 let result = if let Some((access, node_id)) = camera_source {
                     access
                         .select(node_id)
                         .ok_or_else(|| "selected camera is no longer available".to_owned())
                         .and_then(|camera| {
-                            let video_delay = video_delay.clone();
-                            let last_frame = last_frame.clone();
-                            let mut preview = stream_preview;
-                            let still = still.clone();
-                            VideoSource::camera_portal(
-                                camera,
-                                video_settings.clone(),
-                                move |frame| {
-                                    if let Ok(mut last) = last_frame.lock() {
-                                        let gap = last.elapsed();
-                                        if gap > Duration::from_millis(500) {
-                                            tracing::warn!(
-                                                gap_ms = gap.as_millis(),
-                                                "encoded camera frame gap"
-                                            );
-                                        }
-                                        *last = Instant::now();
-                                    }
-                                    preview.push(&frame.data);
-                                    still.offer(&frame.data);
-                                    video_delay.send(frame.data, frame.duration_ms);
-                                },
-                            )
-                            .map_err(|error| error.to_string())
+                            VideoSource::camera_portal(camera, video_settings.clone(), frames.sink())
+                                .map_err(|error| error.to_string())
                         })
                 } else {
-                    let first_frame = Arc::new(AtomicBool::new(false));
-                    let frame_count = Arc::new(AtomicUsize::new(0));
-                    let watchdog_frames = frame_count.clone();
-                    let on_frame = {
-                        let video_delay = video_delay.clone();
-                        let last_frame = last_frame.clone();
-                        let mut preview = stream_preview;
-                        let still = still.clone();
-                        move |frame: EncodedFrame| {
-                            if let Ok(mut last) = last_frame.lock() {
-                                let gap = last.elapsed();
-                                if gap > Duration::from_millis(500) {
-                                    tracing::warn!(
-                                        gap_ms = gap.as_millis(),
-                                        "encoded screen frame gap"
-                                    );
-                                }
-                                *last = Instant::now();
-                            }
-                            frame_count.fetch_add(1, Ordering::Relaxed);
-                            if !first_frame.swap(true, Ordering::Relaxed) {
-                                tracing::info!(
-                                    bytes = frame.data.len(),
-                                    "stream first encoded video frame"
-                                );
-                            }
-                            preview.push(&frame.data);
-                            still.offer(&frame.data);
-                            video_delay.send(frame.data, frame.duration_ms);
-                        }
-                    };
                     let result = match prepared_capture {
                         // The capture previewed in the share popup carries on
                         // as the stream: same screen, no second picker. A
@@ -2526,7 +2640,7 @@ async fn connect_stream(
                         Some(prepared) => {
                             let prepared = *prepared;
                             tracing::info!("going live with the previewed capture");
-                            prepared.tap.set(on_frame);
+                            prepared.tap.set(frames.sink());
                             prepared.source.force_keyframe();
                             Ok(prepared.source)
                         }
@@ -2541,7 +2655,7 @@ async fn connect_stream(
                             .await;
                             match request {
                                 Ok(Ok(portal)) => {
-                                    VideoSource::screen(portal, video_settings.clone(), on_frame)
+                                    VideoSource::screen(portal, video_settings.clone(), frames.sink())
                                         .map_err(|error| error.to_string())
                                 }
                                 Ok(Err(kc_media::Error::Cancelled)) => {
@@ -2671,7 +2785,7 @@ async fn maybe_connect(
                 })
                 .await;
             spawn_voice_events(
-                event_rx, audio, generation, channel_id, account, ui, control_tx,
+                event_rx, audio, generation, account, ui, control_tx,
             );
         }
         Err(error) => {
@@ -2713,7 +2827,6 @@ fn spawn_voice_events(
     mut event_rx: mpsc::UnboundedReceiver<VoiceEvent>,
     audio: Option<Arc<VoiceAudio>>,
     generation: u64,
-    channel_id: Snowflake,
     account: AccountId,
     ui: &async_channel::Sender<UiEvent>,
     control_tx: &mpsc::UnboundedSender<VoiceControl>,
@@ -2779,13 +2892,9 @@ fn spawn_voice_events(
                         .await;
                 }
                 VoiceEvent::Ready { .. } => {
+                    // The interface hears of it from there: said here, a call
+                    // left while it was still connecting came back.
                     let _ = control.send(VoiceControl::VoiceReady { generation });
-                    let _ = ui
-                        .send(UiEvent::VoiceJoined {
-                            account,
-                            channel_id,
-                        })
-                        .await;
                 }
                 VoiceEvent::ForceKeyframe => {
                     let _ = control.send(VoiceControl::ForceCameraKeyframe { generation });
@@ -2797,6 +2906,7 @@ fn spawn_voice_events(
                     sent,
                     lost,
                     remb_kbps,
+                    rtt_ms,
                 } => {
                     let _ = control.send(VoiceControl::VideoNetwork {
                         generation,
@@ -2804,6 +2914,7 @@ fn spawn_voice_events(
                         sent,
                         lost,
                         remb_kbps,
+                        rtt_ms,
                     });
                 }
                 // A Closed always follows; it decides what happens next.
@@ -2869,7 +2980,6 @@ async fn reconnect_voice(
                 event_rx,
                 connection.audio.clone(),
                 generation,
-                channel_id,
                 account,
                 ui,
                 control_tx,
@@ -3110,7 +3220,7 @@ async fn start_camera(
     .await
     .map_err(|error| error.to_string())?
     .map_err(|error| error.to_string())?;
-    source.adapt(&adaptation);
+    source.adapt(&adaptation, None);
     source.set_keyframe_gap(keyframe_gap);
     connection.camera = Some(source);
     connection.handle.set_video(true);
@@ -3430,6 +3540,46 @@ async fn apply_voice_command(
         VoiceCommand::StopStream => {
             stop_stream(voice, account, ui, true).await;
         }
+        VoiceCommand::SetStreamAudio { audio } => {
+            if voice.stream_audio == audio {
+                return;
+            }
+            voice.stream_audio = audio;
+            // Before the capture is up, it starts with the new choice.
+            if voice.stream_connection.as_ref().is_some_and(|connection| connection.source.is_some()) {
+                if let Some(connection) = &mut voice.stream_connection {
+                    connection.audio = None;
+                }
+                start_stream_audio(voice, account, ui).await;
+            }
+        }
+        VoiceCommand::RetuneStream { settings } => {
+            let Some(connection) = &voice.stream_connection else {
+                return;
+            };
+            let handle = &connection.handle;
+            handle.set_retransmit_window(Duration::from_millis(u64::from(settings.retransmit_ms)));
+            handle.set_redundancy(settings.send_twice);
+            handle.set_loss_keyframe_spacing(Duration::from_millis(u64::from(settings.loss_keyframe_ms)));
+            if let Some(source) = &connection.source {
+                source.retune(&settings);
+            }
+            voice.stream_settings = settings;
+        }
+        VoiceCommand::SwitchStream { parent } => {
+            let running = voice.stream_connection.as_ref().is_some_and(|connection| connection.source.is_some());
+            if !running || voice.stream_switching {
+                return;
+            }
+            voice.stream_switching = true;
+            let settings = voice.stream_settings.clone();
+            let attempt = voice.stream_attempt;
+            let control = control_tx.clone();
+            tokio::spawn(async move {
+                let result = pick_capture(parent, settings).await.map(Box::new);
+                let _ = control.send(VoiceControl::StreamSwitched { attempt, result });
+            });
+        }
         VoiceCommand::RefreshStreamPreview => {
             if let Some(connection) = &voice.stream_connection {
                 connection.preview.refresh.notify_one();
@@ -3706,6 +3856,8 @@ async fn clear_stream(voice: &mut VoiceRuntime) -> ClearedStream {
         || key.is_some();
     voice.stream_pending = false;
     voice.streaming = false;
+    voice.stream_switching = false;
+    voice.stream_attempt = voice.stream_attempt.wrapping_add(1);
     voice.stream_camera = None;
     voice.stream_parent = None;
     voice.stream_capture = None;
@@ -3895,6 +4047,7 @@ mod tests {
             stream_capture: None,
             stream_audio: Some(AudioShare::Desktop),
             stream_audio_gain: 1.0,
+            stream_switching: false,
             stream_pending: false,
             streaming: false,
             stream_generation: 0,
@@ -3975,6 +4128,22 @@ mod tests {
         .await;
         assert_eq!(told(&ui_rx), ["error", "stopped"]);
         assert!(voice.stream_key.is_none());
+    }
+
+    #[tokio::test]
+    async fn a_call_left_while_connecting_does_not_come_back() {
+        let (ui_tx, ui_rx) = async_channel::unbounded();
+        let (handle, _events, task) = Gateway::new(Token::new("test")).start();
+        task.abort();
+        let mut voice = runtime(handle);
+        voice.pending_join = Some((None, Snowflake::new(5)));
+        let generation = voice.generation;
+        teardown_voice(&mut voice, 0, &ui_tx, true, "left").await;
+        assert_eq!(told(&ui_rx), ["left"]);
+        // Its connection was ready just as it was hung up.
+        let ready = VoiceControl::VoiceReady { generation };
+        handle_voice_control(&mut voice, ready, 0, &ui_tx, &mpsc::unbounded_channel().0).await;
+        assert!(told(&ui_rx).is_empty());
     }
 
     #[tokio::test]

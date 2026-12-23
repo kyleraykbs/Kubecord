@@ -237,10 +237,13 @@ fn css(motion: Motion) -> String {
         "popover > contents {{ animation: kc-menu-in {menu} {ease}; }}
 popover.kc-popmenu > contents {{ animation: kc-menu-in {menu} {ease}; }}
 .kc-dragging {{ transition: opacity {quick} ease; }}
+.kc-channel, list > row.activatable, .kc-search-result {{ transition: background-color {fade} ease; }}
+.kc-channel label.kc-channel-name, .kc-dm-close, .kc-channel-chat {{ transition: opacity {fade} ease; }}
 .kc-drop-above, .kc-drop-below, .kc-drop-into {{ transition: box-shadow {quick} ease, background-color {quick} ease; }}
 ",
         menu = ms(140.0),
         quick = ms(110.0),
+        fade = ms(180.0),
     );
     if motion.buttons {
         // Down at once, back on the spring.

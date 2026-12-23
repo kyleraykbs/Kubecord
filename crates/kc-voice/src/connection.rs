@@ -104,11 +104,13 @@ pub enum VoiceEvent {
     ForceKeyframe,
     /// How sent video fared over the last couple of seconds, for adapting
     /// the bitrate: packets sent, packets the server asked for again, and
-    /// the server's bandwidth estimate (zero when it has given none).
+    /// the server's bandwidth estimate (zero when it has given none) and
+    /// the last round trip to it.
     VideoNetwork {
         sent: u32,
         lost: u32,
         remb_kbps: u32,
+        rtt_ms: Option<u32>,
     },
     /// Round trip to the voice server (a heartbeat and its acknowledgement),
     /// measured every few seconds; `None` when none came back in time.
@@ -680,6 +682,8 @@ struct SessionState {
     /// The heartbeat sent and not yet acknowledged, for measuring the ping:
     /// its timestamp value and when it went out.
     ping_pending: Option<(u64, std::time::Instant)>,
+    /// The latest round trip, until a `VideoNetwork` report takes it.
+    last_rtt_ms: Option<u32>,
     /// Video packets recently asked for again, to notice repeats.
     recent_nacks: HashMap<u16, std::time::Instant>,
     /// Pacer send credit in bytes; refilled from elapsed time at the pacing rate.
@@ -1037,6 +1041,7 @@ async fn run(
         video_queue_bytes: 0,
         sent: SentStats::default(),
         ping_pending: None,
+        last_rtt_ms: None,
         recent_nacks: HashMap::new(),
         pace_credit: 0.0,
         pace_last: std::time::Instant::now(),
@@ -1143,6 +1148,7 @@ async fn run(
                         sent,
                         lost,
                         remb_kbps: state.net_remb_kbps,
+                        rtt_ms: state.last_rtt_ms.take(),
                     });
                 }
             }
@@ -1755,6 +1761,7 @@ impl SessionState {
                 {
                     self.ping_pending = None;
                     let millis = sent.elapsed().as_millis().min(u128::from(u32::MAX)) as u32;
+                    self.last_rtt_ms = Some(millis);
                     let _ = self.events.send(VoiceEvent::Ping {
                         millis: Some(millis),
                     });
