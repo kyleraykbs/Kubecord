@@ -12,6 +12,7 @@ use wreq::ws::message::{CloseFrame, Message};
 use tracing::{debug, error, info, warn};
 
 use crate::compress::ZlibStream;
+use crate::link::{self, Link, Moment, News, Pulse};
 use crate::{DEFAULT_GATEWAY, GATEWAY_VERSION};
 
 /// Guild subscriptions (the web client's op 37; op 14 is deprecated).
@@ -27,6 +28,10 @@ const UPDATE_TIME_SPENT_SESSION_ID: i64 = 41;
 /// After READY the web client first sets its voice state and presence, then
 /// (about half a second later) sends the time-spent message and a heartbeat.
 const AFTER_READY: Duration = Duration::from_millis(600);
+/// How long a connection may take to open and say HELLO, and how long an old
+/// one has to answer once the network under it changed.
+const OPENING: Duration = Duration::from_secs(30);
+const STILL_THERE: Duration = Duration::from_secs(15);
 /// The member-list range the web client asks for first: the top hundred
 /// rows, and only those until the list is scrolled (Chrome captures,
 /// 2026-11-23).
@@ -559,12 +564,18 @@ impl Gateway {
             presence: None,
         };
         let mut backoff_ms = 1_000u64;
+        let mut link = Link::new();
 
         loop {
+            if link.online().await {
+                backoff_ms = 1_000;
+            }
+            link::tell(Pulse::Connecting);
             let mut established = false;
             let outcome = self
-                .connect_once(&mut session, &events, &mut commands, &mut established)
+                .connect_once(&mut session, &events, &mut commands, &mut established, &mut link)
                 .await;
+            link::tell(Pulse::Down);
             // A connection that got as far as READY or RESUMED was healthy:
             // the next drop starts the backoff over.
             if established {
@@ -582,8 +593,8 @@ impl Gateway {
                         session.seq = None;
                     }
                     warn!(backoff_ms, resumable, "gateway reconnecting");
-                    tokio::time::sleep(Duration::from_millis(backoff_ms)).await;
-                    backoff_ms = (backoff_ms * 2).min(30_000);
+                    let another_network = link.rest(Duration::from_millis(backoff_ms)).await;
+                    backoff_ms = if another_network { 1_000 } else { (backoff_ms * 2).min(30_000) };
                 }
             }
         }
@@ -595,6 +606,7 @@ impl Gateway {
         events: &mpsc::UnboundedSender<GatewayEvent>,
         commands: &mut mpsc::UnboundedReceiver<Value>,
         established: &mut bool,
+        link: &mut Link,
     ) -> Outcome {
         let url = match (&session.id, &session.resume_url) {
             (Some(_), Some(resume)) => gateway_url(resume),
@@ -602,10 +614,16 @@ impl Gateway {
         };
         debug!(url, "gateway connecting");
 
-        let stream = match kc_http::browser::websocket(&url).await {
+        link::tell(Pulse::Due(OPENING));
+        let opening = tokio::select! {
+            stream = kc_http::browser::websocket(&url) => stream.map_err(|error| error.to_string()),
+            () = link.another_network() => Err("the network changed".to_owned()),
+            () = tokio::time::sleep(OPENING) => Err("no answer".to_owned()),
+        };
+        let stream = match opening {
             Ok(connection) => connection,
             Err(error) => {
-                warn!(%error, "gateway connect failed");
+                warn!(error, "gateway connect failed");
                 return Outcome::Reconnect { resumable: true };
             }
         };
@@ -644,8 +662,18 @@ impl Gateway {
         budget.record(Instant::now());
 
         // HELLO says how often to beat.
+        let silence = tokio::time::sleep(OPENING);
+        tokio::pin!(silence);
         let hello = loop {
-            match read.next().await {
+            let message = tokio::select! {
+                message = read.next() => message,
+                () = link.another_network() => return Outcome::Reconnect { resumable: true },
+                () = &mut silence => {
+                    warn!("gateway said no HELLO");
+                    return Outcome::Reconnect { resumable: true };
+                }
+            };
+            match message {
                 Some(Ok(Message::Binary(bytes))) => {
                     if let Ok(Some(text)) = inflate.feed(&bytes)
                         && let Ok(value) = serde_json::from_str::<Value>(&text)
@@ -683,15 +711,18 @@ impl Gateway {
         // captures, 2026-11-23), then exactly every interval, whatever extra
         // beats go out in between.
         let interval = Duration::from_millis(hello);
-        let mut heartbeat = tokio::time::interval_at(
-            tokio::time::Instant::now() + interval.mul_f64(random_fraction()),
-            interval,
-        );
+        let first = interval.mul_f64(random_fraction());
+        let mut heartbeat = tokio::time::interval_at(tokio::time::Instant::now() + first, interval);
+        // The same beat on the clock that goes on while a phone sleeps.
+        let mut next_beat = Moment::now() + first;
+        link::tell(Pulse::Due(first));
         heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         // Since when a heartbeat has gone unacknowledged. Extra beats (after
         // READY, on coming back) can be in flight when a tick is due, so only
         // one left unanswered for a whole interval means a dead connection.
-        let mut unacked_since: Option<Instant> = None;
+        let mut unacked_since: Option<Moment> = None;
+        // By when a beat sent because the network changed must be answered.
+        let mut answer_by: Option<Moment> = None;
         // Commands over the budget, or sent before READY, wait here.
         let mut pending: VecDeque<Value> = VecDeque::new();
         // When to send the time-spent message and a heartbeat after READY.
@@ -722,6 +753,7 @@ impl Gateway {
             if let Some(wait) = throttled {
                 debug!(queued = pending.len(), ?wait, "gateway send budget spent; holding commands");
             }
+            let mut beat = false;
             tokio::select! {
                 command = commands.recv(), if !commands.is_closed() => {
                     let Some(payload) = command else {
@@ -737,7 +769,7 @@ impl Gateway {
                         if write.send(Message::Text(payload.to_string().into())).await.is_err() {
                             return Outcome::Reconnect { resumable: true };
                         }
-                        unacked_since.get_or_insert_with(Instant::now);
+                        unacked_since.get_or_insert_with(Moment::now);
                         continue;
                     }
                     enqueue(&mut pending, payload);
@@ -751,21 +783,39 @@ impl Gateway {
                             return Outcome::Reconnect { resumable: true };
                         }
                     }
-                    unacked_since.get_or_insert_with(Instant::now);
+                    unacked_since.get_or_insert_with(Moment::now);
                 }
-                _ = heartbeat.tick() => {
-                    if unacked_since.is_some_and(|since| since.elapsed() >= interval) {
-                        warn!("gateway heartbeat not acknowledged; reconnecting");
-                        return Outcome::Reconnect { resumable: true };
-                    }
-                    let payload = heartbeat_payload(session.seq, &self.activity);
-                    budget.record(Instant::now());
-                    if let Err(error) = write.send(Message::Text(payload.to_string().into())).await {
-                        warn!(%error, "gateway heartbeat send failed");
-                        return Outcome::Reconnect { resumable: true };
-                    }
-                    unacked_since.get_or_insert_with(Instant::now);
+                _ = heartbeat.tick() => beat = true,
+                () = tokio::time::sleep(answer_by.map_or(Duration::ZERO, Moment::until)), if answer_by.is_some() => {
+                    warn!("gateway did not outlive the network it was on; reconnecting");
+                    return Outcome::Reconnect { resumable: true };
                 }
+                news = link.news() => match news {
+                    // Asleep, the timers above stood still.
+                    News::Woken => {
+                        if answer_by.is_some_and(|by| by.until().is_zero()) {
+                            return Outcome::Reconnect { resumable: true };
+                        }
+                        if next_beat.until().is_zero() {
+                            heartbeat.reset_after(interval);
+                            beat = true;
+                        } else {
+                            link::tell(Pulse::Due(next_beat.until()));
+                            link::tell(Pulse::Quiet);
+                        }
+                    }
+                    News::Network if !*established => return Outcome::Reconnect { resumable: true },
+                    News::Network => {
+                        let payload = heartbeat_payload(session.seq, &self.activity);
+                        budget.record(Instant::now());
+                        if write.send(Message::Text(payload.to_string().into())).await.is_err() {
+                            return Outcome::Reconnect { resumable: true };
+                        }
+                        unacked_since.get_or_insert_with(Moment::now);
+                        answer_by = Some(Moment::now() + STILL_THERE);
+                        link::tell(Pulse::Due(STILL_THERE));
+                    }
+                },
                 message = read.next() => {
                     let Some(message) = message else {
                         warn!("gateway connection ended without a close");
@@ -811,6 +861,7 @@ impl Gateway {
                                         session.qos_token = data["qos_token"].as_str().map(str::to_owned);
                                         after_ready = Some(tokio::time::Instant::now() + AFTER_READY);
                                         *established = true;
+                                        link::tell(Pulse::Up);
                                         info!(
                                             user = data.pointer("/user/username").and_then(|value| value.as_str()).unwrap_or("?"),
                                             "gateway ready"
@@ -818,6 +869,7 @@ impl Gateway {
                                     }
                                     if name == "RESUMED" {
                                         *established = true;
+                                        link::tell(Pulse::Up);
                                         info!(seq = ?session.seq, "gateway resumed");
                                         let _ = events.send(GatewayEvent::Resumed);
                                     }
@@ -833,7 +885,7 @@ impl Gateway {
                                     if write.send(Message::Text(payload.to_string().into())).await.is_err() {
                                         return Outcome::Reconnect { resumable: true };
                                     }
-                                    unacked_since.get_or_insert_with(Instant::now);
+                                    unacked_since.get_or_insert_with(Moment::now);
                                 }
                                 7 => {
                                     info!("gateway asked us to reconnect");
@@ -849,6 +901,10 @@ impl Gateway {
                                 10 => {}
                                 11 => {
                                     unacked_since = None;
+                                    if answer_by.take().is_some() {
+                                        link::tell(Pulse::Due(next_beat.until()));
+                                    }
+                                    link::tell(Pulse::Quiet);
                                 }
                                 _ => {}
                             }
@@ -871,6 +927,21 @@ impl Gateway {
                         Message::Pong(_) => {}
                     }
                 }
+            }
+            if beat {
+                if unacked_since.is_some_and(|since| since.elapsed() >= interval) {
+                    warn!("gateway heartbeat not acknowledged; reconnecting");
+                    return Outcome::Reconnect { resumable: true };
+                }
+                let payload = heartbeat_payload(session.seq, &self.activity);
+                budget.record(Instant::now());
+                if let Err(error) = write.send(Message::Text(payload.to_string().into())).await {
+                    warn!(%error, "gateway heartbeat send failed");
+                    return Outcome::Reconnect { resumable: true };
+                }
+                unacked_since.get_or_insert_with(Moment::now);
+                next_beat = Moment::now() + interval;
+                link::tell(Pulse::Due(interval));
             }
         }
     }

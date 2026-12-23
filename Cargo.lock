@@ -2196,6 +2196,7 @@ dependencies = [
  "futures-util",
  "kc-core",
  "kc-http",
+ "libc",
  "serde",
  "serde_json",
  "thiserror 2.0.21",

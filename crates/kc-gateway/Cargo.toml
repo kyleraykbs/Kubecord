@@ -20,3 +20,9 @@ kc-http.workspace = true
 wreq.workspace = true
 tracing.workspace = true
 uuid.workspace = true
+
+[target.'cfg(any(target_os = "linux", target_os = "android"))'.dependencies]
+libc.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }

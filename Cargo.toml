@@ -63,6 +63,7 @@ gtk = { package = "gtk4", version = "0.11" }
 libadwaita = "0.9"
 webkit6 = "0.6"
 opus2 = "0.4"
+libc = "0.2"
 parking_lot = "0.12"
 # Connections to Discord go through wreq on BoringSSL, the TLS library
 # Chrome uses, with wreq-util's Chrome profile: what Discord sees of the
