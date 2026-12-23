@@ -604,9 +604,19 @@ fn pipeline_description(source: &str, settings: &VideoSettings, hardware: bool) 
     format!("{source} ! {}", pipeline_downstream(settings, hardware))
 }
 
+#[cfg(target_os = "linux")]
 fn screen_description(settings: &VideoSettings, hardware: bool) -> String {
+    screen_description_from(
+        "pipewiresrc name=src do-timestamp=true keepalive-time=1000 resend-last=true",
+        settings,
+        hardware,
+    )
+}
+
+/// A screen's pipeline; `source` captures it.
+fn screen_description_from(source: &str, settings: &VideoSettings, hardware: bool) -> String {
     format!(
-        "pipewiresrc name=src do-timestamp=true keepalive-time=1000 resend-last=true \
+        "{source} \
          ! videorate name=pace skip-to-first=true \
          ! capsfilter name=rate caps=video/x-raw,framerate={fps}/1 \
          ! queue max-size-buffers=8{leaky} \
@@ -675,6 +685,7 @@ enum StartFailure {
     Silent,
 }
 
+#[cfg(target_os = "linux")]
 #[derive(Clone, Copy, Debug)]
 enum PipeWireProperty {
     Path,
@@ -687,9 +698,10 @@ enum PipeWireProperty {
 /// affected.
 pub fn preload_pipewire() -> Result<()> {
     gst::init().map_err(|error| Error::Message(format!("gstreamer init: {error}")))?;
-    gst::ElementFactory::make("pipewiresrc")
+    let source = if cfg!(windows) { "d3d11screencapturesrc" } else { "pipewiresrc" };
+    gst::ElementFactory::make(source)
         .build()
-        .map_err(|error| Error::Message(format!("pipewiresrc plugin: {error}")))?;
+        .map_err(|error| Error::Message(format!("{source} plugin: {error}")))?;
     Ok(())
 }
 
@@ -1195,6 +1207,7 @@ impl VideoSource {
     }
 
     /// Captures the desktop stream selected through the XDG portal.
+    #[cfg(target_os = "linux")]
     pub fn screen(
         portal: crate::portal::ScreenCast,
         settings: VideoSettings,
@@ -1204,6 +1217,7 @@ impl VideoSource {
     }
 
     /// Captures a camera selected through the XDG camera portal.
+    #[cfg(target_os = "linux")]
     pub fn camera_portal(
         camera: crate::portal::CameraCast,
         settings: VideoSettings,
@@ -1233,6 +1247,7 @@ impl VideoSource {
         Ok(source)
     }
 
+    #[cfg(target_os = "linux")]
     fn from_screen_portal(
         portal: crate::portal::ScreenCast,
         settings: VideoSettings,
@@ -1277,6 +1292,7 @@ impl VideoSource {
         Ok(source)
     }
 
+    #[cfg(target_os = "linux")]
     fn from_pipewire(
         node_id: u32,
         fd: std::os::fd::RawFd,
@@ -1384,6 +1400,10 @@ impl VideoSource {
         Err(last_error.unwrap_or_else(|| Error::Message("no pipewire source variant".into())))
     }
 }
+
+#[cfg(windows)]
+#[path = "windows/video.rs"]
+mod windows;
 
 impl Drop for VideoSource {
     fn drop(&mut self) {

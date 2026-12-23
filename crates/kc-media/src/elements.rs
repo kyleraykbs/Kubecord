@@ -1,0 +1,73 @@
+//! The sound elements of each platform: PulseAudio's on Linux (which
+//! PipeWire serves too), WASAPI's on Windows.
+
+#[cfg(any(test, not(windows)))]
+use gstreamer as gst;
+
+/// `value` in quotes, for a launch line.
+pub(crate) fn quoted(value: &str) -> String {
+    format!("\"{}\"", value.replace('\\', "\\\\").replace('"', "\\\""))
+}
+
+/// Records from the chosen microphone, or the default one.
+#[cfg(not(windows))]
+pub(crate) fn microphone(device: Option<&str>) -> String {
+    match device {
+        Some(device) => format!("pulsesrc device={} client-name=kubecord", quoted(device)),
+        None => "autoaudiosrc".to_owned(),
+    }
+}
+
+/// Records from the chosen microphone, or the default one.
+#[cfg(windows)]
+pub(crate) fn microphone(device: Option<&str>) -> String {
+    match device {
+        Some(device) => format!("wasapi2src low-latency=true device={}", quoted(device)),
+        None => "wasapi2src low-latency=true".to_owned(),
+    }
+}
+
+/// Plays a call to `device`, or the default output, with little delay.
+#[cfg(not(windows))]
+pub(crate) fn call_output(device: Option<&str>) -> String {
+    match device {
+        Some(device) => format!("pulsesink device={} buffer-time=60000 latency-time=10000", quoted(device)),
+        None if gst::ElementFactory::find("pulsesink").is_some() => {
+            "pulsesink buffer-time=60000 latency-time=10000".to_owned()
+        }
+        None => "autoaudiosink".to_owned(),
+    }
+}
+
+/// Plays a call to `device`, or the default output, with little delay.
+#[cfg(windows)]
+pub(crate) fn call_output(device: Option<&str>) -> String {
+    let device = device.map(|device| format!(" device={}", quoted(device))).unwrap_or_default();
+    format!("wasapi2sink low-latency=true buffer-time=60000{device}")
+}
+
+/// The element sounds and music play on.
+pub(crate) const OUTPUT: &str = if cfg!(windows) { "wasapi2sink" } else { "pulsesink" };
+
+/// What lists the devices the elements above can open.
+pub(crate) const DEVICE_PROVIDER: &str = if cfg!(windows) {
+    "wasapi2deviceprovider"
+} else {
+    "pulsedeviceprovider"
+};
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn device_names_survive_a_launch_line() {
+        assert_eq!(quoted("alsa_input.usb"), "\"alsa_input.usb\"");
+        assert_eq!(quoted(r"\\?\SWD#MMDEVAPI#{0.0}"), r#""\\\\?\\SWD#MMDEVAPI#{0.0}""#);
+        gst::init().unwrap();
+        let name = r#"\\?\a "b""#;
+        let element = gst::parse::launch(&format!("filesrc location={}", quoted(name))).unwrap();
+        use gst::prelude::*;
+        assert_eq!(element.property::<Option<String>>("location").as_deref(), Some(name));
+    }
+}

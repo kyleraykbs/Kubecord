@@ -54,10 +54,7 @@ impl Recorder {
         if let Ok(source) = std::env::var("KUBECORD_TEST_MIC") {
             return Self::start_with(&source);
         }
-        let source = match crate::devices::input_device() {
-            Some(device) => format!("pulsesrc device=\"{device}\" client-name=kubecord"),
-            None => "autoaudiosrc".to_owned(),
-        };
+        let source = crate::elements::microphone(crate::devices::input_device().as_deref());
         Self::start_with(&source)
     }
 
@@ -70,11 +67,11 @@ impl Recorder {
             std::process::id(),
             NEXT.fetch_add(1, Ordering::Relaxed)
         ));
-        let location = path.to_string_lossy().replace('"', "");
+        let location = crate::elements::quoted(&path.to_string_lossy());
         let description = format!(
             "{source} ! audioconvert ! audioresample \
              ! audio/x-raw,format=S16LE,rate={RATE},channels=1 ! tee name=t \
-             t. ! queue ! opusenc bitrate=64000 ! oggmux ! filesink location=\"{location}\" \
+             t. ! queue ! opusenc bitrate=64000 ! oggmux ! filesink location={location} \
              t. ! queue ! appsink name=levels sync=false"
         );
         let pipeline = gst::parse::launch(&description)

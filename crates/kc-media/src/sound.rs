@@ -43,11 +43,11 @@ impl Sound {
 /// Where sounds play: the configured output, or the default one.
 pub(crate) fn output_sink() -> Result<gst::Element> {
     let sink = match crate::devices::output_device() {
-        Some(device) => gst::ElementFactory::make("pulsesink")
+        Some(device) => gst::ElementFactory::make(crate::elements::OUTPUT)
             .property("device", device)
             .build(),
-        None if gst::ElementFactory::find("pulsesink").is_some() => {
-            gst::ElementFactory::make("pulsesink").build()
+        None if gst::ElementFactory::find(crate::elements::OUTPUT).is_some() => {
+            gst::ElementFactory::make(crate::elements::OUTPUT).build()
         }
         None => gst::ElementFactory::make("autoaudiosink").build(),
     }

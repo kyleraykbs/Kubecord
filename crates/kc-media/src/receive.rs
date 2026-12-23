@@ -591,15 +591,7 @@ impl Output {
             .ok()
             .filter(|device| !device.is_empty())
             .or_else(crate::devices::output_device);
-        let sink = match configured {
-            Some(device) => {
-                format!("pulsesink device=\"{device}\" buffer-time=60000 latency-time=10000")
-            }
-            _ if gst::ElementFactory::find("pulsesink").is_some() => {
-                "pulsesink buffer-time=60000 latency-time=10000".to_owned()
-            }
-            _ => "autoaudiosink".to_owned(),
-        };
+        let sink = crate::elements::call_output(configured.as_deref());
         let probe = echo_probe && crate::processing::echo_probe_available();
         let probe_element = if probe {
             format!(

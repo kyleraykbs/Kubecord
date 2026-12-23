@@ -2,12 +2,12 @@
 
 use std::os::fd::OwnedFd;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU8, Ordering};
 
 use ashpd::desktop::Session;
 use ashpd::desktop::screencast::{CursorMode, Screencast, SelectSourcesOptions, SourceType};
 
 use crate::error::{Error, Result};
+pub use crate::sources::{ShareSources, set_share_sources};
 
 /// A selected screen-cast stream. The session and its PipeWire fd must stay
 /// alive for as long as the source is used.
@@ -27,45 +27,12 @@ impl ScreenCast {
 /// The window a picker belongs to.
 pub type PickerParent = ashpd::WindowIdentifier;
 
-/// What the screen-share picker offers.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ShareSources {
-    ScreenOrWindow = 0,
-    Screen = 1,
-    Window = 2,
-}
-
-static SHARE_SOURCES: AtomicU8 = AtomicU8::new(0);
-
-/// Sets what the screen-share picker offers from now on.
-pub fn set_share_sources(sources: ShareSources) {
-    SHARE_SOURCES.store(sources as u8, Ordering::Relaxed);
-}
-
-impl ShareSources {
-    /// The saved choice, as set by [`set_share_sources`].
-    pub fn current() -> Self {
-        match SHARE_SOURCES.load(Ordering::Relaxed) {
-            1 => Self::Screen,
-            2 => Self::Window,
-            _ => Self::ScreenOrWindow,
-        }
-    }
-
-    pub fn from_index(index: u32) -> Self {
-        match index {
-            1 => Self::Screen,
-            2 => Self::Window,
-            _ => Self::ScreenOrWindow,
-        }
-    }
-
-    fn source_types(self) -> SourceType {
-        match self {
-            Self::Screen => SourceType::MONITOR,
-            Self::Window => SourceType::WINDOW,
-            Self::ScreenOrWindow => SourceType::MONITOR | SourceType::WINDOW,
-        }
+/// What to ask the portal for.
+fn set_sources(options: SelectSourcesOptions, sources: ShareSources) -> SelectSourcesOptions {
+    match sources {
+        ShareSources::Screen => options.set_sources(SourceType::MONITOR),
+        ShareSources::Window => options.set_sources(SourceType::WINDOW),
+        ShareSources::ScreenOrWindow => options.set_sources(SourceType::MONITOR | SourceType::WINDOW),
     }
 }
 
@@ -87,8 +54,7 @@ pub async fn request_sources(
         .create_session(Default::default())
         .await
         .map_err(|error| Error::Message(format!("screencast session: {error}")))?;
-    let options = SelectSourcesOptions::default()
-        .set_sources(sources.source_types())
+    let options = set_sources(SelectSourcesOptions::default(), sources)
         .set_multiple(false)
         .set_cursor_mode(CursorMode::EMBEDDED);
     proxy

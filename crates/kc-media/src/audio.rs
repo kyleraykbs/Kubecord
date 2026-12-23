@@ -15,7 +15,11 @@ use crate::delay::DelayedSender;
 use crate::error::{Error, Result};
 use crate::processing::{CAPTURE_CAPS, GateAction, VoiceGate};
 use crate::receive::{ReceiveStats, RemoteAudio};
-use crate::share_audio::{AudioShare, Linker, VirtualOutput};
+use crate::share_audio::AudioShare;
+#[cfg(target_os = "linux")]
+use crate::share_audio::{Linker, VirtualOutput};
+#[cfg(windows)]
+pub use crate::share_audio::SharedSound;
 
 use kc_voice::VoiceHandle;
 
@@ -41,10 +45,7 @@ pub struct Capture {
 /// (see [`crate::processing`]) unless `processed` is false.
 fn microphone_line(processed: bool) -> String {
     // The chosen microphone, or the system default.
-    let source = match crate::devices::input_device() {
-        Some(device) => format!("pulsesrc device=\"{device}\""),
-        None => "autoaudiosrc".to_owned(),
-    };
+    let source = crate::elements::microphone(crate::devices::input_device().as_deref());
     let chain = if processed {
         crate::processing::chain(
             &crate::processing::current(),
@@ -113,10 +114,14 @@ impl Capture {
     /// sharing desktop audio. It intentionally uses the PulseAudio/PipeWire
     /// monitor device rather than the default input.
     pub fn start_monitor(on_frame: impl FnMut(Vec<i16>) + Send + 'static) -> Result<Self> {
-        let device =
-            std::env::var("KUBECORD_MONITOR_DEVICE").unwrap_or_else(|_| "@DEFAULT_MONITOR@".into());
+        let source = if cfg!(windows) {
+            "wasapi2src loopback=true".to_owned()
+        } else {
+            let device = std::env::var("KUBECORD_MONITOR_DEVICE").unwrap_or_else(|_| "@DEFAULT_MONITOR@".into());
+            format!("pulsesrc device=\"{device}\"")
+        };
         let pipeline = format!(
-            "pulsesrc device=\"{device}\" ! audioconvert ! audioresample \
+            "{source} ! audioconvert ! audioresample \
              ! audio/x-raw,format=S16LE,rate=48000,channels=2,layout=interleaved \
              ! appsink name=sink sync=false max-buffers=8 drop=true"
         );
@@ -138,7 +143,7 @@ impl Capture {
         Self::start_with_source(&pipeline, on_frame)
     }
 
-    fn start_with_source(
+    pub(crate) fn start_with_source(
         source: &str,
         on_frame: impl FnMut(Vec<i16>) + Send + 'static,
     ) -> Result<Self> {
@@ -305,6 +310,7 @@ impl Drop for Capture {
 /// Sound captured for a stream. Everything goes through a virtual output
 /// of kubecord's own (`kubecord Go Live`), recorded from its monitor:
 /// kubecord connects other programs into it, or a patchbay does.
+#[cfg(target_os = "linux")]
 pub struct SharedSound {
     // Dropped in this order: stop connecting, stop recording, then remove
     // the output.
@@ -313,6 +319,7 @@ pub struct SharedSound {
     _output: Option<VirtualOutput>,
 }
 
+#[cfg(target_os = "linux")]
 impl SharedSound {
     /// Starts capturing `share` in 20 ms stereo frames.
     pub fn start(
@@ -366,6 +373,7 @@ impl SharedSound {
 }
 
 /// Numbers each stream sound capture, for unique node names.
+#[cfg(target_os = "linux")]
 static CAPTURE_COUNT: AtomicU32 = AtomicU32::new(0);
 
 /// System-audio capture for a Go Live stream connection. The stream's audio
