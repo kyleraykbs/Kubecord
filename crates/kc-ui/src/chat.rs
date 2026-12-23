@@ -1674,17 +1674,9 @@ impl AppState {
         text_label.set_xalign(0.0);
         text_label.set_wrap(true);
         text_label.set_hexpand(true);
-        // Someone else joined: a button to greet them with a wave, where
-        // the web client shows one - in a server that prompts for it, for
-        // people (not bots), when this account may write here. Discord
-        // turns a wave down ("Unknown message") where the server has
-        // switched the prompt off.
-        if message.kind == 7
-            && let Some(guild_id) = guild
-            && state.my_id() != Some(message.author.id)
-            && message.author.bot != Some(true)
-            && state.guild(guild_id).is_some_and(|guild| guild.join_replies_allowed())
-            && state.can_send(message.channel_id)
+        // Someone else joined: a button to greet them with a wave.
+        if let Some(guild_id) = guild
+            && kc_app::greeting::offers_wave(state, guild, message)
         {
             let column = gtk::Box::new(gtk::Orientation::Vertical, 6);
             column.set_hexpand(true);

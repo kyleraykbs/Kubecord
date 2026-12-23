@@ -4,12 +4,15 @@
 use std::sync::LazyLock;
 
 use kc_core::Snowflake;
+use kc_state::{Message, State, permissions};
 use regex::Regex;
 
 /// The preview's text is cut to this many lines and characters.
 pub const LINES: usize = 4;
 pub const CHARS: usize = 300;
 
+/// At most this many previews under one message.
+pub const MOST: usize = 3;
 /// A linked message: its channel and id.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MessageLink {
@@ -80,6 +83,36 @@ pub fn preview_text(text: &str) -> String {
         out.push('…');
     }
     out
+}
+
+/// Whether the account has `channel_id` and may read its history.
+pub fn readable(state: &State, channel_id: Snowflake) -> bool {
+    let Some(channel) = state.channels.get(&channel_id) else {
+        return false;
+    };
+    channel.is_private()
+        || (state.can(channel_id, permissions::VIEW_CHANNEL)
+            && state.can(channel_id, permissions::READ_MESSAGE_HISTORY))
+}
+
+/// Where a linked message is: "#general · Server", or whose DM.
+pub fn place(state: &State, linked: &Message) -> String {
+    let channel = state.channels.get(&linked.channel_id);
+    let guild = linked.guild_id.or_else(|| channel.and_then(|channel| channel.guild_id));
+    match channel {
+        Some(channel) if channel.is_private() => match channel.dm_recipient() {
+            Some(user) => format!("Direct Message with {}", state.display_name(None, user)),
+            None => channel.display_name(),
+        },
+        Some(channel) => {
+            let server = guild
+                .and_then(|guild| state.guilds.get(&guild))
+                .map(|guild| format!(" · {}", guild.name))
+                .unwrap_or_default();
+            format!("#{}{server}", channel.display_name())
+        }
+        None => String::new(),
+    }
 }
 
 #[cfg(test)]

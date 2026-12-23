@@ -19,18 +19,16 @@ use std::rc::Rc;
 use gtk::glib;
 use gtk::prelude::*;
 
-use kc_app::message_links::{LINES, MessageLink, message_links, preview_text};
+use kc_app::message_links::{LINES, MOST, MessageLink, message_links, place, preview_text, readable};
 use kc_core::Snowflake;
 use kc_http::cdn;
-use kc_state::{Message, State, permissions};
+use kc_state::{Message, State};
 
 use crate::content::format_time;
 use crate::session::AccountId;
 use crate::shell::AppState;
 use crate::widgets::{hex_color, label, max_width};
 
-/// At most this many previews under one message.
-const MOST: usize = 3;
 /// A card is at most this wide.
 const WIDTH: i32 = 520;
 
@@ -45,16 +43,6 @@ enum Linked {
 
 thread_local! {
     static LINKED: RefCell<HashMap<(AccountId, Snowflake), Linked>> = RefCell::default();
-}
-
-/// Whether the account has `channel_id` and may read its history.
-fn readable(state: &State, channel_id: Snowflake) -> bool {
-    let Some(channel) = state.channels.get(&channel_id) else {
-        return false;
-    };
-    channel.is_private()
-        || (state.can(channel_id, permissions::VIEW_CHANNEL)
-            && state.can(channel_id, permissions::READ_MESSAGE_HISTORY))
 }
 
 impl AppState {
@@ -245,20 +233,7 @@ impl AppState {
         }
 
         // Where it is.
-        let place = match channel {
-            Some(channel) if channel.is_private() => match channel.dm_recipient() {
-                Some(user) => format!("Direct Message with {}", state.display_name(None, user)),
-                None => channel.display_name(),
-            },
-            Some(channel) => {
-                let server = guild
-                    .and_then(|guild| state.guilds.get(&guild))
-                    .map(|guild| format!(" · {}", guild.name))
-                    .unwrap_or_default();
-                format!("#{}{server}", channel.display_name())
-            }
-            None => String::new(),
-        };
+        let place = place(state, linked);
         if !place.is_empty() {
             let where_label = label(&place, &["caption", "dim-label"]);
             where_label.set_ellipsize(gtk::pango::EllipsizeMode::End);

@@ -26,20 +26,7 @@ impl crate::shell::AppState {
         let Some(store) = store else {
             return false;
         };
-        store.write(|state| {
-            let Some(buffer) = state.messages.get_mut(&channel) else {
-                return false;
-            };
-            let messages = buffer.messages();
-            let (Some(first), Some(last)) = (messages.first(), messages.last()) else {
-                return false;
-            };
-            let inside = message_id >= first.id && (message_id <= last.id || !buffer.is_detached());
-            if inside {
-                buffer.insert(message);
-            }
-            inside
-        })
+        store.write(|state| put_back(state, channel, message))
     }
 
     /// Gives a message in `account`'s store the earlier versions of its text

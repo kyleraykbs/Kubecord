@@ -2179,8 +2179,10 @@ dependencies = [
  "rusqlite",
  "serde",
  "serde_json",
+ "syntect",
  "tokio",
  "tracing",
+ "two-face",
 ]
 
 [[package]]
@@ -2328,11 +2330,9 @@ dependencies = [
  "rusqlite",
  "serde",
  "serde_json",
- "syntect",
  "tokio",
  "tracing",
  "tracing-subscriber",
- "two-face",
  "wayland-client",
  "wayland-protocols-plasma",
  "webkit6",

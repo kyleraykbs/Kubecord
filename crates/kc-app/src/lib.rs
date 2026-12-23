@@ -4,13 +4,16 @@
 
 pub mod account_watch;
 pub mod captcha;
+pub mod code;
 pub mod components;
 pub mod compose;
+pub mod drafts;
 pub mod emoji_text;
 pub mod emoji_usage;
 pub mod focus;
 pub mod forms;
 pub mod forward;
+pub mod greeting;
 pub mod link_tracking;
 pub mod links;
 pub mod logger;

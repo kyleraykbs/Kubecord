@@ -1105,6 +1105,24 @@ pub fn logged_span(state: &kc_state::State, channel: Snowflake) -> Option<(Snowf
     Some((first, high))
 }
 
+/// Puts a message that was just deleted back (marked deleted) where it
+/// belongs in the loaded stretch of its channel. False when it is outside
+/// that.
+pub fn put_back(state: &mut kc_state::State, channel: Snowflake, message: Message) -> bool {
+    let Some(buffer) = state.messages.get_mut(&channel) else {
+        return false;
+    };
+    let messages = buffer.messages();
+    let (Some(first), Some(last)) = (messages.first(), messages.last()) else {
+        return false;
+    };
+    let inside = message.id >= first.id && (message.id <= last.id || !buffer.is_detached());
+    if inside {
+        buffer.insert(message);
+    }
+    inside
+}
+
 /// Puts what the log has (`deleted` messages, earlier versions by message)
 /// into `channel`'s messages; returns the ids added and those given their
 /// earlier versions.
