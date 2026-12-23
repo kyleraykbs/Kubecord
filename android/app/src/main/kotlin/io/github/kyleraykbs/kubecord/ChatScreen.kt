@@ -50,6 +50,8 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -115,7 +117,9 @@ fun ChatScreen(model: AppModel) {
     var chosen by remember { mutableStateOf<MessageRow?>(null) }
     var overlay by remember(model.channel) { mutableStateOf<Overlay?>(null) }
     val chat = model.chat
+    val sharing = model.sharing.takeIf { chat != null && it.channel == chat.id }
     Box(Modifier.fillMaxSize()) {
+        sharing?.drawing?.let { key(it) { SharePainter(it, model.talk) } }
         Column(Modifier.fillMaxSize().imePadding()) {
             Header(model) { overlay = it }
             CallBar(model.calls)
@@ -129,16 +133,17 @@ fun ChatScreen(model: AppModel) {
                         Text("No messages yet", color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     // A list of its own for each channel, so it opens at the newest.
-                    else -> key(chat.id) { Messages(model, chat, { viewing = it }, { chosen = it }) }
+                    else -> key(chat.id) { Messages(model, chat, sharing, { viewing = it }, { chosen = it }) }
                 }
             }
-            Composer(model, chat)
+            if (sharing != null) ShareBar(model, sharing) else Composer(model, chat)
         }
         if (overlay == Overlay.Search) SearchScreen(model) { overlay = null }
         viewing?.let { Viewer(it, model.calls) { viewing = null } }
     }
     if (overlay == Overlay.Pins) PinsSheet(model) { overlay = null }
     chosen?.let { MessageMenu(model, it) { chosen = null } }
+    if (sharing?.asking == true) ShareSheet(sharing)
     model.talk.form?.let { FormSheet(model, it) }
     model.tooLarge.firstOrNull()?.let { TooLargeDialog(model, it) }
     val player = model.player
@@ -154,7 +159,7 @@ private fun Header(model: AppModel, show: (Overlay) -> Unit) {
     val chat = model.chat
     Surface(color = MaterialTheme.colorScheme.surfaceContainer) {
         Row(
-            Modifier.fillMaxWidth().statusBarsPadding().height(56.dp).padding(end = 12.dp),
+            Modifier.fillMaxWidth().statusBarsPadding().height(56.dp).padding(end = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             IconButton({ model.showChat(false) }) { Icon(painterResource(R.drawable.back), "Back") }
@@ -172,7 +177,6 @@ private fun Header(model: AppModel, show: (Overlay) -> Unit) {
             }
             if (chat != null) {
                 IconButton({ show(Overlay.Search) }) { Icon(painterResource(R.drawable.search), "Search Messages") }
-                IconButton({ show(Overlay.Pins) }) { Icon(painterResource(R.drawable.pin), "Pinned Messages", Modifier.size(22.dp)) }
             }
             if (chat?.private == true) CallButton(model.calls, chat.id)
             // Who is here: one person's profile, or the member list.
@@ -182,12 +186,26 @@ private fun Header(model: AppModel, show: (Overlay) -> Unit) {
             } else if (chat != null) IconButton({ model.people.open(Page.MemberList(chat.id)) }) {
                 Icon(painterResource(R.drawable.people), "Members")
             }
+            if (chat != null) Box {
+                var open by remember { mutableStateOf(false) }
+                IconButton({ open = true }) { Icon(painterResource(R.drawable.more), "More") }
+                DropdownMenu(open, { open = false }) {
+                    DropdownMenuItem({ Text("Pinned Messages") }, {
+                        open = false
+                        show(Overlay.Pins)
+                    }, leadingIcon = { Icon(painterResource(R.drawable.pin), null, Modifier.size(22.dp)) })
+                    DropdownMenuItem({ Text("Share Messages") }, {
+                        open = false
+                        model.sharing.start(chat.id)
+                    }, enabled = chat.messages.isNotEmpty(), leadingIcon = { Icon(painterResource(R.drawable.share), null, Modifier.size(22.dp)) })
+                }
+            }
         }
     }
 }
 
 @Composable
-private fun Messages(model: AppModel, chat: Chat, view: (Picture) -> Unit, choose: (MessageRow) -> Unit) {
+private fun Messages(model: AppModel, chat: Chat, sharing: Sharing?, view: (Picture) -> Unit, choose: (MessageRow) -> Unit) {
     val list = rememberLazyListState()
     val scope = rememberCoroutineScope()
     // Newest first, from the bottom up.
@@ -240,7 +258,8 @@ private fun Messages(model: AppModel, chat: Chat, view: (Picture) -> Unit, choos
     }
     var dismissed by remember { mutableStateOf(false) }
 
-    Box(Modifier.fillMaxSize()) {
+    val ends = if (sharing != null) rememberShareEnds(list, rows, sharing) else null
+    Box(Modifier.fillMaxSize().then(ends?.second ?: Modifier)) {
         LazyColumn(
             Modifier.fillMaxSize(), list, PaddingValues(vertical = 8.dp), reverseLayout = true,
         ) {
@@ -251,19 +270,20 @@ private fun Messages(model: AppModel, chat: Chat, view: (Picture) -> Unit, choos
                 Column(Modifier.animateItem(fadeInSpec = Motion.quick(), placementSpec = Motion.quick(), fadeOutSpec = Motion.quick())) {
                     if (newDay) DayLine(day)
                     if (row.key == firstNew) NewLine()
-                    Message(
+                    ShareRow(sharing, row) { Message(
                         row, row.continued && !newDay && row.key != firstNew, model.talk, chat.busy, view,
                         { if (!row.deleted && (chat.canReact || it.mine)) model.react(row, it.key, !it.mine, inline = true) },
-                        if (chat.canSend && row.system == null && row.sent == "sent" && !row.deleted) Modifier.swipeToReply { model.reply(row) } else Modifier,
+                        if (sharing == null && chat.canSend && row.system == null && row.sent == "sent" && !row.deleted) Modifier.swipeToReply { model.reply(row) } else Modifier,
                         lit == row.id, { row.reply?.id?.let { model.goTo(chat.id, it) } },
                         person = { row.user?.let { model.people.openProfile(it, if (chat.private) null else model.server?.id) } },
-                    ) { choose(row) }
+                    ) { choose(row) } }
                 }
             }
             if (chat.loading) item("loading") {
                 Box(Modifier.fillMaxWidth().padding(16.dp), Alignment.Center) { CircularProgressIndicator(Modifier.size(28.dp)) }
             }
         }
+        if (ends != null && sharing != null) ShareHandles(ends.first, sharing)
         AnimatedVisibility(
             chat.detached || !atBottom && list.firstVisibleItemIndex > 3,
             Modifier.align(Alignment.BottomEnd).padding(12.dp),
@@ -387,9 +407,10 @@ fun Message(
     choose: () -> Unit,
 ) {
     val dim = MaterialTheme.colorScheme.onSurfaceVariant
+    val export = LocalExport.current
     if (row.system != null) {
         Text(
-            "${row.system}  ${clock(row.millis)}",
+            if (export == null) "${row.system}  ${clock(row.millis)}" else if (export.times) "${row.system}  ${stamp(row.millis)}" else row.system,
             Modifier.fillMaxWidth().padding(start = SIDE + AVATAR + GAP, end = SIDE, top = 8.dp, bottom = 4.dp),
             style = MaterialTheme.typography.bodyMedium, color = dim,
         )
@@ -421,7 +442,7 @@ fun Message(
                     .pressable(sink = 0.9f, onClick = person).clip(CircleShape),
             )
         }
-        Column(Modifier.weight(1f).animateContentSize(Motion.quick()), Arrangement.spacedBy(3.dp)) {
+        Column(Modifier.weight(1f).then(if (export == null) Modifier.animateContentSize(Motion.quick()) else Modifier), Arrangement.spacedBy(3.dp)) {
             row.reply?.let {
                 Text(
                     if (it.name.isEmpty()) it.text else "↱ ${it.name}  ${it.text}",
@@ -439,7 +460,7 @@ fun Message(
                     Modifier.clip(RoundedCornerShape(4.dp)).background(MaterialTheme.colorScheme.primary).padding(horizontal = 4.dp),
                     color = MaterialTheme.colorScheme.onPrimary, fontSize = 10.sp, lineHeight = 14.sp, fontWeight = FontWeight.Bold,
                 )
-                Text(clock(row.millis), style = MaterialTheme.typography.bodySmall, color = dim)
+                if (export?.times != false) Text(if (export == null) clock(row.millis) else stamp(row.millis), style = MaterialTheme.typography.bodySmall, color = dim)
             }
             if (row.forwarded) Text("↱ Forwarded", style = MaterialTheme.typography.bodySmall, color = dim)
             if (row.thinking) Row(Modifier, Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {

@@ -199,16 +199,20 @@ fun RemotePicture(
 ) {
     var picture by remember(url) { mutableStateOf(Media.ready(url)) }
     val shown = remember(url) { Animatable(if (picture != null) 1f else 0f) }
+    var gone by remember(url) { mutableStateOf(false) }
+    Awaited(picture != null || gone)
+    val export = LocalExport.current != null
     LaunchedEffect(url) {
         if (picture == null) {
             picture = Media.load(url)
+            gone = picture == null
             shown.animateTo(1f, tween(160))
         }
         if (picture != null) onShown()
     }
     picture?.let {
         val playing = if (still) null else rememberPlayer(url)
-        val shape = modifier.graphicsLayer { alpha = shown.value }
+        val shape = modifier.graphicsLayer { alpha = if (export) 1f else shown.value }
         if (playing != null) Image(playing, description, shape, contentScale = scale)
         else Image(it, description, shape, contentScale = scale)
     }

@@ -99,6 +99,7 @@ private fun CodeBlock(code: String, language: String?) {
     val talk = LocalModel.current?.talk
     val dark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
     var runs by remember(code, language, dark) { mutableStateOf(language?.let { talk?.knownColors(code, it, dark) }) }
+    Awaited(talk == null || language == null || runs != null)
     if (talk != null && language != null && runs == null) LaunchedEffect(code, language, dark) { runs = talk.colors(code, language, dark) }
     val text = remember(code, runs) {
         val colored = runs ?: return@remember AnnotatedString(code)
@@ -211,7 +212,7 @@ private fun styleOf(span: Span, hidden: Boolean, link: Color, fill: Color, dim: 
 }
 
 /** `<t:…>` in the phone's own format; the letters are Discord's. */
-private fun moment(seconds: Long, format: String?): String = runCatching {
+fun moment(seconds: Long, format: String?): String = runCatching {
     if (format == "R") return DateUtils.getRelativeTimeSpanString(seconds * 1000).toString()
     val formatter = when (format) {
         "t" -> DateTimeFormatter.ofLocalizedTime(FormatStyle.SHORT)

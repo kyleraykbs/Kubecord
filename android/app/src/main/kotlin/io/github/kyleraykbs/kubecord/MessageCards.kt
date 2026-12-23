@@ -75,7 +75,13 @@ private fun CardBox(open: (() -> Unit)? = null, content: @Composable ColumnScope
 private fun LinkedCard(link: Link) {
     val model = LocalModel.current ?: return
     val density = LocalDensity.current.density
-    val found by produceState<LinkedMessage?>(null, link) { value = model.talk.linked(link, 320, density) }
+    val export = LocalExport.current != null
+    var looked by remember(link) { mutableStateOf(false) }
+    Awaited(looked)
+    val found by produceState<LinkedMessage?>(null, link) {
+        value = model.talk.linked(link, 320, density, known = export)
+        looked = true
+    }
     // Gone, or not ours to read: the link alone, as on the desktop.
     val shown = found ?: return
     val dim = MaterialTheme.colorScheme.onSurfaceVariant
@@ -105,8 +111,11 @@ private val monthAndYear = DateTimeFormatter.ofPattern("MMM yyyy")
 @Composable
 private fun InviteCard(row: MessageRow, code: String) {
     val model = LocalModel.current ?: return
-    val found by produceState<Result<Invitation?>?>(null, code, model.servers) { value = model.talk.invitation(code) }
+    val export = LocalExport.current != null
+    val found by produceState<Result<Invitation?>?>(null, code, model.servers) { value = model.talk.invitation(code, known = export) }
+    Awaited(found != null)
     val answer = found ?: return
+    if (export && answer.isFailure) return
     val dim = MaterialTheme.colorScheme.onSurfaceVariant
     val invite = answer.getOrNull() ?: return CardBox { Text("Invalid or expired invite", color = dim) }
     CardBox {
@@ -141,7 +150,12 @@ private fun Dot(color: Color) = Box(Modifier.size(8.dp).clip(CircleShape).backgr
 private fun LinkedMedia(media: MediaLink, view: (Picture) -> Unit) {
     if (media.video) return FileCard(FileRow(media.name, url = media.url, plays = true), view)
     var picture by remember(media.url) { mutableStateOf<ImageBitmap?>(Media.ready(media.url)) }
-    LaunchedEffect(media.url) { if (picture == null) picture = Media.load(media.url) }
+    var gone by remember(media.url) { mutableStateOf(false) }
+    Awaited(picture != null || gone)
+    LaunchedEffect(media.url) {
+        if (picture == null) picture = Media.load(media.url)
+        gone = picture == null
+    }
     val size = picture ?: return
     val scale = minOf(1f, 300f / size.width, 300f / size.height)
     val (width, height) = (size.width * scale).toInt().coerceAtLeast(1) to (size.height * scale).toInt().coerceAtLeast(1)
@@ -226,7 +240,7 @@ fun ReactorsSheet(talk: ChatModel, row: MessageRow, reaction: ReactionChip, clos
 fun EarlierVersions(versions: List<Version>) {
     for (version in versions) Column(Modifier.padding(bottom = 2.dp)) {
         Text(
-            "Before an edit (written ${dayAndClock(version.millis)})",
+            if (LocalExport.current?.times == false) "Before an edit" else "Before an edit (written ${dayAndClock(version.millis)})",
             style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         androidx.compose.runtime.CompositionLocalProvider(
