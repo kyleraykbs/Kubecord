@@ -1795,3 +1795,8 @@ Demos: `KUBECORD_DEMO=places-…` (list at the top of `demo.rs`).
 - Every way to start a call goes through `AppState::join_call`; in a group it asks (`ask_how_to_call`), with Cancel holding the keyboard. `review_call_question` closes the question when someone else starts the call or another channel or account opens. Answering a call never rings.
 - `KUBECORD_DEMO=group-call|group-call-checks|group-ring|group-ring-stop`. Not tried in a real call.
 - Known gap: for a DM with someone who is not a friend, the web client asks `GET /channels/{id}/call` first; this does not.
+
+## Strong noise suppression silences clicks (2026-12-22)
+
+- Reported: a friend's mouse clicks heard on every setting, Strong the worst. Measured with made-up clicks and espeak voices: Off -12.9 dB (typical click), Standard -20, RNNoise alone -22.6 but its loudest clicks (-8.2) above Standard's (-11).
+- Strong is now `webrtcdsp` at `high`, then `audiornnoise` with `voice-activity-threshold=0.5`: 116 of 117 clicks silenced (four voices), voice level -0.4 dB, 1-5 % of speech frames lost (the quietest voice the most). Either change alone was not enough. With `webrtc-apm` the `webrtcdsp` stage is still needed, as `apm` runs after RNNoise.
