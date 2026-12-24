@@ -608,7 +608,13 @@ mod tests {
         window.present();
         run(300);
         assert!(drive(&scroll, 200.0));
-        run(100);
+        // Its first frame can take a while on a busy machine.
+        for _ in 0..30 {
+            run(100);
+            if travelled(&scroll).is_some_and(|by| by > 0.0) {
+                break;
+            }
+        }
         assert!(travelled(&scroll).is_some_and(|by| by > 0.0));
         let dialog = adw::Dialog::new();
         dialog.set_child(Some(&gtk::Label::new(Some("Opened by itself"))));

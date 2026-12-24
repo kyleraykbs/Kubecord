@@ -1,0 +1,200 @@
+#!/usr/bin/env bash
+# Everything about the Windows build that Wine can check, in a few minutes:
+#
+#   nix develop .#windows -c scripts/windows-tests build
+#   nix develop -c scripts/windows-tests [run] [name]...
+#
+# It runs the installer's Kubecord (target/windows, made by bundle.py) and the
+# unit tests as Windows programs. Names pick some: units-* frame-* drag-*
+# install memory slow-driver slow-frames history windows. Wine: in PATH, or
+# KC_WINE. It cannot show the tester's graphics driver, WebView2 (YouTube),
+# frosted glass, snapping or notifications: those need a real Windows.
+here=$(cd "$(dirname "$0")/.." && pwd)
+tests=$here/target/windows-tests
+suites=(kc-core kc-state kc-http kc-gateway kc-voice kc-media kc-app kc-ui)
+
+if [ "$1" = build ]; then
+    set -eo pipefail
+    mkdir -p "$tests"
+    cd "$here"
+    export CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0
+    nice cargo test --no-run --lib --no-default-features --message-format=json "${suites[@]/#/-p}" |
+        python3 -c '
+import json, sys
+for line in sys.stdin:
+    made = json.loads(line) if line.startswith("{") else {}
+    if made.get("executable") and made.get("profile", {}).get("test"):
+        print(made["target"]["name"].replace("_", "-"), made["executable"])' > "$tests/suites"
+    x86_64-w64-mingw32-clang -O1 -Wall -o "$tests/drag.exe" scripts/windows/drag.c -luser32
+    WINDOWS_TEST_DIR=$tests/frame nix/windows/gtk/native-frame-test.sh build
+    echo "$(wc -l < "$tests/suites") test programs"
+    exit
+fi
+[ "$1" = run ] && shift
+picked=("$@")
+app=$here/target/windows/Kubecord/bin
+setup=$here/target/windows/Kubecord-Setup.exe
+wine=${KC_WINE:-$(command -v wine)}
+[ -x "$wine" ] || { echo "needs wine (KC_WINE=...)" >&2; exit 2; }
+for file in "$app/kubecord.exe" "$setup" "$tests/suites" "$tests/drag.exe"; do
+    [ -e "$file" ] || { echo "no $file: build first" >&2; exit 2; }
+done
+# The longest the window may stand still, in ms, once the account is loaded,
+# and the most memory after 150 channels of pictures, in MB.
+freeze=${KC_FREEZE_MS:-250}
+memory=${KC_MEMORY_MB:-550}
+out=$(mktemp -d "${TMPDIR:-/tmp}/kubecord-windows.XXXXXX") || exit 2
+export WINEDEBUG=-all WINEDLLOVERRIDES="winemenubuilder.exe=d;mscoree=d;mshtml=d" PATH=$(dirname "$wine"):$PATH
+unset GDK_BACKEND GST_PLUGIN_SYSTEM_PATH_1_0 GIO_EXTRA_MODULES XDG_DATA_DIRS DISPLAY
+
+windows_path() { sed 's|/|\\|g; s|^|Z:|' <<< "$1"; }
+wanted() {
+    [ ${#picked[@]} = 0 ] && return
+    local pick
+    # shellcheck disable=SC2254
+    for pick in "${picked[@]}"; do case $1 in $pick) return ;; esac; done
+    return 1
+}
+# A new Windows at a scale (percent), drawn by a driver ("null": no display,
+# so nobody but Wine moves windows). More of the fonts would break its letters.
+prefix() {
+    local scale=$2 driver=$3 font file
+    export WINEPREFIX=$out/$1
+    wineboot -i > /dev/null 2>&1
+    for font in DejaVuSans DejaVuSans-Bold; do
+        file=$(fc-list 2> /dev/null | grep -m1 "/$font.ttf" | cut -d: -f1)
+        [ -n "$file" ] && cp "$file" "$WINEPREFIX/drive_c/windows/Fonts/"
+    done
+    wine reg add 'HKCU\Software\Wine\Drivers' /v Graphics /d "$driver" /f > /dev/null 2>&1
+    wine reg add 'HKCU\Control Panel\Desktop' /v LogPixels /t REG_DWORD /d $((scale * 96 / 100)) /f > /dev/null 2>&1
+    wineserver -k; wineserver -w
+}
+# check <name> <base prefix> <function> [argument]...: the function writes what
+# went wrong to stdout, and what to show beside the name to "$note".
+check() {
+    local name=$1 base=$2 began=$SECONDS faults
+    shift 2
+    wanted "$name" || return 0
+    export WINEPREFIX=$out/p-$name note=$out/$name.note log=$out/$name.txt
+    cp -r "$out/$base" "$WINEPREFIX"
+    : > "$note"
+    faults=$("$@" 2>> "$log")
+    wineserver -k 2> /dev/null; wineserver -w
+    if [ -n "$faults" ]; then
+        printf 'FAIL %-15s %3d s  %s\n%s\n' "$name" $((SECONDS - began)) "$(cat "$note")" "$(sed 's/^/       /' <<< "$faults")"
+        touch "$out/failed"
+    else
+        printf 'pass %-15s %3d s  %s\n' "$name" $((SECONDS - began)) "$(cat "$note")"
+    fi
+}
+
+units() {
+    local result
+    # Wine does not say how much of the memory is the program's own.
+    (cd "$here/crates/$1" && WINEPATH=$(windows_path "$app") timeout 170 "$here/scripts/headless" \
+        env -u GDK_BACKEND wine "$2" --skip the_memory_used_is_known) > "$log" 2>&1
+    result=$(tr -d '\r' < "$log" | grep '^test result')
+    sed 's/test result: [a-zA-Z]*\. //; s/; 0 measured.*//' <<< "$result" > "$note"
+    grep -q '^test result: ok' <<< "$result" && return
+    tr -d '\r' < "$log" | grep -E ' FAILED$|panicked at' | head -12
+    [ -n "$result" ] || echo "ended early"
+}
+frame() {
+    WINDOWS_TEST_DIR=$tests/frame WINE=$(dirname "$wine") "$here/nix/windows/gtk/native-frame-test.sh" run "$1" > "$log" 2>&1 && return
+    tr -d '\r' < "$log" | grep -iE 'fail|fault|not ok' | head
+    echo "it did not pass"
+}
+# drag <part of the window's title> <places below its top> <video demo>
+drag() {
+    drag_inside() {
+        (cd "$app" && timeout 60 wine ./kubecord.exe > "$log" 2>&1) &
+        # shellcheck disable=SC2086
+        timeout 55 wine "$tests/drag.exe" "$title" $places
+        wineserver -k
+    }
+    export -f drag_inside
+    export app log tests title=$1 places=$2 video=$3
+    GSK_RENDERER=cairo KUBECORD_DEMO=1 KUBECORD_VIDEO_DEMO=$video "$here/scripts/headless" env -u GDK_BACKEND bash -c drag_inside |
+        tr -d '\r' > "$log.drag"
+    echo "$(grep -c 'drag: ok' "$log.drag") drags" > "$note"
+    grep FAULT "$log.drag"
+    grep -q 'drag: ok' "$log.drag" || echo "nothing was dragged"
+}
+# kubecord <seconds> <setting=value>...: on a graphics card in a 4K screen.
+kubecord() {
+    local seconds=$1
+    shift
+    (cd "$app" && env "$@" KC_RENDERER=gl KC_WIDTH=3840 KC_HEIGHT=2160 timeout "$seconds" "$here/scripts/headless" \
+        env -u GDK_BACKEND wine ./kubecord.exe) > "$log" 2>&1
+    find "$WINEPREFIX/drive_c/users" -name kubecord.log -exec cp {} "$log.own" \;
+}
+# demo <seconds> <the line it must end with> <setting=value>...
+demo() {
+    local last=$2 said=$log.said worst
+    kubecord "$1" "${@:3}"
+    tr -d '\r' < "$log" | grep -aE '^(heavy|windows|scroll-audit): ' > "$said"
+    grep -a FAULT "$said"
+    grep -qE "$last" "$said" || echo "ended before it was done"
+    # The account's arrival and the videos' first frames are one-time costs.
+    worst=$(grep -vE ': (start|call with video):' "$said" | sed -n 's/.*the longest \([0-9]*\).*/\1/p' | sort -n | tail -1)
+    [ -n "$worst" ] && echo "longest standstill $worst ms" > "$note"
+    [ "${worst:-0}" -le "$freeze" ] && return
+    echo "the window stood still for $worst ms; the longest, by what:"
+    # The program's own log says what was done meanwhile.
+    sed -n 's/^\([^ ]*\) .*the window was held ms=\([0-9]*\) by=\(.*\)/\2 ms: \3 (\1)/p' "$log.own" | sort -rn | head -4
+}
+channels_of_pictures() {
+    local most
+    kubecord 80 KUBECORD_DEMO=memory
+    most=$(tr -d '\r' < "$log" | sed -n 's/^memory: .*resident_mb=\([0-9]*\).*/\1/p' | sort -n | tail -1)
+    echo "at most ${most:-?} MB" > "$note"
+    grep -q '^memory: left' "$log" || echo "ended before it was done"
+    [ "${most:-0}" -le "$memory" ] || echo "$most MB is over $memory"
+}
+# A new install, an install over it, a start, and the uninstaller.
+install() {
+    install_inside() {
+        local program folder
+        { wine "$setup" /S && wine "$setup" /S; } || echo "the installer failed"
+        program=$(find "$WINEPREFIX/drive_c/users" -name kubecord.exe | head -1)
+        [ -n "$program" ] || { echo "nothing was installed"; return; }
+        (cd "$(dirname "$program")" && KUBECORD_DEMO=dm KUBECORD_SCREENSHOT_DELAY=6 KUBECORD_SCREENSHOT=$picture \
+            timeout 60 wine ./kubecord.exe) >> "$log" 2>&1
+        [ -s "$log.png" ] || echo "it did not start"
+        grep -rqs --include=kubecord.log panicked "$WINEPREFIX/drive_c/users" && echo "it panicked"
+        folder=$(dirname "$(dirname "$program")")
+        wine "$folder/uninstall.exe" /S "_?=$(winepath -w "$folder" 2> /dev/null | tr -d '\r')"
+        [ -e "$program" ] && echo "the uninstaller left the program"
+    }
+    export -f install_inside
+    export setup log picture
+    picture=$(windows_path "$log.png")
+    "$here/scripts/headless" env -u GDK_BACKEND bash -c install_inside
+}
+
+prefix plain 100 wayland & prefix large 150 wayland & prefix bare 100 null &
+wait
+# Short and light ones side by side; the ones that time frames two at a time.
+while read -r name program; do check "units-$name" plain units "$name" "$program" & done < "$tests/suites"
+wait
+check frame-100 plain frame 100 & check frame-150 plain frame 150 &
+check drag-main bare drag 'Demo Server' 30 "${KC_DRAG_BESIDE:-grid}" & check drag-popout bare drag stream '30 45' popout &
+check install plain install &
+wait
+heavy=(KUBECORD_DEMO=heavy KUBECORD_VIDEO_DEMO=popout)
+check slow-driver large demo 75 'heavy: done' "${heavy[@]}" KUBECORD_SWAP_MS=17 &
+check slow-frames large demo 75 'heavy: done' "${heavy[@]}" KUBECORD_AUDIT_BUSY=25 &
+wait
+check history large demo 75 'scroll-audit: (PASS|FAIL)' KUBECORD_DEMO=scroll-audit KUBECORD_AUDIT_PROFILE=mixed &
+check windows large demo 60 'windows: done' KUBECORD_DEMO=windows KUBECORD_VIDEO_DEMO=grid &
+wait
+check memory large channels_of_pictures
+
+if [ -e "$out/failed" ]; then
+    # What they said stays, not the gigabytes of Windows folders.
+    rm -rf "${out:?}"/p-* "${out:?}/plain" "${out:?}/large" "${out:?}/bare"
+    echo "FAIL in $SECONDS s: what they said is in $out"
+    exit 1
+fi
+rm -rf "${out:?}"
+echo "PASS in $SECONDS s"

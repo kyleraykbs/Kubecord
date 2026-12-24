@@ -1,12 +1,13 @@
-//! The KDE transparency workaround: telling the compositor, through KDE's
+//! The border fix for a transparent window: telling the compositor, through KDE's
 //! server-decoration protocol, that it decorates the main window.
 //!
-//! Some compositors (niri) draw their border colour as a solid backdrop
+//! Some compositors (niri, Tethum) draw their border colour as a solid backdrop
 //! behind windows that decorate themselves, which a see-through window then
 //! shows all over. GTK never says how its windows are decorated, so niri
 //! takes the backdrop route; saying "server-side" turns it into a plain
 //! border. On compositors that really draw server-side decorations (KWin,
-//! sway) the window would get a second title bar, hence a setting.
+//! sway) the window would get a second title bar, hence
+//! [`BorderFix`](crate::settings::BorderFix), which knows where it helps.
 //!
 //! The requests go over GTK's own Wayland connection, on a queue of our own.
 
@@ -77,7 +78,7 @@ fn apply(window: &gtk::Window) {
         true
     });
     if !done {
-        tracing::info!("the compositor does not offer KDE's server decorations; transparency workaround unavailable");
+        tracing::info!("the compositor does not offer KDE's server decorations; no border fix");
     }
 }
 

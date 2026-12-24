@@ -68,6 +68,40 @@ pub const OPEN_CHANNEL_QUIET: [(OpenChannelQuiet, &str); 3] = [
     (OpenChannelQuiet::Never, "Never"),
 ];
 
+/// Whether the compositor is asked to draw its border as a border. Some paint
+/// it as a solid rectangle behind windows that decorate themselves, which
+/// shows through a transparent one.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BorderFix {
+    /// While the window is transparent, on compositors known to do that.
+    #[default]
+    Auto,
+    On,
+    Off,
+}
+
+pub const BORDER_FIX: [(BorderFix, &str); 3] =
+    [(BorderFix::Auto, "Automatic"), (BorderFix::On, "On"), (BorderFix::Off, "Off")];
+
+impl BorderFix {
+    /// Whether to ask, on `desktop` (`XDG_CURRENT_DESKTOP`); `socket` is
+    /// whether niri or Tethum left theirs, for sessions that say no name.
+    /// Never by itself elsewhere: KWin and sway would add a title bar.
+    pub fn wanted(self, transparent: bool, desktop: Option<&str>, socket: bool) -> bool {
+        match self {
+            Self::On => true,
+            Self::Off => false,
+            Self::Auto => {
+                transparent
+                    && desktop.filter(|names| !names.is_empty()).map_or(socket, |names| {
+                        names.split(':').any(|name| ["niri", "tethum"].iter().any(|known| name.eq_ignore_ascii_case(known)))
+                    })
+            }
+        }
+    }
+}
+
 /// Least time between keyframes sent because packets were lost.
 pub const LOSS_KEYFRAME_SPACINGS_MS: [u32; 4] = [500, 1000, 2000, 3000];
 
@@ -314,9 +348,10 @@ pub struct CapturePreferences {
     pub transparent_background: bool,
     /// How opaque the background is while transparent, in percent (1-100).
     pub background_opacity: u8,
-    /// Tell the compositor it decorates the window (KDE's server-decoration
-    /// protocol), so niri draws no backdrop behind a see-through window.
-    /// Off by default: KWin and sway would add a second title bar.
+    /// Whether to have the compositor draw its border as a border, not as a
+    /// backdrop behind the see-through window (see [`crate::decorations`]).
+    pub border_fix: BorderFix,
+    /// The older form of `border_fix`: `true` is read as [`BorderFix::On`].
     pub kde_transparency_workaround: bool,
     /// Activity mods switched on, by folder name (Settings → Activity Mods).
     pub enabled_activity_mods: Vec<String>,
@@ -522,6 +557,7 @@ impl Default for CapturePreferences {
             interface_size: 0,
             transparent_background: false,
             background_opacity: 80,
+            border_fix: BorderFix::Auto,
             kde_transparency_workaround: false,
             enabled_activity_mods: Vec::new(),
             activity_inspector: false,
@@ -799,6 +835,9 @@ impl CapturePreferences {
     }
 
     fn normalize(&mut self) {
+        if std::mem::take(&mut self.kde_transparency_workaround) && self.border_fix == BorderFix::Auto {
+            self.border_fix = BorderFix::On;
+        }
         if !RESOLUTIONS
             .iter()
             .any(|(width, height, _)| *width == self.width && *height == self.height)
@@ -1057,6 +1096,32 @@ mod tests {
             processing.sensitivity(),
             kc_media::processing::Sensitivity::Manual(-42.0)
         );
+    }
+
+    #[test]
+    fn the_border_fix_is_used_where_it_helps() {
+        use BorderFix::*;
+        assert!(Auto.wanted(true, Some("niri"), false));
+        assert!(Auto.wanted(true, Some("Tethum:GNOME"), false));
+        assert!(Auto.wanted(true, None, true) && Auto.wanted(true, Some(""), true));
+        assert!(!Auto.wanted(true, None, false));
+        assert!(!Auto.wanted(false, Some("niri"), true));
+        assert!(!Auto.wanted(true, Some("KDE"), true));
+        assert!(On.wanted(false, Some("KDE"), false));
+        assert!(!Off.wanted(true, Some("niri"), true));
+    }
+
+    #[test]
+    fn the_older_kde_workaround_setting_still_counts() {
+        let read = |text: &str| {
+            let mut prefs: CapturePreferences = serde_json::from_str(text).unwrap();
+            prefs.normalize();
+            prefs.border_fix
+        };
+        assert_eq!(read(r#"{"kde_transparency_workaround": true}"#), BorderFix::On);
+        // Off was every settings file's default, chosen or not.
+        assert_eq!(read(r#"{"kde_transparency_workaround": false}"#), BorderFix::Auto);
+        assert_eq!(read(r#"{"kde_transparency_workaround": true, "border_fix": "off"}"#), BorderFix::Off);
     }
 
     #[test]

@@ -215,7 +215,7 @@ Kubecord uses when neither the app nor your configuration sets a value.
 | `discord_emoji` | `true` | Draw emoji with Discord's artwork instead of your emoji font. |
 | `transparent_background` | `false` | Let the desktop show through the window's background. |
 | `background_opacity` | `80` | How solid the background is while transparent, in percent (`1` to `100`). |
-| `kde_transparency_workaround` | `false` | Tell the compositor it decorates the window (KDE's decoration protocol), so niri draws no backdrop behind a transparent window. Leave off on KDE and sway. |
+| `border_fix` | `"auto"` | Have the compositor draw its border as a border, not as a backdrop that shows through a transparent window. `"auto"` does so on niri and Tethum only; `"on"` would add a second title bar on KDE and sway; `"off"` never. (`kde_transparency_workaround = true`, the older setting, still means `"on"`.) |
 | `default_account` | `null` | The user ID (as a string) of the account to open on; `null` opens on the first. |
 | `captcha_in_app` | `true` | Show Discord's captchas inside Kubecord instead of the browser. |
 | `draw_on_card` | `true` | Windows only: the graphics card draws the window. |

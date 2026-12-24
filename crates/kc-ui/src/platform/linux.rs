@@ -10,8 +10,8 @@ use libadwaita as adw;
 use super::super::decorations;
 use crate::shell::AppState;
 
-/// Whether the KDE decoration workaround means anything here.
-pub(crate) const HAS_KDE_WORKAROUND: bool = true;
+/// Whether the border fix (see `decorations`) means anything here.
+pub(crate) const HAS_BORDER_FIX: bool = true;
 
 pub(crate) use decorations::{set_server_side, watch};
 

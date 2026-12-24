@@ -103,6 +103,7 @@ impl AppState {
         let before = serde_json::to_value(&*self.capture.borrow()).ok();
         change(&mut self.capture.borrow_mut());
         self.capture.borrow().apply_devices();
+        self.apply_border_fix();
         if let (Some(before), Ok(after)) = (before, serde_json::to_value(&*self.capture.borrow())) {
             note_declared_changes(&before, &after);
         }
@@ -119,6 +120,18 @@ impl AppState {
                 app.set_status(&format!("Could not save settings: {error}"));
             }
         });
+    }
+
+    /// Asks the compositor for a border that does not show through the main
+    /// window, where the settings and the desktop call for it.
+    pub(crate) fn apply_border_fix(&self) {
+        let prefs = self.capture.borrow();
+        let on = prefs.border_fix.wanted(
+            prefs.transparent_background,
+            std::env::var("XDG_CURRENT_DESKTOP").ok().as_deref(),
+            ["NIRI_SOCKET", "TETHUM_SOCKET"].iter().any(|name| std::env::var_os(name).is_some()),
+        );
+        crate::platform::set_server_side(&self.window, on);
     }
 
     pub(crate) fn show_settings(self: &Rc<Self>) {
@@ -1732,24 +1745,18 @@ impl AppState {
                 app.update_prefs(|prefs| prefs.background_opacity = value);
             }
         });
-        let workaround = adw::SwitchRow::new();
-        workaround.set_title("KDE Transparency Workaround");
-        mark_declared(&workaround, "kde_transparency_workaround");
-        workaround.set_subtitle(
-            "Tells the compositor it decorates the window, using KDE's decoration protocol. Fixes niri showing its border color through the whole background. Leave it off on KDE and sway, which would add a second title bar.",
+        let border = self.pref_choice(
+            "Border Fix",
+            "Some compositors, like niri and Tethum, paint their border behind the whole window. Automatic uses the fix only there.",
+            &crate::settings::BORDER_FIX,
+            |prefs| prefs.border_fix,
+            |prefs, fix| prefs.border_fix = fix,
+            "border_fix",
         );
-        workaround.set_subtitle_lines(0);
-        workaround.set_active(self.capture.borrow().kde_transparency_workaround);
-        let app = self.clone();
-        workaround.connect_active_notify(move |row| {
-            let on = row.is_active();
-            app.update_prefs(|prefs| prefs.kde_transparency_workaround = on);
-            crate::platform::set_server_side(&app.window, on);
-        });
         window.add(&see_through);
         window.add(&opacity);
-        workaround.set_visible(crate::platform::HAS_KDE_WORKAROUND);
-        window.add(&workaround);
+        border.set_visible(crate::platform::HAS_BORDER_FIX);
+        window.add(&border);
         page.append(&window);
 
         let text = adw::PreferencesGroup::new();

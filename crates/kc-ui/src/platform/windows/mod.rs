@@ -44,7 +44,7 @@ fn handle_of(window: &impl IsA<gtk::Window>) -> Option<::windows::Win32::Foundat
 }
 
 /// Windows draws no second title bar, so there is nothing to work around.
-pub(crate) const HAS_KDE_WORKAROUND: bool = false;
+pub(crate) const HAS_BORDER_FIX: bool = false;
 
 /// What the settings say about the see-through background.
 pub(crate) const TRANSPARENCY_TEXT: &str = "Let what is behind the window show through its background, blurred like frosted glass. Windows shows a plain color in its place while Transparency Effects are off in its own settings, or to save the battery.";

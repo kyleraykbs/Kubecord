@@ -2187,3 +2187,34 @@ not yet in a real one.
 - `text_edges.rs` replaces `snapshot` in GtkLabel's class and adds a clear strip above and below the letters. They must not overlap the letters (an opacity over overlapping nodes costs an offscreen).
 - To see it, the text has to rest a few frames between one-pixel steps while something else is drawn (a glide's end on a fast monitor); otherwise the buffers' older damage covers it. `KUBECORD_DEMO=smears` does that: `weston --debug --renderer=gl` and `weston-screenshooter` at "demo: rest" and "demo: redrawn", in JetBrains Mono 16, must give the same picture.
 - `dbus-run-session` starts portals and the keyring helper on its bus, on the desktop's display. A `--config-file` without service folders does not.
+
+## Where Windows' memory went (2026-12-23)
+
+- The tester's PC: 640 MB after the start, 1.2 GB after 50 channels with two streams, pictures never over 86. Not a leak: 150 channel openings and streams playing for minutes stay flat.
+- Half of it was ours, at every start, on Linux too: `code::warm` compiled 26 languages' rules (syntect with `fancy-regex`, about 5 MB each, kept for ever: 140 MB), and the spell checker kept 370,000 words as strings in two hash tables (over 100 MB with Windows' heap, now 6: `spelling::Words`). A language is compiled by the first block in it, beside the main loop; don't warm them again.
+- Before and after with `KUBECORD_DEMO=memory` at 4K: Wine 574 -> 328 MB at the start, 697 -> 444 after the channels; Linux's own memory 241 -> 99 and 376 -> 186.
+- The log's `memory` line says what it is made of: `heap_*` is ours, GLib's and GTK's; `private_mb` less that is mostly drivers, `files_mb` programs and libraries; `videos` how many play. `KUBECORD_MEMORY_EVERY=<seconds>` logs it that often. Under Wine `own_mb` is 0.
+- To find who holds memory: `heaptrack` on the Linux debug build (names are there without debug info), flame graph by `peak`, grouped by the first `kc_` function.
+- Not done, not measurable here: every decoder and capture makes its own Direct3D 11 device, which NVIDIA's driver may charge much for. Sharing one makes streams wait for each other's lock.
+
+## The border behind a transparent window (2026-12-23)
+
+- niri and Tethum paint their border as a solid backdrop behind windows that decorate themselves, so a transparent Kubecord came out in the border's colour until `kde_transparency_workaround` was switched on by hand. `border_fix` (`BorderFix::wanted`, the same rule as Grid's) now does that by itself there while the window is transparent; the old switch, when on, is read as "on".
+- Kept as a new setting: a value of the wrong type makes the whole settings file unreadable, so the old one's type must not change.
+- niri offers the protocol only with `prefer-no-csd` in its config; without it the log says "no border fix", and only a window rule (`draw-border-with-background false`) helps.
+- Seen in a niri of its own inside the headless weston (`niri -c <config> -- kubecord`, own `XDG_RUNTIME_DIR` holding a link to weston's socket, `niri msg action screenshot-screen`).
+
+## Every Windows check in one command (2026-12-23)
+
+- `nix develop .#windows -c scripts/windows-tests build`, then `KC_WINE=.../bin/wine nix develop -c scripts/windows-tests [name]...`: about five minutes. Needs `target/windows` (bundle.py with `--installer`). Runs the unit tests of eight crates as Windows programs, GTK's window frame at 100 and 150 %, real mouse drags of the main window and a stream's window, install/reinstall/start/uninstall, memory after 150 channels, and the demos `heavy` (slow driver, slow frames), `scroll-audit` and `windows`. Only failures keep their folder.
+- `heavy` now fails when an opened channel is not painted within 900 ms of the click, also after minimizing.
+- A freeze fails with what held the window, from the program's own log.
+- First catch: a video that arrived before GStreamer was ready (the first start after an install) was never shown; `VideoStarted` now waits with `when_media_ready`.
+- `Moment` ignored the tests' clock outside Linux, so three kc-gateway tests could never pass on Windows; the waits themselves were right.
+- Not covered: the tester's graphics driver, WebView2, frosted glass, snapping, notifications.
+
+## GIFs that ended the program (2026-12-23)
+
+- gst-libav's `avdec_*` abort the whole process (`g_error`, "video meta uses 432x240 instead of 426x240") when a buffer of the pool they decode straight into has the stored size rather than the shown one: a race, for videos whose sides are no multiple of 16. `direct-rendering=false` never gets there. `kc_media::decode_safely` sets it on every decoder a playbin or uridecodebin makes; decoders made by name set it themselves. Any new pipeline that decodes video needs one of the two; `gtk::MediaFile` can have neither, so don't use it.
+- GTK 4.22 (Mycelion's; the dev shell has 4.24) makes no texture of an odd size in 4:2:0, and the sink of gst-plugins-rs 0.14 then draws a null one: a blank GIF and thousands of criticals. `whole_blocks` in live.rs asks for another format then.
+- Reproduce with the libraries of the installed copy, not the dev shell's: `KC_RUSH=1 KC_CLIP=<426x240 mp4> cargo test -p kc-ui a_clip_over_and_over -- --ignored`, with `LD_LIBRARY_PATH` and `GST_PLUGIN_SYSTEM_PATH_1_0` from the installed one. It died within 50 s in 3 of 3 runs before, 0 of 6 after.
