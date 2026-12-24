@@ -16,6 +16,7 @@ import java.io.File
 import java.util.concurrent.CopyOnWriteArrayList
 import org.json.JSONArray
 import org.json.JSONObject
+import org.junit.Before
 import org.junit.Rule
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -36,6 +37,12 @@ abstract class ChatBench {
     /** Answers of a test's own, before the usual ones. */
     protected val answers = HashMap<String, (JSONObject) -> Any?>()
     protected lateinit var model: AppModel
+
+    @Before fun forgetFolders() {
+        // It remembers the folders of the test before.
+        val known = androidx.core.content.FileProvider::class.java.getDeclaredField("sCache").apply { isAccessible = true }.get(null) as MutableMap<*, *>
+        known.clear()
+    }
 
     protected fun make(): AppModel {
         model = AppModel(TokenStore(RuntimeEnvironment.getApplication()), bridge = { text ->
