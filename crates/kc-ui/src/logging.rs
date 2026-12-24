@@ -106,7 +106,7 @@ fn file_wants(metadata: &Metadata<'_>) -> bool {
 /// be sent to somebody: their Windows user name (it is in the path of
 /// every file of theirs), account name and email address, the query of web
 /// addresses, and anything that could be a token.
-#[cfg(any(windows, test))]
+#[cfg_attr(not(any(windows, all(target_os = "linux", target_env = "gnu"), test)), allow(dead_code))]
 fn cleaned(line: &[u8]) -> Vec<u8> {
     use regex::{Captures, Regex};
     use std::sync::LazyLock;
@@ -151,6 +151,27 @@ pub(crate) fn copy_to_desktop() -> std::io::Result<PathBuf> {
     let copy = desktop.join("Kubecord log.txt");
     std::fs::copy(copy_to_share()?, &copy)?;
     Ok(copy)
+}
+
+/// Writes a line that a library printed, at once and without what only the
+/// owner should see. Never waits for another thread's line.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+pub(crate) fn write_foreign(line: &str) {
+    if !FILE_ENABLED.load(Ordering::Relaxed) || WRITTEN.load(Ordering::Relaxed) >= MAX_BYTES {
+        return;
+    }
+    let mut line = [b"  library: ", &cleaned(line.as_bytes())[..]].concat();
+    line.push(b'\n');
+    for _ in 0..20 {
+        if let Ok(mut file) = FILE.try_lock() {
+            if let Some(file) = file.as_mut() {
+                let _ = file.write_all(&line);
+                WRITTEN.fetch_add(line.len() as u64, Ordering::Relaxed);
+            }
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
 }
 
 /// Writes to the log file, up to its size limit.
@@ -211,6 +232,14 @@ pub fn init() {
     if let Ok(mut file) = FILE.lock() {
         *file = open_file();
     }
+
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    crate::library_messages::follow();
+    let usual = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |panic| {
+        tracing::error!(place = panic.location().map(ToString::to_string), "a part of the program failed: {}", panic.payload_as_str().unwrap_or("no reason given"));
+        usual(panic);
+    }));
 
     let from_env = || EnvFilter::try_from_default_env().ok();
     let terminal = fmt::layer().with_filter(

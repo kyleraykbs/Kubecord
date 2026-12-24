@@ -163,6 +163,18 @@ pub(crate) enum CallLayout {
     Beside,
 }
 
+/// What decides who a call shows, and how.
+#[derive(PartialEq)]
+pub(crate) struct CallState {
+    account: AccountId,
+    channel_id: Snowflake,
+    joined: bool,
+    /// With whether their name and picture are known.
+    people: Vec<(kc_state::VoiceState, bool)>,
+    ringing: std::collections::HashSet<Snowflake>,
+    started: Option<kc_state::CallStart>,
+}
+
 impl AppState {
     /// A click on a voice channel in the sidebar: the first click shows the
     /// channel, a second click within the desktop's double-click time joins
@@ -250,6 +262,33 @@ impl AppState {
         crate::stalls::step("call view", || self.refresh_voice_view_now());
     }
 
+    /// Someone's voice state changed, somewhere: in any channel of any
+    /// server. Redraws the call on show if it was one of its own.
+    pub(crate) fn voice_states_changed(self: &Rc<Self>) {
+        let shown = self.with_session(|session| session.selected_channel).flatten();
+        let now = shown.and_then(|channel_id| self.call_state(channel_id));
+        if now.is_none() || self.voice_demo.borrow().is_some() || *self.call_drawn.borrow() != now {
+            self.refresh_voice_view();
+        }
+    }
+
+    fn call_state(&self, channel_id: Snowflake) -> Option<CallState> {
+        let account = self.model.borrow().active?;
+        self.with_session(|session| {
+            let joined = session.voice.as_ref().is_some_and(|voice| voice.channel_id == channel_id);
+            session.store.read(|state| {
+                let mut people: Vec<_> = state
+                    .voice_states
+                    .values()
+                    .filter(|voice| voice.channel_id == Some(channel_id))
+                    .map(|voice| (voice.clone(), state.users.contains_key(&voice.user_id)))
+                    .collect();
+                people.sort_by_key(|(voice, _)| voice.user_id);
+                CallState { account, channel_id, joined, people, ringing: state.ringing(channel_id), started: state.call_starts.get(&channel_id).copied() }
+            })
+        })
+    }
+
     fn refresh_voice_view_now(self: &Rc<Self>) {
         let demo = self
             .voice_demo
@@ -268,7 +307,10 @@ impl AppState {
             return;
         };
         match self.call_layout(channel_id) {
-            CallLayout::Hidden => self.set_call_layout(CallLayout::Hidden),
+            CallLayout::Hidden => {
+                *self.call_drawn.borrow_mut() = self.call_state(channel_id);
+                self.set_call_layout(CallLayout::Hidden);
+            }
             _ => self.render_voice_view(channel_id),
         }
     }
@@ -521,6 +563,7 @@ impl AppState {
     }
 
     fn render_voice_view_now(self: &Rc<Self>, channel_id: Snowflake) {
+        *self.call_drawn.borrow_mut() = self.call_state(channel_id);
         let layout = match self.call_layout(channel_id) {
             CallLayout::Only => CallLayout::Only,
             CallLayout::Beside => CallLayout::Beside,

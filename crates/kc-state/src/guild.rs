@@ -290,7 +290,7 @@ impl Guild {
     }
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VoiceState {
     #[serde(default)]
     pub guild_id: Option<Snowflake>,

@@ -62,6 +62,10 @@ mod interactions;
 mod interface_size;
 mod images;
 mod live;
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+mod library_messages;
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+mod stuck;
 pub mod logging;
 mod logger;
 mod login;

@@ -127,6 +127,8 @@ pub(crate) struct AppState {
     pub voice_view: gtk::Box,
     /// Participant tiles of the open voice view, for speaking updates.
     pub voice_tiles: RefCell<HashMap<Snowflake, gtk::Widget>>,
+    /// Who the call on show was drawn with (voice.rs).
+    pub(crate) call_drawn: RefCell<Option<crate::voice::CallState>>,
     /// Cameras and streams being received, by account, person and whether
     /// it is their stream (`true`) or their camera.
     pub videos: RefCell<HashMap<(AccountId, Snowflake, bool), crate::live::LiveVideo>>,
@@ -1062,6 +1064,7 @@ impl AppState {
             chat_placeholder,
             voice_view,
             voice_tiles: RefCell::new(HashMap::new()),
+            call_drawn: RefCell::default(),
             videos: RefCell::new(HashMap::new()),
             focused_video: Cell::new(None),
             popouts: RefCell::new(HashMap::new()),

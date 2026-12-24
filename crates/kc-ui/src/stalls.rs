@@ -54,6 +54,9 @@ pub(crate) fn frame_gap(gap_us: i64, interval_us: i64) {
 const HELD: Duration = Duration::from_millis(50);
 /// One this long is a hang, reported even while it lasts.
 const HANG: Duration = Duration::from_millis(250);
+/// From here on, where the program is goes to the log too.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+const PLACE: Duration = Duration::from_millis(100);
 /// How many turns are named in a minute.
 const NAMED: u32 = 12;
 
@@ -155,8 +158,12 @@ pub(crate) fn watch() {
     began();
     // SAFETY: the default context is this thread's; the function lives on.
     unsafe { g_main_context_set_poll_func(g_main_context_default(), Some(poll)) };
-    let watching = std::thread::Builder::new().name("kc-watchdog".to_owned()).spawn(|| {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    let main = crate::stuck::Thread::this();
+    let watching = std::thread::Builder::new().name("kc-watchdog".to_owned()).spawn(move || {
         let mut told = 0;
+        #[cfg(all(target_os = "linux", target_env = "gnu"))]
+        let (mut placed, mut minute, mut places) = (0, Instant::now(), 0);
         loop {
             let slept = Instant::now();
             std::thread::sleep(Duration::from_millis(100));
@@ -167,6 +174,19 @@ pub(crate) fn watch() {
                 continue;
             }
             let ms = (began().elapsed().as_millis() as u64).saturating_sub(turn);
+            #[cfg(all(target_os = "linux", target_env = "gnu"))]
+            if ms >= PLACE.as_millis() as u64 && turn != placed {
+                placed = turn;
+                if minute.elapsed() >= Duration::from_secs(60) {
+                    (minute, places) = (Instant::now(), 0);
+                }
+                places += 1;
+                let place = (places <= NAMED).then(|| main.place()).flatten();
+                // Still the same turn: it was not over in between.
+                if let Some(place) = place.filter(|_| TURN.load(Ordering::Relaxed) == turn) {
+                    tracing::info!(ms, place, "the window is held here");
+                }
+            }
             if ms >= HANG.as_millis() as u64 && TURN.load(Ordering::Relaxed) == turn {
                 told = turn;
                 let step = STEP.load(Ordering::Relaxed);

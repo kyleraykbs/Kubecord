@@ -2487,7 +2487,7 @@ impl AppState {
                 self.sync_stage_suppression();
                 self.queue_sidebar();
                 self.render_voice_panel();
-                self.refresh_voice_view();
+                self.voice_states_changed();
                 self.review_call_question();
             }
             StoreEvent::ReadStateUpdated(_) => self.queue_sidebar(),
