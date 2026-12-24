@@ -64,14 +64,49 @@ pub(crate) fn output_sink() -> Result<gst::Element> {
     Ok(sink)
 }
 
-/// Plays `path` at `volume` (0.0-1.0) on the sound output.
+/// Plays `path` at `volume` (0.0-1.0) on the sound output. Returns at once:
+/// opening the output waits for the sound server, a second and more when it
+/// is busy, and this is called where the window is drawn. What goes wrong
+/// after that is in the log.
 pub fn play(path: &Path, volume: f64, looping: bool) -> Result<Sound> {
-    crate::init()?;
-    play_on(path, volume, looping, output_sink()?)
+    play_into(path, volume, looping, output_sink)
 }
 
 /// Plays `path` into `sink` (tests use a `fakesink`).
 pub fn play_on(path: &Path, volume: f64, looping: bool, sink: gst::Element) -> Result<Sound> {
+    play_into(path, volume, looping, move || Ok(sink))
+}
+
+fn play_into(path: &Path, volume: f64, looping: bool, sink: impl FnOnce() -> Result<gst::Element> + Send + 'static) -> Result<Sound> {
+    if !path.is_file() {
+        return Err(Error::Message("the sound's file is missing".into()));
+    }
+    let sound = Sound { stop: Arc::default(), done: Arc::default(), ended: Arc::default() };
+    let (stop, done, ended) = (sound.stop.clone(), sound.done.clone(), sound.ended.clone());
+    let path = path.to_owned();
+    std::thread::Builder::new()
+        .name("kc-sound".to_owned())
+        .spawn(move || {
+            let begun = Instant::now();
+            let started = sink().and_then(|sink| start(&path, volume, sink));
+            let took_ms = begun.elapsed().as_millis() as u64;
+            if took_ms >= 250 {
+                tracing::info!(took_ms, "a sound was slow to start");
+            }
+            match started {
+                Ok(playbin) => {
+                    follow(&playbin, &path, looping, &stop, &ended);
+                    let _ = playbin.set_state(gst::State::Null);
+                }
+                Err(error) => tracing::warn!(sound = %path.display(), %error, "could not play a sound"),
+            }
+            done.store(true, Ordering::Relaxed);
+        })
+        .map_err(|error| Error::Message(format!("sound: {error}")))?;
+    Ok(sound)
+}
+
+fn start(path: &Path, volume: f64, sink: gst::Element) -> Result<gst::Element> {
     crate::init()?;
     let uri = glib::filename_to_uri(path, None)
         .map_err(|error| Error::Message(format!("sound path: {error}")))?;
@@ -84,54 +119,42 @@ pub fn play_on(path: &Path, volume: f64, looping: bool, sink: gst::Element) -> R
         .map_err(|error| Error::Message(format!("playbin: {error}")))?;
     // Sound only: an MP3's cover art must not open a video window.
     playbin.set_property_from_str("flags", "audio");
-    let bus = playbin
-        .bus()
-        .ok_or_else(|| Error::Message("playbin has no bus".into()))?;
     if let Err(error) = playbin.set_state(gst::State::Playing) {
         let _ = playbin.set_state(gst::State::Null);
         return Err(Error::Message(format!("sound: {error}")));
     }
-    let stop = Arc::new(AtomicBool::new(false));
-    let done = Arc::new(AtomicBool::new(false));
-    let thread_stop = stop.clone();
-    let thread_done = done.clone();
-    let ended = Arc::new(AtomicBool::new(false));
-    let thread_ended = ended.clone();
-    let name = path.display().to_string();
-    std::thread::spawn(move || {
-        let started = Instant::now();
-        loop {
-            if thread_stop.load(Ordering::Relaxed) || (!looping && started.elapsed() > LONGEST) {
+    Ok(playbin)
+}
+
+/// Waits until it has ended or is to stop.
+fn follow(playbin: &gst::Element, path: &Path, looping: bool, stop: &AtomicBool, ended: &AtomicBool) {
+    let Some(bus) = playbin.bus() else { return };
+    let started = Instant::now();
+    while !stop.load(Ordering::Relaxed) && (looping || started.elapsed() <= LONGEST) {
+        let Some(message) = bus.timed_pop_filtered(
+            gst::ClockTime::from_mseconds(50),
+            &[gst::MessageType::Eos, gst::MessageType::Error],
+        ) else {
+            continue;
+        };
+        match message.view() {
+            gst::MessageView::Eos(_) if looping => {
+                ended.store(true, Ordering::Relaxed);
+                let _ = playbin.seek_simple(
+                    gst::SeekFlags::FLUSH | gst::SeekFlags::KEY_UNIT,
+                    gst::ClockTime::ZERO,
+                );
+            }
+            gst::MessageView::Error(error) => {
+                tracing::warn!(sound = %path.display(), error = %error.error(), "sound failed");
                 break;
             }
-            let Some(message) = bus.timed_pop_filtered(
-                gst::ClockTime::from_mseconds(50),
-                &[gst::MessageType::Eos, gst::MessageType::Error],
-            ) else {
-                continue;
-            };
-            match message.view() {
-                gst::MessageView::Eos(_) if looping => {
-                    thread_ended.store(true, Ordering::Relaxed);
-                    let _ = playbin.seek_simple(
-                        gst::SeekFlags::FLUSH | gst::SeekFlags::KEY_UNIT,
-                        gst::ClockTime::ZERO,
-                    );
-                }
-                gst::MessageView::Error(error) => {
-                    tracing::warn!(sound = name, error = %error.error(), "sound failed");
-                    break;
-                }
-                _ => {
-                    thread_ended.store(true, Ordering::Relaxed);
-                    break;
-                }
+            _ => {
+                ended.store(true, Ordering::Relaxed);
+                break;
             }
         }
-        let _ = playbin.set_state(gst::State::Null);
-        thread_done.store(true, Ordering::Relaxed);
-    });
-    Ok(Sound { stop, done, ended })
+    }
 }
 
 /// A WAV file (48 kHz mono 16-bit) of the notes given as `(Hz, ms)`;
@@ -179,6 +202,26 @@ pub fn tone_wav(notes: &[(f32, u32)], volume: f32) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_slow_output_does_not_hold_the_caller() {
+        gst::init().unwrap();
+        let file = std::env::temp_dir().join(format!("kc-slow-{}.wav", std::process::id()));
+        std::fs::write(&file, tone_wav(&[(440.0, 60)], 0.5)).unwrap();
+        let begun = Instant::now();
+        let slow = || {
+            std::thread::sleep(Duration::from_millis(700));
+            Ok(fakesink())
+        };
+        let sound = play_into(&file, 1.0, false, slow).unwrap();
+        assert!(begun.elapsed() < Duration::from_millis(200), "{:?}", begun.elapsed());
+        while !sound.finished() && begun.elapsed() < Duration::from_secs(10) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(sound.played());
+        let _ = std::fs::remove_file(&file);
+        assert!(play(&file, 1.0, false).is_err());
+    }
 
     fn fakesink() -> gst::Element {
         gst::init().unwrap();

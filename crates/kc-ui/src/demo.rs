@@ -4211,6 +4211,17 @@ impl AppState {
             app.handle_store_event(account, kc_state::StoreEvent::VoiceStateUpdated { guild_id: None, user_id: Snowflake::new(GRACE) });
             wait(1000).await;
             say("someone else's call takes it away", !shown());
+            let voice = |user: u64, channel: u64, muted: bool| {
+                let state = json!({"user_id": user.to_string(), "channel_id": channel.to_string(), "session_id": "s", "self_mute": muted});
+                store.apply("VOICE_STATE_UPDATE", &state);
+                app.handle_store_event(account, kc_state::StoreEvent::VoiceStateUpdated { guild_id: None, user_id: Snowflake::new(user) });
+            };
+            let drawn = || app.voice_view.first_child();
+            let before = drawn();
+            voice(ADA, DM, false);
+            say("someone in another call leaves this one alone", before.is_some() && drawn() == before);
+            voice(GRACE, group.get(), true);
+            say("someone muting in this one redraws it", drawn() != before);
             store.apply("CALL_DELETE", &json!({"channel_id": group.to_string()}));
             app.refresh_voice_view();
 

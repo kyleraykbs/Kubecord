@@ -2002,3 +2002,7 @@ Demos: `KUBECORD_DEMO=places-…` (list at the top of `demo.rs`).
   seen on 2026-12-23 that could not be reproduced (either graphics card, the
   installed libraries, Tethum, with Kyle's settings). `KUBECORD_DEMO=activity`
   opens one offline: `KUBECORD_ACTIVITY_APP=<id> KUBECORD_ACTIVITY_PICTURE=<png>`.
+- Sounds start on their own thread (`kc_media::sound::play` returns at once):
+  opening the output waits for the sound server. A voice state redraws the
+  call on show only if it is one of that call's (`voice_states_changed`);
+  before, anyone joining any voice channel of any server rebuilt it.
