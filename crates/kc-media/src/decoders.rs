@@ -21,8 +21,9 @@ use gstreamer_video as gst_video;
 use crate::decode::VideoFeed;
 use crate::error::{Error, Result};
 
-/// The processor's decoder, without the delay of frame threads.
-const PROCESSOR: &str = "avdec_h264 thread-type=slice";
+/// The processor's decoder, without the delay of frame threads (and see
+/// [`crate::decode_safely`]).
+const PROCESSOR: &str = "avdec_h264 thread-type=slice direct-rendering=false";
 /// Frames kept to start over from.
 const MOST_KEPT: usize = 600;
 /// A decoder that is behind by more than this, and made nothing for

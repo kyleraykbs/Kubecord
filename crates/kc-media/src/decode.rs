@@ -180,6 +180,8 @@ impl VideoDecoder {
         // Frame threading delays output by one frame per thread; slice
         // threading adds no delay.
         decode.set_property_from_str("thread-type", "slice");
+        // See `decode_safely`.
+        decode.set_property("direct-rendering", false);
 
         let pipeline = gst::Pipeline::new();
         pipeline

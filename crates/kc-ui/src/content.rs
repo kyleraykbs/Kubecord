@@ -345,8 +345,8 @@ fn local_time(iso: &str) -> Option<glib::DateTime> {
 
 /// Display size for media of the given pixel dimensions.
 /// Shows the first frame of the local video at `uri` (`file://…`) in
-/// `picture`. GTK's media file prerolls to it without playing; the frame is
-/// kept as a still and the media file (with its decoder) let go.
+/// `picture`. The stream prerolls to it without playing; the frame is
+/// kept as a still and the stream (with its decoder) let go.
 fn local_video_poster(picture: &gtk::Picture, uri: &str) {
     let Some(path) = crate::images::local_path(uri).filter(|path| path.exists()) else {
         return;
@@ -361,8 +361,15 @@ fn local_video_poster(picture: &gtk::Picture, uri: &str) {
     });
 }
 
-fn poster_of(picture: &gtk::Picture, path: &std::path::Path) {
-    let media = gtk::MediaFile::for_filename(path);
+pub(crate) fn poster_of(picture: &gtk::Picture, path: &std::path::Path) {
+    // Not GTK's own media file: its decoders can end the program (see
+    // `kc_media::decode_safely`).
+    let Some(media) = glib::filename_to_uri(path, None)
+        .ok()
+        .and_then(|uri| crate::media_stream::UriStream::new(&[uri.into()]))
+    else {
+        return;
+    };
     media.set_muted(true);
     // The media file keeps itself (through this handler) until a frame or
     // an error arrives; then the cycle is broken.

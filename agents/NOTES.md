@@ -1979,3 +1979,9 @@ Demos: `KUBECORD_DEMO=places-…` (list at the top of `demo.rs`).
 - First catch: a video that arrived before GStreamer was ready (the first start after an install) was never shown; `VideoStarted` now waits with `when_media_ready`.
 - `Moment` ignored the tests' clock outside Linux, so three kc-gateway tests could never pass on Windows; the waits themselves were right.
 - Not covered: the tester's graphics driver, WebView2, frosted glass, snapping, notifications.
+
+## GIFs that ended the program (2026-12-23)
+
+- gst-libav's `avdec_*` abort the whole process (`g_error`, "video meta uses 432x240 instead of 426x240") when a buffer of the pool they decode straight into has the stored size rather than the shown one: a race, for videos whose sides are no multiple of 16. `direct-rendering=false` never gets there. `kc_media::decode_safely` sets it on every decoder a playbin or uridecodebin makes; decoders made by name set it themselves. Any new pipeline that decodes video needs one of the two; `gtk::MediaFile` can have neither, so don't use it.
+- GTK 4.22 (Mycelion's; the dev shell has 4.24) makes no texture of an odd size in 4:2:0, and the sink of gst-plugins-rs 0.14 then draws a null one: a blank GIF and thousands of criticals. `whole_blocks` in live.rs asks for another format then.
+- Reproduce with the libraries of the installed copy, not the dev shell's: `KC_RUSH=1 KC_CLIP=<426x240 mp4> cargo test -p kc-ui a_clip_over_and_over -- --ignored`, with `LD_LIBRARY_PATH` and `GST_PLUGIN_SYSTEM_PATH_1_0` from the installed one. It died within 50 s in 3 of 3 runs before, 0 of 6 after.

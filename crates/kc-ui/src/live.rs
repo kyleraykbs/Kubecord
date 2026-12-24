@@ -36,6 +36,12 @@ pub(crate) fn prepare_sink(sink: &gst::Element) {
                 query.remove_nth_allocation_param(0);
             }
         }
+        if let Some(query) = info.query_mut()
+            && let gst::QueryViewMut::Caps(query) = query.view_mut()
+            && let Some(caps) = query.result_owned()
+        {
+            query.set_result(&whole_blocks(caps));
+        }
         gst::PadProbeReturn::Ok
     });
     pad.add_probe(gst::PadProbeType::EVENT_DOWNSTREAM, |_, info| {
@@ -48,6 +54,49 @@ pub(crate) fn prepare_sink(sink: &gst::Element) {
         }
         gst::PadProbeReturn::Ok
     });
+}
+
+/// `caps` without odd sizes in formats that share a colour between pixels:
+/// GTK 4.22 makes no picture of those, and the sink then shows nothing.
+fn whole_blocks(mut caps: gst::Caps) -> gst::Caps {
+    let shares = |format: &str| {
+        format.parse::<gst_video::VideoFormat>().is_ok_and(|format| {
+            let about = gst_video::VideoFormatInfo::from_format(format);
+            about.w_sub().iter().chain(about.h_sub()).any(|&by| by > 0)
+        })
+    };
+    let even = gst::Caps::builder("video/x-raw")
+        .field("width", gst::IntRange::with_step(2, i32::MAX - 1, 2))
+        .field("height", gst::IntRange::with_step(2, i32::MAX - 1, 2))
+        .build();
+    let mut all = gst::Caps::new_empty();
+    for (structure, features) in caps.make_mut().iter_with_features() {
+        let mut one = gst::Caps::new_empty();
+        one.make_mut().append_structure_full(structure.to_owned(), Some(features.to_owned()));
+        let formats: Vec<String> = match structure.value("format") {
+            Ok(value) => value.get::<gst::List>().map_or_else(
+                |_| value.get::<String>().into_iter().collect(),
+                |list| list.iter().filter_map(|format| format.get().ok()).collect(),
+            ),
+            Err(_) => Vec::new(),
+        };
+        let (shared, own): (Vec<_>, Vec<_>) = formats.into_iter().partition(|format| shares(format));
+        // On the graphics card any size will do.
+        if shared.is_empty() || !features.is_equal(&gst::CapsFeatures::new([gst::CAPS_FEATURE_MEMORY_SYSTEM_MEMORY])) {
+            all.merge(one);
+            continue;
+        }
+        let of = |formats: Vec<String>| {
+            let mut some = one.clone();
+            some.make_mut().set("format", gst::List::new(formats));
+            some
+        };
+        all.merge(of(shared).intersect(&even));
+        if !own.is_empty() {
+            all.merge(of(own));
+        }
+    }
+    all
 }
 
 /// `caps` with the screen's own primaries and brightness curve, for video in

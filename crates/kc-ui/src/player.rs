@@ -46,6 +46,7 @@ impl LoopingVideo {
         // processor: these are small, and with many in a chat each would hold
         // a decoder and pictures on the graphics card.
         pipeline.set_property_from_str("flags", "video+force-sw-decoders");
+        kc_media::decode_safely(pipeline.downcast_ref::<gst::Bin>()?);
 
         let failed = Rc::new(Cell::new(false));
         let weak = pipeline.downgrade();
@@ -285,11 +286,57 @@ pub(crate) mod tests {
         let before = held().1;
         let video = play();
         let elements = video.pipeline.downcast_ref::<gst::Bin>().unwrap().iterate_recurse();
-        let names: Vec<_> = elements.into_iter().flatten().map(|element| element.name()).collect();
+        let elements: Vec<_> = elements.into_iter().flatten().collect();
+        let names: Vec<_> = elements.iter().map(|element| element.name()).collect();
         assert!(names.iter().any(|name| name.starts_with("avdec_h264")), "{names:?}");
+        let mut decoders = elements.iter().filter(|element| element.find_property("direct-rendering").is_some());
+        assert!(decoders.all(|decoder| !decoder.property::<bool>("direct-rendering")), "this can end the program");
         // In plain memory (see `prepare_sink`).
         assert!(held().1 <= before, "{} {before}", held().1);
+        // And the still of a video about to be sent.
+        let still = gtk::Picture::new();
+        crate::content::poster_of(&still, &file);
+        let began = Instant::now();
+        while still.paintable().is_none() && began.elapsed() < Duration::from_secs(10) {
+            glib::MainContext::default().iteration(false);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(still.paintable().map(|still| still.intrinsic_width()), Some(320));
         let _ = std::fs::remove_file(file);
+    }
+
+    /// GTK 4.22 takes no odd size in formats that share colours, so such a
+    /// GIF comes in another one.
+    #[gtk::test]
+    fn a_gif_of_an_odd_size_is_shown() {
+        if !gtk::is_initialized() {
+            return;
+        }
+        kc_media::init().unwrap();
+        for (width, height, whole) in [(248, 241, false), (249, 240, false), (426, 240, true)] {
+            let sink = gst::ElementFactory::make("gtk4paintablesink").build().unwrap();
+            crate::live::prepare_sink(&sink);
+            let line = gst::parse::launch(&format!(
+                "videotestsrc num-buffers=2 pattern=red ! video/x-raw,format=I420,width={width},height={height} ! videoconvert name=last"
+            ))
+            .unwrap()
+            .downcast::<gst::Pipeline>()
+            .unwrap();
+            line.add(&sink).unwrap();
+            line.by_name("last").unwrap().link(&sink).unwrap();
+            line.set_state(gst::State::Paused).unwrap();
+            let paintable = sink.property::<gdk::Paintable>("paintable");
+            let began = Instant::now();
+            while paintable.intrinsic_width() == 0 && began.elapsed() < Duration::from_secs(10) {
+                glib::MainContext::default().iteration(false);
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            assert_eq!((paintable.intrinsic_width(), paintable.intrinsic_height()), (width, height));
+            let caps = sink.static_pad("sink").unwrap().current_caps().unwrap();
+            let format = caps.structure(0).unwrap().get::<String>("format").unwrap();
+            assert_eq!(format == "I420", whole, "{format} for {width}x{height}");
+            line.set_state(gst::State::Null).unwrap();
+        }
     }
 
     /// What this process holds: resident memory (MB), DMABufs, fences.
@@ -315,6 +362,62 @@ pub(crate) mod tests {
         };
         let time = |time: libc::timeval| time.tv_sec as f64 + time.tv_usec as f64 / 1e6;
         time(usage.ru_utime) + time(usage.ru_stime)
+    }
+
+    /// Plays the clip `KC_CLIP` in a grid for `KC_SECONDS`, looping, pausing
+    /// and starting anew: `KC_RENDERER=gl KC_CLIP=... cargo test -p kc-ui
+    /// a_clip_over_and_over -- --ignored --nocapture`.
+    #[gtk::test]
+    #[ignore = "needs a clip"]
+    fn a_clip_over_and_over() {
+        kc_media::init().unwrap();
+        let file = std::path::PathBuf::from(std::env::var("KC_CLIP").unwrap());
+        let seconds = std::env::var("KC_SECONDS").ok().and_then(|text| text.parse().ok()).unwrap_or(30);
+        // Thrown away before they are ready, as in a list that flies by.
+        let rush = std::env::var_os("KC_RUSH").is_some();
+        let grid = gtk::Grid::new();
+        let window = gtk::Window::builder().default_width(1300).default_height(800).child(&grid).build();
+        let pictures: Vec<gtk::Picture> = (0..18)
+            .map(|at| {
+                let picture = gtk::Picture::new();
+                picture.set_size_request(200, 120);
+                grid.attach(&picture, at % 6, at / 6, 1, 1);
+                picture
+            })
+            .collect();
+        window.present();
+        let began = Instant::now();
+        let mut videos: Vec<Option<Rc<LoopingVideo>>> = (0..18).map(|_| None).collect();
+        let (mut loops, mut starts, mut random) = (0, 0, 7_u32);
+        while began.elapsed() < Duration::from_secs(seconds) {
+            random = random.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let at = (random >> 8) as usize % 18;
+            match (&videos[at], if rush && random & 0x30_0000 != 0 { 0 } else { (random >> 16) % 12 }) {
+                (None, _) | (_, 0) => {
+                    videos[at] = None;
+                    let target = pictures[at].clone();
+                    videos[at] = LoopingVideo::new(&file, move |paintable| target.set_paintable(Some(&paintable)));
+                    starts += 1;
+                }
+                (Some(video), 1) => video.set_playing(false),
+                (Some(video), 2..7) => video.set_playing(true),
+                (Some(video), _) => {
+                    // To just before its end, so that it loops by itself.
+                    if let Some(length) = video.pipeline.query_duration::<gst::ClockTime>() {
+                        let near = length.saturating_sub(gst::ClockTime::from_mseconds(u64::from(random >> 20) % 400));
+                        let _ = video.pipeline.seek_simple(gst::SeekFlags::FLUSH | gst::SeekFlags::ACCURATE, near);
+                        loops += 1;
+                    }
+                }
+            }
+            let until = Instant::now() + Duration::from_millis(u64::from(random >> 24) % if rush { 9 } else { 60 });
+            while Instant::now() < until {
+                glib::MainContext::default().iteration(false);
+                std::thread::sleep(Duration::from_micros(500));
+            }
+        }
+        println!("{starts} starts, {loops} loops, drawn with {}", window.renderer().unwrap().type_());
+        assert!(videos.iter().any(Option::is_some) && videos.iter().flatten().all(|video| !video.failed.get()));
     }
 
     #[gtk::test]

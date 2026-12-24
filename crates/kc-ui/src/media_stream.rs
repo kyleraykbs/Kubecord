@@ -165,6 +165,7 @@ mod imp {
         pub fn build(&self, obj: &super::UriStream) -> Option<()> {
             kc_media::init().ok()?;
             let pipeline = gst::Pipeline::new();
+            kc_media::decode_safely(pipeline.upcast_ref());
             let sink = gst::ElementFactory::make("gtk4paintablesink").build().ok()?;
             crate::live::prepare_sink(&sink);
             let paintable = sink.property::<gdk::Paintable>("paintable");
