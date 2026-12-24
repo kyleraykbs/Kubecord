@@ -1985,3 +1985,20 @@ Demos: `KUBECORD_DEMO=places-…` (list at the top of `demo.rs`).
 - gst-libav's `avdec_*` abort the whole process (`g_error`, "video meta uses 432x240 instead of 426x240") when a buffer of the pool they decode straight into has the stored size rather than the shown one: a race, for videos whose sides are no multiple of 16. `direct-rendering=false` never gets there. `kc_media::decode_safely` sets it on every decoder a playbin or uridecodebin makes; decoders made by name set it themselves. Any new pipeline that decodes video needs one of the two; `gtk::MediaFile` can have neither, so don't use it.
 - GTK 4.22 (Mycelion's; the dev shell has 4.24) makes no texture of an odd size in 4:2:0, and the sink of gst-plugins-rs 0.14 then draws a null one: a blank GIF and thousands of criticals. `whole_blocks` in live.rs asks for another format then.
 - Reproduce with the libraries of the installed copy, not the dev shell's: `KC_RUSH=1 KC_CLIP=<426x240 mp4> cargo test -p kc-ui a_clip_over_and_over -- --ignored`, with `LD_LIBRARY_PATH` and `GST_PLUGIN_SYSTEM_PATH_1_0` from the installed one. It died within 50 s in 3 of 3 runs before, 0 of 6 after.
+
+## What ends or holds the program is in the log (2026-12-23)
+
+- `library_messages.rs` (Linux): what C libraries print to `stderr`, and
+  GLib's messages, go to `kubecord.log` as `library: …` too, at once, so the
+  last words before an abort (`g_error`) are kept. The same message 3 times a
+  minute, 200 lines a minute. A Rust panic is logged as well.
+- `stuck.rs` (Linux): once a turn of the main loop lasts 100 ms, the watchdog
+  has the main thread write down its return addresses (a real-time signal);
+  the log says `the window is held here place="…"`. `scripts/stuck <log>
+  <.kubecord-wrapped of that build>` names the functions. A first run without
+  a shader cache shows radv compiling pipelines: about 200 ms, once.
+- An Activity's window logs its page's steps, its web process ending, and
+  after 8 s whether the view draws anything (`drawn`), for the empty windows
+  seen on 2026-12-23 that could not be reproduced (either graphics card, the
+  installed libraries, Tethum, with Kyle's settings). `KUBECORD_DEMO=activity`
+  opens one offline: `KUBECORD_ACTIVITY_APP=<id> KUBECORD_ACTIVITY_PICTURE=<png>`.

@@ -239,6 +239,46 @@ enum Ticket {
     Ready(Option<String>, Instant),
 }
 
+#[cfg(any(windows, feature = "activities"))]
+impl AppState {
+    /// Demo `activity`: opens the Activity `KUBECORD_ACTIVITY_APP` in its
+    /// window as if it had just started in a call. It gets as far as asking
+    /// Discord who plays. `KUBECORD_ACTIVITY_PICTURE` is the last picture
+    /// of the window before the game gives up; then the program ends.
+    pub(crate) fn demo_activity(self: &Rc<Self>, account: AccountId) {
+        let app_id = std::env::var("KUBECORD_ACTIVITY_APP").ok().and_then(|id| id.parse().ok()).unwrap_or(832012774040141894);
+        let instance = Instance {
+            application_id: Snowflake::new(app_id),
+            launch_id: "1".to_owned(),
+            composite_id: "i-1-gc-10-20".to_owned(),
+            location_id: "gc-10-20".to_owned(),
+            channel_id: Snowflake::new(20),
+            guild_id: Some(Snowflake::new(10)),
+            participants: Vec::new(),
+        };
+        TICKETS.with_borrow_mut(|tickets| {
+            tickets.insert((instance.application_id, instance.channel_id), Ticket::Ready(None, Instant::now()));
+        });
+        frame::update(self, account, instance, true);
+        let Ok(path) = std::env::var("KUBECORD_ACTIVITY_PICTURE") else { return };
+        let app = self.clone();
+        gtk::glib::spawn_future_local(async move {
+            // The last one before the game gives up (nobody is signed in).
+            let mut last = Err("no picture".to_owned());
+            for _ in 0..40 {
+                gtk::glib::timeout_future(Duration::from_millis(200)).await;
+                match frame::picture(&app, "1", std::path::Path::new(&path)) {
+                    Ok(()) => last = Ok(()),
+                    Err(why) if why.contains("gone") => break,
+                    Err(_) => {}
+                }
+            }
+            eprintln!("activity: {}", last.map_or_else(|why| format!("FAULT {why}"), |()| "picture taken".to_owned()));
+            app.window.close();
+        });
+    }
+}
+
 /// How long a ticket asked for ahead stays good to use.
 const TICKET_AGE: Duration = Duration::from_secs(60);
 
@@ -1148,6 +1188,12 @@ mod frame {
             (None, true) => open_frame(app, account, instance),
             (None, false) => {}
         }
+    }
+
+    /// Saves a picture of `launch_id`'s window, or says why there is none.
+    pub(super) fn picture(app: &Rc<AppState>, launch_id: &str, path: &std::path::Path) -> Result<(), String> {
+        let frame = FRAMES.with_borrow(|frames| frames.get(launch_id).cloned()).ok_or("its window is gone")?;
+        crate::app::save_window_png(&frame.shown.parent(app), path)
     }
 
     /// Brings `launch_id`'s window to the front.

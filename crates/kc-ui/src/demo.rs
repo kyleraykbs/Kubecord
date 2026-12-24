@@ -2587,6 +2587,8 @@ impl AppState {
             // `windows`, `heavy`: see `heavy`.
             "windows" => self.demo_windows(),
             "heavy" => self.demo_heavy(account, &store),
+            #[cfg(any(windows, feature = "activities"))]
+            "activity" => self.demo_activity(account),
             // `row-heights`: no blank space left in messages (see there too).
             "row-heights" => self.row_heights(&store),
             // `memory`: see `memory`.
