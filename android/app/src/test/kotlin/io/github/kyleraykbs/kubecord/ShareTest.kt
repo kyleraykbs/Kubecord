@@ -64,9 +64,6 @@ class ShareTest : ChatBench() {
     private var lines = listOf<String>()
 
     @Before fun rust() {
-        // It remembers the folders of the test before.
-        val known = androidx.core.content.FileProvider::class.java.getDeclaredField("sCache").apply { isAccessible = true }.get(null) as MutableMap<*, *>
-        known.clear()
         answers["choose"] = ::choose
         answers["gatherShare"] = { JSONObject().put("count", lines.size).put("name", "general-2026-05-06") }
         answers["shareRows"] = { JSONArray("[${lines.drop(it.getInt("from")).take(10).joinToString()}]") }

@@ -1,11 +1,14 @@
 package io.github.kyleraykbs.kubecord
 
 import android.Manifest
+import android.app.Activity
 import android.app.Application
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Color
+import android.net.Uri
 import android.os.Looper
+import android.provider.MediaStore
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.hasContentDescription
@@ -172,6 +175,39 @@ class MessageThingsTest : ChatBench() {
         override fun stop() {
             stopped = true
         }
+    }
+
+    @Test
+    fun aPhotoIsTakenWithThePhonesCameraAndGoesWithTheMessage() {
+        chat = chat(MESSAGES, """"canAttach": true, "uploadLimit": 10485760, """)
+        open()
+        fun take() {
+            compose.onNodeWithContentDescription("Attach").performClick()
+            compose.onNodeWithText("Take Photo").performClick()
+            compose.waitForIdle()
+        }
+        val phone = shadowOf(compose.activity)
+        fun camera() = generateSequence { phone.nextStartedActivityForResult }.firstOrNull { it.intent.action == MediaStore.ACTION_IMAGE_CAPTURE }
+        shadowOf(app).denyPermissions(Manifest.permission.CAMERA)
+        take()
+        assertNull("not before it is allowed", camera())
+
+        shadowOf(app).grantPermissions(Manifest.permission.CAMERA)
+        // Closed without a photo.
+        take()
+        compose.runOnIdle { phone.receiveResult(camera()!!.intent, Activity.RESULT_CANCELED, null) }
+        compose.waitForIdle()
+        assertTrue(model.uploads["10"].orEmpty().isEmpty())
+
+        take()
+        val asked = camera()!!.intent
+        val place = asked.getParcelableExtra(MediaStore.EXTRA_OUTPUT, Uri::class.java)!!
+        app.contentResolver.openOutputStream(place)!!.use { Bitmap.createBitmap(40, 30, Bitmap.Config.ARGB_8888).compress(Bitmap.CompressFormat.JPEG, 90, it) }
+        compose.runOnIdle { phone.receiveResult(asked, Activity.RESULT_OK, null) }
+        until { model.uploads["10"].orEmpty().size == 1 }
+        val upload = model.uploads["10"]!!.single()
+        assertTrue(upload.name, Regex("photo-\\d{8}-\\d{6}\\.jpg").matches(upload.name))
+        assertEquals(40 to 30, upload.width to upload.height)
     }
 
     @Test
