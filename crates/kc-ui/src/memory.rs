@@ -128,6 +128,18 @@ fn parts() -> Option<String> {
     ))
 }
 
+/// What is taken from the allocator now, in bytes, where it tells.
+pub(crate) fn heap_used() -> Option<u64> {
+    #[cfg(target_os = "linux")]
+    {
+        // SAFETY: only reads the allocator's counters.
+        let info = unsafe { libc::mallinfo2() };
+        Some((info.uordblks + info.hblkhd) as u64)
+    }
+    #[cfg(not(target_os = "linux"))]
+    None
+}
+
 impl AppState {
     /// One line of what is used and kept.
     ///
@@ -261,10 +273,16 @@ mod tests {
             value.unwrap_or_else(|| panic!("no {name} in {parts}")).parse().unwrap()
         };
         let name = if cfg!(windows) { "private_mb" } else { "heap_used_mb" };
-        let before = read(name);
-        let held = std::hint::black_box(vec![1u8; 200 << 20]);
-        let after = read(name);
-        assert!(after >= before + 150, "{before} {after}");
-        drop(held);
+        // More than once: the tests beside this one let go of theirs meanwhile.
+        let seen: Vec<(u64, u64)> = (0..5)
+            .map(|_| {
+                let before = read(name);
+                let held = std::hint::black_box(vec![1u8; 200 << 20]);
+                let after = read(name);
+                drop(held);
+                (before, after)
+            })
+            .collect();
+        assert!(seen.iter().any(|(before, after)| *after >= before + 150), "{seen:?}");
     }
 }

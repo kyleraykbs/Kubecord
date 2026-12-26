@@ -161,6 +161,7 @@ pub fn run() -> glib::ExitCode {
         crate::platform::install(&state);
         state.watch_memory();
         crate::dialog_drag::install();
+        crate::leaks::install();
 
         let receiver = ui_rx_slot
             .borrow_mut()

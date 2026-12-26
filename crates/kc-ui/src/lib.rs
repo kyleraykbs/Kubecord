@@ -62,6 +62,7 @@ mod image_viewer;
 mod interactions;
 mod interface_size;
 mod images;
+mod leaks;
 mod link_tracking;
 mod live;
 #[cfg(all(target_os = "linux", target_env = "gnu"))]

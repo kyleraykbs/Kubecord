@@ -1093,7 +1093,12 @@ impl Profile {
         let more = gtk::MenuButton::new();
         more.set_icon_name("view-more-symbolic");
         more.set_tooltip_text(Some("More"));
-        more.set_popover(Some(&self.more_menu(model)));
+        let profile = Rc::downgrade(self);
+        crate::leaks::menu_when_opened(&more, move || {
+            let profile = profile.upgrade()?;
+            let model = profile.model.borrow();
+            Some(profile.more_menu(&model))
+        });
         row.append(&more);
         row
     }

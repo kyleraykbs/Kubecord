@@ -337,7 +337,8 @@ impl AppState {
 
         let app = self.clone();
         let opened = panel.clone();
-        let target_split = split.clone();
+        // Weakly: it holds the list this handler is on.
+        let target_split = split.downgrade();
         let dropdown = camera_dropdown.clone();
         categories.connect_row_selected(move |_, row| {
             let Some(row) = row else {
@@ -349,7 +350,9 @@ impl AppState {
             ensure_page(name);
             pages.set_visible_child_name(name);
             content_page.set_title(title);
-            target_split.set_show_content(true);
+            if let Some(split) = target_split.upgrade() {
+                split.set_show_content(true);
+            }
             if *name == "video" && !opened.cameras_requested.replace(true) {
                 app.load_cameras(&opened, &dropdown);
             }
