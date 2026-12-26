@@ -10,3 +10,5 @@ pub mod video_rx;
 
 pub use connection::{VoiceEvent, VoiceHandle, VoiceParams, connect};
 pub use error::{Error, Result};
+#[cfg(test)]
+mod server_tests;

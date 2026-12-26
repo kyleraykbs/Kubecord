@@ -42,8 +42,8 @@ struct Reorder {
     held: BTreeMap<u64, Packet>,
     /// When the packet at `next` was first found missing.
     gap_since: Option<Instant>,
-    /// When each missing packet was last asked for.
-    requested: HashMap<u64, Instant>,
+    /// When each missing packet was first and last asked for.
+    requested: HashMap<u64, (Instant, Instant)>,
     late_run: u32,
 }
 
@@ -83,7 +83,11 @@ impl Reorder {
         let next = self.next?;
         let (&first, _) = self.held.first_key_value()?;
         if first != next {
-            let since = *self.gap_since.get_or_insert(now);
+            // A gap's wait began when it was found, which can be well before
+            // its turn came: several packets lost at once, each waited for
+            // from its turn on, froze the picture for the waits added up.
+            let turn = *self.gap_since.get_or_insert(now);
+            let since = self.requested.get(&next).map_or(turn, |(first, _)| turn.min(*first));
             if now.duration_since(since) < GAP_WAIT && self.held.len() < MAX_HELD {
                 return None;
             }
@@ -108,12 +112,11 @@ impl Reorder {
             if self.held.contains_key(&sequence) {
                 continue;
             }
-            let due = self
-                .requested
-                .get(&sequence)
-                .is_none_or(|at| now.duration_since(*at) >= NACK_INTERVAL);
+            let asked = self.requested.get(&sequence).copied();
+            let due = asked.is_none_or(|(_, last)| now.duration_since(last) >= NACK_INTERVAL);
             if due {
-                self.requested.insert(sequence, now);
+                self.requested
+                    .insert(sequence, (asked.map_or(now, |(first, _)| first), now));
                 missing.push(sequence as u16);
                 if missing.len() >= MAX_NACKED {
                     break;
@@ -453,5 +456,32 @@ mod tests {
         stream.push(packet(50_001), now, &mut out);
         assert_eq!(frames_of(&out).len(), 6);
         assert!(stream.missing(now).is_empty());
+    }
+
+    #[test]
+    fn packets_lost_together_are_given_up_together() {
+        let frames: Vec<_> = (0..12)
+            .map(|index| frame(if index == 0 { IDR } else { P }, 800))
+            .collect();
+        let start = Instant::now();
+        let mut stream = VideoStream::new(1, start);
+        let mut out = Vec::new();
+        for (index, packet) in packets(&frames).into_iter().enumerate() {
+            // Three holes in one burst of loss, none of them ever filled.
+            if ![2, 5, 8].contains(&index) {
+                stream.push(packet, start, &mut out);
+                stream.missing(start);
+            }
+        }
+        assert_eq!(frames_of(&out).len(), 2);
+        // Asked for again meanwhile, which must not start the wait over.
+        for ms in [100, 200] {
+            let now = start + Duration::from_millis(ms);
+            stream.poll(now, &mut out);
+            stream.missing(now);
+        }
+        stream.poll(start + GAP_WAIT, &mut out);
+        // Everything that did arrive is out after one wait, not three.
+        assert!(stream.reorder.held.is_empty(), "{:?}", stream.reorder.held.keys());
     }
 }

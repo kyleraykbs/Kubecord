@@ -2559,6 +2559,10 @@ async fn maybe_start_stream(
     }
 }
 
+/// The most time between two frames of a stream while all is well: a screen
+/// on which nothing moves gives a frame a second.
+const STILL_SCREEN_GAP: Duration = Duration::from_millis(1500);
+
 /// Opens the Go Live connection from what the gateway sent for it. A
 /// capture carried over from an earlier connection (`stream_carry`) moves
 /// to it; otherwise the screen or camera is opened. Returns false while
@@ -2728,14 +2732,15 @@ async fn connect_stream(
                 let watchdog_frames = frame_count.clone();
                 let mut preview = stream_preview;
                 frames.set(move |frame: EncodedFrame| {
+                    let first = frame_count.fetch_add(1, Ordering::Relaxed) == 0;
                     if let Ok(mut last) = last_frame.lock() {
                         let gap = last.elapsed();
-                        if gap > Duration::from_millis(500) {
+                        if gap > STILL_SCREEN_GAP && !first {
                             tracing::warn!(gap_ms = gap.as_millis(), "encoded stream frame gap");
                         }
                         *last = Instant::now();
                     }
-                    if frame_count.fetch_add(1, Ordering::Relaxed) == 0 {
+                    if first {
                         tracing::info!(bytes = frame.data.len(), "stream first encoded video frame");
                     }
                     preview.push(&frame.data);
