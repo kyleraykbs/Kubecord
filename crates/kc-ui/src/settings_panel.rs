@@ -1986,7 +1986,7 @@ impl AppState {
         detailed.set_title("Detailed Media Logging");
         mark_declared(&detailed, "log_detailed");
         detailed.set_subtitle(&format!(
-            "Also records every frame and packet event in calls. Large: tens of megabytes an hour. Only while chasing a problem. The file stops growing at {} MB either way.",
+            "Also records every frame and packet event in calls. Large: tens of megabytes an hour. Only while chasing a problem. The newest {} MB are kept either way.",
             crate::logging::MAX_BYTES / (1024 * 1024)
         ));
         detailed.set_subtitle_lines(0);
