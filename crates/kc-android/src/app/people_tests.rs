@@ -56,6 +56,10 @@ fn pretend(answers: Vec<(&'static str, Value)>) -> (String, Arc<Mutex<Vec<String
                     reader.read_exact(&mut body).unwrap();
                     heard.lock().unwrap().push(format!("{request} {}", String::from_utf8_lossy(&body)).trim().to_owned());
                     let answer = answers.iter().find(|(start, _)| request.starts_with(start)).map(|(_, answer)| answer);
+                    // `never`: the answer stays on its way.
+                    while answer.is_some_and(|answer| answer["never"] == true) {
+                        std::thread::park();
+                    }
                     let reply = match answer {
                         Some(answer) => {
                             // `refused` is the status it is refused with.
@@ -513,7 +517,7 @@ fn channels_not_picked_are_listed_only_when_open_or_asked_for() {
 
 #[test]
 fn messages_that_did_not_load_say_so_and_are_asked_for_again() {
-    let phone = Phone::new(1016, vec![]);
+    let phone = Phone::new(1016, vec![("GET /channels/10/messages", json!({"never": true}))]);
     let chat = || phone.ask(json!({"do": "chat", "channel": "10", "width": 300, "scale": 3.0}));
     let fail = |refused| phone.event(UiEvent::HistoryFailed { account: ME, channel: DM, refused });
     phone.ask(json!({"do": "openChannel", "channel": "10"}));
