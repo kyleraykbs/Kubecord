@@ -607,6 +607,10 @@ impl Message {
         }
     }
 
+    /// Someone started a thread (its id is in the message's reference), and
+    /// the message a thread was started from, first in the thread.
+    pub const THREAD_CREATED: u8 = 18;
+    pub const THREAD_STARTER: u8 = 21;
     /// Discord message type 19 is a reply.
     pub const REPLY: u8 = 19;
     pub const CHAT_INPUT_COMMAND: u8 = 20;
@@ -614,6 +618,8 @@ impl Message {
     pub const FLAG_SUPPRESS_EMBEDS: u64 = 1 << 2;
     /// Only the user who used the command sees it.
     pub const FLAG_EPHEMERAL: u64 = 1 << 6;
+    /// A thread was started from it.
+    pub const FLAG_HAS_THREAD: u64 = 1 << 5;
     /// The app is still working on its answer ("is thinking…").
     pub const FLAG_LOADING: u64 = 1 << 7;
     /// A voice message: one Ogg Opus attachment and no text.

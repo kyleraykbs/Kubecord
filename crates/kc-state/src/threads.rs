@@ -84,6 +84,23 @@ impl State {
         });
     }
 
+    /// A forum's newest post is what makes it unread, as in the web client;
+    /// the account's own is read once it is `made`.
+    pub(crate) fn note_post(&mut self, post: Snowflake, made: bool) {
+        let Some((parent, owner)) = self.channels.get(&post).and_then(|post| Some((post.parent_id?, post.owner_id))) else {
+            return;
+        };
+        let own = made && owner.is_some() && owner == self.my_id();
+        let Some(forum) = self.channels.get_mut(&parent).filter(|forum| forum.kind.is_forum()) else {
+            return;
+        };
+        forum.last_message_id = forum.last_message_id.max(Some(post));
+        if own {
+            let read = self.read_states.entry(parent).or_default();
+            read.last_message_id = read.last_message_id.max(Some(post));
+        }
+    }
+
     /// The first message of a thread, whose id is the thread's own, where it
     /// is known. `Some(None)`: it was deleted.
     pub fn first_message(&self, thread: Snowflake) -> Option<Option<&Message>> {
@@ -369,5 +386,35 @@ mod tests {
         });
         store.apply("THREAD_UPDATE", &post(100, &[], json!({"thread_metadata": {"archived": true, "locked": true}})));
         assert!(store.read(|state| !state.can_edit_thread(Snowflake(100)) && !state.can_reopen_thread(Snowflake(100))));
+    }
+
+    #[test]
+    fn the_open_thread_is_listed_though_not_followed() {
+        let mut state = State::default();
+        let everything = u64::MAX.to_string();
+        state.apply("READY", &json!({"user": {"id": "9", "username": "me"}, "guilds": [{"id": "1", "name": "g", "owner_id": "9",
+            "roles": [{"id": "1", "name": "@everyone", "permissions": everything, "position": 0}],
+            "channels": [{"id": "10", "type": 0, "name": "general"}, {"id": "20", "type": 0, "name": "other"}],
+            "threads": [{"id": "11", "type": 11, "name": "a", "parent_id": "10", "member": {}},
+                        {"id": "12", "type": 11, "name": "b", "parent_id": "10", "thread_metadata": {"archived": true}}]}]}));
+        let listed = |open: &[Snowflake]| -> Vec<u64> {
+            state.channel_list(Snowflake(1), open).iter().flat_map(|section| &section.channels).map(|channel| channel.id.0).collect()
+        };
+        assert_eq!(listed(&[]), [10, 11, 20]);
+        assert_eq!(listed(&[Snowflake(12)]), [10, 12, 11, 20]);
+        assert_eq!(listed(&[Snowflake(11)]), [10, 11, 20], "not twice");
+    }
+
+    #[test]
+    fn a_new_post_makes_its_forum_unread() {
+        let store = store();
+        store.mark_read(Snowflake(10), Snowflake(50));
+        store.apply("THREAD_CREATE", &json!({"id": "300", "guild_id": "5", "parent_id": "10", "type": 11, "name": "x", "owner_id": "9"}));
+        assert!(store.read(|state| state.unread(Snowflake(10))));
+        store.mark_read(Snowflake(10), Snowflake(300));
+        store.apply("THREAD_CREATE", &json!({"id": "301", "guild_id": "5", "parent_id": "10", "type": 11, "name": "y", "owner_id": "1"}));
+        assert!(!store.read(|state| state.unread(Snowflake(10))), "one's own");
+        store.apply("THREAD_CREATE", &json!({"id": "302", "guild_id": "5", "parent_id": "11", "type": 11, "name": "z", "owner_id": "9"}));
+        assert_eq!(store.read(|state| state.last_message_id(Snowflake(11))), None, "a text channel has messages for that");
     }
 }

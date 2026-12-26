@@ -137,6 +137,14 @@ impl State {
     pub fn channel_list(&self, guild_id: Snowflake, open: &[Snowflake]) -> Vec<ChannelSection> {
         let mut sections = self.channel_tree(guild_id);
         for section in &mut sections {
+            // An open thread shows though it is not followed, or is closed.
+            for thread in open.iter().filter_map(|id| self.channels.get(id)).filter(|channel| channel.kind.is_thread()) {
+                let listed = section.channels.iter().any(|channel| channel.id == thread.id);
+                let parent = section.channels.iter().position(|channel| Some(channel.id) == thread.parent_id);
+                if let Some(parent) = parent.filter(|_| !listed) {
+                    section.channels.insert(parent + 1, thread.clone());
+                }
+            }
             // What its threads have for it brings a channel back.
             let wanted: HashSet<Snowflake> = section
                 .channels

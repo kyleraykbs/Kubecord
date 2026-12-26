@@ -38,7 +38,8 @@ pub fn failure(error: &kc_http::Error, post: bool) -> String {
             format!("Slowmode is on: wait {} seconds before making another.", wait.ceil())
         }
         kc_http::Error::Api { code: Some(200_000 | 200_001), .. } => "The server's AutoMod blocked this.".to_owned(),
-        error => error.to_string(),
+        kc_http::Error::Request(_) => "Discord could not be reached. Check your connection.".to_owned(),
+        error => error.describe(),
     }
 }
 
