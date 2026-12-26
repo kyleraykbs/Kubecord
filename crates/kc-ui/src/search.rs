@@ -257,7 +257,8 @@ impl AppState {
             self.split.set_max_sidebar_width(260.0);
             self.split.set_sidebar_width_fraction(0.25);
         }
-        self.split.set_show_sidebar(shown);
+        self.panes.changing_side(|| self.split.set_show_sidebar(shown));
+        self.fit_search_entry();
     }
 
     /// The scope a search from the open channel covers: its server, or the

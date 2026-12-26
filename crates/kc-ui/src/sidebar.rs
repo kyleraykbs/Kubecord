@@ -426,7 +426,10 @@ impl AppState {
         friends.set_child(Some(&content));
         friends.set_height_request(40);
         let app = self.clone();
-        friends.connect_clicked(move |_| app.open_home());
+        friends.connect_clicked(move |_| {
+            app.open_home();
+            app.show_opened();
+        });
         self.channel_box.append(&friends);
 
         // DMs from people not accepted yet.
@@ -1443,7 +1446,7 @@ impl AppState {
             })
         });
         match target.flatten() {
-            Some(channel) => self.open_channel(channel),
+            Some(channel) => self.keeping_lists(|| self.open_channel(channel)),
             None => self.render_all(),
         }
     }
@@ -1543,6 +1546,7 @@ impl AppState {
             }
         }
         self.render_opened();
+        self.show_opened();
         if !no_messages {
             self.ack_channel(channel.id);
             self.composer.grab_focus();
