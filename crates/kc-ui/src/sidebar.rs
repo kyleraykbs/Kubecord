@@ -71,19 +71,62 @@ struct VoiceUser {
 /// Feeds the display-relevant fields of a channel row into `hasher`, so a
 /// redraw that would look the same is skipped. Deliberately excludes
 /// `Channel::last_message_id` and other fields that change on every message
-/// but do not change the row's appearance.
+/// but do not change the row's appearance. Being the one open and the people
+/// in it (who have rows of their own) are left to the caller.
 fn hash_channel_row(row: &ChannelRow, hasher: &mut impl std::hash::Hasher) {
     use std::hash::Hash;
     row.channel.id.hash(hasher);
     row.channel.name.hash(hasher);
     row.channel.kind.hash(hasher);
     row.channel.nsfw.hash(hasher);
+    // Not shown, but where a drag starts from.
+    row.channel.parent_id.hash(hasher);
+    row.channel.position.hash(hasher);
     row.unread.hash(hasher);
     row.call.map(|call| (call.at, call.exact)).hash(hasher);
     row.mentions.hash(hasher);
     row.muted.hash(hasher);
-    row.voice.hash(hasher);
     row.hidden.hash(hasher);
+}
+
+fn set_class(widget: &impl IsA<gtk::Widget>, class: &str, on: bool) {
+    if on {
+        widget.add_css_class(class);
+    } else {
+        widget.remove_css_class(class);
+    }
+}
+
+fn looks_of(shown: impl std::hash::Hash) -> u64 {
+    use std::hash::Hasher;
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    shown.hash(&mut hasher);
+    hasher.finish()
+}
+
+/// What a row of a server's channel list is for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum GuildRow {
+    Category(Snowflake),
+    Channel(Snowflake),
+    /// Someone in a voice channel.
+    Person { channel: Snowflake, user: Snowflake },
+}
+
+struct GuildRowShown {
+    /// A hash of what it shows, being the one open left out.
+    looks: u64,
+    item: gtk::Widget,
+    /// For a channel: its button, and whether the channel is muted (told by
+    /// a class only while it is not the one open).
+    button: Option<(gtk::Button, bool)>,
+}
+
+/// The rows of the server's channel list on screen, by what they are for.
+#[derive(Default)]
+pub struct GuildList {
+    guild: Option<Snowflake>,
+    rows: std::collections::HashMap<GuildRow, GuildRowShown>,
 }
 
 struct DmRow {
@@ -150,21 +193,8 @@ impl AppState {
         let app = self.clone();
         glib::timeout_add_local_once(std::time::Duration::from_millis(80), move || {
             app.sidebar_redraw_queued.set(false);
-            let t0 = std::time::Instant::now();
-            app.render_guilds();
-            let rail = t0.elapsed();
-            let t1 = std::time::Instant::now();
-            app.render_channels();
-            let channels = t1.elapsed();
-            if (rail + channels) >= std::time::Duration::from_millis(16)
-                && crate::logging::diagnostics()
-            {
-                tracing::warn!(
-                    rail_ms = rail.as_millis() as u64,
-                    channels_ms = channels.as_millis() as u64,
-                    "rebuilding the sidebar blocked the main thread"
-                );
-            }
+            crate::stalls::step("guilds", || app.render_guilds());
+            crate::stalls::step("channels", || app.render_channels());
         });
     }
 
@@ -190,13 +220,6 @@ impl AppState {
             .as_ref()
             .map(|adjustment| if same_list { adjustment.value() } else { 0.0 });
 
-        // A focused row about to be removed would hand the focus on, and
-        // the viewport scrolls to whatever takes it.
-        if GtkWindowExt::focus(&self.window)
-            .is_some_and(|focus| focus.is_ancestor(&self.channel_box))
-        {
-            GtkWindowExt::set_focus(&self.window, None::<&gtk::Widget>);
-        }
         // A list newly shown (the first after login, or switching to it)
         // may fill in a batch at a time. A rebuild of the list already on
         // screen (a status or unread change, often several a second) is
@@ -217,6 +240,26 @@ impl AppState {
         }
     }
 
+    /// Takes the focus from `row` if it is in there: a focused row that is
+    /// removed hands the focus on, and the viewport scrolls to whatever takes
+    /// it. Tells whether it had it.
+    fn unfocus_row(&self, row: &gtk::Widget) -> bool {
+        let focused = GtkWindowExt::focus(&self.window)
+            .is_some_and(|focus| &focus == row || focus.is_ancestor(row));
+        if focused {
+            GtkWindowExt::set_focus(&self.window, None::<&gtk::Widget>);
+        }
+        focused
+    }
+
+    /// Empties the channel or DM list.
+    fn clear_channels(&self) {
+        self.unfocus_row(self.channel_box.upcast_ref());
+        clear_box(&self.channel_box);
+        self.voice_rows.borrow_mut().clear();
+        self.guild_rows.take();
+    }
+
     fn fill_channels(
         self: &Rc<Self>,
         shown: Option<(bool, Option<Snowflake>, Option<Snowflake>)>,
@@ -226,8 +269,7 @@ impl AppState {
         // so a redraw that would show the same list leaves it (and its
         // scroll position and hover) untouched.
         let Some((dm_mode, guild_id, selected)) = shown else {
-            clear_box(&self.channel_box);
-            self.voice_rows.borrow_mut().clear();
+            self.clear_channels();
             self.channels_fingerprint.set(None);
             return;
         };
@@ -354,11 +396,11 @@ impl AppState {
 
         self.guild_name_label.set_label("Direct Messages");
         // No server menu in the DM view.
+        self.guild_menu.set_create_popup_func(|_| {});
         self.guild_menu.set_popover(gtk::Popover::NONE);
         self.guild_menu.set_sensitive(false);
         self.guild_menu_arrow.set_visible(false);
-        clear_box(&self.channel_box);
-        self.voice_rows.borrow_mut().clear();
+        self.clear_channels();
 
         let friends = gtk::Button::new();
         friends.set_focus_on_click(false);
@@ -599,6 +641,7 @@ impl AppState {
         self.dm_rows.borrow_mut().rows.retain(|id, (_, item, _)| {
             let stays = ids.contains(id);
             if !stays {
+                self.unfocus_row(item.upcast_ref());
                 self.channel_box.remove(item);
             }
             stays
@@ -618,7 +661,11 @@ impl AppState {
                         let item = self.dm_row(row, selected);
                         self.channel_box.insert_child_after(&item, before.as_ref());
                         if let Some((_, old)) = old {
+                            let focused = self.unfocus_row(old.upcast_ref());
                             self.channel_box.remove(&old);
+                            if focused {
+                                item.child_focus(gtk::DirectionType::TabForward);
+                            }
                         }
                         item
                     }
@@ -729,6 +776,7 @@ impl AppState {
                 category.as_ref().map(|c| (c.id, &c.name)).hash(&mut hasher);
                 for row in rows {
                     hash_channel_row(row, &mut hasher);
+                    row.voice.hash(&mut hasher);
                 }
             }
             hasher.finish()
@@ -736,14 +784,23 @@ impl AppState {
         if self.channels_fingerprint.get() == Some(fingerprint) {
             return;
         }
-        self.channels_fingerprint.set(Some(fingerprint));
+        // Someone joining a voice channel, a message somewhere or a click
+        // changes a row or two of what can be hundreds. Only those are made
+        // again; the others stay, with the focus and the pointer on them.
+        let fresh = self.channels_fingerprint.replace(Some(fingerprint)).is_none()
+            || self.guild_rows.borrow().guild != Some(guild_id);
+        if fresh || sections.is_empty() {
+            self.clear_channels();
+        }
 
-        self.guild_menu.set_sensitive(true);
-        self.guild_menu_arrow.set_visible(true);
-        let menu = self.build_server_menu(guild_id);
-        self.guild_menu.set_popover(Some(&menu));
-        clear_box(&self.channel_box);
-        self.voice_rows.borrow_mut().clear();
+        if fresh {
+            self.guild_menu.set_sensitive(true);
+            self.guild_menu_arrow.set_visible(true);
+            // Made when it is opened: it was made at every change of the list,
+            // and looked up two dozen icons for nobody.
+            let app = Rc::downgrade(self);
+            crate::leaks::menu_when_opened(&self.guild_menu, move || Some(app.upgrade()?.build_server_menu(guild_id)));
+        }
 
         self.guild_name_label
             .set_label(if name.is_empty() { "Server" } else { &name });
@@ -756,75 +813,161 @@ impl AppState {
             return;
         }
 
-        for (category, rows) in sections {
+        // What the list is to hold, in order.
+        enum Wanted<'a> {
+            Category(&'a Channel, bool),
+            Channel(&'a ChannelRow),
+            Person(&'a VoiceUser, &'a Channel, bool),
+        }
+        let mut wanted: Vec<(GuildRow, u64, Wanted)> = Vec::new();
+        for (category, rows) in &sections {
             let mut hidden = false;
-            if let Some(category) = &category {
+            if let Some(category) = category {
                 hidden = collapsed.contains(&category.id);
-                let header = gtk::Button::new();
-                header.set_focus_on_click(false);
-                header.add_css_class("flat");
-                header.add_css_class("kc-category");
-                header.set_margin_top(10);
-                let content = gtk::Box::new(gtk::Orientation::Horizontal, 2);
-                let arrow = gtk::Image::from_icon_name(if hidden {
-                    "pan-end-symbolic"
-                } else {
-                    "pan-down-symbolic"
-                });
-                arrow.set_pixel_size(12);
-                content.append(&arrow);
-                let name = gtk::Label::new(Some(
-                    &category.name.clone().unwrap_or_default().to_uppercase(),
+                wanted.push((
+                    GuildRow::Category(category.id),
+                    looks_of((&category.name, category.position, hidden)),
+                    Wanted::Category(category, hidden),
                 ));
-                name.set_xalign(0.0);
-                name.set_hexpand(true);
-                name.set_ellipsize(gtk::pango::EllipsizeMode::End);
-                content.append(&name);
-                header.set_child(Some(&content));
-                self.attach_channel_menu(&header, category);
-                self.attach_channel_drag(&header, category);
-                self.attach_channel_drop(&header, category);
-                let app = self.clone();
-                let id = category.id;
-                header.connect_clicked(move |_| {
-                    app.with_session_mut(|session| {
-                        if !session.collapsed.remove(&id) {
-                            session.collapsed.insert(id);
-                        }
-                    });
-                    app.render_channels();
-                });
-                self.channel_box.append(&header);
             }
-
             for row in rows {
                 let is_selected = selected == Some(row.channel.id);
                 // A collapsed category still shows what needs attention.
                 if hidden && !is_selected && !row.unread && row.voice.is_empty() {
                     continue;
                 }
-                let button = if row.hidden {
-                    self.hidden_channel_button(&row)
-                } else {
-                    self.channel_button(&row, is_selected)
-                };
-                if is_voice_only(&row.channel) && !row.hidden {
-                    self.channel_box.append(&self.with_chat_button(&button, &row.channel));
-                } else {
-                    self.channel_box.append(&button);
-                }
+                let mut looks = std::collections::hash_map::DefaultHasher::new();
+                hash_channel_row(row, &mut looks);
+                wanted.push((
+                    GuildRow::Channel(row.channel.id),
+                    std::hash::Hasher::finish(&looks),
+                    Wanted::Channel(row),
+                ));
                 let ids = row.voice.iter().map(|user| user.id).collect();
                 let new = VOICE_NEWCOMERS
                     .with_borrow_mut(|lists| lists.seen(row.channel.id, ids, std::time::Instant::now()));
                 for (user, new) in row.voice.iter().zip(new) {
-                    let person = self.voice_user_row(user, &row.channel);
-                    if new {
-                        crate::motion::arrive(&person, "kc-arrive-person");
-                    }
-                    self.channel_box.append(&person);
+                    wanted.push((
+                        GuildRow::Person { channel: row.channel.id, user: user.id },
+                        looks_of(user),
+                        Wanted::Person(user, &row.channel, new),
+                    ));
                 }
             }
         }
+
+        let mut old = std::mem::take(&mut self.guild_rows.borrow_mut().rows);
+        // Those gone go first, so what follows them stands where it should.
+        let mut stays = std::collections::HashSet::new();
+        wanted.retain(|(what, ..)| stays.insert(*what));
+        old.retain(|what, row| {
+            let stays = stays.contains(what);
+            if !stays {
+                self.unfocus_row(&row.item);
+                self.channel_box.remove(&row.item);
+            }
+            stays
+        });
+        self.voice_rows.borrow_mut().clear();
+        let mut rows = std::collections::HashMap::with_capacity(wanted.len());
+        let mut before: Option<gtk::Widget> = None;
+        for (what, looks, wanted) in wanted {
+            let known = old.remove(&what);
+            let row = match known {
+                Some(row) if row.looks == looks => {
+                    if row.item.prev_sibling() != before {
+                        self.channel_box.reorder_child_after(&row.item, before.as_ref());
+                    }
+                    row
+                }
+                known => {
+                    let (item, button): (gtk::Widget, _) = match &wanted {
+                        Wanted::Category(category, hidden) => {
+                            (self.category_header(category, *hidden).upcast(), None)
+                        }
+                        Wanted::Channel(row) => {
+                            let button = if row.hidden {
+                                self.hidden_channel_button(row)
+                            } else {
+                                self.channel_button(row)
+                            };
+                            let item: gtk::Widget = if is_voice_only(&row.channel) && !row.hidden {
+                                self.with_chat_button(&button, &row.channel).upcast()
+                            } else {
+                                button.clone().upcast()
+                            };
+                            (item, (!row.hidden).then_some((button, row.muted)))
+                        }
+                        Wanted::Person(user, channel, new) => {
+                            let person = self.voice_user_row(user, channel);
+                            if *new {
+                                crate::motion::arrive(&person, "kc-arrive-person");
+                            }
+                            (person.upcast(), None)
+                        }
+                    };
+                    self.channel_box.insert_child_after(&item, before.as_ref());
+                    if let Some(known) = known {
+                        let focused = self.unfocus_row(&known.item);
+                        self.channel_box.remove(&known.item);
+                        if focused {
+                            item.child_focus(gtk::DirectionType::TabForward);
+                        }
+                    }
+                    GuildRowShown { looks, item, button }
+                }
+            };
+            if let GuildRow::Person { user, .. } = what {
+                self.voice_rows.borrow_mut().insert(user, row.item.clone());
+            }
+            if let (GuildRow::Channel(id), Some((button, muted))) = (what, &row.button) {
+                let open = selected == Some(id);
+                set_class(button, "kc-selected", open);
+                set_class(button, "kc-muted", *muted && !open);
+            }
+            before = Some(row.item.clone());
+            rows.insert(what, row);
+        }
+        self.guild_rows.replace(GuildList { guild: Some(guild_id), rows });
+    }
+
+    /// A category's heading, which folds and unfolds it.
+    fn category_header(self: &Rc<Self>, category: &Channel, hidden: bool) -> gtk::Button {
+        let header = gtk::Button::new();
+        header.set_focus_on_click(false);
+        header.add_css_class("flat");
+        header.add_css_class("kc-category");
+        header.set_margin_top(10);
+        let content = gtk::Box::new(gtk::Orientation::Horizontal, 2);
+        let arrow = gtk::Image::from_icon_name(if hidden {
+            "pan-end-symbolic"
+        } else {
+            "pan-down-symbolic"
+        });
+        arrow.set_pixel_size(12);
+        content.append(&arrow);
+        let name = gtk::Label::new(Some(
+            &category.name.clone().unwrap_or_default().to_uppercase(),
+        ));
+        name.set_xalign(0.0);
+        name.set_hexpand(true);
+        name.set_ellipsize(gtk::pango::EllipsizeMode::End);
+        content.append(&name);
+        header.set_child(Some(&content));
+        self.attach_channel_menu(&header, category);
+        self.attach_channel_drag(&header, category);
+        self.attach_channel_drop(&header, category);
+        let app = self.clone();
+        let id = category.id;
+        header.connect_clicked(move |_| {
+            app.with_session_mut(|session| {
+                if !session.collapsed.remove(&id) {
+                    session.collapsed.insert(id);
+                }
+            });
+            app.render_channels();
+        });
+        header
     }
 
     /// A voice channel's row with a chat button over its right end, shown
@@ -859,7 +1002,8 @@ impl AppState {
         overlay
     }
 
-    fn channel_button(self: &Rc<Self>, row: &ChannelRow, selected: bool) -> gtk::Button {
+    /// A channel's row; whether it is the one open is set by who places it.
+    fn channel_button(self: &Rc<Self>, row: &ChannelRow) -> gtk::Button {
         let channel = &row.channel;
         let button = gtk::Button::new();
         button.set_widget_name(&format!("channel-{}", channel.id));
@@ -868,14 +1012,8 @@ impl AppState {
         button.set_focus_on_click(false);
         button.add_css_class("flat");
         button.add_css_class("kc-channel");
-        if selected {
-            button.add_css_class("kc-selected");
-        }
         if row.unread {
             button.add_css_class("kc-unread");
-        }
-        if row.muted && !selected {
-            button.add_css_class("kc-muted");
         }
 
         let content = gtk::Box::new(gtk::Orientation::Horizontal, 8);
@@ -914,9 +1052,10 @@ impl AppState {
         let menu = gtk::GestureClick::new();
         menu.set_button(gtk::gdk::BUTTON_SECONDARY);
         let app = self.clone();
-        let anchor = button.clone();
         let target = channel.clone();
-        menu.connect_pressed(move |_, _, x, y| {
+        // The row from the gesture: held here it would hold itself.
+        menu.connect_pressed(move |gesture, _, x, y| {
+            let Some(anchor) = gesture.widget() else { return };
             let popover = gtk::Popover::new();
             app.anchor_popover(&popover, &anchor, x, y);
             let items = gtk::Box::new(gtk::Orientation::Vertical, 2);
@@ -1073,9 +1212,9 @@ impl AppState {
         let gesture = gtk::GestureClick::new();
         gesture.set_button(gtk::gdk::BUTTON_SECONDARY);
         let app = self.clone();
-        let anchor = widget.clone();
         let target = channel.clone();
         gesture.connect_pressed(move |gesture, _, x, y| {
+            let Some(anchor) = gesture.widget() else { return };
             gesture.set_state(gtk::EventSequenceState::Claimed);
             let popover = gtk::Popover::new();
             app.anchor_popover(&popover, &anchor, x, y);
@@ -1156,9 +1295,6 @@ impl AppState {
         if self.speaking.borrow().contains(&user.id) {
             row.add_css_class("kc-speaking");
         }
-        self.voice_rows
-            .borrow_mut()
-            .insert(user.id, row.clone().upcast());
         let avatar = self.images.avatar(22, &user.name, Some(&user.avatar));
         row.append(&avatar);
         let name = label(&user.name, &["caption", "kc-voice-name"]);

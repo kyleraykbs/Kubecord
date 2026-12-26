@@ -240,6 +240,7 @@ pub(crate) struct AppState {
     pub rail_fingerprint: Cell<Option<u64>>,
     /// Hash of what the channel list last drew, for the same reason.
     pub channels_fingerprint: Cell<Option<u64>>,
+    pub guild_rows: RefCell<crate::sidebar::GuildList>,
     /// The DM list as built: what its order depends on, and each DM's row
     /// with a hash of what it shows, to redraw only the rows that changed.
     pub dm_rows: RefCell<crate::sidebar::DmList>,
@@ -1132,6 +1133,7 @@ impl AppState {
             sidebar_shown: Cell::new(None),
             rail_fingerprint: Cell::new(None),
             channels_fingerprint: Cell::new(None),
+            guild_rows: RefCell::default(),
             dm_rows: RefCell::default(),
             guild_slots: RefCell::new(HashMap::new()),
             players: RefCell::new(Vec::new()),

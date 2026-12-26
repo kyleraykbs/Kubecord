@@ -105,6 +105,9 @@ pub fn run() -> glib::ExitCode {
         std::thread::spawn(crate::spelling::warm);
         // And the code block languages, ahead of the first code block.
         std::thread::spawn(crate::code::warm);
+        // And what plays GIFs, ahead of the first one.
+        #[cfg(not(windows))]
+        std::thread::spawn(crate::player::warm);
         // Before the first window.
         crate::platform::set_font();
         crate::interface_size::install();

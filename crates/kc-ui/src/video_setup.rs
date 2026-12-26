@@ -249,9 +249,10 @@ pub(crate) fn spawn_local<T: Send + 'static>(
 ) {
     let handle = app.runtime.spawn(future);
     let app = app.clone();
+    let what = std::any::type_name_of_val(&done);
     glib::spawn_future_local(async move {
         if let Ok(result) = handle.await {
-            done(&app, result);
+            crate::stalls::step(what, || done(&app, result));
         }
     });
 }

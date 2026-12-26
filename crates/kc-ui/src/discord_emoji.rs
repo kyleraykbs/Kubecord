@@ -18,6 +18,7 @@ use std::time::{Duration, SystemTime};
 use gtk::gdk;
 use gtk::prelude::*;
 
+use crate::images::Kept;
 use crate::shell::AppState;
 
 const WEB_APP: &str = "https://discord.com/app";
@@ -29,6 +30,8 @@ const MAP_MAX_AGE: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 /// Emoji downloads at once, on their own queue so a picker full of emoji
 /// never holds up other media.
 const MAX_DOWNLOADS: usize = 12;
+/// How much of drawn emoji is kept: about a thousand at the picker's size.
+const KEPT_BYTES: usize = 16 * 1024 * 1024;
 
 static NAMES: LazyLock<regex::Regex> =
     LazyLock::new(|| regex::Regex::new(r#""\./([0-9a-f-]+)\.svg"\s*:\s*"?(\d+)"?"#).unwrap());
@@ -39,8 +42,11 @@ static FILES: LazyLock<regex::Regex> = LazyLock::new(|| {
     .unwrap()
 });
 
-/// What to do once an emoji's SVG is on disk (given its path).
-type Waiter = Box<dyn FnOnce(&std::path::Path)>;
+/// What to do once an emoji's SVG is on disk (given its path), or could not be
+/// got.
+type Waiter = Box<dyn FnOnce(Option<&std::path::Path>)>;
+/// What to do once an emoji is drawn.
+type Shower = Box<dyn FnOnce(&gdk::Texture)>;
 
 thread_local! {
     /// The setting.
@@ -55,7 +61,9 @@ thread_local! {
     /// A lookup of the map is under way.
     static DISCOVERING: Cell<bool> = const { Cell::new(false) };
     /// Drawn emoji, by asset path and pixel size.
-    static TEXTURES: RefCell<HashMap<(String, i32), gdk::Texture>> = RefCell::new(HashMap::new());
+    static TEXTURES: RefCell<Kept<gdk::Texture>> = RefCell::new(Kept::new(KEPT_BYTES));
+    /// Those being drawn, and who waits for them.
+    static DRAWING: RefCell<HashMap<String, Vec<Shower>>> = RefCell::new(HashMap::new());
     /// Pictures waiting for an SVG download, by asset path.
     static WAITING: RefCell<HashMap<String, Vec<Waiter>>> = RefCell::new(HashMap::new());
 }
@@ -191,19 +199,17 @@ pub(crate) fn image(emoji: &str, size: i32) -> Option<gtk::Image> {
     image.set_valign(gtk::Align::Center);
     // Drawn at twice the size so it stays sharp on HiDPI screens.
     let pixels = size * 2;
-    if let Some(texture) =
-        TEXTURES.with_borrow(|cache| cache.get(&(asset.clone(), pixels)).cloned())
-    {
+    if let Some(texture) = drawn(&asset, pixels) {
         image.set_paintable(Some(&texture));
         return Some(image);
     }
     let weak = image.downgrade();
-    let drawn = asset.clone();
-    fetch(
+    fetch_and_draw(
         asset,
-        Box::new(move |path| {
-            if let (Some(image), Some(texture)) = (weak.upgrade(), draw(&drawn, path, pixels)) {
-                image.set_paintable(Some(&texture));
+        pixels,
+        Box::new(move |texture| {
+            if let Some(image) = weak.upgrade() {
+                image.set_paintable(Some(texture));
             }
         }),
     );
@@ -211,8 +217,8 @@ pub(crate) fn image(emoji: &str, size: i32) -> Option<gtk::Image> {
 }
 
 /// An inline picture of `emoji` for a text buffer, `size` pixels square, if
-/// its SVG is already on disk. Otherwise `None`, and when it has art the
-/// download starts and `ready` runs once it is in.
+/// it was drawn before. Otherwise `None`, and when it has art that is got and
+/// drawn, and `ready` runs once it is.
 pub(crate) fn paintable(
     emoji: &str,
     size: i32,
@@ -223,20 +229,62 @@ pub(crate) fn paintable(
     }
     let asset = asset_for(emoji)?;
     let pixels = size * 2;
-    let path = emoji_dir()?.join(asset.trim_start_matches("/assets/"));
-    let cached = TEXTURES.with_borrow(|cache| cache.get(&(asset.clone(), pixels)).cloned());
-    let texture = cached.or_else(|| path.exists().then(|| draw(&asset, &path, pixels)).flatten());
-    match texture {
+    match drawn(&asset, pixels) {
         Some(texture) => Some(EmojiPaintable::new(emoji, &texture, size)),
         None => {
-            fetch(asset, Box::new(move |_| ready()));
+            fetch_and_draw(asset, pixels, Box::new(move |_| ready()));
             None
         }
     }
 }
 
+fn drawn_key(asset: &str, pixels: i32) -> String {
+    format!("{asset} {pixels}")
+}
+
+fn drawn(asset: &str, pixels: i32) -> Option<gdk::Texture> {
+    TEXTURES.with_borrow_mut(|kept| kept.get(&drawn_key(asset, pixels)))
+}
+
+/// Gets an emoji's SVG and draws it, beside the main loop: a message or a
+/// picker full of them held the window for up to half a second.
+fn fetch_and_draw(asset: String, pixels: i32, show: Shower) {
+    let key = drawn_key(&asset, pixels);
+    let first = DRAWING.with_borrow_mut(|drawing| {
+        let waiting = drawing.entry(key.clone()).or_default();
+        waiting.push(show);
+        waiting.len() == 1
+    });
+    if !first {
+        return;
+    }
+    fetch(
+        asset,
+        Box::new(move |path| {
+            let path = path.map(std::path::Path::to_owned);
+            glib::spawn_future_local(async move {
+                let Some(path) = path else {
+                    // Asked for again the next time it is shown.
+                    DRAWING.with_borrow_mut(|drawing| drawing.remove(&key));
+                    return;
+                };
+                let texture = gtk::gio::spawn_blocking(move || draw(&path, pixels)).await.ok().flatten();
+                let waiting = DRAWING.with_borrow_mut(|drawing| drawing.remove(&key)).unwrap_or_default();
+                let Some(texture) = texture else { return };
+                let size = texture.width().max(0) as usize * texture.height().max(0) as usize * 4;
+                TEXTURES.with_borrow_mut(|kept| kept.put(&key, texture.clone(), size));
+                crate::stalls::step("an emoji arrives", || {
+                    for show in waiting {
+                        show(&texture);
+                    }
+                });
+            });
+        }),
+    );
+}
+
 /// Downloads an emoji's SVG to the cache (once, however many ask), then
-/// calls `done` with its path. Failed downloads call nothing.
+/// calls `done` with its path, or none if it failed.
 fn fetch(asset: String, done: Waiter) {
     let first = WAITING.with_borrow_mut(|waiting| {
         let entry = waiting.entry(asset.clone()).or_default();
@@ -247,7 +295,10 @@ fn fetch(asset: String, done: Waiter) {
         return;
     }
     let (Some(dir), Some(runtime)) = (emoji_dir(), RUNTIME.with_borrow(Clone::clone)) else {
-        WAITING.with_borrow_mut(|waiting| waiting.remove(&asset));
+        let waiters = WAITING.with_borrow_mut(|waiting| waiting.remove(&asset)).unwrap_or_default();
+        for done in waiters {
+            done(None);
+        }
         return;
     };
     let url = format!("https://discord.com{asset}");
@@ -273,26 +324,18 @@ fn fetch(asset: String, done: Waiter) {
         let waiters = WAITING
             .with_borrow_mut(|waiting| waiting.remove(&asset))
             .unwrap_or_default();
-        if let Some(path) = path {
-            for done in waiters {
-                done(&path);
-            }
+        for done in waiters {
+            done(path.as_deref());
         }
     });
 }
 
-/// Draws an emoji's SVG at `pixels`, remembering it.
-fn draw(asset: &str, path: &std::path::Path, pixels: i32) -> Option<gdk::Texture> {
-    let key = (asset.to_owned(), pixels);
-    if let Some(texture) = TEXTURES.with_borrow(|cache| cache.get(&key).cloned()) {
-        return Some(texture);
-    }
+/// Draws an emoji's SVG at `pixels`; not for the main thread.
+fn draw(path: &std::path::Path, pixels: i32) -> Option<gdk::Texture> {
     let pixbuf = gtk::gdk_pixbuf::Pixbuf::from_file_at_scale(path, pixels, pixels, true)
         .inspect_err(|error| tracing::debug!(%error, "could not draw an emoji"))
         .ok()?;
-    let texture = crate::animation::pixbuf_texture(&pixbuf)?;
-    TEXTURES.with_borrow_mut(|cache| cache.insert(key, texture.clone()));
-    Some(texture)
+    crate::animation::pixbuf_texture(&pixbuf)
 }
 
 fn emoji_dir() -> Option<PathBuf> {
