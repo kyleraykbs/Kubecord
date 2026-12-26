@@ -1275,8 +1275,15 @@ impl AppState {
                     app.set_status("Copied the picture");
                 }
                 Target::File => {
-                    let pngs = parts.iter().map(|part| part.save_to_png_bytes()).collect();
-                    app.save_files(pngs, &app.share_file_name(), "png");
+                    let app = app.clone();
+                    glib::spawn_future_local(async move {
+                        let pngs = gtk::gio::spawn_blocking(move || {
+                            parts.iter().map(|part| part.save_to_png_bytes()).collect()
+                        });
+                        if let Ok(pngs) = pngs.await {
+                            app.save_files(pngs, &app.share_file_name(), "png");
+                        }
+                    });
                 }
             }
         };

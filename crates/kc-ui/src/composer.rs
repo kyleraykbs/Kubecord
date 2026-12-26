@@ -207,6 +207,10 @@ thread_local! {
     /// How the next send goes out if it is too long for one message, as
     /// chosen in [`AppState::ask_how_to_send`].
     static LONG_SEND: std::cell::Cell<Option<LongSend>> = const { std::cell::Cell::new(None) };
+    /// Pasted pictures still being made into files, and whether Enter was
+    /// pressed meanwhile: the message goes with them, not ahead of them.
+    static PICTURES_COMING: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static SEND_WITH_THEM: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// How a text too long for one message is sent.
@@ -408,8 +412,7 @@ impl AppState {
             let app = app.clone();
             clipboard.read_texture_async(gtk::gio::Cancellable::NONE, move |result| {
                 if let Ok(Some(texture)) = result {
-                    let bytes = texture.save_to_png_bytes();
-                    app.add_upload("image.png".to_owned(), bytes.to_vec());
+                    app.add_picture(texture);
                 }
             });
         });
@@ -1129,6 +1132,10 @@ impl AppState {
     }
 
     pub(crate) fn send_current(self: &Rc<Self>) {
+        if PICTURES_COMING.get() > 0 {
+            SEND_WITH_THEM.set(true);
+            return;
+        }
         let long_send = LONG_SEND.take();
         let typed = self.composer_text();
         let mut content = self.outgoing_content(&typed);
@@ -1611,6 +1618,29 @@ impl AppState {
         own.max(boosted)
     }
 
+    /// Attaches a picture that is no file (a screenshot pasted): made into a
+    /// PNG beside the main loop, a tenth of a second and more for a screen's
+    /// worth. It goes to the channel it was pasted in.
+    fn add_picture(self: &Rc<Self>, texture: gtk::gdk::Texture) {
+        let app = self.clone();
+        let place = |app: &Rc<Self>| (app.model.borrow().active, app.with_session(|session| session.selected_channel));
+        let pasted_in = place(self);
+        PICTURES_COMING.set(PICTURES_COMING.get() + 1);
+        glib::spawn_future_local(async move {
+            let png = gtk::gio::spawn_blocking(move || texture.save_to_png_bytes().to_vec()).await;
+            PICTURES_COMING.set(PICTURES_COMING.get() - 1);
+            let still_there = place(&app) == pasted_in;
+            if let Ok(png) = png
+                && still_there
+            {
+                app.add_upload("image.png".to_owned(), png);
+            }
+            if PICTURES_COMING.get() == 0 && SEND_WITH_THEM.take() && still_there {
+                app.send_current();
+            }
+        });
+    }
+
     pub(crate) fn add_upload(self: &Rc<Self>, name: String, bytes: Vec<u8>) {
         if bytes.len() > self.upload_limit() {
             self.prompt_too_large(name, bytes);
@@ -1705,7 +1735,7 @@ impl AppState {
                 return true;
             }
             if let Ok(texture) = value.get::<gtk::gdk::Texture>() {
-                app.add_upload("image.png".to_owned(), texture.save_to_png_bytes().to_vec());
+                app.add_picture(texture);
                 return true;
             }
             false

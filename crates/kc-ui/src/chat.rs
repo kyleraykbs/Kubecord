@@ -2622,6 +2622,7 @@ impl AppState {
             app.hover.borrow_mut().menu_open = false;
             app.schedule_toolbar_hide();
         });
+        crate::leaks::keep(&popover);
         REACTION_PICKER.with_borrow_mut(|slot| *slot = Some(popover.clone()));
         popover
     }
@@ -2669,6 +2670,24 @@ impl AppState {
         more.add_css_class("flat");
         more.set_icon_name("view-more-symbolic");
         more.set_tooltip_text(Some("More"));
+        // Made when it is opened, not for every message the pointer passes.
+        let app = Rc::downgrade(self);
+        crate::leaks::menu_when_opened(&more, move || {
+            let app = app.upgrade()?;
+            let (_, _, store) = app.active()?;
+            store.read(|state| {
+                let message = state.messages.get(&channel_id)?.get(message_id)?;
+                Some(app.more_menu_for(message, state))
+            })
+        });
+        toolbar.append(&more);
+    }
+
+    /// The menu of what else can be done with `message`.
+    fn more_menu_for(self: &Rc<Self>, message: &Message, state: &State) -> gtk::Popover {
+        let (channel_id, message_id) = (message.channel_id, message.id);
+        let own = state.my_id() == Some(message.author.id);
+        let granted = state.permissions_in(channel_id);
         let popover = gtk::Popover::new();
         let menu = gtk::Box::new(gtk::Orientation::Vertical, 2);
         let item = |text: &str| {
@@ -2805,8 +2824,7 @@ impl AppState {
                 app.schedule_toolbar_hide();
             }
         });
-        more.set_popover(Some(&popover));
-        toolbar.append(&more);
+        popover
     }
 
     /// Places the toolbar over the hovered message and keeps it alive while
@@ -2859,6 +2877,20 @@ impl AppState {
     }
 
     /// The pointer is over a message: show its toolbar.
+    /// Puts the pointer over the `turn`th message with a row (demos).
+    pub(crate) fn demo_hover(self: &Rc<Self>, turn: usize) {
+        let row = {
+            let chat = self.chat.borrow();
+            let Some(entry) = chat.rows.get(turn % chat.rows.len().max(1)) else { return };
+            (entry.id, entry.row.child())
+        };
+        if let (id, Some(anchor)) = row
+            && let Some(anchor) = anchor.downcast::<gtk::Box>().ok()
+        {
+            self.hover_message(id, &anchor);
+        }
+    }
+
     fn hover_message(self: &Rc<Self>, message_id: Snowflake, anchor: &gtk::Box) {
         // Choosing messages to share: no message actions; a deleted
         // message has its own (right-click) menu.
@@ -2995,7 +3027,7 @@ impl AppState {
         );
     }
 
-    fn confirm_delete(self: &Rc<Self>, channel_id: Snowflake, message_id: Snowflake) {
+    pub(crate) fn confirm_delete(self: &Rc<Self>, channel_id: Snowflake, message_id: Snowflake) {
         let dialog = adw::AlertDialog::new(Some("Delete Message?"), Some("This cannot be undone."));
         dialog.add_responses(&[("cancel", "Cancel"), ("delete", "Delete")]);
         dialog.set_response_appearance("delete", adw::ResponseAppearance::Destructive);

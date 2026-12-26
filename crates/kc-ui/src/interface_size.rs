@@ -361,6 +361,9 @@ unsafe extern "C" fn popover_show(widget: *mut ffi::GtkWidget) {
             }
         }
     }
+    if let Some(popover) = popover.downcast_ref::<gtk::Popover>() {
+        crate::leaks::popover_shown(popover);
+    }
     if let Some(show) = POPOVER_SHOW.get() {
         // SAFETY: as above.
         unsafe { show(widget) };

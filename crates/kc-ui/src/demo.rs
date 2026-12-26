@@ -2637,6 +2637,12 @@ impl AppState {
             }
             // `scroll-audit`: see `scroll_audit`.
             "scroll-audit" => self.scroll_audit(&store),
+            // `leaks`: see there.
+            "leaks" => self.demo_leaks(&store, (GENERAL, DM, ADA)),
+            // `narrow`: see there.
+            "narrow" => self.demo_narrow(&store, GENERAL, DM),
+            // `channel-list`: see `channel_list_audit`.
+            "channel-list" => self.demo_channel_list(&store),
             // `windows`, `heavy`: see `heavy`.
             "windows" => self.demo_windows(),
             "heavy" => self.demo_heavy(account, &store),

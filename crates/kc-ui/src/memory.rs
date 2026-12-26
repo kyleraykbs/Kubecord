@@ -128,6 +128,18 @@ fn parts() -> Option<String> {
     ))
 }
 
+/// What is taken from the allocator now, in bytes, where it tells.
+pub(crate) fn heap_used() -> Option<u64> {
+    #[cfg(target_os = "linux")]
+    {
+        // SAFETY: only reads the allocator's counters.
+        let info = unsafe { libc::mallinfo2() };
+        Some((info.uordblks + info.hblkhd) as u64)
+    }
+    #[cfg(not(target_os = "linux"))]
+    None
+}
+
 impl AppState {
     /// One line of what is used and kept.
     ///

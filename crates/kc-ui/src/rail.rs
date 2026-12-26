@@ -444,8 +444,9 @@ impl AppState {
         let menu = gtk::GestureClick::new();
         menu.set_button(gtk::gdk::BUTTON_SECONDARY);
         let app = self.clone();
-        let anchor = button.clone();
-        menu.connect_pressed(move |_, _, _, _| {
+        // The button from the gesture: held here it would hold itself.
+        menu.connect_pressed(move |gesture, _, _, _| {
+            let Some(anchor) = gesture.widget() else { return };
             let popover = gtk::Popover::new();
             popover.set_parent(&anchor);
             let mark = gtk::Button::with_label("Mark As Read");
@@ -657,9 +658,10 @@ impl AppState {
         let menu = gtk::GestureClick::new();
         menu.set_button(gtk::gdk::BUTTON_SECONDARY);
         let app = self.clone();
-        let anchor = folder.clone();
         let guild_ids: Vec<Snowflake> = guilds.iter().map(|guild| guild.id).collect();
-        menu.connect_pressed(move |_, _, _, _| {
+        // The button from the gesture: held here it would hold itself.
+        menu.connect_pressed(move |gesture, _, _, _| {
+            let Some(anchor) = gesture.widget() else { return };
             let popover = gtk::Popover::new();
             popover.set_parent(&anchor);
             let column = gtk::Box::new(gtk::Orientation::Vertical, 0);

@@ -220,9 +220,15 @@ impl AppState {
             done: RefCell::new(false),
             generation: RefCell::new(0),
         });
+        // Weakly, as the cards' buttons do: what is in the inbox must not keep
+        // it. Its tabs do, as long as it is open.
         let app = self.clone();
-        let target = inbox.clone();
-        more.connect_clicked(move |_| app.load_mentions(&target, false));
+        let target = Rc::downgrade(&inbox);
+        more.connect_clicked(move |_| {
+            if let Some(inbox) = target.upgrade() {
+                app.load_mentions(&inbox, false);
+            }
+        });
 
         // The filters, in a popover of their own (Mentions only).
         let refresh: Rc<dyn Fn()> = {
@@ -233,7 +239,8 @@ impl AppState {
                 app.load_mentions(&inbox, true);
             })
         };
-        filter.set_popover(Some(&self.inbox_filters(refresh.clone())));
+        let app = Rc::downgrade(self);
+        crate::leaks::menu_when_opened(&filter, move || Some(app.upgrade()?.inbox_filters(refresh.clone())));
         summary.set_text(&self.inbox_summary());
 
         // Open on the tab last used: Mentions when that's what was saved,
@@ -398,8 +405,9 @@ impl AppState {
         read.add_css_class("flat");
         read.set_tooltip_text(Some("Mark as Read"));
         {
-            let (app, target) = (self.clone(), inbox.clone());
+            let (app, target) = (self.clone(), Rc::downgrade(inbox));
             read.connect_clicked(move |_| {
+                let Some(target) = target.upgrade() else { return };
                 app.ack_channel_now(channel_id);
                 target.marked_read.borrow_mut().insert(channel_id);
                 app.render_unreads(&target);
@@ -417,8 +425,9 @@ impl AppState {
             let show = gtk::Button::with_label("Show Messages");
             show.add_css_class("flat");
             show.set_halign(gtk::Align::Start);
-            let (app, target) = (self.clone(), inbox.clone());
+            let (app, target) = (self.clone(), Rc::downgrade(inbox));
             show.connect_clicked(move |button| {
+                let Some(target) = target.upgrade() else { return };
                 button.set_sensitive(false);
                 app.fetch_unread_messages(&target, channel_id);
             });
@@ -738,8 +747,12 @@ impl AppState {
         let remove = gtk::Button::from_icon_name("window-close-symbolic");
         remove.add_css_class("flat");
         remove.set_tooltip_text(Some("Remove from Inbox"));
-        let (app, target) = (self.clone(), inbox.clone());
-        remove.connect_clicked(move |_| app.remove_mention(&target, id));
+        let (app, target) = (self.clone(), Rc::downgrade(inbox));
+        remove.connect_clicked(move |_| {
+            if let Some(inbox) = target.upgrade() {
+                app.remove_mention(&inbox, id);
+            }
+        });
         top.append(&remove);
         card.append(&top);
 

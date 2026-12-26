@@ -202,7 +202,8 @@ impl AppState {
         }
 
         let picked: Rc<RefCell<Vec<Snowflake>>> = Rc::default();
-        let checks: Rc<RefCell<Vec<(Snowflake, gtk::CheckButton)>>> = Rc::default();
+        // Weakly: each one's handler holds this list.
+        let checks: Rc<RefCell<Vec<(Snowflake, glib::WeakRef<gtk::CheckButton>)>>> = Rc::default();
         let names: Rc<Vec<(Snowflake, String)>> = Rc::new(
             friends
                 .iter()
@@ -225,6 +226,7 @@ impl AppState {
                 submit.set_label(submit_label(group, chosen.len()));
                 submit.set_sensitive(!chosen.is_empty());
                 for (id, check) in checks.borrow().iter() {
+                    let Some(check) = check.upgrade() else { continue };
                     let on = chosen.contains(id);
                     if check.is_active() != on {
                         check.set_active(on);
@@ -255,9 +257,8 @@ impl AppState {
                     let checks = checks.clone();
                     let id = *id;
                     chip.connect_clicked(move |_| {
-                        if let Some((_, check)) =
-                            checks.borrow().iter().find(|(other, _)| *other == id)
-                        {
+                        let check = checks.borrow().iter().find(|(other, _)| *other == id).and_then(|(_, check)| check.upgrade());
+                        if let Some(check) = check {
                             check.set_active(false);
                         }
                     });
@@ -266,42 +267,68 @@ impl AppState {
             })
         };
 
-        for friend in &friends {
-            let row = adw::ActionRow::new();
-            row.set_title(&glib::markup_escape_text(&friend.name));
-            row.set_subtitle(&glib::markup_escape_text(&friend.username));
-            let avatar = self.images.avatar(32, &friend.name, Some(&friend.avatar));
-            row.add_prefix(&avatar);
-            let check = gtk::CheckButton::new();
-            check.set_valign(gtk::Align::Center);
-            row.add_suffix(&check);
-            row.set_activatable_widget(Some(&check));
-            let picked = picked.clone();
-            let refresh = refresh.clone();
-            let id = friend.id;
-            check.connect_toggled(move |check| {
-                let accepted =
-                    toggle_pick(&mut picked.borrow_mut(), id, check.is_active(), members);
-                if !accepted {
-                    check.set_active(false);
-                }
-                refresh();
-            });
-            checks.borrow_mut().push((friend.id, check));
-            // Searched by both names.
-            row.set_widget_name(&format!(
-                "{}\n{}",
-                friend.name.to_lowercase(),
-                friend.username.to_lowercase()
-            ));
-            list.append(&row);
-        }
+        let add_row = {
+            let (app, list, checks, picked) = (self.clone(), list.clone(), checks.clone(), picked.clone());
+            move |friend: &Friend| {
+                let row = adw::ActionRow::new();
+                row.set_title(&glib::markup_escape_text(&friend.name));
+                row.set_subtitle(&glib::markup_escape_text(&friend.username));
+                let avatar = app.images.avatar(32, &friend.name, Some(&friend.avatar));
+                row.add_prefix(&avatar);
+                let check = gtk::CheckButton::new();
+                check.set_valign(gtk::Align::Center);
+                // The group may have filled up while the rows were being made.
+                row.set_sensitive(room_left(members, picked.borrow().len()) > 0);
+                row.add_suffix(&check);
+                row.set_activatable_widget(Some(&check));
+                let picked = picked.clone();
+                let refresh = refresh.clone();
+                let id = friend.id;
+                check.connect_toggled(move |check| {
+                    let accepted =
+                        toggle_pick(&mut picked.borrow_mut(), id, check.is_active(), members);
+                    if !accepted {
+                        check.set_active(false);
+                    }
+                    refresh();
+                });
+                checks.borrow_mut().push((friend.id, check.downgrade()));
+                // Searched by both names.
+                row.set_widget_name(&format!(
+                    "{}\n{}",
+                    friend.name.to_lowercase(),
+                    friend.username.to_lowercase()
+                ));
+                list.append(&row);
+            }
+        };
+        // Those in view now and the rest a few after each frame: with
+        // hundreds of friends the dialog took most of a second to open.
+        let mut waiting = friends.into_iter();
+        waiting.by_ref().take(crate::widgets::LIST_FIRST).for_each(|friend| add_row(&friend));
+        let shown = dialog.downgrade();
+        glib::spawn_future_local(async move {
+            const AT_ONCE: std::time::Duration = std::time::Duration::from_millis(4);
+            let mut left = true;
+            while left && shown.upgrade().is_some() {
+                crate::stalls::after_a_frame().await;
+                left = crate::stalls::step("friends to pick from", || {
+                    let began = std::time::Instant::now();
+                    while began.elapsed() < AT_ONCE {
+                        let Some(friend) = waiting.next() else { return false };
+                        add_row(&friend);
+                    }
+                    true
+                });
+            }
+        });
 
-        if let Some((_, check)) = checks
+        let picked_first = checks
             .borrow()
             .iter()
             .find(|(id, _)| Some(*id) == preselect)
-        {
+            .and_then(|(_, check)| check.upgrade());
+        if let Some(check) = picked_first {
             check.set_active(true);
         }
 

@@ -105,6 +105,9 @@ pub fn run() -> glib::ExitCode {
         std::thread::spawn(crate::spelling::warm);
         // And the code block languages, ahead of the first code block.
         std::thread::spawn(crate::code::warm);
+        // And what plays GIFs, ahead of the first one.
+        #[cfg(not(windows))]
+        std::thread::spawn(crate::player::warm);
         // Before the first window.
         crate::platform::set_font();
         crate::interface_size::install();
@@ -167,6 +170,7 @@ pub fn run() -> glib::ExitCode {
         crate::platform::install(&state);
         state.watch_memory();
         crate::dialog_drag::install();
+        crate::leaks::install();
 
         let receiver = ui_rx_slot
             .borrow_mut()
@@ -680,7 +684,13 @@ impl AppState {
         let app = self.clone();
         self.search_entry.connect_activate(move |_| app.search_from_entry());
         let app = self.clone();
-        self.search_button.connect_clicked(move |_| app.search_from_entry());
+        self.search_button.connect_clicked(move |_| {
+            if app.search_entry.is_visible() {
+                app.search_from_entry();
+            } else {
+                app.focus_search();
+            }
+        });
         // Clicking into the box opens the results side straight away.
         let focus = gtk::EventControllerFocus::new();
         let app = self.clone();
@@ -778,14 +788,20 @@ impl AppState {
             }
         });
 
-        // Ctrl+K focuses search; Alt+Up/Down walk the channel list.
+        self.connect_panes();
+
+        // Ctrl+K focuses search; Alt+Up/Down walk the channel list; F9 goes
+        // between the lists and the chat where only one of them fits.
         let keys = gtk::EventControllerKey::new();
         keys.set_propagation_phase(gtk::PropagationPhase::Capture);
         let app = self.clone();
         keys.connect_key_pressed(move |_, key, _, modifiers| {
             use gtk::gdk::{Key, ModifierType};
             if modifiers.contains(ModifierType::CONTROL_MASK) && key == Key::k {
-                app.search_entry.grab_focus();
+                app.focus_search();
+                return glib::Propagation::Stop;
+            }
+            if key == Key::F9 && app.switch_panes() {
                 return glib::Propagation::Stop;
             }
             if modifiers.contains(ModifierType::ALT_MASK) && matches!(key, Key::Up | Key::Down) {

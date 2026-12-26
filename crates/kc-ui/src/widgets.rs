@@ -5,13 +5,33 @@ use std::rc::Rc;
 use gtk::prelude::*;
 use libadwaita as adw;
 
+thread_local! {
+    /// Icon names looked up so far, and whether the theme has them. Asking the
+    /// theme has it look at its folders again, and read them all when
+    /// something was installed meanwhile (a fifth of a second), which happened
+    /// in the middle of drawing a message's buttons.
+    static ICONS: std::cell::RefCell<std::collections::HashMap<String, bool>> = std::cell::RefCell::default();
+}
+
 /// Whether the active icon theme provides `name`, so controls can fall back to
 /// a text label instead of rendering an empty button.
-/// Whether the icon theme in use has `name`.
 pub fn icon_available(name: &str) -> bool {
-    gtk::gdk::Display::default()
-        .map(|display| gtk::IconTheme::for_display(&display).has_icon(name))
-        .unwrap_or(false)
+    if let Some(known) = ICONS.with_borrow(|icons| icons.get(name).copied()) {
+        return known;
+    }
+    let Some(display) = gtk::gdk::Display::default() else {
+        return false;
+    };
+    let theme = gtk::IconTheme::for_display(&display);
+    thread_local! {
+        static WATCHED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+    if !WATCHED.replace(true) {
+        theme.connect_changed(|_| ICONS.with_borrow_mut(std::collections::HashMap::clear));
+    }
+    let has = theme.has_icon(name);
+    ICONS.with_borrow_mut(|icons| icons.insert(name.to_owned(), has));
+    has
 }
 
 /// Shows `chosen` as the one selected row under `list` (the `kc-selected`
