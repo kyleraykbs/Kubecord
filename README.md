@@ -362,9 +362,9 @@ The smaller differences are listed in
   them to copy the link, open it in a browser or save it. Videos play right in
   the chat, with a pop-out button for a window of their own and full screen.
   YouTube videos have the same controls there, with speed and captions, and
-  go on in a corner of the window when you open another chat. Vimeo and Twitch
-  links play in the site's own player (on Windows, as YouTube's do, in a
-  window). Other websites' videos play in the chat when
+  go on in a corner of the window when you open another chat. Twitch links
+  play in the site's own player (on Windows, as YouTube's do, in a window).
+  Other websites' videos play in the chat when
   [yt-dlp](https://github.com/yt-dlp/yt-dlp) is installed (the Nix package
   brings it).
 - **Attachments**: embeds and files (with download), and previews of files
