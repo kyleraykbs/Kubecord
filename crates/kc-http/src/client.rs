@@ -398,11 +398,8 @@ impl HttpClient {
                         retry_after: Some(retry_after),
                     });
                 }
-                if headers
-                    .get("x-ratelimit-global")
-                    .and_then(|value| value.to_str().ok())
-                    == Some("true")
-                {
+                let global_header = headers.get("x-ratelimit-global").is_some_and(|value| value == "true");
+                if global_header || body.as_ref().is_some_and(|body| body.global == Some(true)) {
                     self.limiter.set_global(retry_after);
                 }
                 debug!(route, retry_after, attempt, "rate limited");
@@ -414,10 +411,7 @@ impl HttpClient {
                         retry_after: Some(retry_after),
                     });
                 }
-                tokio::time::sleep(std::time::Duration::from_secs_f64(
-                    (retry_after + 0.05).min(60.0),
-                ))
-                .await;
+                tokio::time::sleep(crate::rate_limit::wait_time((retry_after + 0.05).min(60.0))).await;
                 continue;
             }
 
@@ -3704,30 +3698,13 @@ fn guild_profile_body(profile: &Value, name: &str, description: &str) -> Value {
 }
 
 /// A page of messages. One this client cannot read keeps its place, with
-/// its text and author only: failing the whole page would end the scroll
+/// what can be read of it: failing the whole page would end the scroll
 /// there, and leaving it out would make the page look like the last.
 fn parse_page(value: Value) -> Result<Vec<Message>> {
     let entries: Vec<Value> = HttpClient::parse(value, StatusCode::OK)?;
     entries
         .into_iter()
-        .map(|entry| match serde_json::from_value(entry.clone()) {
-            Ok(message) => Ok(message),
-            Err(error) => {
-                tracing::warn!(id = %entry["id"], kind = %entry["type"], %error, "a message is not as expected");
-                let plain = serde_json::json!({
-                    "id": entry["id"],
-                    "channel_id": entry["channel_id"],
-                    "type": entry["type"].as_u64().unwrap_or(0).min(255),
-                    "content": entry["content"].as_str().unwrap_or(""),
-                    "timestamp": entry["timestamp"].as_str().unwrap_or(""),
-                    "author": {
-                        "id": entry["author"]["id"],
-                        "username": entry["author"]["username"].as_str().unwrap_or("Unknown"),
-                    },
-                });
-                HttpClient::parse(plain, StatusCode::OK)
-            }
-        })
+        .map(|entry| Message::read(&entry).map_err(|source| Error::Decode { status: StatusCode::OK, source }))
         .collect()
 }
 

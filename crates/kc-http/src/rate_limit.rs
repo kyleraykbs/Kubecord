@@ -10,6 +10,14 @@ struct Bucket {
     reset_at: Option<Instant>,
 }
 
+/// Seconds as a server gave them, as a wait: a number that is none (below
+/// zero, not a number) is no wait, and no wait is longer than a day.
+pub fn wait_time(seconds: f64) -> Duration {
+    const LONGEST: f64 = 24.0 * 60.0 * 60.0;
+    // `max` gives the other one for a NaN.
+    Duration::from_secs_f64(seconds.max(0.0).min(LONGEST))
+}
+
 /// Route-keyed limiter.
 ///
 /// Discord reports each route's bucket in the `X-RateLimit-*` headers; we key
@@ -71,7 +79,7 @@ impl RateLimiter {
 
         if remaining.is_some() || reset_after.is_some() {
             let reset_at =
-                reset_after.map(|seconds| Instant::now() + Duration::from_secs_f64(seconds));
+                reset_after.map(|seconds| Instant::now() + wait_time(seconds));
             self.buckets.lock().insert(
                 route.to_owned(),
                 Bucket {
@@ -90,12 +98,12 @@ impl RateLimiter {
                 .and_then(|value| value.to_str().ok())
                 .and_then(|value| value.parse::<f64>().ok())
         {
-            *self.global_until.lock() = Some(Instant::now() + Duration::from_secs_f64(retry_after));
+            *self.global_until.lock() = Some(Instant::now() + wait_time(retry_after));
         }
     }
 
     pub fn set_global(&self, retry_after: f64) {
-        *self.global_until.lock() = Some(Instant::now() + Duration::from_secs_f64(retry_after));
+        *self.global_until.lock() = Some(Instant::now() + wait_time(retry_after));
     }
 }
 
@@ -168,6 +176,19 @@ mod tests {
             "PATCH /guilds/109494719306248192/members/:id"
         );
         assert_eq!(normalise_route("GET", "/gateway"), "GET /gateway");
+    }
+
+    /// `Duration::from_secs_f64` ends the program on these.
+    #[test]
+    fn a_wait_that_makes_no_sense_is_no_panic() {
+        for (said, waits) in [("-1", 0), ("nan", 0), ("inf", 86_400), ("1e300", 86_400), ("2", 2)] {
+            assert_eq!(wait_time(said.parse().unwrap()), Duration::from_secs(waits), "{said}");
+            let mut headers = wreq::header::HeaderMap::new();
+            headers.insert("x-ratelimit-reset-after", said.parse().unwrap());
+            headers.insert("x-ratelimit-global", "true".parse().unwrap());
+            headers.insert("retry-after", said.parse().unwrap());
+            RateLimiter::default().update("GET /x", &headers);
+        }
     }
 
     #[test]

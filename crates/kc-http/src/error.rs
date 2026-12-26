@@ -6,6 +6,9 @@ pub struct ApiErrorBody {
     pub message: String,
     #[serde(default)]
     pub retry_after: Option<f64>,
+    /// In the answer to too many requests: the wait is for all of them.
+    #[serde(default)]
+    pub global: Option<bool>,
 }
 
 #[derive(Debug, thiserror::Error)]
