@@ -529,25 +529,26 @@ impl AppState {
         channel_topic_label.add_css_class("caption");
         channel_topic_label.set_margin_start(8);
 
-        let title_box = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        let title_box = crate::title_row::TitleRow::new(&[
+            header_icon.upcast_ref(),
+            channel_title_label.upcast_ref(),
+            channel_topic_label.upcast_ref(),
+        ]);
         title_box.set_margin_start(6);
-        title_box.append(&header_icon);
-        title_box.append(&channel_title_label);
-        title_box.append(&channel_topic_label);
 
         let search_entry = gtk::SearchEntry::new();
         search_entry.set_placeholder_text(Some("Search"));
         search_entry.set_width_request(180);
         search_entry.set_valign(gtk::Align::Center);
 
-        let pins_button = icon_button("view-pin-symbolic", "Pinned Messages");
+        let pins_button = icon_button(first_icon(&["view-pin-symbolic", "kc-pin-symbolic"]), "Pinned Messages");
         let threads_button = crate::threads::threads_button();
         let inbox_button = icon_button(
             first_icon(&["mail-inbox-symbolic", "inbox-symbolic", "mail-unread-symbolic"]),
             "Inbox",
         );
         let share_button = icon_button(
-            first_icon(&["share-symbolic", "emblem-shared-symbolic", "send-to-symbolic"]),
+            first_icon(&["share-symbolic", "emblem-shared-symbolic", "send-to-symbolic", "kc-share-symbolic"]),
             "Share Messages",
         );
         let members_toggle = toggle_icon_button("system-users-symbolic", "Member List");

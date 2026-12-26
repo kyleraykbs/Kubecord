@@ -129,6 +129,7 @@ mod theme;
 mod threads;
 mod threads_check;
 mod tile_grid;
+mod title_row;
 mod video_info;
 mod video_controls;
 mod video_player;

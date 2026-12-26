@@ -253,6 +253,7 @@ impl AppState {
             }
             let get = |id: u64| store.read(|state| state.channels.get(&kc_core::Snowflake::new(id)).cloned()).unwrap();
             let laid_out = || glib::timeout_future(std::time::Duration::from_millis(700));
+            let measured = std::cell::RefCell::new(String::new());
             // As wide as asked, and nothing wider in it than its room.
             let fits = |width: i32| {
                 let title = app.channel_title_label.layout().is_ellipsized();
@@ -260,6 +261,8 @@ impl AppState {
                 // leaves the title less room.
                 let words = [&app.pins_button, &app.share_button, &app.inbox_button].iter().any(|button| button.label().is_some())
                     || app.members_toggle.label().is_some();
+                let end = app.inbox_button.compute_bounds(&app.window).map_or(0.0, |at| at.x() + at.width());
+                measured.replace(format!("window {}, header to {end}, title cut {title}, words {words}", app.window.width()));
                 if title && !words {
                     return false;
                 }
@@ -279,6 +282,7 @@ impl AppState {
             laid_out().await;
             let members = app.members_toggle.is_active();
             expect(&faults, "1100: the lists beside the chat", || shows(true, true) && fits(1100)).await;
+            eprintln!("narrow: ({})", measured.borrow());
             expect(&faults, "1100: the members beside it too", || app.split.shows_sidebar() && members).await;
             size(800);
             laid_out().await;
