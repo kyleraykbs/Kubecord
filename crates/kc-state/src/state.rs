@@ -461,6 +461,11 @@ impl State {
                 if let (Some(id), Some(message)) = (snowflake(data, "id"), data.get("message").filter(|message| message.is_object())) {
                     self.first_message_told(id, Some(message));
                 }
+                if name == "THREAD_CREATE"
+                    && let Some(id) = snowflake(data, "id")
+                {
+                    self.note_post(id, true);
+                }
             }
             "THREAD_MEMBERS_UPDATE" => self.thread_members_update(data, &mut events),
             "THREAD_MEMBER_UPDATE" => self.thread_member_update(data, &mut events),
@@ -502,6 +507,7 @@ impl State {
                                     self.channels.get(&id).and_then(|old| old.member.clone());
                             }
                             self.channels.insert(id, channel);
+                            self.note_post(id, false);
                         }
                     }
                     self.own_memberships(&data["members"]);
