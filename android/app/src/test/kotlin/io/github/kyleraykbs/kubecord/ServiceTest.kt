@@ -47,8 +47,9 @@ class ServiceTest {
     private val app = RuntimeEnvironment.getApplication() as MadeUpApp
     private val started get() = shadowOf(app).nextStartedService?.component?.className
 
-    /** A login as if saved: the Keystore is not there on the PC. */
-    private fun logIn() = app.getSharedPreferences("login", 0).edit().putString("token", "x").commit()
+    /** A login as if saved: the Keystore is not there on the PC. Good Base64,
+     * or the app, which reads its logins on a thread of its own, removes it. */
+    private fun logIn() = app.getSharedPreferences("login", 0).edit().putString("token", "eA==").commit()
 
     @Test
     fun aRestartBringsItBackOnlyWithALogin() {
