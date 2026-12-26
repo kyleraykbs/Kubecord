@@ -2016,7 +2016,8 @@ Demos: `KUBECORD_DEMO=places-…` (list at the top of `demo.rs`).
 - `mini_player.rs`: a playing video moves to a corner of the window when its row goes (`mini_player` setting). Go to Message brings it back. Never give what is moved about a `gtk::Picture` as an overlay's main child: it asks for the picture's own size.
 - The page's content policy forbids `eval`: give `KUBECORD_WEB_STEPS` scripts as `run:@<file>`. `KUBECORD_VIDEO_STATS=1` prints size, frames and drops each second. Measured: 854x480 at 30 fps in the chat, no drops, 1280x720 and up in full screen.
 - yt-dlp is now often refused by YouTube ("Sign in to confirm you're not a bot"), so it can only be what comes after the site's player.
-- An ordinary video on its still: the still shows until the first picture is there (`UriStream::snapshot`). Seen a few times under a load of 60 (4 of about 35 runs, and 2 of 12 with 8608245), not on demand: a video that stays black though it plays. `KUBECORD_DEMO=web-video` with a `file://` link, `inline:0` and `state` shows where it is.
+- An ordinary video on its still: the still shows until the first picture is there (`UriStream::snapshot`).
+- A video that never starts (black, `prepared: false`; YouTube: buffered, at 0.0) in a hidden test session: no sound output. Without WirePlumber the sink never gets a device and the pipeline waits for it, in the site's player as well. Wait for `pactl info` before starting the program; under load a second is not enough. `KUBECORD_DEMO=web-video` with a `file://` link, `inline:0` and `state` shows where a video is.
 - Vimeo is no longer known (2026-12-26): its player stayed black or asked for a browser check in WebKitGTK, and nobody here uses it.
 
 ## Calls and streams, from a day's log (2026-12-26)
