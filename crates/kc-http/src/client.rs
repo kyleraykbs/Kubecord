@@ -295,7 +295,7 @@ impl HttpClient {
             .header("authorization", self.token.expose())
     }
 
-    async fn request_json(
+    pub(crate) async fn request_json(
         &self,
         method: Method,
         path: &str,
@@ -459,7 +459,7 @@ impl HttpClient {
         self.request_json(Method::DELETE, path, None).await
     }
 
-    fn parse<T: serde::de::DeserializeOwned>(value: Value, status: StatusCode) -> Result<T> {
+    pub(crate) fn parse<T: serde::de::DeserializeOwned>(value: Value, status: StatusCode) -> Result<T> {
         serde_json::from_value(value).map_err(|source| Error::Decode { status, source })
     }
 
@@ -2902,7 +2902,7 @@ async fn parse_retry_after(
 /// Discord's snowflake epoch is 1420070400000 ms; a locally unique nonce only
 /// needs to be recent and unique, so reuse it with a counter.
 /// Percent-encodes a query-string value.
-fn percent_encode(value: &str) -> String {
+pub(crate) fn percent_encode(value: &str) -> String {
     let mut out = String::with_capacity(value.len() * 3);
     for byte in value.as_bytes() {
         match byte {

@@ -1037,6 +1037,12 @@ Left (low / uncertain, noted for the user): login Cancel during an in-flight req
 - Measured (`cargo test -p kc-media --features webrtc-apm --test
   webrtc_apm_echo -- --nocapture`): simulated echo −28.8 → −46.9 dB, vs
   0 dB through `webrtcdsp`. Not yet tried in a real call.
+- **Never load GStreamer's webrtcdsp plugin beside it** (2026-12-26): it
+  brings webrtc-audio-processing 1.3, whose calls land in 2.1's functions of
+  the same name (1,287 of them) with objects of another size. A test with
+  both crashed every time; a call loaded both as well, through the
+  `webrtcechoprobe` in its playback, until `echo_probe_available` said no.
+  Test kc-media with `--features webrtc-apm`, as the flake does.
 
 ## Settings/menus round (2026-12-12)
 
@@ -1850,6 +1856,10 @@ not yet in a real one.
 - An incoming call is a popover that is not autohide, with buttons that take
   no focus: as a dialog with Accept focused, a Space typed into a message
   answered it. `KUBECORD_DEMO=call-typing` checks where the keyboard stays.
+- The package's build has no display at all, so every `#[gtk::test]` starts with
+  `if !gtk::is_initialized() { return; }`. To see what it sees, run the tests with
+  `XDG_RUNTIME_DIR`, `DISPLAY` and `WAYLAND_DISPLAY` unset, for several crates at
+  once (`-p kc-ui -p kubecord`): `kc-ui` alone is built without the web player.
 - `.cargo` is left out of the package's source: `scripts/headless` cannot
   start in the build sandbox (no `/usr/bin/env`). Run `nix build` before
   deploying when the flake, the workspace or `.cargo` changed.

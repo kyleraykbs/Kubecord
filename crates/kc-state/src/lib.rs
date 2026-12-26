@@ -6,6 +6,7 @@
 pub mod calls;
 pub mod channel;
 pub mod guild;
+pub mod last_seen;
 pub mod member_list;
 pub mod message;
 pub mod moderation;
@@ -17,11 +18,14 @@ mod serde_util;
 pub mod settings;
 pub mod settings_proto;
 pub mod state;
+pub mod threads;
 pub mod time;
 pub mod user;
 
 pub use calls::{Call, RingAction, StartCall};
-pub use channel::{Channel, ChannelType, Overwrite};
+pub use channel::{Channel, ChannelType, ForumTag, Overwrite};
+pub use last_seen::{LastSeen, last_seen_words};
+pub use threads::{PostFilter, PostOrder, ThreadPage};
 pub use guild::{
     Emoji, Guild, Member, SoundboardSound, StageInstance, Sticker, StickerPack, Presence, Relationship, Role, StatusEmoji, StatusLine, VoiceState,
 };

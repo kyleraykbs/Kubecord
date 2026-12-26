@@ -1010,6 +1010,9 @@ fn spawn_account(
         }
         let (control_tx, mut control_rx) = mpsc::unbounded_channel::<VoiceControl>();
         let mut watch = crate::account_watch::Watch::default();
+        let mut last_seen = crate::last_seen::Keeper::default();
+        let mut save_seen = tokio::time::interval(crate::last_seen::EVERY);
+        save_seen.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         let saved_volumes = crate::volumes::Volumes::load();
         let mut voice = VoiceRuntime {
             handle,
@@ -1081,6 +1084,9 @@ fn spawn_account(
                                 kc_state::time::unix_millis_now(),
                             );
                             store.apply(&name, &data);
+                            if name == "READY" {
+                                last_seen.ready(&store);
+                            }
                             for change in watched {
                                 let _ = ui.send(UiEvent::AccountChange { account, change }).await;
                             }
@@ -1280,13 +1286,15 @@ fn spawn_account(
                             }
                         }
                         GatewayEvent::Resumed => {
+                            last_seen.resumed();
                             let _ = ui.send(UiEvent::Resumed { account }).await;
                         }
-                        GatewayEvent::Reconnect => {}
+                        GatewayEvent::Reconnect => last_seen.lost(&store),
                         // In the gateway's log; it starts a new session by
                         // itself, so there is nothing to tell the user.
                         GatewayEvent::InvalidSession { .. } => {}
                         GatewayEvent::Dropped => {
+                            last_seen.lost(&store);
                             let _ = ui
                                 .send(UiEvent::GatewayClosed {
                                     account,
@@ -1301,6 +1309,7 @@ fn spawn_account(
                             reason,
                             fatal,
                         } => {
+                            last_seen.lost(&store);
                             let _ = ui
                                 .send(UiEvent::GatewayClosed {
                                     account,
@@ -1327,8 +1336,10 @@ fn spawn_account(
                     let Some(control) = control else { break };
                     handle_voice_control(&mut voice, control, account, &ui, &control_tx).await;
                 }
+                _ = save_seen.tick() => last_seen.save(&store),
             }
         }
+        last_seen.save(&store);
 
         teardown_voice(&mut voice, account, &ui, true, "the account stopped").await;
         if let Ok(mut registry) = VOICE_COMMANDS.lock() {

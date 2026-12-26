@@ -296,6 +296,9 @@ mod tests {
 
     #[gtk::test]
     fn the_players_word_moves_the_controls() {
+        if !gtk::is_initialized() {
+            return;
+        }
         let (stream, asked) = stream();
         assert!(stream.is_playing() && !stream.is_prepared() && !stream.began());
         assert!(asked.borrow().is_empty(), "it starts by itself");
@@ -320,6 +323,9 @@ mod tests {
 
     #[gtk::test]
     fn a_late_word_does_not_undo_a_click() {
+        if !gtk::is_initialized() {
+            return;
+        }
         let (stream, asked) = started();
         stream.pause();
         assert_eq!(*asked.borrow(), [Ask::Pause]);
@@ -329,6 +335,9 @@ mod tests {
 
     #[gtk::test]
     fn the_seek_bar_does_not_jump_back() {
+        if !gtk::is_initialized() {
+            return;
+        }
         let (stream, asked) = started();
         for to in [10, 20, 30] {
             stream.seek(to * 1_000_000);
@@ -347,6 +356,9 @@ mod tests {
 
     #[gtk::test]
     fn an_advert_gets_the_clicks() {
+        if !gtk::is_initialized() {
+            return;
+        }
         let (stream, _) = started();
         assert!(stream.is_ours());
         stream.imp().moved.set(Instant::now().checked_sub(STUCK));
@@ -361,6 +373,9 @@ mod tests {
 
     #[gtk::test]
     fn a_live_stream_has_no_length() {
+        if !gtk::is_initialized() {
+            return;
+        }
         let (stream, _) = stream();
         stream.told(&Report { state: Some(1), at: Some(5000.0), duration: Some(5001.0), live: Some(true) });
         assert!(stream.is_live() && !stream.is_seekable());
