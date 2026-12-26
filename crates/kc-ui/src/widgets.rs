@@ -166,6 +166,15 @@ const OWN_ICONS: &[(&str, &str)] = &[
         "kc-threads-symbolic",
         r##"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16"><g fill="#2e3436"><path d="M2.5 1h11A1.5 1.5 0 0 1 15 2.5V6h-1.500V2.500h-11v5H5V9H4v2.500L2 13.500V9A1.500 1.500 0 0 1 1 7.500v-5A1.500 1.500 0 0 1 2.500 1z"/><path d="M4 4h8v1.300H4z"/><path d="M7.500 7.500h6A1.500 1.500 0 0 1 15 9v3a1.500 1.500 0 0 1-1 1.400V15.500L11.900 13.500H7.500A1.500 1.500 0 0 1 6 12V9a1.500 1.500 0 0 1 1.500-1.500z"/></g></svg>"##,
     ),
+    // For where the theme has none: as words these two crowd the header.
+    (
+        "kc-pin-symbolic",
+        r##"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16"><path fill="#2e3436" d="M10 1l5 5-1.200 1.200-.8-.2-2.700 2.700.2 2.800-1.200 1.200-3.100-3.100L2.500 14.300 1.700 15H1v-.7l.7-.8 3.700-3.700L2.300 6.700l1.200-1.200 2.800.2L9 3l-.2-.8z"/></svg>"##,
+    ),
+    (
+        "kc-share-symbolic",
+        r##"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16"><g fill="#2e3436"><circle cx="3.500" cy="8" r="2.500"/><circle cx="12.500" cy="3.500" r="2.500"/><circle cx="12.500" cy="12.500" r="2.500"/><path d="M3.200 7.300l9-4.500.7 1.400-9 4.500z"/><path d="M3.900 7.300l9 4.500-.7 1.400-9-4.500z"/></g></svg>"##,
+    ),
     // Two ticks: the rail's Read All button (Settings → Features).
     (
         "kc-read-all-symbolic",
