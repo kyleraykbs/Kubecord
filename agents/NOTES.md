@@ -2006,3 +2006,30 @@ Demos: `KUBECORD_DEMO=places-…` (list at the top of `demo.rs`).
   opening the output waits for the sound server. A voice state redraws the
   call on show only if it is one of that call's (`voice_states_changed`);
   before, anyone joining any voice channel of any server rebuilt it.
+
+## What held the window, and what it kept (2026-12-26)
+
+- `the window was held` now says `cpu_ms` and `page_ins` (of the main thread):
+  a long turn with little `cpu_ms` waited for the disk or for swap, one with
+  much worked. `after` is the last input before it. Time in no named step is
+  `unnamed`, and the watchdog writes the place down again at 200, 400, 800 ms.
+- A button in a popover whose handler holds that popover keeps both for ever.
+  `leaks.rs` empties each closed popover and dialog that is out of the window.
+  One that is shown again with its contents needs `leaks::keep`; a
+  `MenuButton`'s menu goes through `leaks::menu_when_opened`. Handlers on a
+  widget must not hold that widget either (use `gesture.widget()`).
+  `KUBECORD_DEMO=leaks` counts what is left (`KUBECORD_LEAKS="20 Settings"`
+  for one part, more often). The heap grows in it from Mesa's software
+  shaders: use `GSK_RENDERER=cairo` to read its KB. `AdwInlineViewSwitcher`
+  leaks a few widgets itself. AdwDialog says `closed` while it still has its
+  parent (it fades out after): watch `parent`.
+- GtkIconTheme reads every theme's folders again (150 to 260 ms) if one of
+  them changed, at the first lookup five seconds after the last.
+  `icon_available` keeps its answers until the theme says it changed.
+- A server's channel list is changed in place, row by row
+  (`KUBECORD_DEMO=channel-list` compares it with one made anew).
+- A `Message` in the store is 1.6 to 3.6 KB; 17,000 are about 45 MB.
+- Under 880 px the lists step aside (`narrow.rs`), under 640 the members lie
+  over the chat; `KUBECORD_DEMO=narrow` checks it. The dev shell has no icon
+  theme with every icon, so its buttons show as text and are wider: add one to
+  XDG_DATA_DIRS for a screenshot.
