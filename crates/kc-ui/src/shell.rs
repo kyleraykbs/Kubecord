@@ -73,6 +73,8 @@ pub(crate) struct AppState {
     pub capture_button: gtk::Button,
     /// Splits the channel sidebar from the content; dragging resizes it.
     pub sidebar_paned: gtk::Paned,
+    /// What shows of the lists and the chat in a narrow window.
+    pub panes: crate::narrow::Panes,
 
     // Content header.
     pub banner: adw::Banner,
@@ -570,7 +572,6 @@ impl AppState {
         // The window's buttons are on the title bar above.
         content_header.set_show_end_title_buttons(false);
         content_header.set_show_start_title_buttons(false);
-        content_header.pack_start(&title_box);
         // The box and a button to run it, joined.
         let search_button = icon_button("edit-find-symbolic", "Search");
         search_button.set_valign(gtk::Align::Center);
@@ -974,11 +975,15 @@ impl AppState {
         let body = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         body.append(&guild_scroll);
         body.append(&sidebar_paned);
+        let panes = crate::narrow::Panes::new(&body, &guild_scroll, &channel_sidebar, &content);
+        content_header.pack_start(&panes.to_lists);
+        content_header.pack_start(&title_box);
+        sidebar_header.pack_end(&panes.to_open);
         // Across the top: the app's name with its logo, in the middle, and
         // the window's buttons.
         let chat_page = adw::ToolbarView::new();
         chat_page.add_top_bar(&title_bar());
-        chat_page.set_content(Some(&body));
+        chat_page.set_content(Some(&panes.bin));
         stack.add_named(&chat_page, Some("chat"));
 
         // Notices drop in at the top, under the header bars, where they do
@@ -1032,6 +1037,7 @@ impl AppState {
             voice_activities,
             capture_button,
             sidebar_paned,
+            panes,
             banner,
             header_icon,
             channel_title_label,
