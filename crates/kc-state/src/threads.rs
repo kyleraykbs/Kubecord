@@ -218,7 +218,8 @@ impl State {
     }
 
     /// Keeps a post's first message as it is now: it was edited or deleted.
-    pub(crate) fn first_message_changed(&mut self, channel: Snowflake, id: Snowflake, data: Option<&Value>) {
+    /// Its forum is told as changed, as when it was asked for.
+    pub(crate) fn first_message_changed(&mut self, channel: Snowflake, id: Snowflake, data: Option<&Value>, events: &mut Vec<StoreEvent>) {
         if channel != id {
             return;
         }
@@ -230,6 +231,9 @@ impl State {
                     content.clone_into(&mut message.content);
                 }
             }
+        }
+        if let Some(forum) = self.channels.get(&channel).and_then(|post| post.parent_id) {
+            events.push(StoreEvent::ChannelUpdated(forum));
         }
     }
 }
@@ -320,7 +324,9 @@ mod tests {
             assert_eq!(state.channels[&Snowflake(100)].message_count, Some(4));
             assert_eq!(state.first_message(Snowflake(100)).unwrap().unwrap().content, "it works");
         });
+        let mut events = store.subscribe();
         store.apply("MESSAGE_DELETE", &json!({"id": "100", "channel_id": "100"}));
+        assert!(std::iter::from_fn(|| events.try_recv().ok()).any(|event| matches!(event, StoreEvent::ChannelUpdated(Snowflake(10)))));
         assert!(store.read(|state| matches!(state.first_message(Snowflake(100)), Some(None))));
     }
 
@@ -335,6 +341,23 @@ mod tests {
             assert!(state.without_first_message(&posts).is_empty(), "not asked for again");
             assert!(matches!(state.first_message(Snowflake(100)), Some(None)));
         });
+    }
+
+    #[test]
+    fn a_closed_thread_comes_with_its_message() {
+        let store = store();
+        let page = |archived: bool| vec![Message::read(&json!({"id": "300", "channel_id": "11", "content": "plans", "author": {"id": "2", "username": "ada"},
+            "timestamp": "2026-12-01T00:00:00+00:00", "thread": {"id": "300", "type": 11, "parent_id": "11", "name": "plans",
+                "thread_metadata": {"archived": archived}}})).unwrap()];
+        store.load_history(Snowflake(11), page(true));
+        store.read(|state| {
+            let thread = &state.channels[&Snowflake(300)];
+            assert!(thread.is_archived() && thread.guild_id == Some(Snowflake(5)));
+            assert!(state.messages[&Snowflake(11)].get(Snowflake(300)).unwrap().thread.is_none(), "kept once");
+        });
+        // An older page does not undo what the gateway said since.
+        store.load_history(Snowflake(11), page(false));
+        assert!(store.read(|state| state.channels[&Snowflake(300)].is_archived()));
     }
 
     #[test]

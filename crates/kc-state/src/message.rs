@@ -266,6 +266,10 @@ pub struct Message {
     pub message_reference: Option<MessageReference>,
     #[serde(default)]
     pub referenced_message: Option<Box<Message>>,
+    /// The thread started from it, as a page of history tells it. The store
+    /// moves it to the channels: see [`crate::State::load_history`].
+    #[serde(default, skip_serializing)]
+    pub thread: Option<Box<crate::Channel>>,
     #[serde(default)]
     pub sticker_items: Vec<StickerItem>,
     #[serde(default)]
@@ -588,6 +592,7 @@ impl Message {
             kind: Self::DEFAULT,
             message_reference: None,
             referenced_message: None,
+            thread: None,
             sticker_items: Vec::new(),
             flags: 0,
             webhook_id: None,

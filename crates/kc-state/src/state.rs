@@ -547,7 +547,7 @@ impl State {
                 if let (Some(channel_id), Some(id)) =
                     (snowflake(data, "channel_id"), snowflake(data, "id"))
                 {
-                    self.forget_message(channel_id, id);
+                    self.forget_message(channel_id, id, &mut events);
                     events.push(StoreEvent::MessageDeleted {
                         channel_id,
                         message_id: id,
@@ -560,7 +560,7 @@ impl State {
                 {
                     for value in ids {
                         if let Some(id) = value.as_str().and_then(|s| s.parse().ok()) {
-                            self.forget_message(channel_id, id);
+                            self.forget_message(channel_id, id, &mut events);
                             events.push(StoreEvent::MessageDeleted {
                                 channel_id,
                                 message_id: id,
@@ -1025,11 +1025,11 @@ impl State {
     }
 
     /// Removes a deleted message, and remembers it.
-    fn forget_message(&mut self, channel_id: Snowflake, id: Snowflake) {
+    fn forget_message(&mut self, channel_id: Snowflake, id: Snowflake, events: &mut Vec<StoreEvent>) {
         if let Some(buffer) = self.messages.get_mut(&channel_id) {
             buffer.remove(id);
         }
-        self.first_message_changed(channel_id, id, None);
+        self.first_message_changed(channel_id, id, None, events);
         if self.gone.len() == GONE_KEPT {
             self.gone.pop_front();
         }
@@ -1593,7 +1593,7 @@ impl State {
         else {
             return;
         };
-        self.first_message_changed(channel_id, id, Some(data));
+        self.first_message_changed(channel_id, id, Some(data), events);
 
         // A full message (e.g. link-preview embed completion) replaces the row.
         if data.get("author").is_some() {
@@ -1761,8 +1761,9 @@ impl State {
         messages
     }
 
-    pub fn load_history(&mut self, channel_id: Snowflake, messages: Vec<Message>) {
+    pub fn load_history(&mut self, channel_id: Snowflake, mut messages: Vec<Message>) {
         self.note_authors(&messages);
+        self.note_threads(channel_id, &mut messages);
         let messages = self.without_gone(messages);
         let buffer = self.messages.entry(channel_id).or_default();
         buffer.opened = true;
@@ -1774,8 +1775,9 @@ impl State {
     }
 
     /// Replaces a channel's window with the page around an older message.
-    pub fn load_around(&mut self, channel_id: Snowflake, messages: Vec<Message>) {
+    pub fn load_around(&mut self, channel_id: Snowflake, mut messages: Vec<Message>) {
         self.note_authors(&messages);
+        self.note_threads(channel_id, &mut messages);
         let messages = self.without_gone(messages);
         let newest = self
             .channels
@@ -1789,13 +1791,26 @@ impl State {
 
     /// Adds a page of messages after the window; `full_page` says whether
     /// Discord may have more after it.
-    pub fn load_newer(&mut self, channel_id: Snowflake, messages: Vec<Message>, full_page: bool) {
+    pub fn load_newer(&mut self, channel_id: Snowflake, mut messages: Vec<Message>, full_page: bool) {
         self.note_authors(&messages);
+        self.note_threads(channel_id, &mut messages);
         let messages = self.without_gone(messages);
         self.messages
             .entry(channel_id)
             .or_default()
             .extend_newer(messages, full_page);
+    }
+
+    /// Threads started from messages come with them. Of a closed one Discord
+    /// tells nowhere else; one known already is kept up to date by itself.
+    fn note_threads(&mut self, channel_id: Snowflake, messages: &mut [Message]) {
+        let guild_id = self.channels.get(&channel_id).and_then(|channel| channel.guild_id);
+        for message in messages {
+            if let Some(mut thread) = message.thread.take() {
+                thread.guild_id = thread.guild_id.or(guild_id);
+                self.channels.entry(thread.id).or_insert(*thread);
+            }
+        }
     }
 
     fn note_authors(&mut self, messages: &[Message]) {
