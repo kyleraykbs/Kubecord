@@ -45,3 +45,4 @@ pub mod slash;
 pub mod call_sounds;
 pub mod sound_packs;
 pub mod volumes;
+pub mod web_video;

@@ -122,7 +122,6 @@ private val GAP = 12.dp
 
 @Composable
 fun ChatScreen(model: AppModel) {
-    var viewing by remember { mutableStateOf<Picture?>(null) }
     var chosen by remember { mutableStateOf<MessageRow?>(null) }
     var overlay by remember(model.channel) { mutableStateOf<Overlay?>(null) }
     val chat = model.chat
@@ -147,13 +146,13 @@ fun ChatScreen(model: AppModel) {
                         Text("No messages yet", color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     // A list of its own for each channel, so it opens at the newest.
-                    else -> key(chat.id) { Messages(model, chat, sharing, { viewing = it }, { chosen = it }) }
+                    else -> key(chat.id) { Messages(model, chat, sharing, { model.viewing = it }, { chosen = it }) }
                 }
             }
             if (sharing != null) ShareBar(model, sharing) else Composer(model, chat)
         }
         if (overlay == Overlay.Search) SearchScreen(model) { overlay = null }
-        viewing?.let { Viewer(it, model.calls) { viewing = null } }
+        model.viewing?.let { Viewer(it, model.calls) { model.viewing = null } }
     }
     if (overlay == Overlay.Pins) PinsSheet(model) { overlay = null }
     chosen?.let { MessageMenu(model, it) { chosen = null } }
@@ -599,11 +598,14 @@ fun Mosaic(pictures: List<Picture>, height: Int, view: (Picture) -> Unit) {
 private fun PictureTile(picture: Picture, modifier: Modifier, view: (Picture) -> Unit) {
     var hidden by remember(picture.url) { mutableStateOf(picture.spoiler) }
     val context = LocalContext.current
+    val name = picture.alt ?: if (picture.video) "Video" else if (picture.clip != null || picture.moving != null) "GIF" else "Picture"
     Box(
-        modifier.clip(RoundedCornerShape(6.dp)).background(MaterialTheme.colorScheme.surfaceContainerHigh).pressable {
+        // Named here: it can be opened before its picture is in.
+        modifier.semantics { if (!hidden) contentDescription = name }
+            .clip(RoundedCornerShape(6.dp)).background(MaterialTheme.colorScheme.surfaceContainerHigh).pressable {
             when {
                 hidden -> hidden = false
-                picture.video && picture.play == null -> context.open(picture.full)
+                picture.video && picture.play == null && picture.web == null -> context.open(picture.full)
                 else -> view(picture)
             }
         },
@@ -613,9 +615,8 @@ private fun PictureTile(picture: Picture, modifier: Modifier, view: (Picture) ->
             Text("Spoiler", fontWeight = FontWeight.SemiBold)
         } else {
             val moves = rememberMotionAllowed()
-            val name = picture.alt ?: if (picture.video) "Video" else if (picture.clip != null || picture.moving != null) "GIF" else "Picture"
-            if (moves && picture.moving != null) RemotePicture(picture.url, picture.moving, name, Modifier.fillMaxSize())
-            else RemotePicture(picture.url, name, Modifier.fillMaxSize(), still = !moves)
+            if (moves && picture.moving != null) RemotePicture(picture.url, picture.moving, null, Modifier.fillMaxSize())
+            else RemotePicture(picture.url, null, Modifier.fillMaxSize(), still = !moves)
             if (moves) picture.clip?.let { Clip(it, Modifier.fillMaxSize()) }
             if (picture.video) Icon(
                 painterResource(R.drawable.play), null,
@@ -707,6 +708,7 @@ private fun EmbedCard(card: Card, view: (Picture) -> Unit) {
 /** One picture over everything: pinch to zoom, tap to close. */
 @Composable
 fun Viewer(picture: Picture, calls: CallModel, close: () -> Unit) {
+    if (picture.web != null) return WebVideoScreen(picture, picture.web, calls, close)
     if (picture.play != null) return VideoScreen(picture, picture.play, calls, picture.savable(), close)
     BackHandler(onBack = close)
     val arrive = remember { Animatable(0f) }

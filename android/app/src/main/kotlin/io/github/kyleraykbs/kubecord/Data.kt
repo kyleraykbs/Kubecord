@@ -126,8 +126,10 @@ data class Picture(
     val url: String,
     val full: String,
     val video: Boolean = false,
-    /** The video's file, to play here; without one, [full] is opened. */
+    /** The video's file, to play here. */
     val play: String? = null,
+    /** Without one: the site's own player. With neither, [full] is opened. */
+    val web: WebVideo? = null,
     /** The moving picture [url] is a still of. */
     val moving: String? = null,
     /** The silent, looping video [url] is a still of. */
@@ -135,6 +137,10 @@ data class Picture(
     val spoiler: Boolean = false,
     val alt: String? = null,
 )
+
+/** A video in its site's embedded player ([player], on [origin]). */
+@Immutable @Serializable
+data class WebVideo(val player: String, val origin: String, /** Made for phones. */ val tall: Boolean = false)
 
 @Immutable @Serializable
 data class FileRow(

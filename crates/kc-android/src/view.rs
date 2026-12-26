@@ -6,6 +6,7 @@ use kc_app::emoji_usage::{self, Used};
 use kc_app::{greeting, links};
 use kc_app::rich::{self, Mention, Piece};
 use kc_app::session::{History, Session};
+use kc_app::web_video::WebVideo;
 use kc_core::Snowflake;
 use kc_http::cdn;
 use kc_state::{permissions, Channel, ChannelType, GuildEntry, Message, SendState, State};
@@ -334,8 +335,10 @@ pub struct Picture {
     pub full: String,
     /// A video, not one that is a GIF.
     pub video: bool,
-    /// The video's file, to play here; without one, `full` is opened.
+    /// The video's file, to play here.
     pub play: Option<String>,
+    /// Without one: the site's own player. With neither, `full` is opened.
+    pub web: Option<WebVideo>,
     /// The moving picture `url` is a still of.
     pub moving: Option<String>,
     /// The silent, looping video `url` is a still of: most GIFs.
@@ -360,6 +363,7 @@ impl Picture {
             full: url.to_owned(),
             video: false,
             play: None,
+            web: None,
             moving: None,
             clip: None,
             spoiler: false,
@@ -790,7 +794,7 @@ fn row(state: &State, guild: Option<Snowflake>, message: &Message, above: Option
         cards: if message.flags & Message::FLAG_SUPPRESS_EMBEDS != 0 {
             Vec::new()
         } else {
-            embeds.filter_map(|embed| card(embed, &names, screen)).collect()
+            embeds.filter_map(|embed| card(embed, content, &names, screen)).collect()
         },
         stickers: message
             .sticker_items
@@ -896,6 +900,7 @@ fn mosaic(files: &[&kc_state::Attachment], screen: Screen) -> (Vec<Picture>, i32
                 full: file.url.clone(),
                 video,
                 play: video.then(|| file.url.clone()),
+                web: None,
                 moving: (!video && file.is_gif()).then(|| file.url.clone()),
                 clip: None,
                 spoiler: file.is_spoiler(),
@@ -923,7 +928,8 @@ fn cover((width, height): (u32, u32), tile: kc_state::mosaic::Tile, screen: Scre
     (((width * scale).round() as u32).max(1), ((height * scale).round() as u32).max(1))
 }
 
-fn card(embed: &kc_state::Embed, names: &Names, screen: Screen) -> Option<Card> {
+/// `text`: what the message says.
+fn card(embed: &kc_state::Embed, text: &str, names: &Names, screen: Screen) -> Option<Card> {
     let kind = embed.kind.as_deref();
     let inner = Screen { width: screen.width - 28, ..screen };
     if let Some(picture) = lone_video(embed, inner) {
@@ -949,6 +955,12 @@ fn card(embed: &kc_state::Embed, names: &Names, screen: Screen) -> Option<Card> 
         .as_ref()
         .filter(|_| kind == Some("gifv"))
         .and_then(|video| video.proxy_url.clone().or_else(|| video.url.clone()));
+    // Its picture opens the video: the site's own player for the sites we know,
+    // a file where Discord found one (`proxy_url` is only given to those).
+    let page = embed.url.as_deref().unwrap_or_default();
+    let video = embed.video.as_ref().filter(|_| clip.is_none());
+    let web = video.and_then(|video| WebVideo::of(page, video.url.as_deref(), text));
+    let play = video.filter(|_| web.is_none()).and_then(|video| video.proxy_url.clone());
     let picture = media.and_then(|media| {
         let size = (media.width?, media.height?);
         let source = media.proxy_url.as_ref().or(media.url.as_ref())?;
@@ -962,13 +974,14 @@ fn card(embed: &kc_state::Embed, names: &Names, screen: Screen) -> Option<Card> 
             height,
             url: cdn::resized(source, across, down),
             // A video opens its page; a picture is shown here.
-            full: if embed.video.is_some() && clip.is_none() {
+            full: if video.is_some() {
                 embed.url.clone().or_else(|| media.url.clone())?
             } else {
                 source.clone()
             },
-            video: embed.video.is_some() && clip.is_none(),
-            play: None,
+            video: video.is_some(),
+            play,
+            web,
             moving,
             clip,
             spoiler: false,
@@ -1043,6 +1056,7 @@ fn lone_video(embed: &kc_state::Embed, screen: Screen) -> Option<Picture> {
         full: source.clone(),
         video: !gif,
         play: (!gif).then(|| source.clone()),
+        web: None,
         moving: None,
         clip: gif.then(|| source.clone()),
         spoiler: false,

@@ -42,6 +42,7 @@ open class KubecordApp : Application() {
         Upload.clear(this)
         Saver.clear(this)
         VoiceRecorder.clear(this)
+        forgetWebViews(this)
         Media.cacheIn(cacheDir.resolve("media"))
         tokens = TokenStore(this)
         notifications = Notifications(this, bridge, tokens)

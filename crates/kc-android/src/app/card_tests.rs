@@ -151,3 +151,39 @@ fn deleted_and_edited_messages_stay_until_forgotten() {
     assert!(logger::deleted(Snowflake(6002)).is_none());
     logger::set_owner(ME, "main");
 }
+
+#[test]
+fn a_websites_video_plays_in_its_own_player_or_from_its_file() {
+    let phone = Phone::new(7306, vec![]);
+    let show = |id: &str, text: &str, embed: Value| {
+        let mut message = message(id, "10", text);
+        message["embeds"] = json!([embed]);
+        phone.apply("MESSAGE_CREATE", message);
+        let rows = phone.rows("10");
+        rows.iter().find(|row| row["id"] == id).unwrap()["cards"][0]["picture"].clone()
+    };
+    let still = json!({"url": "https://i.ytimg.com/vi/x/hq.jpg", "proxy_url": "https://images-ext-1.discordapp.net/external/a/hq.jpg", "width": 1280, "height": 720});
+    let link = "https://www.youtube.com/watch?v=aqz-KE-bpKQ";
+    let picture = show("6100", "from here <https://youtu.be/aqz-KE-bpKQ?t=42>", json!({"type": "video", "title": "Bunny", "url": link,
+        "video": {"url": "https://www.youtube.com/embed/aqz-KE-bpKQ", "width": 1280, "height": 720}, "thumbnail": still}));
+    assert_eq!((&picture["video"], &picture["full"], &picture["play"]), (&json!(true), &json!(link), &Value::Null));
+    assert_eq!(picture["web"]["origin"], "https://www.youtube.com");
+    assert!(picture["web"]["player"].as_str().unwrap().ends_with("&start=42"), "{picture}");
+
+    let page = phone.ask(json!({"do": "webPage", "video": picture["web"], "tell": "(text) => app.tell(text)"}));
+    assert_eq!((&page["site"], &page["address"]), (&json!("YouTube"), &json!("https://discord.com/")));
+    assert!(page["page"].as_str().unwrap().contains(picture["web"]["player"].as_str().unwrap()));
+    let told = |text: &str| phone.ask(json!({"do": "webTold", "text": text}));
+    assert_eq!((told("error:150"), told("state:1 0.0")), (json!("refused"), json!("state")));
+    assert_eq!((told("title:Bunny"), told("what")), (json!({"title": "Bunny"}), Value::Null));
+
+    // A post with a video file in it.
+    let file = "https://images-ext-1.discordapp.net/external/b/https/video.example.org/a.mp4";
+    let picture = show("6101", "", json!({"type": "video", "title": "A post", "url": "https://example.org/post/1",
+        "video": {"url": "https://video.example.org/a.mp4", "proxy_url": file, "width": 1280, "height": 720}, "thumbnail": still}));
+    assert_eq!((&picture["play"], &picture["web"]), (&json!(file), &Value::Null));
+    // A player of a site nobody knows is not loaded: the page opens outside.
+    let picture = show("6102", "", json!({"type": "video", "title": "Other", "url": "https://example.org/v",
+        "video": {"url": "https://example.org/player", "width": 1280, "height": 720}, "thumbnail": still}));
+    assert_eq!((&picture["video"], &picture["play"], &picture["web"]), (&json!(true), &Value::Null, &Value::Null));
+}

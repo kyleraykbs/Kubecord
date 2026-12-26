@@ -1,8 +1,8 @@
 package io.github.kyleraykbs.kubecord
 
 import android.annotation.SuppressLint
-import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -260,6 +260,12 @@ fun CaptchaView(captcha: Captcha, answered: (String?) -> Unit) {
                         webViewClient = object : WebViewClient() {
                             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest) =
                                 request.isForMainFrame
+
+                            // Else Android ends the whole app.
+                            override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail?): Boolean {
+                                answered(null)
+                                return true
+                            }
                         }
                         val view = this
                         addJavascriptInterface(
@@ -283,8 +289,8 @@ fun CaptchaView(captcha: Captcha, answered: (String?) -> Unit) {
                 },
                 // Nothing of it is kept.
                 onRelease = {
+                    forgetWebViews(it)
                     it.destroy()
-                    CookieManager.getInstance().removeAllCookies(null)
                 },
             )
         }

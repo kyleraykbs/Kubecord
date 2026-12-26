@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 
 use kc_app::login::{self, Failure, Feedback, Next, Step};
 use kc_app::session::{self, AccountId, Command, ConnState, Session, UiEvent};
+use kc_app::web_video::{self, WebVideo};
 use kc_app::{captcha, pages};
 use kc_core::account::Account;
 use kc_core::{Snowflake, Token};
@@ -173,6 +174,10 @@ enum Request {
     },
     /// The emoji to react with here.
     Emojis,
+    /// The page a website's video plays in, calling `tell` (JavaScript) with
+    /// what the player says; and what that means.
+    WebPage { video: WebVideo, tell: String },
+    WebTold { text: String },
     Retry { channel: Snowflake, nonce: String },
     Discard { channel: Snowflake, nonce: String },
 
@@ -581,6 +586,14 @@ impl Shared {
                         http.remove_reaction(channel, message, &emoji, place).await
                     }
                 });
+            }
+            Request::WebPage { video, tell } => return json!({"page": video.page(&tell), "site": video.site(), "address": web_video::PAGE_ADDRESS}),
+            Request::WebTold { text } => {
+                if text.starts_with("error:") {
+                    let text: String = text.chars().take(24).collect();
+                    tracing::info!(text, "a video's player reported an error");
+                }
+                return to_json(web_video::told(&text));
             }
             Request::Emojis => return self.draw(|session| to_json(view::emojis(session))),
             Request::Retry { channel, nonce } => {

@@ -282,6 +282,7 @@ fun VideoScreen(picture: Picture, url: String, calls: CallModel, savable: Savabl
         }
     }
 
+    HideBars(!controls)
     Box(
         Modifier.fillMaxSize().background(Color.Black).pointerInput(Unit) { detectTapGestures { controls = !controls } },
         Alignment.Center,

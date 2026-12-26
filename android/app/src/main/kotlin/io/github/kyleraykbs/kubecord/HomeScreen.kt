@@ -102,7 +102,9 @@ private fun Home(model: AppModel) {
             scope.launch { away.snapTo((away.value + moved / width).coerceIn(0f, 1f)) }
         }
         val sideways = Modifier.draggable(
-            drag, Orientation.Horizontal, enabled = model.channel != null, onDragStopped = { settle(it) },
+            drag, Orientation.Horizontal,
+            // Not with a picture or video over it: it would go on out of sight.
+            enabled = model.channel != null && model.viewing == null, onDragStopped = { settle(it) },
         )
 
         Row(
