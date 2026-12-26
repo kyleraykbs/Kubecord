@@ -218,6 +218,8 @@ impl AppState {
             _ => {}
         }
         self.search_entry.set_width_request(if narrow { SEARCH_WIDTH_NARROW } else { SEARCH_WIDTH });
+        // It took room its channel's name needed.
+        self.channel_topic_label.set_visible(!small);
         panes.changing_side(|| self.split.set_collapsed(small));
         self.fit_search_entry();
         if small && self.members_toggle.is_active() {
@@ -237,19 +239,28 @@ impl AppState {
         let (app, store) = (self.clone(), store.clone());
         glib::spawn_future_local(async move {
             let faults = Cell::new(0);
-            let expect = |what: &str, holds: bool| {
+            // A busy machine takes its time over a frame: wait for it.
+            async fn expect(faults: &Cell<u32>, what: &str, holds: impl Fn() -> bool) {
+                for _ in 0..60 {
+                    if holds() {
+                        break;
+                    }
+                    glib::timeout_future(std::time::Duration::from_millis(100)).await;
+                }
+                let holds = holds();
                 eprintln!("narrow: {}{what}", if holds { "" } else { "FAULT not so: " });
                 faults.set(faults.get() + u32::from(!holds));
-            };
+            }
             let get = |id: u64| store.read(|state| state.channels.get(&kc_core::Snowflake::new(id)).cloned()).unwrap();
             let laid_out = || glib::timeout_future(std::time::Duration::from_millis(700));
             // As wide as asked, and nothing wider in it than its room.
             let fits = |width: i32| {
                 let title = app.channel_title_label.layout().is_ellipsized();
-                eprintln!("narrow: at {} for {width}, title cut {title}", app.window.width());
-                // Without an icon theme the buttons are words, which leave the
-                // title no room at any width.
-                if title && crate::widgets::icon_available("view-pin-symbolic") {
+                // Where the icon theme lacks an icon, its button is a word, which
+                // leaves the title less room.
+                let words = [&app.pins_button, &app.share_button, &app.inbox_button].iter().any(|button| button.label().is_some())
+                    || app.members_toggle.label().is_some();
+                if title && !words {
                     return false;
                 }
                 let room = app.window.width() as f32;
@@ -267,45 +278,45 @@ impl AppState {
             size(1100);
             laid_out().await;
             let members = app.members_toggle.is_active();
-            expect("1100: the lists beside the chat", shows(true, true) && fits(1100));
-            expect("1100: the members beside it too", app.split.shows_sidebar() && members);
+            expect(&faults, "1100: the lists beside the chat", || shows(true, true) && fits(1100)).await;
+            expect(&faults, "1100: the members beside it too", || app.split.shows_sidebar() && members).await;
             size(800);
             laid_out().await;
-            expect("800: only the chat", shows(false, true) && fits(800));
-            expect("800: a button to the lists", app.panes.to_lists.is_mapped());
+            expect(&faults, "800: only the chat", || shows(false, true) && fits(800)).await;
+            expect(&faults, "800: a button to the lists", || app.panes.to_lists.is_mapped()).await;
             app.panes.to_lists.emit_clicked();
             laid_out().await;
-            expect("800: the lists instead of the chat", shows(true, false) && fits(800));
+            expect(&faults, "800: the lists instead of the chat", || shows(true, false) && fits(800)).await;
             app.select_guild(get(channel).guild_id.unwrap());
             laid_out().await;
-            expect("a server chosen: the lists stay", shows(true, false));
+            expect(&faults, "a server chosen: the lists stay", || shows(true, false)).await;
             app.open_channel(get(dm));
             laid_out().await;
-            expect("a DM opened: it shows", shows(false, true) && fits(800));
+            expect(&faults, "a DM opened: it shows", || shows(false, true) && fits(800)).await;
             size(500);
             laid_out().await;
-            expect("500: the DM fits", shows(false, true) && fits(500));
+            expect(&faults, "500: the DM fits", || shows(false, true) && fits(500)).await;
             app.search_button.emit_clicked();
             laid_out().await;
-            expect("500: searching shows the box", app.search_entry.is_mapped() && app.split.shows_sidebar());
+            expect(&faults, "500: searching shows the box", || app.search_entry.is_mapped() && app.split.shows_sidebar()).await;
             app.close_search();
             laid_out().await;
-            expect("500: and closing it hides it", !app.search_entry.is_visible() && fits(500));
+            expect(&faults, "500: and closing it hides it", || !app.search_entry.is_visible() && fits(500)).await;
             app.open_channel(get(channel));
             laid_out().await;
-            expect("500: the chat without the members", fits(500) && !app.split.shows_sidebar());
+            expect(&faults, "500: the chat without the members", || fits(500) && !app.split.shows_sidebar()).await;
             app.members_toggle.set_active(true);
             laid_out().await;
-            expect("500: the members over the chat", app.split.shows_sidebar() && app.split.is_collapsed());
+            expect(&faults, "500: the members over the chat", || app.split.shows_sidebar() && app.split.is_collapsed()).await;
             // What a click beside it does.
             app.split.set_show_sidebar(false);
             laid_out().await;
             app.render_members();
-            expect("500: closed, they stay closed", !app.split.shows_sidebar() && !app.members_toggle.is_active());
+            expect(&faults, "500: closed, they stay closed", || !app.split.shows_sidebar() && !app.members_toggle.is_active()).await;
             size(1100);
             laid_out().await;
-            expect("1100 again: everything as before", shows(true, true) && fits(1100) && app.split.shows_sidebar());
-            expect("the channels as wide as set", app.sidebar_paned.position() == app.capture.borrow().sidebar_width);
+            expect(&faults, "1100 again: everything as before", || shows(true, true) && fits(1100) && app.split.shows_sidebar()).await;
+            expect(&faults, "the channels as wide as set", || app.sidebar_paned.position() == app.capture.borrow().sidebar_width).await;
             eprintln!("narrow: {}", if faults.get() == 0 { "PASS" } else { "FAIL" });
             std::process::exit(i32::from(faults.get() > 0));
         });

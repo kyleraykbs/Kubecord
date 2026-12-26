@@ -2017,7 +2017,7 @@ Demos: `KUBECORD_DEMO=places-…` (list at the top of `demo.rs`).
 - The page's content policy forbids `eval`: give `KUBECORD_WEB_STEPS` scripts as `run:@<file>`. `KUBECORD_VIDEO_STATS=1` prints size, frames and drops each second. Measured: 854x480 at 30 fps in the chat, no drops, 1280x720 and up in full screen.
 - yt-dlp is now often refused by YouTube ("Sign in to confirm you're not a bot"), so it can only be what comes after the site's player.
 - An ordinary video on its still: the still shows until the first picture is there (`UriStream::snapshot`). Seen a few times under a load of 60 (4 of about 35 runs, and 2 of 12 with 8608245), not on demand: a video that stays black though it plays. `KUBECORD_DEMO=web-video` with a `file://` link, `inline:0` and `state` shows where it is.
-- Vimeo 76979871 loads and never starts, 1084537 shows Vimeo's browser check in WebKitGTK; not solved.
+- Vimeo is no longer known (2026-12-26): its player stayed black or asked for a browser check in WebKitGTK, and nobody here uses it.
 
 ## Calls and streams, from a day's log (2026-12-26)
 
@@ -2056,3 +2056,30 @@ From one run's log of 2026-12-25/26 (it filled its 20 MB in a day, 124,812 of it
   that is what stays.
 - kc-gateway's tests can run a gateway on this machine: a `Session` with an id
   and a `ws://` resume URL connects there.
+
+## What held the window, and what it kept (2026-12-26)
+
+- `the window was held` now says `cpu_ms` and `page_ins` (of the main thread):
+  a long turn with little `cpu_ms` waited for the disk or for swap, one with
+  much worked. `after` is the last input before it. Time in no named step is
+  `unnamed`, and the watchdog writes the place down again at 200, 400, 800 ms.
+- A button in a popover whose handler holds that popover keeps both for ever.
+  `leaks.rs` empties each closed popover and dialog that is out of the window.
+  One that is shown again with its contents needs `leaks::keep`; a
+  `MenuButton`'s menu goes through `leaks::menu_when_opened`. Handlers on a
+  widget must not hold that widget either (use `gesture.widget()`).
+  `KUBECORD_DEMO=leaks` counts what is left (`KUBECORD_LEAKS="20 Settings"`
+  for one part, more often). The heap grows in it from Mesa's software
+  shaders: use `GSK_RENDERER=cairo` to read its KB. `AdwInlineViewSwitcher`
+  leaks a few widgets itself. AdwDialog says `closed` while it still has its
+  parent (it fades out after): watch `parent`.
+- GtkIconTheme reads every theme's folders again (150 to 260 ms) if one of
+  them changed, at the first lookup five seconds after the last.
+  `icon_available` keeps its answers until the theme says it changed.
+- A server's channel list is changed in place, row by row
+  (`KUBECORD_DEMO=channel-list` compares it with one made anew).
+- A `Message` in the store is 1.6 to 3.6 KB; 17,000 are about 45 MB.
+- Under 880 px the lists step aside (`narrow.rs`), under 640 the members lie
+  over the chat; `KUBECORD_DEMO=narrow` checks it. The dev shell has no icon
+  theme with every icon, so its buttons show as text and are wider: add one to
+  XDG_DATA_DIRS for a screenshot.
