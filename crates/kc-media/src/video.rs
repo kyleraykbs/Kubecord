@@ -2152,22 +2152,36 @@ mod tests {
             "pipewiresrc name=src do-timestamp=true keepalive-time=1000 resend-last=true",
             "videotestsrc is-live=true pattern=snow name=src",
         );
-        let bytes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let counted = bytes.clone();
+        // Bytes and frames so far.
+        let sent = Arc::new(Mutex::new((0usize, 0usize)));
+        let counted = sent.clone();
         let source = VideoSource::start_pipeline_with(
             &description,
             33,
             move |frame: EncodedFrame| {
-                counted.fetch_add(frame.data.len(), Ordering::Relaxed);
+                let mut sent = counted.lock().unwrap();
+                *sent = (sent.0 + frame.data.len(), sent.1 + 1);
             },
             |_| Ok(()),
         )
         .unwrap();
+        // The bitrate at the full framerate: a busy machine encodes fewer
+        // frames a second, each still of its size.
+        let pass = |least: Duration, frames: usize| {
+            let (from, began) = (*sent.lock().unwrap(), Instant::now());
+            loop {
+                std::thread::sleep(Duration::from_millis(20));
+                let now = *sent.lock().unwrap();
+                let passed = (now.0 - from.0, now.1 - from.1);
+                if (began.elapsed() >= least && passed.1 >= frames) || began.elapsed() > Duration::from_secs(30) {
+                    return passed;
+                }
+            }
+        };
         let measure = |seconds: u64| {
-            std::thread::sleep(Duration::from_millis(700));
-            bytes.store(0, Ordering::Relaxed);
-            std::thread::sleep(Duration::from_secs(seconds));
-            bytes.load(Ordering::Relaxed) * 8 / 1000 / seconds as usize
+            pass(Duration::from_millis(700), 20);
+            let (bytes, frames) = pass(Duration::from_secs(seconds), 40);
+            bytes * 8 / 1000 * settings.fps as usize / frames.max(1)
         };
         let high = measure(2);
         source.set_bitrate(600);

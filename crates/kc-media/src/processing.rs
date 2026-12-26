@@ -139,10 +139,15 @@ impl Drop for EchoProbeGuard {
     }
 }
 
-/// Whether the echo probe element can be made (gst-plugins-bad's webrtc
-/// DSP plugin is installed).
+/// Whether playback should carry the echo probe, and can (gst-plugins-bad's
+/// webrtc DSP plugin is installed).
+///
+/// Never with WebRTC's processing called directly (`apm`), which does not
+/// listen to it. The plugin must not even be loaded then: it brings an older
+/// version of the same library, whose calls end up in the newer one's
+/// functions, with objects of another size. That crashed.
 pub(crate) fn echo_probe_available() -> bool {
-    crate::init().is_ok() && gst::ElementFactory::find("webrtcechoprobe").is_some()
+    !cfg!(feature = "webrtc-apm") && crate::init().is_ok() && gst::ElementFactory::find("webrtcechoprobe").is_some()
 }
 
 // -- pipeline -------------------------------------------------------------
@@ -469,6 +474,7 @@ mod tests {
 
     /// The level of three seconds of steady white noise after `chain`, in
     /// dBFS, over its last second (suppressors take a moment to learn).
+    #[cfg(not(feature = "webrtc-apm"))]
     fn noise_after(chain: &str) -> f32 {
         use gstreamer::prelude::*;
         gst::init().unwrap();
@@ -535,6 +541,11 @@ mod tests {
         pipeline.set_state(gst::State::Null).unwrap();
         assert!(samples.len() > 48_000 * 2 * 5, "only {} samples came out", samples.len());
         if strong {
+            #[cfg(feature = "webrtc-apm")]
+            crate::apm::process_all(
+                &VoiceProcessing { noise_suppression: NoiseSuppression::Strong, ..VoiceProcessing::default() },
+                &mut samples,
+            );
             crate::denoise::Strong::new().process(&mut samples);
         }
         // Two channels; each click with what follows it until the next.
@@ -553,11 +564,15 @@ mod tests {
     #[test]
     fn strong_suppression_silences_clicks() {
         gst::init().unwrap();
-        // As `webrtcdsp` does it; the library called directly is the same.
-        let line = format!(
-            " ! webrtcdsp echo-cancel=false noise-suppression=true noise-suppression-level=high \
-             gain-control=false high-pass-filter=true ! audioconvert ! {CAPTURE_CAPS}"
-        );
+        // The library called directly comes in `clicks_after`: never both.
+        let line = if cfg!(feature = "webrtc-apm") {
+            String::new()
+        } else {
+            format!(
+                " ! webrtcdsp echo-cancel=false noise-suppression=true noise-suppression-level=high \
+                 gain-control=false high-pass-filter=true ! audioconvert ! {CAPTURE_CAPS}"
+            )
+        };
         let (plain, after) = (clicks_after("", false), clicks_after(&line, true));
         println!("clicks: {plain:.0?} dB -> {after:.0?} dB");
         assert!(plain[0] > -20.0, "the clicks are there: {plain:?}");
@@ -570,6 +585,7 @@ mod tests {
     /// Measures what each suppression does to steady noise. Run by hand
     /// (`cargo test -p kc-media noise_is_suppressed -- --ignored --nocapture`).
     #[test]
+    #[cfg(not(feature = "webrtc-apm"))]
     #[ignore = "measures the GStreamer plugins; run by hand"]
     fn noise_is_suppressed() {
         let installed = |name: &str| element_available(name);
@@ -590,6 +606,7 @@ mod tests {
     /// As of GStreamer 1.26.11 this measures no cancellation at all (also
     /// with delay-agnostic, extended-filter, mono, or the echo as loud as
     /// the original); see agents/NOTES.md.
+    #[cfg(not(feature = "webrtc-apm"))]
     fn echo_after(cancel: bool) -> f32 {
         use gstreamer::prelude::*;
         gst::init().unwrap();
@@ -623,6 +640,7 @@ mod tests {
     /// Measures echo cancellation on a simulated echo. Run by hand
     /// (`cargo test -p kc-media echo_is_cancelled -- --ignored --nocapture`).
     #[test]
+    #[cfg(not(feature = "webrtc-apm"))]
     #[ignore = "measures the GStreamer plugins in real time; run by hand"]
     fn echo_is_cancelled() {
         let heard = echo_after(false);
@@ -638,6 +656,7 @@ mod tests {
             let processing = VoiceProcessing { noise_suppression, echo_cancellation: true, auto_gain: true, ..VoiceProcessing::default() };
             assert_eq!(chain(&processing, true, &|_: &str| true), "", "{processing:?}");
         }
+        assert!(!echo_probe_available(), "the probe's library must not be loaded beside ours");
     }
 
     #[test]

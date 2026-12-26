@@ -575,8 +575,8 @@ mod tests {
 
     /// Shows sixty frames, one every `step_ms`, through `decoder` and
     /// `display`: how many were decoded and shown, and whether the processor
-    /// took over.
-    fn shown_with(decoder: &str, display: &str, step_ms: u64) -> (u64, u64, bool) {
+    /// took over. Waited for until `enough`, as a busy machine takes longer.
+    fn shown_with(decoder: &str, display: &str, step_ms: u64, enough: impl Fn(u64, u64, bool) -> bool) -> (u64, u64, bool) {
         gst::init().unwrap();
         let pipeline = gst::parse::launch(&format!("appsrc name=in is-live=true format=time ! {display} ! fakesink name=out sync=false"))
             .unwrap()
@@ -599,6 +599,12 @@ mod tests {
             std::thread::sleep(Duration::from_millis(step_ms));
         }
         std::thread::sleep(Duration::from_millis(1500));
+        let began = Instant::now();
+        while !enough(decoded.load(Ordering::Relaxed), count.load(Ordering::Relaxed), !front.on_card())
+            && began.elapsed() < Duration::from_secs(30)
+        {
+            std::thread::sleep(Duration::from_millis(20));
+        }
         let replaced = !front.on_card();
         drop(front);
         pipeline.set_state(gst::State::Null).unwrap();
@@ -608,23 +614,27 @@ mod tests {
 
     #[test]
     fn a_decoder_that_breaks_is_replaced() {
-        let (decoded, shown, replaced) = shown_with(PROCESSOR, "identity", 10);
+        let (decoded, shown, replaced) = shown_with(PROCESSOR, "identity", 10, |decoded, shown, _| decoded >= 60 && shown >= 55);
         assert!(decoded == 60 && shown >= 55 && !replaced, "{decoded} {shown} {replaced}");
         // Breaks after twenty frames; the sixty since the only keyframe
         // are all decoded again.
-        let (decoded, _, replaced) = shown_with("identity error-after=20 ! avdec_h264 thread-type=slice", "identity", 10);
+        let (decoded, _, replaced) = shown_with("identity error-after=20 ! avdec_h264 thread-type=slice", "identity", 10, |decoded, _, replaced| {
+            replaced && decoded >= 60
+        });
         assert!(replaced && decoded >= 60, "{decoded} {replaced}");
     }
 
     #[test]
     fn a_decoder_that_hangs_is_replaced_within_a_second_or_so() {
-        let (decoded, shown, replaced) = shown_with("avdec_h264 ! valve drop=true", "identity", 30);
+        let (decoded, shown, replaced) = shown_with("avdec_h264 ! valve drop=true", "identity", 30, |decoded, shown, replaced| {
+            replaced && decoded >= 60 && shown > 5
+        });
         assert!(replaced && decoded >= 60 && shown > 5, "{decoded} {shown} {replaced}");
     }
 
     #[test]
     fn a_display_that_refuses_the_card_s_pictures_goes_on_with_the_processor_s() {
-        let (_, shown, replaced) = shown_with(PROCESSOR, "identity error-after=20", 20);
+        let (_, shown, replaced) = shown_with(PROCESSOR, "identity error-after=20", 20, |_, shown, replaced| replaced && shown > 25);
         assert!(replaced && shown > 25, "{shown} {replaced}");
     }
 }

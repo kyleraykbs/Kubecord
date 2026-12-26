@@ -132,9 +132,12 @@ pub(crate) fn render(frame: &[i16]) {
 
 /// Processes a 20 ms interleaved stereo microphone frame in place.
 pub(crate) fn capture(frame: &mut [i16]) {
-    let Some(processor) = processor() else {
-        return;
-    };
+    if let Some(processor) = processor() {
+        process(&processor, frame);
+    }
+}
+
+fn process(processor: &Processor, frame: &mut [i16]) {
     for half in frame.as_chunks_mut::<{ HALF * 2 }>().0 {
         let mut mono: Vec<f32> = half
             .as_chunks::<2>()
@@ -151,6 +154,14 @@ pub(crate) fn capture(frame: &mut [i16]) {
             *pair = [value, value];
         }
     }
+}
+
+/// Puts `samples` through a processor of their own, set up for `settings`.
+#[cfg(test)]
+pub(crate) fn process_all(settings: &VoiceProcessing, samples: &mut [i16]) {
+    let processor = Processor::new(RATE).unwrap();
+    processor.set_config(config_for(settings).unwrap());
+    process(&processor, samples);
 }
 
 #[cfg(test)]

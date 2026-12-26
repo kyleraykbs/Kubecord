@@ -961,17 +961,19 @@ mod tests {
     fn microphone_processing_passes_audio_and_follows_changes() {
         use crate::processing::{NoiseSuppression, VoiceProcessing};
         gst::init().unwrap();
+        // With the library called directly the plugin must stay unloaded
+        // (`echo_probe_available`).
+        let plugin = !cfg!(feature = "webrtc-apm");
         for element in ["webrtcdsp", "webrtcechoprobe"] {
             assert!(
-                crate::processing::element_available(element),
+                !plugin || crate::processing::element_available(element),
                 "{element} is missing from the GStreamer plugin path"
             );
         }
         // A call's playback, with the probe echo cancellation listens to.
+        let probe = if plugin { format!("! webrtcechoprobe name={}", crate::processing::ECHO_PROBE) } else { String::new() };
         let playback = gst::parse::launch(&format!(
-            "audiotestsrc is-live=true wave=ticks volume=0.2 ! audioconvert \
-             ! webrtcechoprobe name={} ! fakesink sync=true",
-            crate::processing::ECHO_PROBE
+            "audiotestsrc is-live=true wave=ticks volume=0.2 ! audioconvert {probe} ! fakesink sync=true"
         ))
         .unwrap();
         playback.set_state(gst::State::Playing).unwrap();
