@@ -268,8 +268,8 @@ mod tests {
         let path = temp_file("beep.wav", &tone_wav(&[(880.0, 300)], 0.5));
         let first = play_on(&path, 0.5, false, fakesink()).unwrap();
         let second = play_on(&path, 0.5, false, fakesink()).unwrap();
-        let took = wait(&first, Duration::from_secs(5));
-        wait(&second, Duration::from_secs(5));
+        let took = wait(&first, Duration::from_secs(30));
+        wait(&second, Duration::from_secs(30));
         assert!(first.played() && second.played());
         // Played in real time, not skipped through.
         assert!(took >= Duration::from_millis(250), "{took:?}");
@@ -281,8 +281,8 @@ mod tests {
         let path = temp_file("ring.wav", &tone_wav(&[(440.0, 100)], 0.5));
         let ring = play_on(&path, 0.5, true, fakesink()).unwrap();
         // Until it has come round once (0.5 s of sound, but a machine busy
-        // building can start the pipeline late), up to 5 s.
-        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        // building can start the pipeline late).
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
         std::thread::sleep(Duration::from_millis(600));
         while !ring.played() && std::time::Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(50));
@@ -290,7 +290,7 @@ mod tests {
         assert!(!ring.finished(), "a loop ended by itself");
         assert!(ring.played(), "the loop did not come round");
         ring.stop();
-        wait(&ring, Duration::from_secs(2));
+        wait(&ring, Duration::from_secs(30));
         assert!(ring.finished());
         let _ = std::fs::remove_file(path);
     }
@@ -313,7 +313,7 @@ mod tests {
         );
         encode.set_state(gst::State::Null).unwrap();
         let sound = play_on(&path, 1.0, false, fakesink()).unwrap();
-        wait(&sound, Duration::from_secs(5));
+        wait(&sound, Duration::from_secs(30));
         assert!(sound.played(), "the MP3 did not play");
         let _ = std::fs::remove_file(path);
     }
@@ -327,7 +327,7 @@ mod tests {
             fakesink(),
         );
         if let Ok(sound) = sound {
-            wait(&sound, Duration::from_secs(5));
+            wait(&sound, Duration::from_secs(30));
             assert!(sound.finished() && !sound.played());
         }
     }

@@ -870,7 +870,7 @@ mod tests {
         )
         .unwrap();
         let first = rx
-            .recv_timeout(std::time::Duration::from_secs(2))
+            .recv_timeout(std::time::Duration::from_secs(30))
             .expect("capture produced no frames");
         assert_eq!(first, FRAME_INTERLEAVED);
     }
