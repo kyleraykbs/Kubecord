@@ -66,8 +66,10 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.onLongClick
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -108,7 +110,7 @@ private fun Home(model: AppModel) {
         )
 
         Row(
-            Modifier.fillMaxSize().then(sideways).graphicsLayer {
+            Modifier.fillMaxSize().then(sideways).sides().graphicsLayer {
                 // The list follows a little behind the chat.
                 translationX = -(1f - away.value) * width * 0.18f
                 alpha = 0.35f + 0.65f * away.value
@@ -191,11 +193,12 @@ private fun Rail(model: AppModel) {
     ) {
         item("dms") {
             RailSlot(
+                "Direct Messages",
                 selected = model.server == null,
                 unread = model.dms.any { it.unread },
                 mentions = model.dms.sumOf { it.mentions },
                 click = model::showDms,
-            ) { Icon(painterResource(R.drawable.messages), "Direct Messages") }
+            ) { Icon(painterResource(R.drawable.messages), null) }
         }
         for (entry in model.servers) {
             val folder = entry.folder
@@ -205,6 +208,7 @@ private fun Rail(model: AppModel) {
             }
             item("folder-$folder") {
                 RailSlot(
+                    "${entry.name ?: "Folder"}, folder, ${if (open[folder] == true) "open" else "closed"}",
                     selected = open[folder] != true && entry.servers.any { it.id == model.server?.id },
                     unread = entry.servers.any { it.unread },
                     mentions = entry.servers.sumOf { it.mentions },
@@ -218,8 +222,8 @@ private fun Rail(model: AppModel) {
             }
         }
         item("add") {
-            RailSlot(false, false, 0, { model.people.show(Sheet.AddServer) }, Modifier.animateItem()) {
-                Icon(painterResource(R.drawable.add), "Add a Server")
+            RailSlot("Add a Server", false, false, 0, { model.people.show(Sheet.AddServer) }, Modifier.animateItem()) {
+                Icon(painterResource(R.drawable.add), null)
             }
         }
     }
@@ -228,7 +232,7 @@ private fun Rail(model: AppModel) {
 @Composable
 private fun ServerSlot(model: AppModel, server: Server, modifier: Modifier) {
     RailSlot(
-        model.server?.id == server.id, server.unread, server.mentions, { model.showServer(server) },
+        server.name, model.server?.id == server.id, server.unread, server.mentions, { model.showServer(server) },
         modifier.held { model.people.show(Sheet.OfServer(server.id)) },
     ) { Face(server.icon, server.name, Modifier.fillMaxSize()) }
 }
@@ -267,6 +271,8 @@ private fun FolderFace(folder: RailItem, open: Boolean) {
 /** An icon in the rail: rounder when idle, with a bar growing from its dot. */
 @Composable
 private fun RailSlot(
+    /** Read out: the icon alone says nothing. */
+    name: String,
     selected: Boolean,
     unread: Boolean,
     mentions: Int,
@@ -276,6 +282,11 @@ private fun RailSlot(
 ) {
     val corner by animateDpAsState(if (selected) 15.dp else 24.dp, Motion.bouncy(), label = "corner")
     val bar by animateDpAsState(if (selected) 36.dp else if (unread) 8.dp else 0.dp, Motion.bouncy(), label = "bar")
+    val told = when {
+        mentions > 0 -> "$name, $mentions ${if (mentions == 1) "mention" else "mentions"}"
+        unread -> "$name, unread"
+        else -> name
+    }
     Box(modifier.fillMaxWidth().height(48.dp)) {
         Box(
             Modifier.align(Alignment.CenterStart).width(4.dp).height(bar.coerceAtLeast(0.dp))
@@ -283,12 +294,15 @@ private fun RailSlot(
                 .background(MaterialTheme.colorScheme.onSurface),
         )
         Box(
-            Modifier.align(Alignment.Center).size(48.dp).pressable(sink = 0.88f, onClick = click)
+            Modifier.align(Alignment.Center).size(48.dp).semantics {
+                contentDescription = told
+                this.selected = selected
+            }.pressable(sink = 0.88f, onClick = click)
                 .clip(RoundedCornerShape(corner.coerceAtLeast(0.dp)))
                 .background(MaterialTheme.colorScheme.surfaceContainerHigh),
             Alignment.Center,
-        ) { face() }
-        Badge(mentions, Modifier.align(Alignment.BottomEnd).padding(end = 8.dp))
+        ) { Box(Modifier.fillMaxSize().clearAndSetSemantics {}, Alignment.Center) { face() } }
+        Badge(mentions, Modifier.align(Alignment.BottomEnd).padding(end = 8.dp).clearAndSetSemantics {})
     }
 }
 
@@ -314,8 +328,10 @@ fun Badge(count: Int, modifier: Modifier = Modifier) {
 @Composable
 fun Face(url: String?, name: String, modifier: Modifier = Modifier, letters: Int = 14) {
     Box(modifier.background(MaterialTheme.colorScheme.secondaryContainer), Alignment.Center) {
+        // Its name is beside it, or said for it.
         Text(
             name.split(' ').filter { it.isNotEmpty() }.take(2).joinToString("") { it.take(1) },
+            Modifier.clearAndSetSemantics {},
             color = MaterialTheme.colorScheme.onSecondaryContainer, fontSize = letters.sp, lineHeight = letters.sp, maxLines = 1,
         )
         if (url != null) RemotePicture(url, null, Modifier.fillMaxSize())

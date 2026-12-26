@@ -126,9 +126,11 @@ fun ChatScreen(model: AppModel) {
     var overlay by remember(model.channel) { mutableStateOf<Overlay?>(null) }
     val chat = model.chat
     val sharing = model.sharing.takeIf { chat != null && it.channel == chat.id }
+    // Nothing that is out of sight takes the back gesture.
+    LaunchedEffect(model.chatShown) { if (!model.chatShown) overlay = null }
     Box(Modifier.fillMaxSize()) {
         sharing?.drawing?.let { key(it) { SharePainter(it, model.talk) } }
-        Column(Modifier.fillMaxSize().imePadding()) {
+        Column(Modifier.fillMaxSize().sides().imePadding()) {
             Header(model) { overlay = it }
             CallBar(model.calls)
             BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
@@ -278,14 +280,26 @@ private fun Messages(model: AppModel, chat: Chat, sharing: Sharing?, view: (Pict
     val atBottom by remember { derivedStateOf { list.firstVisibleItemIndex == 0 && list.firstVisibleItemScrollOffset < 120 } }
 
     // A new message moves into view if the newest was in view or it is ours.
+    // Otherwise the way down says there is one.
+    var unseen by remember { mutableStateOf(false) }
     var newest by remember { mutableStateOf(rows.firstOrNull()?.key) }
     val first = rows.firstOrNull()
     LaunchedEffect(first?.key) {
         if (first == null || first.key == newest) return@LaunchedEffect
+        // Else the newest one was deleted.
+        val came = rows.any { it.key == newest }
         newest = first.key
         // Newer messages of an older stretch, not new ones.
         if (chat.detached) return@LaunchedEffect
         if (list.firstVisibleItemIndex <= 1 || (first.mine && first.sent == "sending")) list.animateScrollToItem(0)
+        else if (came) unseen = true
+    }
+    LaunchedEffect(atBottom) { if (atBottom) unseen = false }
+    val led = remember { model.toNewest }
+    LaunchedEffect(model.toNewest) {
+        if (model.toNewest == led) return@LaunchedEffect
+        if (chat.detached) model.talk.toPresent()
+        list.scrollToItem(0)
     }
     LaunchedEffect(atBottom, chat.detached, model.chatShown) { model.reading(atBottom && !chat.detached) }
     LoadOlder(list, chat, model::loadOlder)
@@ -363,8 +377,9 @@ private fun Messages(model: AppModel, chat: Chat, sharing: Sharing?, view: (Pict
                         list.animateScrollToItem(0)
                     }
                 },
-                CircleShape, MaterialTheme.colorScheme.secondaryContainer, shadowElevation = 4.dp,
-            ) { Icon(painterResource(R.drawable.down), "Newest Messages", Modifier.padding(11.dp)) }
+                CircleShape,
+                if (unseen) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.secondaryContainer, shadowElevation = 4.dp,
+            ) { Icon(painterResource(R.drawable.down), if (unseen) "New Messages Below" else "Newest Messages", Modifier.padding(11.dp)) }
         }
         AnimatedVisibility(
             newAbove && !dismissed, Modifier.align(Alignment.TopCenter).padding(10.dp),
@@ -570,7 +585,7 @@ private fun Reaction(row: MessageRow, reaction: ReactionChip, talk: ChatModel?, 
     var asking by remember { mutableStateOf(false) }
     if (asking && talk != null) ReactorsSheet(talk, row, reaction) { asking = false }
     Row(
-        Modifier.pressable(onLongClick = { asking = true }, sink = 0.9f, onClick = toggle).clip(CircleShape)
+        Modifier.pressable(onLongClick = { asking = true }, sink = 0.9f, onClick = toggle).semantics { selected = reaction.mine }.clip(CircleShape)
             .background(if (reaction.mine) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh)
             .padding(horizontal = 9.dp, vertical = 4.dp),
         Arrangement.spacedBy(5.dp), Alignment.CenterVertically,

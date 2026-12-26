@@ -427,6 +427,14 @@ class AppModel(
         showServer(found)
     }
 
+    /** The chat in front, to open again should Android end the app. */
+    val place get() = channel?.takeIf { chatShown }?.let { "${session.account}/$it" }
+
+    /** Android ended the app and brings it back: where it was. */
+    fun returnTo(place: String) {
+        if (channel == null && wanted == null) openFromOutside(place)
+    }
+
     /** From a notification, which may have started the app. */
     fun openFromOutside(place: String) {
         wanted = place.substringAfter('/')
@@ -446,6 +454,10 @@ class AppModel(
         settingsShown = false
         val found = servers.flatMap { it.servers }.firstOrNull { it.id == inServer }
         if (found == null) showDms() else showServer(found)
+        if (channel == id) {
+            viewing = null
+            toNewest++
+        }
         openChannel(id)
     }
 

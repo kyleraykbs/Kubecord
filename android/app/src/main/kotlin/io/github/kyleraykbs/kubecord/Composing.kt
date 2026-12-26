@@ -55,9 +55,19 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.toggleableState
+import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextOverflow
@@ -65,6 +75,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -111,6 +122,22 @@ fun Composer(model: AppModel, chat: Chat?) {
             }
             talk.look(if (typed.isEmpty() || !cursor.collapsed) null else typed.take(cursor.start))
         }
+    }
+
+    // Answering or changing a message is writing: the keyboard comes by itself.
+    val focus = remember { FocusRequester() }
+    val window = LocalWindowInfo.current
+    val keyboard = LocalSoftwareKeyboardController.current
+    val about = reply?.id to editing?.id
+    var known by remember(channel) { mutableStateOf(about) }
+    LaunchedEffect(channel, about) {
+        if (about == known) return@LaunchedEffect
+        known = about
+        if (reply == null && editing == null) return@LaunchedEffect
+        // The menu it was picked in has the keys until it is gone.
+        snapshotFlow { window.isWindowFocused }.first { it }
+        focus.requestFocus()
+        keyboard?.show()
     }
 
     fun take(found: Suggestion) {
@@ -160,7 +187,11 @@ fun Composer(model: AppModel, chat: Chat?) {
                     Text("Replying to $name", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     if (reply?.mine != true) Text(
                         if (talk.ping) "@ On" else "@ Off",
-                        Modifier.pressable(sink = 0.9f) { talk.ping = !talk.ping }.padding(12.dp),
+                        Modifier.semantics {
+                            contentDescription = "Mention $name"
+                            role = Role.Switch
+                            toggleableState = ToggleableState(talk.ping)
+                        }.pressable(sink = 0.9f) { talk.ping = !talk.ping }.padding(12.dp),
                         color = if (talk.ping) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                         style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold,
                     )
@@ -177,7 +208,7 @@ fun Composer(model: AppModel, chat: Chat?) {
                 ) {
                     BasicTextField(
                         field,
-                        Modifier.weight(1f).contentReceiver { given ->
+                        Modifier.weight(1f).focusRequester(focus).contentReceiver { given ->
                             // A picture from the keyboard or the clipboard.
                             if (chat?.canAttach != true || !given.hasMediaType(MediaType.Image)) return@contentReceiver given
                             val pictures = mutableListOf<Uri>()

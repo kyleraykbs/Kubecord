@@ -96,7 +96,7 @@ fun SettingsScreen(model: AppModel, close: () -> Unit) {
             },
             label = "settings",
         ) { shown ->
-            Column(Modifier.fillMaxSize().statusBarsPadding()) {
+            Column(Modifier.fillMaxSize().sides().statusBarsPadding()) {
                 Row(Modifier.fillMaxWidth().padding(4.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
                     IconButton({ if (shown != null) page = null else close() }) { Icon(painterResource(R.drawable.back), "Back") }
                     Text(shown?.title ?: "Settings", style = MaterialTheme.typography.titleLarge)

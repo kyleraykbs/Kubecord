@@ -35,7 +35,12 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         setContent { KubecordTheme { Root(model) } }
         // Not again when Android brings the screen back later.
-        if (savedInstanceState == null) follow(intent)
+        if (savedInstanceState == null) follow(intent) else savedInstanceState.getString(PLACE)?.let(model::returnTo)
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putString(PLACE, model.place)
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -59,6 +64,10 @@ class MainActivity : ComponentActivity() {
     override fun onStop() {
         super.onStop()
         if (!isChangingConfigurations) model.setFocused(false)
+    }
+
+    private companion object {
+        const val PLACE = "place"
     }
 }
 

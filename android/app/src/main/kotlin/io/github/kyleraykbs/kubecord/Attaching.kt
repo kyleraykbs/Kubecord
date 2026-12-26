@@ -139,7 +139,7 @@ fun UploadTray(uploads: List<Upload>, remove: (Upload) -> Unit) {
                 style = MaterialTheme.typography.labelSmall, maxLines = 3, overflow = TextOverflow.Ellipsis,
             )
             Box(
-                Modifier.align(Alignment.TopEnd).padding(4.dp).size(26.dp).pressable { remove(upload) }.clip(CircleShape)
+                Modifier.align(Alignment.TopEnd).size(44.dp).pressable { remove(upload) }.padding(14.dp, 4.dp, 4.dp, 14.dp).clip(CircleShape)
                     .background(Color.Black.copy(alpha = 0.6f)),
                 Alignment.Center,
             ) { Icon(painterResource(R.drawable.close), "Remove ${upload.name}", Modifier.size(16.dp), Color.White) }

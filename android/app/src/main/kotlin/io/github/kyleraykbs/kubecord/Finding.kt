@@ -166,7 +166,7 @@ fun SearchScreen(model: AppModel, close: () -> Unit) {
     LaunchedEffect(text) { hints = talk.searchHints(text.text, text.selection.end) }
 
     Surface(Modifier.fillMaxSize()) {
-        Column(Modifier.imePadding()) {
+        Column(Modifier.sides().imePadding()) {
             Surface(color = MaterialTheme.colorScheme.surfaceContainer) {
                 Column(Modifier.statusBarsPadding()) {
                     Row(verticalAlignment = Alignment.CenterVertically) {

@@ -232,27 +232,27 @@ class AdminScreensTest {
     fun serversAreDraggedIntoFoldersAndHeldForTheirMenu() {
         home()
         answers["moveServer"] = "\"77\""
-        compose.onNodeWithContentDescription("Work").assertExists()
+        compose.onNodeWithContentDescription("Work, folder, closed").assertExists()
         // The middle of Pond, from Garden, a row (56 dp) below.
-        compose.onNodeWithText("G").performTouchInput {
+        compose.onNodeWithContentDescription("Garden").performTouchInput {
             down(center)
             advanceEventTime(700)
             moveBy(Offset(0f, 28.dp.toPx()))
             moveBy(Offset(12.dp.toPx(), 16.dp.toPx()))
         }
         picture("rail-dragged")
-        compose.onNodeWithText("G").performTouchInput { up() }
+        compose.onNodeWithContentDescription("Garden").performTouchInput { up() }
         val moved = wait("moveServer")
         assertEquals("""{"server":"5"} {"server":"6"}""", "${moved.getJSONObject("dragged")} ${moved.getJSONObject("target")}")
         assertTrue("in the middle: ${moved.getDouble("fraction")}", moved.getDouble("fraction") in 0.25..0.75)
         compose.waitForIdle()
         assertTrue("dragging is not tapping", none("openServer") && model.people.sheet == null)
 
-        compose.onNodeWithText("P").performTouchInput { longClick() }
+        compose.onNodeWithContentDescription("Pond").performTouchInput { longClick() }
         compose.waitUntil { model.people.sheet == Sheet.OfServer("6") }
         assertTrue("holding is not tapping", none("openServer"))
         compose.runOnIdle { model.people.closeSheet() }
-        compose.onNodeWithContentDescription("Work").performTouchInput { longClick() }
+        compose.onNodeWithContentDescription("Work, folder, closed").performTouchInput { longClick() }
         compose.waitUntil { model.people.sheet == Sheet.Admin(place("folder", "folder" to "99")) }
     }
 
@@ -297,7 +297,7 @@ class AdminScreensTest {
     @Test
     fun hiddenChannelsAreLockedAndNeverOpened() {
         home()
-        compose.onNodeWithText("G").performClick()
+        compose.onNodeWithContentDescription("Garden").performClick()
         there("secret")
         picture("channels-hidden")
         compose.onNodeWithText("secret").performClick()

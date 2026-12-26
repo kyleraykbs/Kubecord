@@ -94,8 +94,10 @@ fun Clip(url: String, modifier: Modifier = Modifier) {
         modifier,
         update = { player.show(it) },
     )
-    LifecycleStartEffect(player) {
-        player.play(true)
+    // Out of sight behind the lists, it would go on decoding.
+    val seen = LocalModel.current?.chatShown != false
+    LifecycleStartEffect(player, seen) {
+        player.play(seen)
         onStopOrDispose { player.play(false) }
     }
     DisposableEffect(player) { onDispose(player::close) }

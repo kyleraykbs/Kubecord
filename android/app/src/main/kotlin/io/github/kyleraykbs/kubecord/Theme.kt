@@ -9,6 +9,11 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
@@ -73,6 +78,11 @@ object Motion {
     fun <T> bouncy(): FiniteAnimationSpec<T> = spring(dampingRatio = 0.6f, stiffness = 650f)
 }
 
+/** Keeps to the part of the screen that is not under the camera or the
+ * navigation bar, which are at the sides when the phone is on its side. */
+@Composable
+fun Modifier.sides() = windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
+
 /** What holding something does when it says nothing itself: inside a message,
  * the message's menu. */
 val LocalHold = compositionLocalOf<(() -> Unit)?> { null }
@@ -95,7 +105,7 @@ fun Modifier.pressable(
     if (hold == null) {
         base.clickable(source, ripple(), enabled, onClick = onClick)
     } else {
-        base.combinedClickable(source, ripple(), enabled, onLongClick = hold, onClick = onClick)
+        base.combinedClickable(source, ripple(), enabled, onLongClickLabel = "More Options", onLongClick = hold, onClick = onClick)
     }
 }
 

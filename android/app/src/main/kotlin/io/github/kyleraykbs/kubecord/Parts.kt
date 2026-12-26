@@ -19,6 +19,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -54,6 +56,7 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -85,7 +88,7 @@ fun PageFrame(title: String, close: () -> Unit, actions: @Composable RowScope.()
         }
     }
     Surface(Modifier.fillMaxSize().graphicsLayer { translationX = away.value.coerceAtLeast(0f) * size.width }) {
-        Column {
+        Column(Modifier.sides()) {
             Surface(color = MaterialTheme.colorScheme.surfaceContainer) {
                 Row(
                     Modifier.fillMaxWidth().statusBarsPadding().height(56.dp).padding(end = 4.dp),
@@ -139,24 +142,25 @@ fun SwitchRow(text: String, on: Boolean, detail: String? = null, enabled: Boolea
         }
     }
     Row(
-        Modifier.fillMaxWidth().heightIn(min = 56.dp).pressable(sink = 0.98f, onClick = turn).padding(horizontal = 24.dp, vertical = 6.dp),
+        Modifier.fillMaxWidth().heightIn(min = 56.dp).toggleable(shown, enabled = enabled, role = Role.Switch) { turn() }.padding(horizontal = 24.dp, vertical = 6.dp),
         Arrangement.spacedBy(16.dp), Alignment.CenterVertically,
     ) {
         Column(Modifier.weight(1f)) {
             Text(text)
             if (detail != null) Dim(detail)
         }
-        Switch(shown, { turn() }, enabled = enabled)
+        Switch(shown, null, enabled = enabled)
     }
 }
 
 @Composable
 fun RadioRow(text: String, on: Boolean, pick: () -> Unit) {
     Row(
-        Modifier.fillMaxWidth().heightIn(min = 48.dp).pressable(sink = 0.98f, onClick = pick).padding(start = 12.dp, end = 24.dp),
+        Modifier.fillMaxWidth().heightIn(min = 48.dp).selectable(on, role = Role.RadioButton, onClick = pick).padding(start = 24.dp, end = 24.dp),
+        Arrangement.spacedBy(14.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        RadioButton(on, pick)
+        RadioButton(on, null)
         Text(text)
     }
 }
