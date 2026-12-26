@@ -1,4 +1,4 @@
-//! Videos of websites (YouTube, Vimeo, Twitch) in the site's own embedded
+//! Videos of websites (YouTube, Twitch) in the site's own embedded
 //! player, as Discord's client shows them: a small page of ours around the
 //! player's frame, loaded only once play is tapped, by whatever web view the
 //! platform has.
@@ -143,7 +143,6 @@ impl WebVideo {
             .map(|(name, value)| format!("{name}={value}"))
             .collect();
         match player.host.as_str() {
-            "player.vimeo.com" => query.push("autoplay=1".to_owned()),
             // Twitch wants to be told the page's host.
             "player.twitch.tv" | "clips.twitch.tv" => {
                 query.extend(["autoplay=true", "muted=false", "parent=discord.com"].map(str::to_owned));
@@ -162,7 +161,6 @@ impl WebVideo {
     pub fn site(&self) -> &'static str {
         match self.origin.as_str() {
             "https://www.youtube.com" => "YouTube",
-            "https://player.vimeo.com" => "Vimeo",
             _ => "Twitch",
         }
     }
@@ -170,7 +168,7 @@ impl WebVideo {
     /// The page around the player. It tells what the player says by calling
     /// `tell`, a function in JavaScript that takes a text: `state:<number>
     /// <seconds>`, `title:<text>` and `error:<number>` (YouTube's). `pause()`
-    /// in it pauses the video, on YouTube and Vimeo.
+    /// in it pauses the video, on YouTube.
     pub fn page(&self, tell: &str) -> String {
         const PAGE: &str = r#"<!DOCTYPE html>
 <meta charset="utf-8">
@@ -187,7 +185,6 @@ const post = (what) => frame.contentWindow.postMessage(JSON.stringify(what), sit
 const ask = (what) => post({ id: 1, channel: "widget", ...what });
 function pause() {
   if (site === "https://www.youtube.com") ask({ event: "command", func: "pauseVideo", args: [] });
-  if (site === "https://player.vimeo.com") post({ method: "pause" });
 }
 let at = 0, title = "", answered = false;
 addEventListener("message", (event) => {
@@ -306,8 +303,6 @@ mod tests {
 
     #[test]
     fn other_sites_play_in_their_own_player() {
-        let vimeo = WebVideo::of("https://vimeo.com/76979871", Some("https://player.vimeo.com/video/76979871?h=8272103f6e&autoplay=0"), "");
-        assert_eq!(vimeo.unwrap().player, "https://player.vimeo.com/video/76979871?h=8272103f6e&autoplay=1");
         let twitch = WebVideo::of("https://twitch.tv/x", Some("https://player.twitch.tv/?channel=x&player=facebook&autoplay=true&parent=meta.tag"), "");
         assert_eq!(
             twitch.unwrap().player,
@@ -315,7 +310,7 @@ mod tests {
         );
         // Any page can name a player: only known ones are loaded.
         assert_eq!(WebVideo::of("https://example.org/", Some("https://example.org/player"), ""), None);
-        assert_eq!(WebVideo::of("https://example.org/", Some("https://player.vimeo.com/video/1?a=\"x"), ""), None);
+        assert_eq!(WebVideo::of("https://example.org/", Some("https://player.twitch.tv/?a=\"x"), ""), None);
     }
 
     #[test]
