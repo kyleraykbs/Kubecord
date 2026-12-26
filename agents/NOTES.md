@@ -2239,3 +2239,16 @@ not yet in a real one.
   opening the output waits for the sound server. A voice state redraws the
   call on show only if it is one of that call's (`voice_states_changed`);
   before, anyone joining any voice channel of any server rebuilt it.
+
+## Android: who is at the other end of a DM, websites' videos (2026-12-25)
+
+- **The header of a DM** draws `StatusDot` from the bridge's `partner` (one-to-one DMs only; `null` elsewhere), not from the DM list: it is right before the list is in, and for someone who is no friend. `People.partner` keeps what the bar was last given, so `changed::PARTNER` goes out only when it differs. While not connected the second line says so and the dot is faded: it is only the last one known.
+- **READY names only who is online.** `State.presences` was never emptied, so everyone who left while the connection was down kept their dot, on the desktop too. `presences_before` remembers whose presence is from before; what is left of it after READY_SUPPLEMENTAL is dropped. Events go out only for friends and DMs: the store's channel holds 512.
+- `PresenceUpdated` with a `guild_id` concerns DMs too (someone known from a server only).
+- **Websites' videos** play in a web view over the chat (`WebVideo.kt`). The rules and the page are `kc-app/src/web_video.rs`, a copy of kc-ui's to be joined. The page is given with `loadDataWithBaseURL("https://discord.com/", …)`, which makes that the referrer (YouTube's error 153 without one). `pause()` in the page works on YouTube and Vimeo; Twitch stops with the web view's `onPause`.
+- What the site still learns: Android puts the app's package name in every request of a web view (`X-Requested-With`), and `androidx.webkit`'s switch for it does nothing any more (deprecated in 1.15).
+- A web view whose renderer dies ends the whole app unless `onRenderProcessGone` returns true.
+- Leftovers of a run that was killed are renamed away in `forgetWebViews(Context)`, before the first web view exists: later, Chromium has the folder open.
+- `AppModel.viewing` holds the open picture or video, not the chat's composable: a tapped notification has to take it away, and Home's sideways drag is off meanwhile.
+- `json` leaves default values out when writing: a field Rust reads back needs `#[serde(default)]`.
+- Read out: an icon's name belongs on what is tapped, not on the picture in it, which is not there until loaded. `Face`'s letters are never read.
