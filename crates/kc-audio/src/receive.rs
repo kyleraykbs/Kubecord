@@ -127,10 +127,12 @@ pub struct ReceiveStats {
     pub late: u64,
     /// Frames rebuilt from the following packet's error correction data.
     pub recovered: u64,
-    /// Frames the decoder had to invent.
+    /// Frames the decoder had to invent in the middle of speech.
     pub concealed: u64,
     /// Packets dropped to catch up after falling behind.
     pub skipped: u64,
+    /// Packets taken out one at a time to shed delay no longer needed.
+    pub shed: u64,
     /// Packets the decoder rejected.
     pub undecodable: u64,
     /// Packets whose sequence number did not follow the previous one's
@@ -148,6 +150,7 @@ impl ReceiveStats {
             recovered: self.recovered + other.recovered,
             concealed: self.concealed + other.concealed,
             skipped: self.skipped + other.skipped,
+            shed: self.shed + other.shed,
             undecodable: self.undecodable + other.undecodable,
             odd_sequence: self.odd_sequence + other.odd_sequence,
             frames_with_voice: self.frames_with_voice + other.frames_with_voice,
@@ -204,6 +207,9 @@ struct Speaker {
     pcm: VecDeque<i16>,
     /// Consecutive pulls that found the buffer empty.
     dry: u32,
+    /// Frames invented for those: a gap in the speech if more of it comes,
+    /// and only its end if none does (the usual case, at every pause).
+    bridged: u64,
     /// The fewest packets waiting at a pull in this drain window.
     shallowest: usize,
     /// Pulls so far in this drain window.
@@ -229,6 +235,7 @@ impl Speaker {
             floor: None,
             pcm: VecDeque::with_capacity(FRAME_INTERLEAVED * 2),
             dry: 0,
+            bridged: 0,
             shallowest: usize::MAX,
             window_pulls: 0,
             volume: 1.0,
@@ -294,6 +301,7 @@ impl Speaker {
             // what follows.
             self.packets.clear();
             self.pcm.clear();
+            self.bridged = 0;
             self.newest = None;
             self.next = None;
             self.floor = None;
@@ -343,6 +351,7 @@ impl Speaker {
 
         if let Some(packet) = self.packets.remove(&next) {
             self.dry = 0;
+            stats.concealed += std::mem::take(&mut self.bridged);
             self.next = Some(next + 1);
             let mut buffer = vec![0i16; MAX_OPUS_SAMPLES * 2];
             return match self.decoder.decode(&packet, &mut buffer, false) {
@@ -373,15 +382,20 @@ impl Speaker {
                 // `next` itself has not played, either way.
                 self.floor = Some(next);
                 self.dry = 0;
+                self.bridged = 0;
                 return false;
             }
             if !depths.wait {
                 self.next = Some(next + 1);
             }
-            return self.conceal(None, stats);
+            let mut unsure = ReceiveStats::default();
+            let filled = self.conceal(None, &mut unsure);
+            self.bridged += unsure.concealed;
+            return filled;
         };
 
         self.dry = 0;
+        stats.concealed += std::mem::take(&mut self.bridged);
         if first - next > MAX_CONCEALED_GAP {
             // Too much is missing to invent; resume at what did arrive.
             self.next = Some(first);
@@ -459,7 +473,7 @@ impl Speaker {
             let mut buffer = vec![0i16; MAX_OPUS_SAMPLES * 2];
             let _ = self.decoder.decode(&packet, &mut buffer, false);
             self.next = Some(next + 1);
-            stats.skipped += 1;
+            stats.shed += 1;
         }
     }
 }
@@ -614,6 +628,7 @@ impl People {
                 lost_recovered = new.recovered,
                 concealed = new.concealed,
                 skipped = new.skipped,
+                shed = new.shed,
                 undecodable = new.undecodable,
                 odd_sequence = new.odd_sequence,
                 "someone's sound had trouble"
@@ -639,6 +654,7 @@ fn difference(now: ReceiveStats, before: ReceiveStats) -> ReceiveStats {
         recovered: now.recovered - before.recovered,
         concealed: now.concealed - before.concealed,
         skipped: now.skipped - before.skipped,
+        shed: now.shed - before.shed,
         undecodable: now.undecodable - before.undecodable,
         odd_sequence: now.odd_sequence - before.odd_sequence,
         frames_with_voice: now.frames_with_voice - before.frames_with_voice,
@@ -971,7 +987,7 @@ mod tests {
         // The next arrival brings it to the target depth at the next pull.
         let depth = mixer.speakers[&(1, 0)].packets.len() + 1;
         assert_eq!(depth, mixer.depths.target, "{:?}", mixer.stats);
-        assert_eq!(mixer.stats.skipped, 8);
+        assert_eq!(mixer.stats.shed, 8);
         assert_eq!(mixer.stats.concealed + mixer.stats.late, 0);
     }
 
@@ -1078,5 +1094,36 @@ mod tests {
         }
         let voiced = (0..8).filter(|_| loud(&mixer.mix())).count();
         assert!(voiced >= 6);
+    }
+
+    #[test]
+    fn the_end_of_speech_is_not_trouble_but_a_gap_in_it_is() {
+        let packets = tone_packets(40, false);
+        let mut mixer = Mixer::new();
+        let mut sequence = 0;
+        let mut speak = |mixer: &mut Mixer, count: usize| {
+            for _ in 0..count {
+                mixer.push(1, sequence, &packets[usize::from(sequence)]).unwrap();
+                sequence += 1;
+            }
+        };
+        // Somebody says something and stops.
+        speak(&mut mixer, 10);
+        for _ in 0..20 {
+            mixer.mix();
+        }
+        assert_eq!(mixer.stats.concealed, 0, "{:?}", mixer.stats);
+        assert!(mixer.troubled().is_empty());
+        // Again, and this time a packet comes only after it was needed.
+        speak(&mut mixer, 10);
+        for _ in 0..11 {
+            mixer.mix();
+        }
+        speak(&mut mixer, 5);
+        for _ in 0..20 {
+            mixer.mix();
+        }
+        assert_eq!(mixer.stats.concealed, 1, "{:?}", mixer.stats);
+        assert_eq!(mixer.troubled().len(), 1);
     }
 }

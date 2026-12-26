@@ -5,11 +5,15 @@
 //! new one and keeps the previous as `kubecord.log.1`. It records what is
 //! needed to see afterwards how a call went; a busy hour of calls is a few
 //! hundred kilobytes. Detailed logging adds every media event and is far
-//! larger, so the file stops growing at [`MAX_BYTES`].
+//! larger, so what is kept has a limit, [`MAX_BYTES`]: past half of it the
+//! file begins anew, the full half becoming `kubecord.log.0`. What is lost is
+//! the oldest, never the newest, which is what somebody looks for after
+//! something went wrong. (It used to stop at the limit: a run of a few days
+//! had nothing of its last day.)
 
 use std::fs::File;
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
@@ -19,13 +23,15 @@ use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
 use tracing_subscriber::{EnvFilter, Layer, filter, fmt};
 
-/// The file stops growing here, whatever is being logged.
+/// The most one run's log takes, in its two parts, whatever is being logged.
 pub const MAX_BYTES: u64 = 20 * 1024 * 1024;
 
 static FILE_ENABLED: AtomicBool = AtomicBool::new(true);
 static DETAILED: AtomicBool = AtomicBool::new(false);
 static DIAGNOSTICS: AtomicBool = AtomicBool::new(false);
 static WRITTEN: AtomicU64 = AtomicU64::new(0);
+/// Of those, the ones in the file being written now.
+static IN_FILE: AtomicU64 = AtomicU64::new(0);
 static FILE: Mutex<Option<File>> = Mutex::new(None);
 
 /// Whether to log performance diagnostics: the main-thread watchdogs and the
@@ -55,6 +61,7 @@ pub(crate) fn copy_to_share() -> std::io::Result<PathBuf> {
     let mut text = format!("--- the run before ---{end}").into_bytes();
     text.extend(std::fs::read(log.with_file_name("kubecord.log.1")).unwrap_or_default());
     text.extend(format!("{end}--- this run ---{end}").bytes());
+    text.extend(std::fs::read(earlier_part(&log)).unwrap_or_default());
     text.extend(std::fs::read(&log)?);
     let copy = log.with_file_name("Kubecord log.txt");
     std::fs::write(&copy, text)?;
@@ -157,42 +164,77 @@ pub(crate) fn copy_to_desktop() -> std::io::Result<PathBuf> {
 /// owner should see. Never waits for another thread's line.
 #[cfg(all(target_os = "linux", target_env = "gnu"))]
 pub(crate) fn write_foreign(line: &str) {
-    if !FILE_ENABLED.load(Ordering::Relaxed) || WRITTEN.load(Ordering::Relaxed) >= MAX_BYTES {
+    if !FILE_ENABLED.load(Ordering::Relaxed) {
         return;
     }
     let mut line = [b"  library: ", &cleaned(line.as_bytes())[..]].concat();
     line.push(b'\n');
     for _ in 0..20 {
         if let Ok(mut file) = FILE.try_lock() {
-            if let Some(file) = file.as_mut() {
-                let _ = file.write_all(&line);
-                WRITTEN.fetch_add(line.len() as u64, Ordering::Relaxed);
-            }
+            append(&mut file, &line);
             return;
         }
         std::thread::sleep(std::time::Duration::from_millis(1));
     }
 }
 
-/// Writes to the log file, up to its size limit.
+/// Where the first half of a long run's log went.
+fn earlier_part(log: &Path) -> PathBuf {
+    log.with_file_name("kubecord.log.0")
+}
+
+/// Writes to the open log, beginning it anew when it is full.
+fn append(file: &mut Option<File>, bytes: &[u8]) {
+    let Some(open) = file.as_mut() else {
+        return;
+    };
+    let _ = open.write_all(bytes);
+    WRITTEN.fetch_add(bytes.len() as u64, Ordering::Relaxed);
+    let size = IN_FILE.fetch_add(bytes.len() as u64, Ordering::Relaxed) + bytes.len() as u64;
+    if size >= MAX_BYTES / 2
+        && let Some(path) = path()
+    {
+        IN_FILE.store(0, Ordering::Relaxed);
+        begin_anew(file, &path);
+    }
+}
+
+/// Sets the full log at `path` aside and starts an empty one there. If that
+/// cannot be done, the full one is emptied: the limit holds either way.
+fn begin_anew(file: &mut Option<File>, path: &Path) {
+    // Closed first: Windows does not rename a file that is open.
+    drop(file.take());
+    let _ = std::fs::rename(path, earlier_part(path));
+    *file = File::create(path).ok();
+    let _ = kc_core::paths::restrict(path);
+    if let Some(file) = file.as_mut() {
+        let _ = file.write_all(b"(what came before this is in kubecord.log.0)\n");
+    }
+}
+
+/// Makes the log of the run before `previous`: both its parts, in order.
+fn keep_previous(log: &Path, previous: &Path) {
+    let earlier = earlier_part(log);
+    let joined = std::fs::OpenOptions::new()
+        .append(true)
+        .open(&earlier)
+        .and_then(|mut earlier| std::io::copy(&mut File::open(log)?, &mut earlier));
+    let whole = if joined.is_ok() { &*earlier } else { log };
+    let _ = std::fs::rename(whole, previous);
+    let _ = std::fs::remove_file(&earlier);
+}
+
+/// Writes to the log file, within its size limit.
 struct FileWriter;
 
 impl Write for FileWriter {
     fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
         if FILE_ENABLED.load(Ordering::Relaxed)
-            && WRITTEN.load(Ordering::Relaxed) < MAX_BYTES
             && let Ok(mut file) = FILE.lock()
-            && let Some(file) = file.as_mut()
         {
             #[cfg(windows)]
             let bytes = &cleaned(bytes)[..];
-            let _ = file.write_all(bytes);
-            let total =
-                WRITTEN.fetch_add(bytes.len() as u64, Ordering::Relaxed) + bytes.len() as u64;
-            if total >= MAX_BYTES {
-                let _ =
-                    file.write_all(b"log size limit reached; nothing more is written this run\n");
-            }
+            append(&mut file, bytes);
         }
         // Always "written": logging must never fail the caller.
         Ok(bytes.len())
@@ -215,8 +257,9 @@ fn open_file() -> Option<File> {
     let path = path()?;
     let dir = path.parent()?;
     kc_core::paths::ensure_dir(dir).ok()?;
-    let _ = std::fs::rename(&path, dir.join("kubecord.log.1"));
+    keep_previous(&path, &dir.join("kubecord.log.1"));
     let file = File::create(&path).ok()?;
+    IN_FILE.store(0, Ordering::Relaxed);
     let _ = kc_core::paths::restrict(&path);
     Some(file)
 }
@@ -264,6 +307,35 @@ pub fn init() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_full_log_keeps_its_newest_lines() {
+        let dir = std::env::temp_dir().join(format!("kubecord-log-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("kubecord.log");
+        let mut file = File::create(&path).ok();
+        for part in ["first", "second", "third"] {
+            file.as_mut().unwrap().write_all(part.as_bytes()).unwrap();
+            begin_anew(&mut file, &path);
+        }
+        file.as_mut().unwrap().write_all(b"fourth").unwrap();
+        let read = |path: &Path| std::fs::read_to_string(path).unwrap();
+        // Two parts are all there ever are, and they are the latest two.
+        assert!(read(&earlier_part(&path)).ends_with("third"));
+        assert!(read(&path).ends_with("fourth"));
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2);
+        // The next launch keeps both as one, and starts with neither.
+        let previous = dir.join("kubecord.log.1");
+        keep_previous(&path, &previous);
+        let kept = read(&previous);
+        assert!(kept.contains("third") && kept.ends_with("fourth"), "{kept}");
+        assert!(!earlier_part(&path).exists());
+        // A short run has one part.
+        std::fs::write(&path, "short").unwrap();
+        keep_previous(&path, &previous);
+        assert_eq!(read(&previous), "short");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn a_log_can_be_sent_to_somebody() {

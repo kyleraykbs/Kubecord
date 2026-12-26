@@ -34,7 +34,7 @@ type Callback = Box<dyn FnOnce(&gdk::Texture)>;
 type FileCallback = Box<dyn FnOnce(Option<PathBuf>)>;
 
 /// Things kept up to a total size, the least recently used dropped first.
-struct Kept<T> {
+pub(crate) struct Kept<T> {
     most: usize,
     size: usize,
     turn: u64,
@@ -42,18 +42,18 @@ struct Kept<T> {
 }
 
 impl<T: Clone> Kept<T> {
-    fn new(most: usize) -> Self {
+    pub(crate) fn new(most: usize) -> Self {
         Self { most, size: 0, turn: 0, entries: HashMap::new() }
     }
 
-    fn get(&mut self, key: &str) -> Option<T> {
+    pub(crate) fn get(&mut self, key: &str) -> Option<T> {
         self.turn += 1;
         let (value, _, used) = self.entries.get_mut(key)?;
         *used = self.turn;
         Some(value.clone())
     }
 
-    fn put(&mut self, key: &str, value: T, size: usize) {
+    pub(crate) fn put(&mut self, key: &str, value: T, size: usize) {
         self.turn += 1;
         if let Some((_, old, _)) = self.entries.insert(key.to_owned(), (value, size, self.turn)) {
             self.size -= old;
@@ -135,9 +135,11 @@ impl ImageCache {
                     .borrow_mut()
                     .remove(&url)
                     .unwrap_or_default();
-                for callback in callbacks {
-                    callback(path.clone());
-                }
+                crate::stalls::step("a media file arrives", || {
+                    for callback in callbacks {
+                        callback(path.clone());
+                    }
+                });
                 // Free the slot this download held and start the next queued one.
                 inner
                     .file_active
@@ -282,40 +284,46 @@ impl ImageCache {
     pub(crate) fn set_animated_picture(&self, picture: &gtk::Picture, url: &str) {
         let weak = picture.downgrade();
         let debug_url = url.to_owned();
-        // Download to the disk cache under a `.gif` name (reuses dedup and the
-        // on-disk cache), then decode the bytes on the main thread.
+        // Downloaded to the disk cache under a `.gif` name (reuses dedup and
+        // the on-disk cache), then read on a worker thread: the disk can take
+        // a while. Only an animation's frames have to be made here.
         self.file(url, "gif", move |path| {
-            let Some(picture) = weak.upgrade() else {
-                return;
-            };
             let Some(path) = path else {
                 tracing::debug!(url = %debug_url, "animated picture: download failed");
                 return;
             };
-            let Ok(bytes) = std::fs::read(&path) else {
-                tracing::debug!(url = %debug_url, "animated picture: read failed");
-                return;
-            };
-            let gif = crate::animation::is_gif(&bytes);
-            let animation = gif.then(|| crate::animation::decode(&bytes)).flatten();
-            tracing::debug!(
-                url = %debug_url,
-                bytes = bytes.len(),
-                gif,
-                animated = animation.is_some(),
-                "animated picture decoded"
-            );
-            if let Some(animation) = animation {
-                // Multi-frame GIF: the player drives the picture and holds
-                // itself alive for the picture's lifetime (see `attach`). A
-                // single frame returns None, already painted as a still.
-                crate::animation::GifPlayer::attach(&picture, &animation);
-                return;
-            }
-            // Not an animated GIF: show it as a plain texture.
-            if let Some(texture) = decode_blocking(bytes) {
-                picture.set_paintable(Some(&texture));
-            }
+            glib::spawn_future_local(async move {
+                let read = gtk::gio::spawn_blocking(move || {
+                    let bytes = std::fs::read(&path).ok()?;
+                    Some(if crate::animation::is_gif(&bytes) { Err(bytes) } else { Ok(decode_blocking(bytes)) })
+                });
+                let Ok(Some(read)) = read.await else {
+                    tracing::debug!(url = %debug_url, "animated picture: read failed");
+                    return;
+                };
+                let Some(picture) = weak.upgrade() else {
+                    return;
+                };
+                crate::stalls::step("an animated picture arrives", || {
+                    let still = match read {
+                        // Multi-frame GIF: the player drives the picture and
+                        // holds itself alive for the picture's lifetime (see
+                        // `attach`). A single frame returns None, shown as a
+                        // still.
+                        Err(bytes) => match crate::animation::decode(&bytes) {
+                            Some(animation) => {
+                                crate::animation::GifPlayer::attach(&picture, &animation);
+                                return;
+                            }
+                            None => decode_blocking(bytes),
+                        },
+                        Ok(texture) => texture,
+                    };
+                    if let Some(texture) = still {
+                        picture.set_paintable(Some(&texture));
+                    }
+                });
+            });
         });
     }
 
@@ -339,9 +347,11 @@ impl Inner {
                 let started = Instant::now();
                 self.remember(&url, &texture);
                 let count = callbacks.len();
-                for callback in callbacks {
-                    callback(&texture);
-                }
+                crate::stalls::step("a picture arrives", || {
+                    for callback in callbacks {
+                        callback(&texture);
+                    }
+                });
                 crate::stalls::mark(
                     format!("image {}x{} shown in {count} place(s)", texture.width(), texture.height()),
                     Some(started.elapsed()),

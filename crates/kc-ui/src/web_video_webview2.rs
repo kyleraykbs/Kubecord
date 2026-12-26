@@ -127,7 +127,7 @@ pub(super) fn play(app: &Rc<AppState>, place: &Place, video: &WebVideo, link: &s
     match WebWindow::open(setup, events) {
         Ok(window) => {
             PLAYING.set(Some(Playing { number, link: link.to_owned(), window }));
-            window.load(video.page());
+            window.load(video.page(false, None));
             true
         }
         Err(error) => {

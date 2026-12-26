@@ -290,6 +290,11 @@ pub struct CapturePreferences {
     /// Open pictures, videos and GIFs over the window (dimmed behind),
     /// rather than in a window of their own.
     pub media_in_window: bool,
+    /// A website's video goes on in a corner of the window when its chat is
+    /// left.
+    pub mini_player: bool,
+    /// The volume videos start at (0 to 1): the one last chosen.
+    pub video_volume: f64,
     /// Height of the call above a DM's chat, in pixels.
     pub call_height: i32,
     /// Camera capture format: 0 automatic, 1 MJPEG, 2 raw.
@@ -534,6 +539,8 @@ impl Default for CapturePreferences {
             new_server_popup: true,
             new_device_alerts: true,
             media_in_window: true,
+            mini_player: true,
+            video_volume: 1.0,
             call_height: CALL_HEIGHT,
             camera_format: 0,
             self_preview: true,

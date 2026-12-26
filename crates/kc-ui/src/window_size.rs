@@ -13,9 +13,12 @@ use serde::{Deserialize, Serialize};
 const DEFAULT: (i32, i32) = (1280, 800);
 /// The share of the screen the first launch may take at most.
 const MOST_OF_SCREEN: f64 = 0.85;
+/// The first launch shows the channels beside a chat, however small the screen.
+const DEFAULT_LEAST: (i32, i32) = (720, 420);
 /// The smallest the window can be made (`interface_size.rs` sets it as the
-/// minimum, at the interface's size).
-pub(crate) const SMALLEST: (i32, i32) = (720, 420);
+/// minimum, at the interface's size): a chat or a call, whose buttons take the
+/// most, alone (see `narrow`).
+pub(crate) const SMALLEST: (i32, i32) = (500, 420);
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 struct Saved {
@@ -49,8 +52,8 @@ fn fitted(screen: Option<(i32, i32)>) -> (i32, i32) {
     };
     let most = |side: i32| (f64::from(side) * MOST_OF_SCREEN) as i32;
     (
-        DEFAULT.0.min(most(width)).max(SMALLEST.0),
-        DEFAULT.1.min(most(height)).max(SMALLEST.1),
+        DEFAULT.0.min(most(width)).max(DEFAULT_LEAST.0),
+        DEFAULT.1.min(most(height)).max(DEFAULT_LEAST.1),
     )
 }
 

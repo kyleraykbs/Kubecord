@@ -92,9 +92,7 @@ impl Volumes {
             kc_core::paths::ensure_dir(dir).map_err(|error| error.to_string())?;
         }
         let bytes = serde_json::to_vec_pretty(self).map_err(|error| error.to_string())?;
-        std::fs::write(&path, bytes).map_err(|error| error.to_string())?;
-        let _ = kc_core::paths::restrict(&path);
-        Ok(())
+        kc_core::paths::replace_file(&path, &bytes).map_err(|error| error.to_string())
     }
 }
 

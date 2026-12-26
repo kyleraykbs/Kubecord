@@ -398,7 +398,7 @@ dispatch; contains account data).
 - A webcam's MJPEG frame that loses a USB packet still arrives, shorter; `jpegdec` decodes it with garbage and gray from the hole on (a libjpeg warning, not an error). `kc_media::mjpeg::check` walks the entropy-coded data (Huffman codes, 64-coefficient blocks, end marker right after the last block) and a pad probe on `jpegdec name=mjpeg` (`guard_mjpeg`) drops damaged frames; `videorate` repeats the previous one. Frames it cannot walk (progressive, no DHT of their own) pass unchecked; if most of the last 60 frames fail, the check switches itself off.
 - PipeWire hands camera frames over in full-size buffers (1,843,200 bytes for 720p) with stale data after the JPEG, so "ends with FFD9" is not a usable truncation test.
 - MJPEG decodes to full-range YUV. The encoder input caps now carry `colorimetry=bt709` (bt601 below 720p), so `videoconvert` converts to limited range; before, Discord's decoder stretched the full-range picture and viewers saw it darker with crushed shadows.
-- `~/.cache/kubecord/kubecord.log` (previous run in `.log.1`, mode 0600) records info-level logs of every crate. kc-voice logs a "sent video" line every 5 s while sending: frames, kbit, dropped, nack_requested/nack_found, keyframe_requests, backlog_max_ms, loss_max_percent, remb_kbit. Far-end camera freezes that do not show in the self-preview are still undiagnosed; read this log after a call that had them.
+- `~/.cache/kubecord/kubecord.log` (previous run in `.log.1`, mode 0600) records info-level logs of every crate. kc-voice logs a "sent video" line once a minute while sending, and at once when something is wrong: frames, kbit, dropped, nack_requested/nack_found, keyframe_requests, backlog_max_ms, loss_max_percent, remb_kbit. Far-end camera freezes that do not show in the self-preview are still undiagnosed; read this log after a call that had them.
 
 ## Ping and the first call log (2026-11-18)
 
@@ -424,7 +424,7 @@ dispatch; contains account data).
 
 ## Logging switches, defaults and guidance (2026-11-18)
 
-- Logging lives in `kc-ui/src/logging.rs` (`kc_ui::logging::init()` from main): terminal as before; the file layer uses a dynamic filter and a writer capped at 20 MB per run. Prefs `log_to_file` (default on) and `log_detailed` (default off; adds debug from kc_voice, kc_media and kc_ui::session) apply live through `logging::configure`, called from `apply_devices`. Settings → Debug has the switches, this run's size and Open Folder. Normal logging measured 20 KB for a 7-minute session with several streams (about 170 KB/hour). `RUST_LOG`, when set, overrides both outputs.
+- Logging lives in `kc-ui/src/logging.rs` (`kc_ui::logging::init()` from main): terminal as before; the file layer uses a dynamic filter and a writer that keeps the newest 10 to 20 MB of a run (`kubecord.log.0` is its earlier part). Prefs `log_to_file` (default on) and `log_detailed` (default off; adds debug from kc_voice, kc_media and kc_ui::session) apply live through `logging::configure`, called from `apply_devices`. Settings → Debug has the switches, this run's size and Open Folder. Normal logging measured 20 KB for a 7-minute session with several streams (about 170 KB/hour). `RUST_LOG`, when set, overrides both outputs.
 - Defaults reviewed: Go Live delay 1 s (the user's choice: it evens out uneven capture; each loss-recovery keyframe waits that long in the delay queue), automatic bitrate lowered to 0.07 × pixels × fps, clamped 800-6000 kbit/s (1.9 Mbit/s at 720p30, 4.4 at 1080p30; the server's REMB for a stream was 4.2), keyframes on demand in `VideoSettings::default` too. Every quality row carries a subtitle saying what it trades and what to leave alone.
 
 ## Camera plus Go Live together (2026-11-18)
@@ -2252,3 +2252,81 @@ not yet in a real one.
 - `AppModel.viewing` holds the open picture or video, not the chat's composable: a tapped notification has to take it away, and Home's sideways drag is off meanwhile.
 - `json` leaves default values out when writing: a field Rust reads back needs `#[serde(default)]`.
 - Read out: an icon's name belongs on what is tapped, not on the picture in it, which is not there until loaded. `Face`'s letters are never read.
+
+## YouTube under our own controls, and the mini player (2026-12-26)
+
+- At the 420 px of a chat preview YouTube's own controls (title, "More videos", share, logo) cover most of the picture, paused above all. On Linux its player is now loaded with `controls=0` and driven through its player API (`postMessage`, `ask` in the page of `web_video.rs`). `site_stream.rs` makes a `GtkMediaStream` of it, so `video_controls::Player` works on it as on any video (`Player::over`).
+- An advert, a consent question or an error must get the clicks. There is no word from the API for them, but the video's time stands still meanwhile: `SiteStream::is_ours` is false until the time has moved, and when it stops moving for 2.5 s while playing; then the controls step aside (`set_hands_off`). Not seen with a real advert: none came up in testing.
+- The still stays until the time moves, and returns at the end (YouTube shows suggestions there). After a seek YouTube shows its title for about 3 s; nothing turns that off.
+- `loadModule("captions")` / `unloadModule` turn captions on and off, `setPlaybackRate` works. Quality cannot be asked for: YouTube picks it from the size.
+- `mini_player.rs`: a playing video moves to a corner of the window when its row goes (`mini_player` setting). Go to Message brings it back. Never give what is moved about a `gtk::Picture` as an overlay's main child: it asks for the picture's own size.
+- The page's content policy forbids `eval`: give `KUBECORD_WEB_STEPS` scripts as `run:@<file>`. `KUBECORD_VIDEO_STATS=1` prints size, frames and drops each second. Measured: 854x480 at 30 fps in the chat, no drops, 1280x720 and up in full screen.
+- yt-dlp is now often refused by YouTube ("Sign in to confirm you're not a bot"), so it can only be what comes after the site's player.
+- An ordinary video on its still: the still shows until the first picture is there (`UriStream::snapshot`).
+- A video that never starts (black, `prepared: false`; YouTube: buffered, at 0.0) in a hidden test session: no sound output. Without WirePlumber the sink never gets a device and the pipeline waits for it, in the site's player as well. Wait for `pactl info` before starting the program; under load a second is not enough. `KUBECORD_DEMO=web-video` with a `file://` link, `inline:0` and `state` shows where a video is.
+- Vimeo is no longer known (2026-12-26): its player stayed black or asked for a browser check in WebKitGTK, and nobody here uses it.
+
+## Calls and streams, from a day's log (2026-12-26)
+
+From one run's log of 2026-12-25/26 (it filled its 20 MB in a day, 124,812 of its lines being one per NACK).
+
+- `encryption failed, no ratchet`: everybody else had left. The server then starts a new group (op 24, epoch 1), which has no key until somebody joins; davey's `is_ready` stays true, `can_encrypt` does not. Frames are now held (`Outgoing::Held`), one line at each end, and a keyframe is asked for when a key is there again. DAVE version 0 (a downgrade, op 21) is not followed on the sending side: it would turn end-to-end encryption off in the middle of a call without a word. To support it, show it in the call first. Before a call's first group exists we do too, as we always have.
+- `Encrypted frame is too small`: about a second of Opus frames under 11 bytes, unencrypted, all at once after a join. Silence; dropped as before, without a warning each.
+- `encoded stream frame gap`: a still screen gives one frame a second, so only gaps over 1.5 s are logged. `video RTP pacing backlog` of 200 to 400 ms: a keyframe of 150 to 280 KB each 1024 frames, the most the VA encoder goes without one.
+- The Go Live was asked for 0.4 to 0.6 packets again per frame for four hours, nearly always a frame's first or second, repaired at once; the camera beside it 1,335 times in 158,678 frames. The cause is NOT known. The bitrate controller took it for a bad line and held the stream at 20 fps. `adapt.rs` now blames the line when cutting does not lower the loss, also at the floor.
+- A voice server's close code during the handshake is passed on (4006 was retried five times with the same dead session). 30 s without a word from it counts as closed. A packet the system refuses to send no longer ends the call. Microphone sound queued while connecting is dropped, not sent late in one burst.
+- A microphone or output that fails (device pulled, sound server restarted) is tried again for as long as the call lasts. `autoaudiosrc` without a sound server plays a silent `audiotestsrc` and reports nothing. Test: `scripts/with-own-sound cargo test -p kc-media sound_server -- --ignored --nocapture`; it has a PulseAudio of its own.
+- `kc-voice/src/server_tests.rs` is a voice server for tests, on `ws://` (`cfg!(test)`).
+- `kubecord.log` keeps its newest: at 10 MB it becomes `kubecord.log.0` and a new one begins.
+- `cargo test -p kc-app` alone builds without the `gstreamer` feature, and `local_preview_starts_on_a_keyframe...` then always fails; test it together with `-p kc-ui`.
+
+## The core read through (2026-12-26)
+
+- `MessageBuffer::opened`: a channel no page of history was loaded into keeps
+  30 messages. A session of 33 hours had 17,000 in 284 channels, nearly all
+  never opened, and its heap grew with them (about 18 KB a message overnight,
+  pictures left out).
+- A second READY (no resume) empties the channels not opened yet. Opened ones
+  still miss what was sent in between: kc-ui never fetches again what is in
+  `Session::fetched`; kc-android's `after_ready` clears it.
+- Your own message is applied twice, from the gateway and as the answer to
+  sending it, in either order. The second changes nothing. Deleted ids are
+  remembered (`State::gone`, the last 512): a page asked for before a delete
+  still has the message.
+- wreq gives every connection a TCP keepalive (15 s) and `TCP_USER_TIMEOUT`
+  (30 s), so a request on a dead network fails by itself, without a timeout
+  of ours. Its `read_timeout` also counts the time the reader takes between
+  two reads, and `timeout` the whole body: neither suits a video read as fast
+  as it plays (`cdn::answered` instead).
+- Files are saved with `kc_core::paths::replace_file` (a new file, then a
+  rename): `std::fs::write` empties the old file first, and on a full disk
+  that is what stays.
+- kc-gateway's tests can run a gateway on this machine: a `Session` with an id
+  and a `ws://` resume URL connects there.
+
+## What held the window, and what it kept (2026-12-26)
+
+- `the window was held` now says `cpu_ms` and `page_ins` (of the main thread):
+  a long turn with little `cpu_ms` waited for the disk or for swap, one with
+  much worked. `after` is the last input before it. Time in no named step is
+  `unnamed`, and the watchdog writes the place down again at 200, 400, 800 ms.
+- A button in a popover whose handler holds that popover keeps both for ever.
+  `leaks.rs` empties each closed popover and dialog that is out of the window.
+  One that is shown again with its contents needs `leaks::keep`; a
+  `MenuButton`'s menu goes through `leaks::menu_when_opened`. Handlers on a
+  widget must not hold that widget either (use `gesture.widget()`).
+  `KUBECORD_DEMO=leaks` counts what is left (`KUBECORD_LEAKS="20 Settings"`
+  for one part, more often). The heap grows in it from Mesa's software
+  shaders: use `GSK_RENDERER=cairo` to read its KB. `AdwInlineViewSwitcher`
+  leaks a few widgets itself. AdwDialog says `closed` while it still has its
+  parent (it fades out after): watch `parent`.
+- GtkIconTheme reads every theme's folders again (150 to 260 ms) if one of
+  them changed, at the first lookup five seconds after the last.
+  `icon_available` keeps its answers until the theme says it changed.
+- A server's channel list is changed in place, row by row
+  (`KUBECORD_DEMO=channel-list` compares it with one made anew).
+- A `Message` in the store is 1.6 to 3.6 KB; 17,000 are about 45 MB.
+- Under 880 px the lists step aside (`narrow.rs`), under 640 the members lie
+  over the chat; `KUBECORD_DEMO=narrow` checks it. The dev shell has no icon
+  theme with every icon, so its buttons show as text and are wider: add one to
+  XDG_DATA_DIRS for a screenshot.

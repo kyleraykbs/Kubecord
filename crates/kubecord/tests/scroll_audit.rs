@@ -131,3 +131,20 @@ fn no_message_keeps_blank_space_under_its_text() {
 fn nor_where_nothing_waiting_for_a_free_moment_gets_one() {
     demo("row-heights", 60, &[("KUBECORD_AUDIT_STARVED", "1"), ("KUBECORD_AUDIT_BUSY", "45")]);
 }
+
+#[test]
+fn a_change_in_a_servers_channel_list_makes_only_its_own_rows_anew() {
+    demo("channel-list", 60, &[]);
+}
+
+/// Menus, dialogs and channels are freed once closed.
+#[test]
+fn what_is_closed_is_let_go_of() {
+    demo("leaks", 60, &[("GSK_RENDERER", "cairo")]);
+}
+
+/// The lists and the chat take turns in a window too narrow for both.
+#[test]
+fn a_narrow_window_fits() {
+    demo("narrow", 60, &[]);
+}

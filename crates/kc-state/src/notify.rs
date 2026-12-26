@@ -198,13 +198,6 @@ impl State {
         let Some(channel) = self.channels.get(&channel_id) else {
             return false;
         };
-        // A thread's channel's category.
-        if let Some(parent) = channel.parent_id
-            && channel.kind.is_thread()
-            && self.is_muted(parent)
-        {
-            return true;
-        }
         channel
             .guild_id
             .is_some_and(|guild_id| self.guild_muted(guild_id))

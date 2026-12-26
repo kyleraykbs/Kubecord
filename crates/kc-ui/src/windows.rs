@@ -67,7 +67,12 @@ impl AppState {
                 && let Some(window) = target.upgrade()
                 && window.visible_dialog().is_none()
             {
-                window.close();
+                // Out of the full screen first.
+                if window.is_fullscreen() {
+                    window.unfullscreen();
+                } else {
+                    window.close();
+                }
                 return glib::Propagation::Stop;
             }
             glib::Propagation::Proceed

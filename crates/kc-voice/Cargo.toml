@@ -25,3 +25,7 @@ uuid.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 socket2 = "0.6"
+
+# A made-up voice server for the tests; the version wreq uses already.
+[dev-dependencies]
+tokio-tungstenite = "0.29"

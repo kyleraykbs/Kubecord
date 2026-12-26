@@ -14,6 +14,7 @@ mod app_forms;
 mod captcha;
 mod channel_drag;
 mod channel_settings;
+mod channel_list_audit;
 mod chat;
 mod chat_select;
 mod code;
@@ -61,6 +62,8 @@ mod image_viewer;
 mod interactions;
 mod interface_size;
 mod images;
+mod leaks;
+mod narrow;
 mod live;
 #[cfg(all(target_os = "linux", target_env = "gnu"))]
 mod library_messages;
@@ -75,6 +78,8 @@ mod media_menu;
 mod media_overlay;
 mod media_proxy;
 mod media_stream;
+#[cfg(all(not(windows), feature = "activities"))]
+mod mini_player;
 mod members;
 mod heavy;
 mod memory;
@@ -127,6 +132,9 @@ mod video_setup;
 mod view_raw;
 mod voice;
 mod who_reacted;
+#[cfg(any(windows, feature = "activities"))]
+#[cfg_attr(windows, allow(dead_code))]
+mod site_stream;
 mod web_video;
 mod widgets;
 mod windows;

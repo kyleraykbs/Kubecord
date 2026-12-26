@@ -897,14 +897,16 @@ impl AppState {
             }
             "web-video" => {
                 // Links whose sites have a player of their own
-                // (KUBECORD_WEB_VIDEOS, `link|player` with spaces between).
+                // (KUBECORD_WEB_VIDEOS, `link|player` with spaces between; a
+                // `file://` one is a video sent as a file).
                 // KUBECORD_WEB_STEPS says what happens when (`2:play:0`,
-                // seconds first): `play:<n>` clicks the n-th, `react:<n>`
+                // seconds first): `play:<n>` clicks the n-th,
+                // `inline:<n>` plays a file in the chat, `react:<n>`
                 // draws its message anew, `press:<tooltip>` clicks a button,
-                // `hover` shows the player's buttons, `run:<script>` runs in the
-                // player's page, `state` prints where
+                // `hover` shows the player's buttons, `run:<script>` (or
+                // `run:@<file>`) runs in the player's page, `state` prints where
                 // it is, `channel` opens another, `shot:<file>` saves every
-                // window.
+                // window, `quit` ends the program.
                 let links = std::env::var("KUBECORD_WEB_VIDEOS").unwrap_or_else(|_| {
                     "https://www.youtube.com/watch?v=aqz-KE-bpKQ|https://www.youtube.com/embed/aqz-KE-bpKQ".to_owned()
                 });
@@ -917,6 +919,14 @@ impl AppState {
                         "thumbnail": {"url": "https://i.ytimg.com/vi/aqz-KE-bpKQ/maxresdefault.jpg", "width": 1280, "height": 720},
                         "video": {"url": player, "width": 1280, "height": 720}
                     }]);
+                    if link.starts_with("file://") {
+                        linked["content"] = json!("");
+                        linked["embeds"] = json!([]);
+                        linked["attachments"] = json!([{
+                            "id": "901", "filename": "clip.mp4", "size": 300000, "url": link, "proxy_url": "",
+                            "content_type": "video/mp4", "width": 1280, "height": 720
+                        }]);
+                    }
                     store.apply("MESSAGE_CREATE", &linked);
                     ids.push(linked["id"].as_str().and_then(|id| id.parse::<Snowflake>().ok()));
                 }
@@ -925,7 +935,7 @@ impl AppState {
                 for step in steps.split(',') {
                     let Some((after, what)) = step.split_once(':') else { continue };
                     let (Ok(after), what) = (after.trim().parse::<f64>(), what.to_owned()) else { continue };
-                    let (app, ids, store, general) = (self.clone(), ids.clone(), store.clone(), general.clone());
+                    let (app, ids, store, general, links) = (self.clone(), ids.clone(), store.clone(), general.clone(), links.clone());
                     glib::timeout_add_local_once(Duration::from_secs_f64(after), move || {
                         eprintln!("demo: {after}s {what}");
                         let (what, with) = what.split_once(':').unwrap_or((&what, ""));
@@ -947,6 +957,17 @@ impl AppState {
                                     click.emit_by_name::<()>("released", &[&1i32, &10.0f64, &10.0f64]);
                                 }
                             }
+                            // In the chat, not in the viewer.
+                            "inline" => {
+                                let frame = descendants::<gtk::Overlay>(&window)
+                                    .into_iter()
+                                    .filter(|frame| frame.has_css_class("kc-video-frame"))
+                                    .nth(number);
+                                if let (Some(frame), Some(link)) = (frame, links.split_whitespace().nth(number)) {
+                                    let source = crate::video_player::InlineSource::Direct(link.to_owned());
+                                    app.play_inline(&frame, Vec::new(), source, link.to_owned());
+                                }
+                            }
                             "react" => {
                                 let Some(message) = ids.get(number).copied().flatten() else { return };
                                 store.apply("MESSAGE_REACTION_ADD", &json!({
@@ -966,16 +987,15 @@ impl AppState {
                                 }
                             }
                             "hover" => {
-                                // As with the pointer over the video.
-                                let stop = descendants::<gtk::Button>(&window)
-                                    .into_iter()
-                                    .find(|button| button.tooltip_text().as_deref() == Some("Stop"));
-                                if let Some(buttons) = stop.and_then(|button| button.parent()) {
-                                    buttons.set_visible(true);
-                                }
+                                #[cfg(all(not(windows), feature = "activities"))]
+                                crate::web_video::demo_hover();
                             }
                             #[cfg(any(windows, feature = "activities"))]
-                            "run" => crate::web_video::demo_run(with),
+                            "run" => match with.strip_prefix('@').map(std::fs::read_to_string) {
+                                Some(Ok(script)) => crate::web_video::demo_run(&script),
+                                Some(Err(error)) => eprintln!("demo: {with}: {error}"),
+                                None => crate::web_video::demo_run(with),
+                            },
                             "channel" => {
                                 let other = store.read(|state| {
                                     state
@@ -997,24 +1017,57 @@ impl AppState {
                                     .filter(|frame| frame.has_css_class("kc-inline-playing"))
                                     .count();
                                 eprintln!(
-                                    "demo: playing in the chat: {playing}, windows: {}, web processes: {}",
+                                    "demo: playing in the chat: {playing}, windows: {}, full screen: {}, web processes: {}",
                                     gtk::Window::list_toplevels().len(),
+                                    gtk::Window::list_toplevels()
+                                        .iter()
+                                        .filter_map(|window| window.downcast_ref::<gtk::Window>())
+                                        .filter(|window| window.is_fullscreen())
+                                        .count(),
                                     web_processes()
                                 );
-                            }
-                            "shot" => {
-                                for (index, window) in gtk::Window::list_toplevels()
-                                    .into_iter()
-                                    .filter_map(|window| window.downcast::<gtk::Window>().ok())
-                                    .filter(|window| window.is_visible())
-                                    .enumerate()
+                                for player in gtk::Window::list_toplevels()
+                                    .iter()
+                                    .flat_map(descendants::<crate::video_controls::Player>)
                                 {
-                                    let path = format!("{with}-{index}.png");
-                                    if let Err(error) = crate::app::save_window_png(&window, std::path::Path::new(&path)) {
-                                        eprintln!("demo: {path}: {error}");
-                                    }
+                                    let Some(stream) = player.media_stream() else { continue };
+                                    eprintln!(
+                                        "demo: a video at {:.1}s of {:.1}s, {}x{}, playing: {}, prepared: {}, error: {:?}",
+                                        stream.timestamp() as f64 / 1e6,
+                                        stream.duration() as f64 / 1e6,
+                                        stream.intrinsic_width(),
+                                        stream.intrinsic_height(),
+                                        stream.is_playing(),
+                                        stream.is_prepared(),
+                                        stream.error().map(|error| error.to_string())
+                                    );
                                 }
                             }
+                            "shot" => {
+                                // Between two frames there may be nothing to
+                                // draw from: tried again then.
+                                let (path, tries) = (with.to_owned(), std::cell::Cell::new(0));
+                                glib::timeout_add_local(Duration::from_millis(60), move || {
+                                    let mut whole = true;
+                                    for (index, window) in gtk::Window::list_toplevels()
+                                        .into_iter()
+                                        .filter_map(|window| window.downcast::<gtk::Window>().ok())
+                                        .filter(|window| window.is_visible())
+                                        .enumerate()
+                                    {
+                                        let path = format!("{path}-{index}.png");
+                                        if let Err(error) = crate::app::save_window_png(&window, std::path::Path::new(&path)) {
+                                            whole = false;
+                                            if tries.get() == 20 {
+                                                eprintln!("demo: {path}: {error}");
+                                            }
+                                        }
+                                    }
+                                    tries.set(tries.get() + 1);
+                                    if whole || tries.get() > 20 { glib::ControlFlow::Break } else { glib::ControlFlow::Continue }
+                                });
+                            }
+                            "quit" => std::process::exit(0),
                             _ => eprintln!("demo: no such step"),
                         }
                     });
@@ -2584,6 +2637,12 @@ impl AppState {
             }
             // `scroll-audit`: see `scroll_audit`.
             "scroll-audit" => self.scroll_audit(&store),
+            // `leaks`: see there.
+            "leaks" => self.demo_leaks(&store, (GENERAL, DM, ADA)),
+            // `narrow`: see there.
+            "narrow" => self.demo_narrow(&store, GENERAL, DM),
+            // `channel-list`: see `channel_list_audit`.
+            "channel-list" => self.demo_channel_list(&store),
             // `windows`, `heavy`: see `heavy`.
             "windows" => self.demo_windows(),
             "heavy" => self.demo_heavy(account, &store),

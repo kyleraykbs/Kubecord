@@ -13,6 +13,23 @@ use gtk::prelude::*;
 
 use crate::shell::AppState;
 
+/// Loads what plays a GIF or a video, for a thread at the start: the first one
+/// in a chat held the window for up to 0.9 s while it was read from the disk.
+#[cfg(not(windows))]
+pub(crate) fn warm() {
+    if kc_media::init().is_err() {
+        return;
+    }
+    const PARTS: [&str; 12] = [
+        "playbin", "uridecodebin", "decodebin", "typefind", "filesrc", "qtdemux", "matroskademux", "h264parse",
+        "avdec_h264", "videoconvert", "autoaudiosink", "gtk4paintablesink",
+    ];
+    for part in PARTS {
+        // Only its plugin: an element of GTK's is made on GTK's thread.
+        let _ = gst::ElementFactory::find(part).map(|part| part.load());
+    }
+}
+
 /// A muted, looping playbin that renders into a `GdkPaintable`.
 pub(crate) struct LoopingVideo {
     pipeline: gst::Element,

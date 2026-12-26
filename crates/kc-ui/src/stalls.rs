@@ -3,7 +3,11 @@
 //! a hang while it still lasts, from a thread that watches. While a smooth
 //! scroll glides, frames that come late are counted too.
 //!
-//! Work worth suspecting leaves a [`mark`] or runs as a [`step`].
+//! Work worth suspecting leaves a [`mark`] or runs as a [`step`]; what none of
+//! them covers is told as `unnamed`, and `after` says what the user did in that
+//! turn. `cpu_ms` far below `ms` means the window waited rather than worked:
+//! `page_ins` then counts the pieces of memory (of the program, its libraries or
+//! what it keeps) that had to come back from the disk or from swap first.
 
 use std::borrow::Cow;
 use std::cell::RefCell;
@@ -23,6 +27,7 @@ pub(crate) fn mark(what: impl Into<Cow<'static, str>>, took: Option<Duration>) {
     let what = what.into();
     LOOP.with(|own| {
         let Ok(mut own) = own.try_borrow_mut() else { return };
+        own.covered.add(Instant::now(), took);
         // Many short ones add up as well.
         if let Some((_, sum, times)) = own.done.iter_mut().find(|(known, ..)| *known == what) {
             *sum += took;
@@ -71,10 +76,70 @@ struct Minute {
     named: u32,
 }
 
+/// The parts of a turn that some mark or step stands for: one within another
+/// counts once.
+#[derive(Default)]
+struct Covered(Vec<(Instant, Instant)>);
+
+impl Covered {
+    /// What took `took` until `end`. They come in the order they end.
+    fn add(&mut self, end: Instant, took: Duration) {
+        let mut start = end.checked_sub(took).unwrap_or(end);
+        while let Some((other, _)) = self.0.pop_if(|(_, until)| *until > start) {
+            start = start.min(other);
+        }
+        // Not without end in a turn of very many.
+        if self.0.len() < 1000 {
+            self.0.push((start, end));
+        }
+    }
+
+    fn sum(&self) -> Duration {
+        self.0.iter().map(|(start, end)| *end - *start).sum()
+    }
+}
+
+/// What the main thread has used since it began.
+#[derive(Clone, Copy, Default)]
+struct Used {
+    cpu: Duration,
+    page_ins: u64,
+}
+
+impl Used {
+    #[cfg(target_os = "linux")]
+    fn now() -> Option<Self> {
+        let mut usage = std::mem::MaybeUninit::<libc::rusage>::zeroed();
+        // SAFETY: fills the structure it is given.
+        let usage = unsafe {
+            if libc::getrusage(libc::RUSAGE_THREAD, usage.as_mut_ptr()) != 0 {
+                return None;
+            }
+            usage.assume_init()
+        };
+        let time = |time: libc::timeval| Duration::from_secs(time.tv_sec as u64) + Duration::from_micros(time.tv_usec as u64);
+        Some(Self { cpu: time(usage.ru_utime) + time(usage.ru_stime), page_ins: usage.ru_majflt as u64 })
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn now() -> Option<Self> {
+        None
+    }
+
+    fn since(self, before: Self) -> Self {
+        Self { cpu: self.cpu.saturating_sub(before.cpu), page_ins: self.page_ins.saturating_sub(before.page_ins) }
+    }
+}
+
 #[derive(Default)]
 struct Loop {
     /// What was done in this turn, and how long it took.
     done: Vec<Done>,
+    covered: Covered,
+    /// What the user did that this turn answers.
+    input: Option<&'static str>,
+    /// What was used until the end of the last turn: nothing is while waiting.
+    used: Used,
     minute: Minute,
     /// Every turn over 16 ms, for the demo that asks for them.
     collected: Option<Vec<f32>>,
@@ -163,20 +228,22 @@ pub(crate) fn watch() {
     let watching = std::thread::Builder::new().name("kc-watchdog".to_owned()).spawn(move || {
         let mut told = 0;
         #[cfg(all(target_os = "linux", target_env = "gnu"))]
-        let (mut placed, mut minute, mut places) = (0, Instant::now(), 0);
+        let (mut placed, mut minute, mut places) = ((0, 0), Instant::now(), 0);
         loop {
             let slept = Instant::now();
             std::thread::sleep(Duration::from_millis(100));
             // This thread held up too: the whole computer is busy.
             let late_ms = slept.elapsed().as_millis() as u64 - 100;
             let turn = TURN.load(Ordering::Relaxed);
-            if turn == 0 || turn == told {
+            if turn == 0 {
                 continue;
             }
             let ms = (began().elapsed().as_millis() as u64).saturating_sub(turn);
             #[cfg(all(target_os = "linux", target_env = "gnu"))]
-            if ms >= PLACE.as_millis() as u64 && turn != placed {
-                placed = turn;
+            // Again when it has lasted twice as long: a hang of a second is
+            // seldom one thing.
+            if ms >= if placed.0 == turn { placed.1 * 2 } else { PLACE.as_millis() as u64 } {
+                placed = (turn, ms);
                 if minute.elapsed() >= Duration::from_secs(60) {
                     (minute, places) = (Instant::now(), 0);
                 }
@@ -187,7 +254,7 @@ pub(crate) fn watch() {
                     tracing::info!(ms, place, "the window is held here");
                 }
             }
-            if ms >= HANG.as_millis() as u64 && TURN.load(Ordering::Relaxed) == turn {
+            if ms >= HANG.as_millis() as u64 && turn != told && TURN.load(Ordering::Relaxed) == turn {
                 told = turn;
                 let step = STEP.load(Ordering::Relaxed);
                 let steps = STEPS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -203,7 +270,9 @@ pub(crate) fn watch() {
 
 /// Times the frames of every window but `main`, whose chat does its own.
 pub(crate) fn watch_windows(main: &impl IsA<gtk::Window>) {
-    let main = main.clone().upcast::<gtk::Window>().downgrade();
+    let main = main.clone().upcast::<gtk::Window>();
+    note_input(&main);
+    let main = main.downgrade();
     let seen: std::rc::Rc<RefCell<Vec<glib::WeakRef<gtk::Window>>>> = std::rc::Rc::default();
     let look = move || {
         let mut seen = seen.borrow_mut();
@@ -215,6 +284,7 @@ pub(crate) fn watch_windows(main: &impl IsA<gtk::Window>) {
                 continue;
             }
             seen.push(window.downgrade());
+            note_input(&window);
             if window.is_realized() {
                 time_frames(&window);
             }
@@ -230,6 +300,33 @@ pub(crate) fn watch_windows(main: &impl IsA<gtk::Window>) {
             glib::ControlFlow::Break
         });
     });
+}
+
+/// Notes what the user does in `window`, for the turn that answers it: most
+/// slow answers to a click are in handlers nobody thought of giving a name.
+fn note_input(window: &gtk::Window) {
+    use gtk::gdk::EventType;
+    let controller = gtk::EventControllerLegacy::new();
+    controller.set_propagation_phase(gtk::PropagationPhase::Capture);
+    controller.connect_event(|_, event| {
+        let what = match event.event_type() {
+            EventType::ButtonPress | EventType::ButtonRelease => "a click",
+            EventType::KeyPress | EventType::KeyRelease => "a key",
+            EventType::Scroll => "a scroll",
+            EventType::MotionNotify | EventType::EnterNotify | EventType::LeaveNotify => "the pointer moving",
+            EventType::FocusChange => "the focus changing",
+            _ => "other input",
+        };
+        LOOP.with(|own| {
+            if let Ok(mut own) = own.try_borrow_mut()
+                && !matches!(own.input, Some("a click" | "a key"))
+            {
+                own.input = Some(what);
+            }
+        });
+        glib::Propagation::Proceed
+    });
+    window.add_controller(controller);
 }
 
 fn time_frames(window: &gtk::Window) {
@@ -271,17 +368,28 @@ fn end_turn() {
 
 impl Loop {
     fn end_turn(&mut self, took: Duration) {
+        let now = Used::now().unwrap_or_default();
+        let used = now.since(std::mem::replace(&mut self.used, now));
         if took >= HELD {
             self.minute.turns.push(took.as_secs_f32() * 1000.0);
             if self.minute.named < NAMED || took >= HANG {
                 self.minute.named += 1;
-                tracing::info!(ms = took.as_millis() as u64, by = named(&self.done), "the window was held");
+                tracing::info!(
+                    ms = took.as_millis() as u64,
+                    cpu_ms = cfg!(target_os = "linux").then_some(used.cpu.as_millis() as u64),
+                    page_ins = cfg!(target_os = "linux").then_some(used.page_ins),
+                    by = named(&self.done, took.saturating_sub(self.covered.sum())),
+                    after = self.input,
+                    "the window was held"
+                );
             }
         }
         if let Some(all) = self.collected.as_mut().filter(|_| took >= Duration::from_millis(16)) {
             all.push(took.as_secs_f32() * 1000.0);
         }
         self.done.clear();
+        self.covered.0.clear();
+        self.input = None;
         let since = *self.minute.since.get_or_insert_with(Instant::now);
         if since.elapsed() >= Duration::from_secs(60) {
             if !(self.minute.turns.is_empty() && self.minute.gaps.is_empty()) {
@@ -306,11 +414,12 @@ fn short(what: &str) -> &str {
     what.rsplit("::").next().unwrap_or(what)
 }
 
-/// The longest of what was done, at most six: "paint 31 in 2, layout 12".
-fn named(done: &[Done]) -> String {
+/// The longest of what was done, at most six, and what is left without a
+/// name: "paint 31 in 2, layout 12, unnamed 20".
+fn named(done: &[Done], rest: Duration) -> String {
     let mut longest: Vec<&Done> = done.iter().filter(|(_, took, _)| took.as_millis() > 0).collect();
     longest.sort_by_key(|(_, took, _)| std::cmp::Reverse(*took));
-    let parts: Vec<String> = longest
+    let mut parts: Vec<String> = longest
         .iter()
         .take(6)
         .map(|(what, took, times)| {
@@ -318,7 +427,13 @@ fn named(done: &[Done]) -> String {
             format!("{} {}{times}", short(what), took.as_millis())
         })
         .collect();
-    if parts.is_empty() { "something unnamed".to_owned() } else { parts.join(", ") }
+    if parts.is_empty() {
+        return "something unnamed".to_owned();
+    }
+    if rest >= Duration::from_millis(10) {
+        parts.push(format!("unnamed {}", rest.as_millis()));
+    }
+    parts.join(", ")
 }
 
 #[cfg(test)]
@@ -342,9 +457,39 @@ mod tests {
     fn a_turn_is_put_down_to_what_took_longest() {
         let ms = Duration::from_millis;
         let done = [(Cow::from("layout"), ms(12), 1), (Cow::from("paint"), ms(31), 2), (Cow::from("quick"), ms(0), 1)];
-        assert_eq!(named(&done), "paint 31 in 2, layout 12");
-        assert_eq!(named(&[]), "something unnamed");
+        assert_eq!(named(&done, ms(3)), "paint 31 in 2, layout 12");
+        assert_eq!(named(&done, ms(20)), "paint 31 in 2, layout 12, unnamed 20");
+        assert_eq!(named(&[], ms(60)), "something unnamed");
         assert_eq!(short("kc_ui::chat::<impl kc_ui::shell::AppState>::load_older::{{closure}}::{{closure}}"), "load_older");
+    }
+
+    #[test]
+    fn a_step_within_another_counts_once() {
+        let ms = Duration::from_millis;
+        let start = Instant::now();
+        let mut covered = Covered::default();
+        // "messages" of 40 ms, with 10 ms of "rows" and 5 ms of "old rows" in it.
+        covered.add(start + ms(20), ms(10));
+        covered.add(start + ms(30), ms(5));
+        covered.add(start + ms(45), ms(40));
+        assert_eq!(covered.sum(), ms(40));
+        // And one after it.
+        covered.add(start + ms(70), ms(20));
+        assert_eq!(covered.sum(), ms(60));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn waiting_is_told_from_working() {
+        let before = Used::now().unwrap();
+        std::thread::sleep(Duration::from_millis(30));
+        let waited = Used::now().unwrap().since(before).cpu;
+        assert!(waited < Duration::from_millis(15), "{waited:?}");
+        let began = Instant::now();
+        while began.elapsed() < Duration::from_millis(40) {
+            std::hint::black_box((0..1000).sum::<u64>());
+        }
+        assert!(Used::now().unwrap().since(before).cpu > waited);
     }
 
     #[gtk::test]
