@@ -1507,6 +1507,16 @@ mod tests {
     /// Generous bound for the pathological-input tests in a debug build.
     const QUICK: Duration = Duration::from_secs(2);
 
+    /// How long this thread has worked, so that a machine busy with other
+    /// things does not make the parser look slow.
+    fn worked() -> Duration {
+        static BEGAN: std::sync::LazyLock<Instant> = std::sync::LazyLock::new(Instant::now);
+        std::fs::read_to_string("/proc/thread-self/schedstat")
+            .ok()
+            .and_then(|times| times.split(' ').next()?.parse().ok())
+            .map_or_else(|| BEGAN.elapsed(), Duration::from_nanos)
+    }
+
     struct Names;
 
     impl Resolver for Names {
@@ -2593,7 +2603,7 @@ mod tests {
 
     #[test]
     fn pathological_asterisks_finish_quickly() {
-        let started = Instant::now();
+        let started = worked();
         let content = "*".repeat(10_000);
         let pieces = parse(&content);
         assert_eq!(pieces, vec![text(&content, plain())]);
@@ -2603,12 +2613,13 @@ mod tests {
         assert_eq!(check_markup(&markup(&spaced)), Ok(()));
         let mixed = "**_~~||`".repeat(5_000);
         assert_eq!(check_markup(&markup(&mixed)), Ok(()));
-        assert!(started.elapsed() < QUICK, "took {:?}", started.elapsed());
+        let took = worked() - started;
+        assert!(took < QUICK, "took {took:?}");
     }
 
     #[test]
     fn pathological_brackets_finish_quickly() {
-        let started = Instant::now();
+        let started = worked();
         let content = "[".repeat(5_000);
         assert_eq!(parse(&content), vec![text(&content, plain())]);
 
@@ -2628,7 +2639,8 @@ mod tests {
         }
         let closed_late = format!("{}](https://example.com)", "[".repeat(5_000));
         assert_eq!(check_markup(&markup(&closed_late)), Ok(()));
-        assert!(started.elapsed() < QUICK, "took {:?}", started.elapsed());
+        let took = worked() - started;
+        assert!(took < QUICK, "took {took:?}");
     }
 
     #[test]

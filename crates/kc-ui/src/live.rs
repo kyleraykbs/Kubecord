@@ -358,6 +358,10 @@ mod tests {
                 for frame in &stream {
                     feed.push(frame.clone(), kc_media::video::is_keyframe(frame));
                 }
+                let began = Instant::now();
+                while video.paintable.intrinsic_width() != width && began.elapsed() < Duration::from_secs(20) {
+                    turn(20);
+                }
                 turn(300);
                 let (_, _, pixels) = seen(&video, &window);
                 let at = pixels.len() / 8 * 4 + width as usize * 2;

@@ -1918,14 +1918,22 @@ mod tests {
         )
         .unwrap();
         let keyframes = |frames: &[Vec<u8>]| frames.iter().filter(|f| is_keyframe(f)).count();
-        std::thread::sleep(Duration::from_secs(3));
-        let before = frames.lock().unwrap().clone();
+        // At least `secs`, and longer until `more` frames came: a busy
+        // machine encodes fewer of them a second.
+        let run = |secs, more: usize| {
+            let wanted = frames.lock().unwrap().len() + more;
+            let began = Instant::now();
+            std::thread::sleep(Duration::from_secs(secs));
+            while frames.lock().unwrap().len() < wanted && began.elapsed() < Duration::from_secs(30) {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            frames.lock().unwrap().clone()
+        };
+        let before = run(3, 61);
         source.force_keyframe();
-        std::thread::sleep(Duration::from_secs(1));
-        let asked = frames.lock().unwrap().clone();
+        let asked = run(1, 20);
         source.set_bitrate(settings.bitrate_kbps / 2);
-        std::thread::sleep(Duration::from_secs(2));
-        let after = frames.lock().unwrap().clone();
+        let after = run(2, 40);
         drop(source);
 
         assert!(

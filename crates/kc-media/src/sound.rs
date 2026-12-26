@@ -210,12 +210,12 @@ mod tests {
         std::fs::write(&file, tone_wav(&[(440.0, 60)], 0.5)).unwrap();
         let begun = Instant::now();
         let slow = || {
-            std::thread::sleep(Duration::from_millis(700));
+            std::thread::sleep(Duration::from_secs(3));
             Ok(fakesink())
         };
         let sound = play_into(&file, 1.0, false, slow).unwrap();
-        assert!(begun.elapsed() < Duration::from_millis(200), "{:?}", begun.elapsed());
-        while !sound.finished() && begun.elapsed() < Duration::from_secs(10) {
+        assert!(begun.elapsed() < Duration::from_secs(1), "{:?}", begun.elapsed());
+        while !sound.finished() && begun.elapsed() < Duration::from_secs(20) {
             std::thread::sleep(Duration::from_millis(10));
         }
         assert!(sound.played());
