@@ -163,24 +163,29 @@ impl Dave {
             .set_passthrough_mode(enabled, Some(expiry_seconds));
     }
 
-    pub fn encrypt_audio(&mut self, data: &[u8]) -> Result<Vec<u8>> {
-        if !self.session.is_ready() {
-            return Ok(data.to_vec());
-        }
-        self.session
-            .encrypt_opus(data)
-            .map(|output| output.into_owned())
-            .map_err(|error| Error::Message(format!("DAVE encrypt audio: {error}")))
+    pub fn encrypt_audio(&mut self, data: &[u8]) -> std::result::Result<Vec<u8>, SendRejected> {
+        self.encrypt(MediaType::AUDIO, Codec::OPUS, data)
     }
 
-    pub fn encrypt_video(&mut self, data: &[u8]) -> Result<Vec<u8>> {
-        if !self.session.is_ready() {
-            return Ok(data.to_vec());
+    pub fn encrypt_video(&mut self, data: &[u8]) -> std::result::Result<Vec<u8>, SendRejected> {
+        self.encrypt(MediaType::VIDEO, Codec::H264, data)
+    }
+
+    fn encrypt(
+        &mut self,
+        media: MediaType,
+        codec: Codec,
+        data: &[u8],
+    ) -> std::result::Result<Vec<u8>, SendRejected> {
+        match outgoing(self.version, self.session.is_ready(), self.session.can_encrypt()) {
+            Outgoing::Clear => Ok(data.to_vec()),
+            Outgoing::Held => Err(SendRejected::NoKey),
+            Outgoing::Encrypted => self
+                .session
+                .encrypt(media, codec, data)
+                .map(|output| output.into_owned())
+                .map_err(|error| SendRejected::Failed(error.to_string())),
         }
-        self.session
-            .encrypt(MediaType::VIDEO, Codec::H264, data)
-            .map(|output| output.into_owned())
-            .map_err(|error| Error::Message(format!("DAVE encrypt video: {error}")))
     }
 
     pub fn decrypt_audio(
@@ -197,6 +202,13 @@ impl Dave {
             } else {
                 Ok(data.to_vec())
             };
+        }
+        if data.len() < SMALLEST_ENCRYPTED && !self.session.can_passthrough(user_id) {
+            // Too short to be encrypted: some clients send about a second of
+            // such frames, all at once, right after someone joins. A frame
+            // this short holds silence, so nothing is missed. The library
+            // turns them down too, with a warning for each.
+            return Err(FrameRejected::Unencrypted);
         }
         match self.session.decrypt(user_id, MediaType::AUDIO, data) {
             Ok(frame) => Ok(frame),
@@ -230,6 +242,39 @@ impl Dave {
             Err(error) => Err(FrameRejected::from(error)),
         }
     }
+}
+
+/// The least an encrypted frame's trailer takes: the shortened tag (8), the
+/// trailer's length (1) and the marker (2).
+const SMALLEST_ENCRYPTED: usize = 8 + 1 + 2;
+
+/// What happens to a frame of ours.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Outgoing {
+    /// Sent as it is: the call is not end-to-end encrypted (it can change
+    /// to that and back), or its first group is still being formed.
+    Clear,
+    Encrypted,
+    /// Not sent: there was a group and there is no key now. That is what the
+    /// server leaves us with when everyone else has gone: it starts a new
+    /// group (op 24 with epoch 1), which has a key only once somebody joins.
+    Held,
+}
+
+fn outgoing(version: u16, group_before: bool, has_key: bool) -> Outgoing {
+    match (version, group_before, has_key) {
+        (0, ..) | (_, false, _) => Outgoing::Clear,
+        (_, true, true) => Outgoing::Encrypted,
+        (_, true, false) => Outgoing::Held,
+    }
+}
+
+/// Why a frame of ours was not encrypted, and so is not sent.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SendRejected {
+    /// There is nobody to encrypt it for (see [`Outgoing::Held`]).
+    NoKey,
+    Failed(String),
 }
 
 /// Why a received frame was not handed on.
@@ -373,6 +418,18 @@ mod tests {
         let mut padded = sliced_frame(1, 50);
         padded.extend_from_slice(&[0, 0, 0, 1, 0x0C, 0xFF, 0xFF, 0x80]);
         assert_eq!(video_trailer_bound(&padded), 5 + 2 + 2);
+    }
+
+    #[test]
+    fn nothing_is_encrypted_without_a_key_nor_sent_in_the_clear_instead() {
+        // The first group of a call is still being formed.
+        assert_eq!(outgoing(1, false, false), Outgoing::Clear);
+        assert_eq!(outgoing(1, true, true), Outgoing::Encrypted);
+        // Everyone else left: the new group has no key.
+        assert_eq!(outgoing(1, true, false), Outgoing::Held);
+        // Changed to a call without end-to-end encryption, whose key is
+        // gone for good: held, we would never be heard again.
+        assert_eq!(outgoing(0, true, false), Outgoing::Clear);
     }
 
     #[test]

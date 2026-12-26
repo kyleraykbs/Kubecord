@@ -2,7 +2,7 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::net::SocketAddr;
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use futures_util::sink::SinkExt;
@@ -15,7 +15,7 @@ use wreq::ws::message::{CloseFrame, Message};
 use tracing::{debug, info, warn};
 use uuid::Uuid;
 
-use crate::dave::{Dave, FrameRejected};
+use crate::dave::{Dave, FrameRejected, SendRejected};
 use crate::error::{Error, Result};
 use crate::rtcp;
 use crate::rtp::{self, MAX_PAYLOAD, PT_H264, PT_OPUS, RtpHeader};
@@ -383,6 +383,13 @@ const PING_INTERVAL: Duration = Duration::from_secs(5);
 /// 1 to 4.5 s after op 4 (captures of 2026-12-02); the server sends no
 /// cameras before it, so the wait is kept short.
 const JOIN_VIDEO_STATE_DELAY: Duration = Duration::from_secs(1);
+/// How long the voice server may stay silent before the connection counts as
+/// dead. It answers a heartbeat every `PING_INTERVAL`, so this is six in a
+/// row. Without a limit, a connection whose network went away (another
+/// Wi-Fi, a cable pulled, a computer that slept) looks joined, with nothing
+/// heard either way, until the system gives up on it: about 15 minutes.
+const SERVER_SILENCE: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 30 });
+
 /// What a camera / a Go Live stream offers in its video state (op 12),
 /// the values the web client sends (captures of 2026-12-02).
 const CAMERA_MAX_BITRATE: u32 = 2_500_000;
@@ -401,8 +408,10 @@ struct SentStats {
     frames: u64,
     packets: u64,
     bytes: u64,
-    /// Frames not sent: the pacing queue was full, or DAVE was not ready.
+    /// Frames not sent: the pacing queue was full, or encryption failed.
     dropped: u64,
+    /// Frames not sent because nobody else was there to see them.
+    held: u64,
     /// Video packets the server asked for again, and how many we still had.
     nack_requested: u64,
     nack_found: u64,
@@ -414,9 +423,14 @@ struct SentStats {
     /// that left after a pause of 5 ms or more.
     nack_first: u64,
     nack_after_pause: u64,
+    /// ... that carried under 100 bytes; and the longest between a packet
+    /// being sent and being asked for again.
+    nack_small: u64,
+    nack_age_max_ms: u64,
     /// Second copies sent (see [`Redundancy`]).
     sent_twice: u64,
-    /// Keyframes viewers asked for (PLI/FIR).
+    /// Keyframes sent, and those viewers asked for (PLI/FIR).
+    keyframes: u64,
     keyframe_requests: u64,
     /// The longest the pacing queue got, in milliseconds of sending.
     backlog_max_ms: u64,
@@ -424,6 +438,54 @@ struct SentStats {
     loss_max: u32,
     /// The server's latest bandwidth estimate for us.
     remb_bps: u64,
+}
+
+/// Packets asked for again in one request that make it worth a line of its
+/// own in the log.
+const NACK_BURST: usize = 8;
+
+/// How often what was sent is logged while it goes well; when it does not,
+/// it is logged as soon as it is counted (every 5 s).
+const SENT_LOG_INTERVAL: Duration = Duration::from_secs(60);
+
+impl SentStats {
+    fn add(&mut self, other: Self) {
+        self.frames += other.frames;
+        self.packets += other.packets;
+        self.bytes += other.bytes;
+        self.dropped += other.dropped;
+        self.held += other.held;
+        self.nack_requested += other.nack_requested;
+        self.nack_found += other.nack_found;
+        self.audio_nack_requested += other.audio_nack_requested;
+        self.nack_repeated += other.nack_repeated;
+        self.nack_first += other.nack_first;
+        self.nack_after_pause += other.nack_after_pause;
+        self.nack_small += other.nack_small;
+        self.nack_age_max_ms = self.nack_age_max_ms.max(other.nack_age_max_ms);
+        self.sent_twice += other.sent_twice;
+        self.keyframes += other.keyframes;
+        self.keyframe_requests += other.keyframe_requests;
+        self.backlog_max_ms = self.backlog_max_ms.max(other.backlog_max_ms);
+        self.loss_max = self.loss_max.max(other.loss_max);
+        if other.remb_bps > 0 {
+            self.remb_bps = other.remb_bps;
+        }
+    }
+
+    /// Whether a viewer may have seen something wrong: a picture lost for
+    /// good or late, not packets that were asked for once and sent again.
+    fn noticeable(&self) -> bool {
+        self.dropped > 0
+            || self.nack_found < self.nack_requested
+            || self.nack_repeated > 0
+            || self.keyframe_requests > 0
+            || self.backlog_max_ms > 1000
+    }
+
+    fn anything(&self) -> bool {
+        self.frames > 0 || self.dropped > 0 || self.held > 0
+    }
 }
 
 /// Upper bound on packets per 1 ms pacer tick, so many tiny slice NALs cannot
@@ -476,7 +538,6 @@ enum Command {
     Disconnect,
 }
 
-/// Command handle to a running voice connection.
 /// Command handle to a running voice connection. Every clone shares the
 /// connection it points at, so [`VoiceHandle::retarget`] moves all of them
 /// (microphone, camera, stream video and sound) to a new connection at
@@ -484,12 +545,23 @@ enum Command {
 #[derive(Clone)]
 pub struct VoiceHandle {
     tx: Arc<RwLock<mpsc::UnboundedSender<Command>>>,
+    options: Arc<Mutex<SendOptions>>,
+}
+
+/// How video is to be sent, as last asked for: a connection that replaces
+/// another (see [`VoiceHandle::retarget`]) is told the same.
+#[derive(Clone, Copy, Debug, Default)]
+struct SendOptions {
+    retransmit_window: Option<Duration>,
+    loss_keyframe_spacing: Option<Duration>,
+    redundancy: Option<bool>,
 }
 
 impl VoiceHandle {
     fn new(tx: mpsc::UnboundedSender<Command>) -> Self {
         Self {
             tx: Arc::new(RwLock::new(tx)),
+            options: Arc::default(),
         }
     }
 
@@ -514,7 +586,26 @@ impl VoiceHandle {
             Ok(tx) => tx,
             Err(poisoned) => poisoned.into_inner(),
         };
-        VoiceHandle::new(std::mem::replace(&mut *current, new))
+        let previous = VoiceHandle::new(std::mem::replace(&mut *current, new));
+        drop(current);
+        let options = *self.options();
+        if let Some(window) = options.retransmit_window {
+            self.send(Command::SetRetransmitWindow(window));
+        }
+        if let Some(spacing) = options.loss_keyframe_spacing {
+            self.send(Command::SetLossKeyframeSpacing(spacing));
+        }
+        if let Some(enabled) = options.redundancy {
+            self.send(Command::SetRedundancy(enabled));
+        }
+        previous
+    }
+
+    fn options(&self) -> std::sync::MutexGuard<'_, SendOptions> {
+        match self.options.lock() {
+            Ok(options) => options,
+            Err(poisoned) => poisoned.into_inner(),
+        }
     }
 
     /// Whether the connection behind this handle has ended.
@@ -570,22 +661,25 @@ impl VoiceHandle {
         self.send(Command::SetVideo(enabled));
     }
 
-    /// How long sent audio and video packets stay available for
-    /// retransmission. A network dropout up to this long can be repaired by
-    /// answering the server's NACKs; zero disables retransmission.
     /// The least time between keyframes forced because video packets were
     /// lost. Shorter recovers sooner; too short and the extra keyframes
     /// themselves crowd a struggling connection.
     pub fn set_loss_keyframe_spacing(&self, spacing: Duration) {
+        self.options().loss_keyframe_spacing = Some(spacing);
         self.send(Command::SetLossKeyframeSpacing(spacing));
     }
 
     /// Sends every video packet twice (see [`Redundancy`]).
     pub fn set_redundancy(&self, enabled: bool) {
+        self.options().redundancy = Some(enabled);
         self.send(Command::SetRedundancy(enabled));
     }
 
+    /// How long sent audio and video packets stay available for
+    /// retransmission. A network dropout up to this long can be repaired by
+    /// answering the server's NACKs; zero disables retransmission.
     pub fn set_retransmit_window(&self, window: Duration) {
+        self.options().retransmit_window = Some(window);
         self.send(Command::SetRetransmitWindow(window));
     }
 
@@ -610,10 +704,15 @@ pub async fn connect(
         if let Err(error) = run(params, rx, events.clone()).await {
             warn!(%error, "voice connection ended");
             let _ = events.send(VoiceEvent::Error(error.to_string()));
-            let _ = events.send(VoiceEvent::Closed {
-                code: None,
-                reason: error.to_string(),
-            });
+            // A server that refuses the session during the handshake says
+            // why in its close code, like one that ends a running call.
+            // Without the code a stale session (4006) was tried again and
+            // again instead of being replaced.
+            let (code, reason) = match error {
+                Error::Closed { code, reason } => (code, reason),
+                error => (None, error.to_string()),
+            };
+            let _ = events.send(VoiceEvent::Closed { code, reason });
         }
     });
     Ok(VoiceHandle::new(tx))
@@ -679,9 +778,18 @@ struct SessionState {
     video_queue_bytes: usize,
     /// What happened to the video being sent since the last report.
     sent: SentStats,
+    /// The same, counted but not logged yet, and when it last was.
+    sent_unlogged: SentStats,
+    sent_logged: Option<Instant>,
     /// The heartbeat sent and not yet acknowledged, for measuring the ping:
     /// its timestamp value and when it went out.
     ping_pending: Option<(u64, std::time::Instant)>,
+    /// When the voice server last sent anything on the websocket.
+    last_heard: Instant,
+    /// Media being left out for want of an encryption key.
+    held: Option<Held>,
+    /// Since when the system has refused to send media, and how many packets.
+    send_refused: Option<(Instant, u64)>,
     /// The latest round trip, until a `VideoNetwork` report takes it.
     last_rtt_ms: Option<u32>,
     /// Video packets recently asked for again, to notice repeats.
@@ -705,6 +813,12 @@ struct SessionState {
     /// count on one counter, and heartbeats acknowledge it.
     last_seq: u64,
     events: mpsc::UnboundedSender<VoiceEvent>,
+}
+
+/// Since when media has been left out, and whether any of it was video.
+struct Held {
+    since: Instant,
+    video: bool,
 }
 
 /// A server message the handshake read while waiting for another one, kept
@@ -852,7 +966,11 @@ async fn run(
         .trim_end_matches('/');
     // Only the version: the web client opens `wss://…/?v=9` with no
     // `encoding` (captures of 2026-12-02).
-    let url = format!("wss://{endpoint}/?v={VOICE_VERSION}");
+    let mut url = format!("wss://{endpoint}/?v={VOICE_VERSION}");
+    if cfg!(test) {
+        // The made-up server of the tests has no certificate.
+        url = url.replacen("wss", "ws", 1);
+    }
     info!(%url, "voice connecting");
 
     let stream = tokio::time::timeout(
@@ -1048,7 +1166,12 @@ async fn run(
         last_video_send: None,
         video_queue_bytes: 0,
         sent: SentStats::default(),
+        sent_unlogged: SentStats::default(),
+        sent_logged: None,
         ping_pending: None,
+        last_heard: Instant::now(),
+        held: None,
+        send_refused: None,
         last_rtt_ms: None,
         recent_nacks: HashMap::new(),
         pace_credit: 0.0,
@@ -1106,6 +1229,15 @@ async fn run(
     }
     state.update_sink_wants().await?;
     let _ = state.events.send(ready_event);
+    for command in waiting_commands(&mut commands) {
+        if !state.handle_command(command).await? {
+            let _ = state.events.send(VoiceEvent::Closed {
+                code: None,
+                reason: String::new(),
+            });
+            return Ok(());
+        }
+    }
     let join_video_state = tokio::time::sleep(JOIN_VIDEO_STATE_DELAY);
     tokio::pin!(join_video_state);
 
@@ -1169,6 +1301,14 @@ async fn run(
                 if state.ping_pending.take().is_some() {
                     let _ = state.events.send(VoiceEvent::Ping { millis: None });
                 }
+                if state.last_heard.elapsed() >= SERVER_SILENCE {
+                    warn!(server = %state.params.endpoint, "the voice server has not answered for a while; connecting again");
+                    let _ = state.events.send(VoiceEvent::Closed {
+                        code: None,
+                        reason: "the voice server stopped answering".to_owned(),
+                    });
+                    return Ok(());
+                }
                 let stamp = now_millis();
                 let payload = json!({"op": 3, "d": {"t": stamp, "seq_ack": state.last_seq}});
                 if let Err(error) = send_json(&mut state.write, payload).await {
@@ -1184,7 +1324,9 @@ async fn run(
                 // cannot be used to measure the ping.)
                 let _ = state.socket.send_to(&[0x13, 0x37], state.remote).await;
             }
-            _ = video_tick.tick() => {
+            // Only while something waits: a call without video would
+            // otherwise wake the processor a thousand times a second.
+            _ = video_tick.tick(), if state.has_video_to_send() => {
                 state.pace_video().await?;
             }
             command = commands.recv() => {
@@ -1198,6 +1340,7 @@ async fn run(
                     warn!(server = %state.params.endpoint, "voice connection ended without a close");
                     break;
                 };
+                state.last_heard = Instant::now();
                 match message {
                     Ok(Message::Text(text)) => {
                         if let Ok(value) = serde_json::from_str::<Value>(&text)
@@ -1253,18 +1396,18 @@ impl SessionState {
                 frame_ms,
                 speaking,
             } => {
-                if let Some(dave) = &mut self.dave {
-                    match dave.encrypt_audio(&opus) {
-                        Ok(encrypted) => self.send_rtp_audio(&encrypted).await?,
-                        Err(error) => {
-                            // DAVE transitions can still be pending when the
-                            // first microphone frame arrives. Drop that frame
-                            // rather than tearing down the whole voice session.
-                            debug!(%error, "dropping audio frame until DAVE is ready");
-                        }
+                match self.dave.as_mut().map(|dave| dave.encrypt_audio(&opus)) {
+                    None => self.send_rtp_audio(&opus).await?,
+                    Some(Ok(encrypted)) => {
+                        self.send_rtp_audio(&encrypted).await?;
+                        self.media_goes_out();
                     }
-                } else {
-                    self.send_rtp_audio(&opus).await?;
+                    // Nobody to hear it, or a key still on its way: that
+                    // frame is left out, the call goes on.
+                    Some(Err(SendRejected::NoKey)) => self.hold_media(false),
+                    Some(Err(SendRejected::Failed(error))) => {
+                        debug!(%error, "dropping an audio frame that could not be encrypted");
+                    }
                 }
                 self.ts_audio = self.ts_audio.wrapping_add(frame_ms * 48);
                 if self.speaking != speaking {
@@ -1278,25 +1421,35 @@ impl SessionState {
                     tracing::debug!(bytes = frame_size, "dropping video frame: no video ssrc");
                     return Ok(true);
                 }
-                let encrypted = match &mut self.dave {
-                    Some(dave) => match dave.encrypt_video(&frame) {
-                        Ok(frame) => frame,
-                        Err(error) => {
-                            if dave.is_ready() && !crate::dave::video_frame_fits(&frame) {
-                                // Not a matter of waiting: this encoder's
-                                // frames will never be sent.
-                                tracing::warn!(
-                                    bytes = frame_size,
-                                    "video frame is in too many slices to be encrypted; dropped"
-                                );
-                            } else {
-                                debug!(%error, "dropping video frame until DAVE is ready");
-                            }
-                            self.sent.dropped += 1;
-                            return Ok(true);
-                        }
-                    },
+                // The clock runs on for a frame that is not sent, so the next
+                // one is not taken for a very late one.
+                let timestamp = self.ts_video;
+                self.ts_video = self.ts_video.wrapping_add(video_rtp_step(frame_ms));
+                let encrypted = match self.dave.as_mut().map(|dave| dave.encrypt_video(&frame)) {
                     None => frame,
+                    Some(Ok(frame)) => {
+                        self.media_goes_out();
+                        frame
+                    }
+                    Some(Err(SendRejected::NoKey)) => {
+                        self.hold_media(true);
+                        self.sent.held += 1;
+                        return Ok(true);
+                    }
+                    Some(Err(SendRejected::Failed(error))) => {
+                        if crate::dave::video_frame_fits(&frame) {
+                            debug!(%error, "dropping a video frame that could not be encrypted");
+                        } else {
+                            // Not a matter of waiting: this encoder's
+                            // frames will never be sent.
+                            tracing::warn!(
+                                bytes = frame_size,
+                                "video frame is in too many slices to be encrypted; dropped"
+                            );
+                        }
+                        self.sent.dropped += 1;
+                        return Ok(true);
+                    }
                 };
                 let packets = rtp::packetize(&encrypted, MAX_PAYLOAD);
                 tracing::debug!(
@@ -1317,7 +1470,6 @@ impl SessionState {
                     );
                     self.first_video_logged = true;
                 }
-                let timestamp = self.ts_video;
                 self.note_video_rate(frame_size);
                 if self.video_queue.len() + packets.len() > 4096 {
                     tracing::warn!(
@@ -1348,6 +1500,7 @@ impl SessionState {
                     }
                     let count = packets.len() as u16;
                     if keyframe {
+                        self.sent.keyframes += 1;
                         // Seen next to resend requests, this shows whether
                         // keyframes are what goes missing.
                         info!(bytes = frame_size, packets = count, "sending a keyframe");
@@ -1363,7 +1516,6 @@ impl SessionState {
                             .push_back((payload, marker, timestamp, place));
                     }
                 }
-                self.ts_video = self.ts_video.wrapping_add(video_rtp_step(frame_ms));
             }
             Command::SetSpeaking(flags) => {
                 self.set_speaking(flags).await?;
@@ -1405,6 +1557,34 @@ impl SessionState {
         Ok(true)
     }
 
+    /// A frame was left out because there is no key to encrypt it with: the
+    /// encryption group has nobody else in it (the last of the others left),
+    /// or a new one is being set up.
+    fn hold_media(&mut self, video: bool) {
+        let held = self.held.get_or_insert_with(|| {
+            info!(server = %self.params.server_id, "no key to encrypt with (nobody else is in the call, or its group is being made anew); sound and video wait");
+            Held { since: Instant::now(), video: false }
+        });
+        held.video |= video;
+    }
+
+    /// Media is encrypted and sent: after a time without, someone is there.
+    fn media_goes_out(&mut self) {
+        let Some(held) = self.held.take() else {
+            return;
+        };
+        info!(
+            server = %self.params.server_id,
+            held_ms = held.since.elapsed().as_millis() as u64,
+            "there is a key again; sound and video go out"
+        );
+        if held.video {
+            // Whoever joined has none of the frames the coming ones build
+            // on. Their own request for a whole one takes a while to come.
+            let _ = self.events.send(VoiceEvent::ForceKeyframe);
+        }
+    }
+
     /// Tracks the bitrate of the video being queued (EWMA over 500 ms windows).
     fn note_video_rate(&mut self, frame_bytes: usize) {
         self.video_rate_window_bytes += frame_bytes;
@@ -1429,6 +1609,13 @@ impl SessionState {
         // Second copies go through the same pacer.
         let copies = if self.redundancy.enabled { 2.0 } else { 1.0 };
         (self.video_rate_bps * PACING_FACTOR * copies).max(PACING_FLOOR_BPS) / 8.0
+    }
+
+    /// Whether the pacer has anything to do, now or shortly.
+    fn has_video_to_send(&self) -> bool {
+        !self.video_queue.is_empty()
+            || !self.retransmits.is_empty()
+            || !self.redundancy.due.is_empty()
     }
 
     /// Sends queued video at the pacing rate. The old pacer sent 1 packet/ms
@@ -1545,11 +1732,34 @@ impl SessionState {
         let packet = self.srtp.encrypt(&header, payload)?;
         self.sent_audio
             .insert(sequence, &packet, self.retransmit_window);
-        self.socket
-            .send_to(&packet, self.remote)
-            .await
-            .map_err(|error| Error::Message(format!("voice udp send: {error}")))?;
+        self.send_media(&packet).await;
         Ok(())
+    }
+
+    /// Sends one media packet. One the system refuses is lost like one lost
+    /// on the way: for the moment a network is being changed there is no
+    /// route at all, and ending the call over that made a hiccup of a
+    /// second into a reconnect. If the network stays away, the websocket
+    /// notices (see [`SERVER_SILENCE`]).
+    async fn send_media(&mut self, packet: &[u8]) {
+        match self.socket.send_to(packet, self.remote).await {
+            Ok(_) => {
+                if let Some((since, refused)) = self.send_refused.take() {
+                    info!(
+                        refused,
+                        for_ms = since.elapsed().as_millis() as u64,
+                        "media can be sent again"
+                    );
+                }
+            }
+            Err(error) => {
+                let (_, refused) = self.send_refused.get_or_insert_with(|| {
+                    warn!(%error, "media could not be sent; leaving it out until it can");
+                    (Instant::now(), 0)
+                });
+                *refused += 1;
+            }
+        }
     }
 
     /// Builds the retransmission of a video packet. Discord repairs video
@@ -1622,10 +1832,7 @@ impl SessionState {
         {
             return Ok(());
         }
-        self.socket
-            .send_to(&packet, self.remote)
-            .await
-            .map_err(|error| Error::Message(format!("voice udp send: {error}")))?;
+        self.send_media(&packet).await;
         Ok(())
     }
 
@@ -2285,24 +2492,43 @@ impl SessionState {
         }
     }
 
-    /// Logs what happened to sent video over the last period, when any was
-    /// sent. A viewer's freeze shows here as keyframe requests, packets
-    /// asked for again that we no longer had, a backlog, or drops.
+    /// Logs what happened to sent video, when any was sent: once a minute
+    /// while it goes well, at once when a viewer may have noticed something.
+    /// A viewer's freeze shows here as keyframe requests, packets asked for
+    /// again that we no longer had, a backlog, or drops.
     fn report_sent(&mut self) {
-        let sent = std::mem::take(&mut self.sent);
-        if sent.frames == 0 && sent.dropped == 0 {
+        let period = std::mem::take(&mut self.sent);
+        self.sent_unlogged.add(period);
+        // The first period of a stream too, to see it begin.
+        let due = self.sent_logged.is_none_or(|last| last.elapsed() >= SENT_LOG_INTERVAL);
+        // Video that stopped: what is left of its last minute.
+        let over = !period.anything();
+        if !self.sent_unlogged.anything() || !(due || over || period.noticeable()) {
+            if over {
+                self.sent_logged = None;
+            }
             return;
         }
+        let sent = std::mem::take(&mut self.sent_unlogged);
+        let seconds = self
+            .sent_logged
+            .map_or(5, |last| last.elapsed().as_secs().min(SENT_LOG_INTERVAL.as_secs()));
+        self.sent_logged = Some(Instant::now());
         info!(
+            seconds,
             frames = sent.frames,
             packets = sent.packets,
             kbit = sent.bytes * 8 / 1000,
             dropped = sent.dropped,
+            held = sent.held,
+            keyframes = sent.keyframes,
             nack_requested = sent.nack_requested,
             nack_found = sent.nack_found,
             nack_repeated = sent.nack_repeated,
             nack_first = sent.nack_first,
             nack_after_pause = sent.nack_after_pause,
+            nack_small = sent.nack_small,
+            nack_age_max_ms = sent.nack_age_max_ms,
             sent_twice = sent.sent_twice,
             audio_nack_requested = sent.audio_nack_requested,
             keyframe_requests = sent.keyframe_requests,
@@ -2517,6 +2743,11 @@ impl SessionState {
                         if original.idle_before >= Duration::from_millis(5) {
                             self.sent.nack_after_pause += 1;
                         }
+                        if original.payload.len() < 100 {
+                            self.sent.nack_small += 1;
+                        }
+                        let age = original.sent.elapsed().as_millis() as u64;
+                        self.sent.nack_age_max_ms = self.sent.nack_age_max_ms.max(age);
                         if detail.len() < 6 {
                             // sequence:place in frame[K]@age, then the pause
                             // before it was sent and its size.
@@ -2543,14 +2774,17 @@ impl SessionState {
             }
             if is_video {
                 self.net_lost += requested as u32;
-                // Logged as it happens, so a hitch someone saw can be matched
-                // to the second.
-                info!(
-                    requested,
-                    found,
-                    packets = detail.join(" "),
-                    "video packets asked for again"
-                );
+                // Single packets are asked for all the time (ten a second for
+                // hours has been seen) and repaired unnoticed: those are
+                // counted in the "sent video" line, and listed here only in
+                // the detailed log. What a viewer may have seen is logged as
+                // it happens, so a hitch can be matched to the second.
+                let packets = detail.join(" ");
+                if requested >= NACK_BURST {
+                    info!(requested, found, packets, "many video packets asked for again");
+                } else {
+                    debug!(requested, found, packets, "video packets asked for again");
+                }
                 let now = std::time::Instant::now();
                 let since_last = self.last_loss_keyframe.map(|last| now.duration_since(last));
                 match loss_keyframe(
@@ -2562,7 +2796,7 @@ impl SessionState {
                     LossKeyframe::Now => {
                         info!(
                             missing = requested - found,
-                            repeated, "a resend cannot repair this loss; sending a keyframe"
+                            repeated, packets, "a resend cannot repair this loss; sending a keyframe"
                         );
                         self.last_loss_keyframe = Some(now);
                         self.loss_keyframe_owed = false;
@@ -2605,6 +2839,27 @@ impl SessionState {
             }
         }
     }
+}
+
+/// What was asked of the connection while it was still being set up, without
+/// the sound and pictures: those are from before anyone could hear or see
+/// them. Sent now, a second of speech would arrive all at once, and everyone
+/// else would hear us late until their player had caught up.
+fn waiting_commands(commands: &mut mpsc::UnboundedReceiver<Command>) -> Vec<Command> {
+    let mut waiting = Vec::new();
+    // Whether the speech, if there was any, is over: that still has to be
+    // said, or we would show as speaking until the next time we do.
+    let mut ended = None;
+    while let Ok(command) = commands.try_recv() {
+        match command {
+            Command::SendAudio { .. } => ended = None,
+            Command::EndTalkBurst { .. } => ended = Some(command),
+            Command::SendVideo { .. } | Command::SkipAudio { .. } => {}
+            command => waiting.push(command),
+        }
+    }
+    waiting.extend(ended);
+    waiting
 }
 
 /// Reads until the server sends `opcode`, keeping everything else the
@@ -2652,8 +2907,8 @@ async fn wait_for_opcode(
                 handshake.pending.push(Buffered::Binary(bytes.to_vec()));
             }
             Some(Ok(Message::Close(frame))) => {
-                let (_, reason) = close_parts(frame);
-                return Err(Error::Message(format!("voice closed: {reason}")));
+                let (code, reason) = close_parts(frame);
+                return Err(Error::Closed { code, reason });
             }
             Some(Ok(_)) => {}
             Some(Err(error)) => {
