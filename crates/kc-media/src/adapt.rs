@@ -10,8 +10,10 @@
 //! A wall that turns out to be gone (the test went well) is forgotten.
 //!
 //! Loss that does not ease as the bitrate comes down is the line's own
-//! (poor Wi-Fi), not ours: it is noted as such instead of taking the picture
-//! all the way down for nothing.
+//! (poor Wi-Fi, a server that asks for much again), not ours: it is noted as
+//! such instead of taking the picture all the way down for nothing. Such loss
+//! is mostly so many packets a frame, not a share of them, so cutting makes
+//! the share larger: how high it is says little, that it did not fall says all.
 
 use std::collections::VecDeque;
 
@@ -19,8 +21,20 @@ use std::collections::VecDeque;
 const TROUBLE: f64 = 0.02;
 /// Loss below which a report counts as calm.
 const CALM: f64 = 0.008;
-/// Loss that is beyond any line's own.
+/// Loss that calls for a larger cut at once.
 const HEAVY: f64 = 0.10;
+/// Loss that is beyond any line's own. (A queue that spills loses this much
+/// only when a quarter more is sent than fits; the two cuts before a line is
+/// blamed would have shown on that.)
+const FLOOD: f64 = 0.20;
+/// Cuts in a row that did not help before the line is blamed; more when much
+/// is lost, which is as likely a rough minute of somebody else's making.
+const CONVINCED: u32 = 2;
+const CONVINCED_HEAVY: u32 = 4;
+/// Reports of trouble at the floor before the line is blamed for them.
+const PATIENCE: u32 = 15;
+/// How far a line's own loss swings from one report to the next, as a factor.
+const SWING: f64 = 1.5;
 /// Calm reports after trouble before the bitrate moves up at all; more for
 /// each recent trouble, to this many.
 const SETTLE: u32 = 6;
@@ -84,12 +98,18 @@ pub struct Memory {
     calm: u32,
     since_step: u32,
     toward_forgiven: u32,
-    /// Loss the line has whatever is sent.
+    /// Loss the line has whatever is sent, and the most that may be made of
+    /// it.
     line_loss: f64,
+    line_most: f64,
     /// The last cut: the loss that caused it and how many reports ago.
     cut: Option<(f64, u32)>,
+    /// Where the latest spell of cuts began: the bitrate and the loss.
+    descent: Option<(u32, f64)>,
     /// Cuts in a row that did not help.
     fruitless: u32,
+    /// Reports of trouble since it came down to the floor.
+    at_floor: u32,
     /// Recent round trips; the least is the unloaded one.
     rtts: VecDeque<u32>,
 }
@@ -152,11 +172,17 @@ impl BitrateController {
         if let Some((_, ago)) = self.memory.cut.as_mut() {
             *ago += 1;
         }
-        if loss >= self.memory.line_loss + TROUBLE {
+        let line = self.memory.line_loss * SWING;
+        if loss >= line + TROUBLE {
             self.trouble(loss);
         } else {
-            self.memory.line_loss = self.memory.line_loss.min(self.memory.line_loss * 0.95 + loss * 0.05);
-            if loss < self.memory.line_loss + CALM && !queueing {
+            if self.memory.line_loss > 0.0 {
+                // It was judged by one report, so it settles, but not far up:
+                // loss that grows as the bitrate does is not the line's.
+                self.memory.line_loss =
+                    (self.memory.line_loss * 0.95 + loss * 0.05).min(self.memory.line_most);
+            }
+            if loss < line + CALM && !queueing {
                 // A still picture sends next to nothing, which shows
                 // nothing about more.
                 if f64::from(report.sent) * KBPS_PER_PACKET >= f64::from(self.current) * 0.4 {
@@ -187,20 +213,42 @@ impl BitrateController {
             if ago <= 1 && loss < earlier * 1.5 && loss < HEAVY {
                 return;
             }
-            memory.fruitless = if ago <= 4 && loss > earlier * 0.7 { memory.fruitless + 1 } else { 0 };
+            // At the floor there is nothing left to cut, so what tells is
+            // whether coming down there helped at all.
+            let unhelped = if self.current > self.floor {
+                ago <= 4 && loss > earlier * 0.7
+            } else {
+                memory.descent.is_some_and(|(from, lost)| {
+                    f64::from(from) >= f64::from(self.floor) * 1.5 && loss > lost * 0.7
+                })
+            };
+            memory.fruitless = if unhelped { memory.fruitless + 1 } else { 0 };
         }
-        if memory.fruitless >= 2 && loss < HEAVY {
-            // Three cuts and as much lost as before: it is the line.
+        memory.at_floor = if self.current > self.floor { 0 } else { memory.at_floor + 1 };
+        if memory.at_floor >= PATIENCE {
+            // As low as it goes for a while now, and still losing: staying
+            // there gains nothing. If more is lost further up, it is back
+            // here soon.
+            memory.fruitless = CONVINCED_HEAVY;
+        }
+        let convinced = if loss < HEAVY { CONVINCED } else { CONVINCED_HEAVY };
+        if memory.fruitless >= convinced && loss < FLOOD {
+            // Cut after cut, and as much lost as before: it is the line.
             memory.line_loss = loss;
+            memory.line_most = loss * 1.25;
             memory.wall = None;
             memory.strikes = 0;
             memory.fruitless = 0;
+            memory.at_floor = 0;
             memory.cut = None;
             return;
         }
         // The same spell of trouble going on is one strike.
         if memory.cut.is_none_or(|(_, ago)| ago > 4) {
             memory.strikes = (memory.strikes + 1).min(8);
+            if self.current > self.floor {
+                memory.descent = Some((self.current, loss));
+            }
         }
         memory.wall = Some(self.current);
         memory.cut = Some((loss, 0));
@@ -348,6 +396,42 @@ mod tests {
         let (_, rates) = drive(&mut controller, 300, 0.04, |_| 20_000);
         assert!(*rates.last().unwrap() > 3500, "{:?}", rates.last());
         assert!(rates.iter().min().unwrap() > &2000);
+    }
+
+    #[test]
+    fn packets_asked_for_again_at_every_frame_leave_the_framerate_alone() {
+        // From a real Go Live of four hours: one packet of every other frame
+        // asked for again and repaired at once, whatever was sent, from a
+        // line that carried a camera beside it without losing anything. It
+        // was taken for a bad line and shown at the lowest framerate allowed
+        // nearly all the time. Packets a frame and the share of frames hit
+        // go up and down as they did there.
+        let mut controller = BitrateController::with_range(300, 1000, 1000);
+        let mut levels = Vec::new();
+        for at in 0..3600u32 {
+            let per_frame = 5 + (at / 40) % 8;
+            let hit = 0.45 + 0.25 * (f64::from(at) / 9.0).sin();
+            let report = Report { sent: 40 * per_frame, lost: (40.0 * hit) as u32, ..Report::default() };
+            controller.report(report);
+            levels.push(controller.level());
+        }
+        let settled = &levels[300..];
+        let average = settled.iter().sum::<f64>() / settled.len() as f64;
+        println!("average level {average:.2}");
+        assert!(average > 0.8, "{average}");
+    }
+
+    #[test]
+    fn a_lossy_line_with_a_limit_still_has_its_limit_found() {
+        let mut controller = BitrateController::with_range(500, 4000, 10_000);
+        let (spikes, rates) = drive(&mut controller, 1800, 0.05, |_| 3000);
+        println!("{} spikes, average {} kbit/s", spikes.len(), average(&rates[60..]));
+        assert!(spikes.len() <= 40, "{spikes:?}");
+        assert!(average(&rates[60..]) > 1800, "{}", average(&rates[60..]));
+        // Far too little room: down to the floor, and there to stay.
+        let mut starved = BitrateController::with_range(500, 4000, 10_000);
+        let (_, rates) = drive(&mut starved, 600, 0.0, |_| 400);
+        assert!(average(&rates[60..]) < 650, "{}", average(&rates[60..]));
     }
 
     #[test]
