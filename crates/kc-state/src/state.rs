@@ -297,6 +297,10 @@ pub struct State {
     voice_lists: HashMap<Snowflake, u64>,
     /// The latest presence seen for each user, from any guild or friendship.
     pub presences: HashMap<Snowflake, Presence>,
+    /// Whose presence is from before the last READY, and was not told again
+    /// since: Discord names only those online, so by the end of
+    /// READY_SUPPLEMENTAL these are not.
+    presences_before: HashSet<Snowflake>,
     pub relationships: HashMap<Snowflake, Relationship>,
     pub streams: HashMap<String, Stream>,
     streams_opened: u64,
@@ -1067,6 +1071,7 @@ impl State {
             self.sessions(sessions);
         }
 
+        self.presences_before = self.presences.keys().copied().collect();
         // Without DEDUPE_USER_OBJECTS presences arrive here; with it they are
         // in READY_SUPPLEMENTAL.
         for presence in data["presences"].as_array().into_iter().flatten() {
@@ -1688,6 +1693,7 @@ impl State {
     fn upsert_presence(&mut self, value: &Value) -> Option<(Option<Snowflake>, Snowflake)> {
         let presence = Presence::from_value(value)?;
         let key = (presence.guild_id, presence.user_id);
+        self.presences_before.remove(&presence.user_id);
         self.presences.insert(presence.user_id, presence);
         Some(key)
     }
@@ -1852,6 +1858,8 @@ impl State {
                 });
             }
         }
+        let in_dms: HashSet<Snowflake> =
+            self.channels.values().filter_map(|channel| Some(channel.dm_recipient()?.id)).collect();
         for guild_presences in data
             .pointer("/merged_presences/guilds")
             .and_then(Value::as_array)
@@ -1859,7 +1867,22 @@ impl State {
             .flatten()
         {
             for presence in guild_presences.as_array().into_iter().flatten() {
-                self.upsert_presence(presence);
+                // Someone known from a server only may have a DM too.
+                if let Some((guild_id, user_id)) = self.upsert_presence(presence)
+                    && in_dms.contains(&user_id)
+                {
+                    events.push(StoreEvent::PresenceUpdated { guild_id, user_id });
+                }
+            }
+        }
+        if data["merged_presences"].is_object() {
+            for user_id in std::mem::take(&mut self.presences_before) {
+                self.presences.remove(&user_id);
+                // Only for those shown somewhere: it can be everyone in
+                // large servers, and listeners take so many events at once.
+                if self.relationships.contains_key(&user_id) || in_dms.contains(&user_id) {
+                    events.push(StoreEvent::PresenceUpdated { guild_id: None, user_id });
+                }
             }
         }
 
@@ -2939,6 +2962,24 @@ mod tests {
             assert_eq!(states.len(), 1);
             assert_eq!(states[0].channel_id, Some(Snowflake(12)));
         });
+    }
+
+    #[test]
+    fn who_went_offline_while_we_were_away_is_not_shown_online() {
+        let store = Store::new();
+        let status = |id| store.read(|state| state.dot_status(Snowflake(id)));
+        let online = |id: &str| json!({"user_id": id, "status": "online", "activities": [], "client_status": {"desktop": "online"}});
+        store.apply("READY", &ready_fixture());
+        store.apply("READY_SUPPLEMENTAL", &json!({"merged_presences": {"friends": [online("2"), online("3")]}}));
+        assert_eq!((status(2).as_str(), status(3).as_str()), ("online", "online"));
+        // A new session names only those online now.
+        store.apply("READY", &ready_fixture());
+        let mut events = store.subscribe();
+        store.apply("READY_SUPPLEMENTAL", &json!({"merged_presences": {"friends": [online("3")]}}));
+        assert_eq!((status(2).as_str(), status(3).as_str()), ("offline", "online"));
+        let told = std::iter::from_fn(|| events.try_recv().ok())
+            .any(|event| matches!(event, StoreEvent::PresenceUpdated { user_id: Snowflake(2), .. }));
+        assert!(told);
     }
 
     #[test]
