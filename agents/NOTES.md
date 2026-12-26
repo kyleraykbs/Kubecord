@@ -1760,6 +1760,10 @@ Demos: `KUBECORD_DEMO=places-…` (list at the top of `demo.rs`).
 - An incoming call is a popover that is not autohide, with buttons that take
   no focus: as a dialog with Accept focused, a Space typed into a message
   answered it. `KUBECORD_DEMO=call-typing` checks where the keyboard stays.
+- The package's build has no display at all, so every `#[gtk::test]` starts with
+  `if !gtk::is_initialized() { return; }`. To see what it sees, run the tests with
+  `XDG_RUNTIME_DIR`, `DISPLAY` and `WAYLAND_DISPLAY` unset, for several crates at
+  once (`-p kc-ui -p kubecord`): `kc-ui` alone is built without the web player.
 - `.cargo` is left out of the package's source: `scripts/headless` cannot
   start in the build sandbox (no `/usr/bin/env`). Run `nix build` before
   deploying when the flake, the workspace or `.cargo` changed.
