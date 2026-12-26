@@ -85,12 +85,14 @@ impl AppState {
                     .guild_id
                     .and_then(|id| state.guilds.get(&id))
                     .map(|guild| guild.name.clone());
-                Some((
-                    channel.kind,
-                    title,
-                    channel.topic.clone().unwrap_or_default(),
-                    guild,
-                ))
+                // A thread has no topic: it says where it is.
+                let parent = channel.parent_id.filter(|_| channel.kind.is_thread()).and_then(|id| state.channels.get(&id));
+                let topic = match parent {
+                    Some(parent) if parent.kind.is_forum() => format!("in {}", parent.display_name()),
+                    Some(parent) => format!("in #{}", parent.display_name()),
+                    None => channel.topic.clone().unwrap_or_default(),
+                };
+                Some((channel.kind, title, topic, guild))
             })
         });
         let dm_mode = self.with_session(|session| session.dm_mode).unwrap_or(true);
@@ -115,13 +117,25 @@ impl AppState {
                 self.channel_topic_label.set_label(first_line);
                 self.channel_topic_label
                     .set_tooltip_text((!topic.is_empty()).then_some(topic.as_str()));
+                if kind == ChannelType::Dm {
+                    self.render_dm_status();
+                }
                 let voice_channel = kind.is_voice() && !kind.is_text();
                 self.side_chat_toggle.set_visible(voice_channel);
                 let text_channel = kind.is_text() || (voice_channel && self.side_chat.get());
                 self.search_entry.set_visible(text_channel && self.room_for_search());
                 self.search_button.set_visible(text_channel);
-                self.pins_button.set_visible(text_channel);
-                self.share_button.set_visible(text_channel);
+                self.pins_button.set_visible(text_channel && !kind.is_forum());
+                // A channel's threads; in a thread, what can be done with it.
+                let has_threads = matches!(kind, ChannelType::GuildText | ChannelType::GuildAnnouncement);
+                self.threads_button.set_visible(has_threads || kind.is_thread());
+                self.threads_button.set_tooltip_text(Some(if has_threads { "Threads" } else { "Thread Options" }));
+                self.threads_button.set_icon_name(crate::widgets::first_icon(if has_threads {
+                    &["kc-threads-symbolic", "chat-bubbles-text-symbolic"]
+                } else {
+                    &["view-more-symbolic"]
+                }));
+                self.share_button.set_visible(text_channel && !kind.is_forum());
                 // A call button for DMs and group DMs; reflects whether a
                 // call in this channel is already up.
                 let is_dm = matches!(kind, ChannelType::Dm | ChannelType::GroupDm);
@@ -173,6 +187,7 @@ impl AppState {
                 self.search_entry.set_visible(false);
                 self.search_button.set_visible(false);
                 self.pins_button.set_visible(false);
+                self.threads_button.set_visible(false);
                 self.share_button.set_visible(false);
                 self.set_window_title("Kubecord");
             }
@@ -635,6 +650,18 @@ impl AppState {
                 let app = self.clone();
                 button.connect_clicked(move |button| app.show_profile(id, button.upcast_ref()));
                 self.attach_user_menu(&button, id);
+                // Looked up as the pointer rests on it: the words grow old.
+                if status == "offline" {
+                    let app = Rc::downgrade(self);
+                    button.set_has_tooltip(true);
+                    button.connect_query_tooltip(move |_, _, _, _, tooltip| {
+                        let seen = app.upgrade().and_then(|app| {
+                            app.with_session(|session| session.store.read(|state| crate::last_seen::seen(state, id))).flatten()
+                        });
+                        tooltip.set_text(seen.as_deref());
+                        seen.is_some()
+                    });
+                }
                 button.upcast()
             }
         }

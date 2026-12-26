@@ -161,6 +161,11 @@ const OWN_ICONS: &[(&str, &str)] = &[
         "kc-deafened-symbolic",
         r##"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16"><g fill="#2e3436"><path d="M1 5.5h3L8 2v12l-4-3.5H1z"/><path d="M10.3 6.2l1.1-1.1L13 6.9l1.6-1.8 1.1 1.1L14.1 8l1.6 1.8-1.1 1.1L13 9.1l-1.6 1.8-1.1-1.1L11.9 8z"/></g></svg>"##,
     ),
+    // A talk with another below it: threads.
+    (
+        "kc-threads-symbolic",
+        r##"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16"><g fill="#2e3436"><path d="M2.5 1h11A1.5 1.5 0 0 1 15 2.5V6h-1.500V2.500h-11v5H5V9H4v2.500L2 13.500V9A1.500 1.500 0 0 1 1 7.500v-5A1.500 1.500 0 0 1 2.500 1z"/><path d="M4 4h8v1.300H4z"/><path d="M7.500 7.500h6A1.500 1.500 0 0 1 15 9v3a1.500 1.500 0 0 1-1 1.400V15.500L11.900 13.500H7.500A1.500 1.500 0 0 1 6 12V9a1.500 1.500 0 0 1 1.500-1.500z"/></g></svg>"##,
+    ),
     // Two ticks: the rail's Read All button (Settings → Features).
     (
         "kc-read-all-symbolic",

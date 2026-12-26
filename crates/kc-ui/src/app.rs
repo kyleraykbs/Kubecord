@@ -708,6 +708,9 @@ impl AppState {
         let app = self.clone();
         self.pins_button.connect_clicked(move |_| app.show_pins());
         let app = self.clone();
+        self.threads_button.connect_clicked(move |_| app.threads_button_clicked());
+        self.keep_last_seen_fresh();
+        let app = self.clone();
         self.inbox_button.connect_clicked(move |_| app.show_inbox());
         let app = self.clone();
         self.voice_soundboard.connect_clicked(move |button| {
@@ -2423,6 +2426,10 @@ impl AppState {
             StoreEvent::ChannelAdded(channel_id) | StoreEvent::ChannelUpdated(channel_id) => {
                 self.queue_sidebar();
                 self.render_channel_header();
+                self.thread_changed(channel_id);
+                if selected_channel == Some(channel_id) {
+                    self.render_composer();
+                }
                 // A group DM's members are its recipients: someone added
                 // or removed shows (or goes) in the member list at once.
                 if group_members_changed(channel_id, selected_channel, selected_guild) {
@@ -2458,6 +2465,8 @@ impl AppState {
                     self.clear_typing_for(channel_id, author);
                 }
                 self.message_added(channel_id, message_id);
+                // The count of messages, where its thread is named.
+                self.thread_changed(channel_id);
             }
             StoreEvent::MessageUpdated {
                 channel_id,
@@ -2484,6 +2493,7 @@ impl AppState {
                 }
                 if selected_guild == Some(guild) {
                     self.queue_sidebar();
+                    self.queue_threads();
                 }
             }
             StoreEvent::GuildMembersUpdated(_) => {}
@@ -2499,6 +2509,7 @@ impl AppState {
             StoreEvent::PresenceUpdated { .. } => {
                 if selected_guild.is_none() {
                     self.queue_sidebar();
+                    self.render_dm_status();
                     if selected_channel.is_none() {
                         self.queue_friends();
                     }

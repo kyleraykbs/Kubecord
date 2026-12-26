@@ -1016,6 +1016,58 @@ popover.kc-autoscroll.background > contents {
     background-color: alpha(@window_fg_color, 0.08);
 }
 
+button.kc-post {
+    padding: 10px 12px;
+    border-radius: 10px;
+    font-weight: normal;
+    background-color: alpha(@window_fg_color, 0.04);
+}
+
+button.kc-post:hover {
+    background-color: alpha(@window_fg_color, 0.08);
+}
+
+/* Read ones step back, as read channels do. */
+button.kc-post:not(.kc-unread) .heading {
+    font-weight: 600;
+    opacity: 0.85;
+}
+
+.kc-post-picture {
+    border-radius: 8px;
+}
+
+.kc-post-tag {
+    padding: 2px 10px;
+    min-height: 0;
+    border-radius: 999px;
+    font-weight: normal;
+}
+
+.kc-post-tag-label {
+    padding: 1px 8px;
+    border-radius: 999px;
+    font-size: 0.82em;
+    background-color: alpha(@window_fg_color, 0.08);
+}
+
+.kc-post-text {
+    border-radius: 8px;
+    background-color: alpha(@window_fg_color, 0.06);
+}
+
+.kc-post-text textview,
+.kc-post-text textview text {
+    background: none;
+}
+
+button.kc-thread-chip {
+    padding: 4px 10px;
+    min-height: 0;
+    font-weight: normal;
+    background-color: alpha(@window_fg_color, 0.05);
+}
+
 .kc-search-channel {
     font-weight: bold;
 }

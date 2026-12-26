@@ -546,13 +546,9 @@ impl State {
     /// Whether a channel has messages the account has not read, ignoring
     /// mutes. Voice-only and container channels never count; a channel with
     /// no read state counts only for messages sent after the account joined.
+    /// A forum is as new as its newest post.
     fn has_unread(&self, channel: &Channel) -> bool {
-        if !channel.kind.is_text()
-            || matches!(
-                channel.kind,
-                ChannelType::GuildForum | ChannelType::GuildMedia
-            )
-        {
+        if !channel.kind.is_text() {
             return false;
         }
         if channel.kind.is_thread() && channel.member.is_none() {

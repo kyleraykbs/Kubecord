@@ -765,6 +765,26 @@ impl AppState {
             self.can_make_polls(),
             Box::new(|app| app.show_create_poll()),
         );
+        let may_start = self
+            .with_session(|session| {
+                let channel = session.selected_channel?;
+                Some(session.store.read(|state| state.can_start_thread(channel) || state.can_start_private_thread(channel)))
+            })
+            .flatten()
+            .unwrap_or(false);
+        // Not in a DM or a thread, where there are none to start.
+        if may_start {
+            add(
+                crate::widgets::first_icon(&["kc-threads-symbolic", "chat-bubbles-text-symbolic"]),
+                "Create Thread",
+                true,
+                Box::new(|app| {
+                    if let Some(channel) = app.with_session(|session| session.selected_channel).flatten() {
+                        app.new_thread_dialog(channel, None);
+                    }
+                }),
+            );
+        }
         add(
             crate::widgets::first_icon(&["sticker-symbolic", "face-smile-big-symbolic", "emoji-symbols-symbolic", "face-smile-symbolic"]),
             "Stickers",
@@ -843,10 +863,10 @@ impl AppState {
                         ),
                     };
                 }
-                Some((hint, state.can_send(channel_id), context))
+                Some((hint, state.can_send(channel_id), context, Self::thread_notice(state, channel_id)))
             })
         });
-        let Some((hint, can_send, context)) = info.flatten() else {
+        let Some((hint, can_send, context, notice)) = info.flatten() else {
             self.composer_area.set_visible(false);
             return;
         };
@@ -858,7 +878,9 @@ impl AppState {
             return;
         }
         self.composer_box.set_visible(can_send);
-        self.blocked_label.set_visible(!can_send);
+        self.blocked_label
+            .set_label(notice.unwrap_or("You do not have permission to send messages in this channel."));
+        self.blocked_label.set_visible(!can_send || notice.is_some());
         self.composer_hint.set_label(&hint);
         self.composer_hint
             .set_visible(self.composer_text().is_empty());
@@ -1064,8 +1086,12 @@ impl AppState {
                 content = content.replace(display, raw);
             }
         });
-        // `:name:` typed or pasted without the list: standard emoji, then
-        // this server's (or, with Nitro, any) emoji of that name.
+        self.expanded_text(&content)
+    }
+
+    /// `:name:` typed or pasted without the list, as emoji: standard ones,
+    /// then this server's (or, with Nitro, any) of that name.
+    pub(crate) fn expanded_text(self: &Rc<Self>, content: &str) -> String {
         let server_emoji = self
             .with_session(|session| {
                 let guild = session.selected_guild.filter(|_| !session.dm_mode);
@@ -1080,7 +1106,7 @@ impl AppState {
                 })
             })
             .unwrap_or_default();
-        expand_shortcodes(&content, &|name| {
+        expand_shortcodes(content, &|name| {
             server_emoji
                 .iter()
                 .find(|(known, _)| known == name)

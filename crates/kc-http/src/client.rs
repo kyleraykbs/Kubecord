@@ -232,7 +232,8 @@ impl HttpClient {
     }
 
     /// A client for another API base (tests, the demo), with a jar of its
-    /// own that is never written to disk.
+    /// own that is never written to disk. Only a loopback address may be
+    /// plain HTTP, as for [`AuthClient`](crate::auth::AuthClient).
     pub fn with_base(token: Token, base: impl Into<String>) -> Self {
         Self::with_base_and_cookies(token, base, crate::cookies::CookieJar::in_memory())
     }
@@ -242,8 +243,9 @@ impl HttpClient {
         base: impl Into<String>,
         cookies: crate::cookies::CookieJar,
     ) -> Self {
+        let base = base.into().trim_end_matches('/').to_owned();
         let http = crate::browser::client_builder()
-            .https_only(true)
+            .https_only(!base.starts_with("http://127.0.0.1:"))
             // A browser keeps the cookies discord.com sets (`__dcfduid`,
             // `__sdcfduid`, `_cfuvid`, `__Secure-recent_mfa`) and sends them
             // back on every API call.
@@ -254,7 +256,7 @@ impl HttpClient {
         Self {
             http,
             token,
-            base: base.into().trim_end_matches('/').to_owned(),
+            base,
             locale: "en-US".to_owned(),
             limiter: RateLimiter::default(),
             profiles: ProfileCache::default(),

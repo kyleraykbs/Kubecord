@@ -1105,6 +1105,12 @@ impl AppState {
                 item
             };
             items.append(&item);
+            // As it is now: the row was made when it had this name and place.
+            let target = app
+                .with_session(|session| session.store.read(|state| state.channels.get(&target.id).cloned()))
+                .flatten()
+                .unwrap_or_else(|| target.clone());
+            app.add_thread_items(&items, &popover, &target);
             app.add_channel_items(&items, &popover, &target);
             popover.set_child(Some(&items));
             popover.popup();
@@ -1550,6 +1556,8 @@ impl AppState {
         if !no_messages {
             self.ack_channel(channel.id);
             self.composer.grab_focus();
+        } else if channel.kind.is_forum() {
+            self.ack_channel(channel.id);
         }
         filled();
     }

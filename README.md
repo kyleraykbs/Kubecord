@@ -390,6 +390,11 @@ The smaller differences are listed in
   export it as a picture or text, to the clipboard or a file.
 - **Admin tools**: everything available, including channel and server settings,
   and uploading a server's emoji, stickers and sounds.
+- **Threads**: start one from a message or on its own (private ones too), see
+  a channel's open and closed ones, search them, and follow, close, reopen or
+  lock them.
+- **Forums**: posts with their pictures and tags, sorted, filtered and
+  searched, back to the oldest; write your own, with files and tags.
 
 ### Servers
 - **Server list**: drag servers to reorder them, drop one on another to make a
@@ -408,6 +413,9 @@ The smaller differences are listed in
   or your password before something sensitive, Kubecord asks for it too.
 
 ### Profiles
+- **Last seen**: when someone offline was last online, in their DM, their
+  profile and the friends list. Discord doesn't tell, so it's what your own
+  Kubecord saw while it was running.
 - **Your profile**: edit it, including status, notes and bio.
 - **Other people's profiles**: view anyone's, with their status, bio and notes,
   the devices they're on (a phone replaces the status dot for people on
@@ -430,9 +438,6 @@ The smaller differences are listed in
 
 ## Not supported yet
 
-- Starting threads, and the list of archived threads (existing ones show in
-  the sidebar)
-- Forum and media channels: their post list, and making posts
 - Push-to-talk and voice keybinds
 - Server events
 - Sending super reactions

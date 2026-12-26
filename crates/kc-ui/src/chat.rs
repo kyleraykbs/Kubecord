@@ -9,7 +9,7 @@ use libadwaita::prelude::*;
 
 use kc_core::Snowflake;
 use kc_http::cdn;
-use kc_state::{ChannelType, Message, Reaction, SendState, State, permissions};
+use kc_state::{Message, Reaction, SendState, State, permissions};
 
 use crate::content::{day_key, format_time, gutter_time, long_date};
 use crate::rich;
@@ -180,10 +180,6 @@ fn show_flash(body: &gtk::Box, started: std::time::Instant) {
 fn empty_channel(state: &State, channel_id: Snowflake) -> (&'static str, &'static str) {
     let channel = state.channels.get(&channel_id);
     match channel.map(|channel| channel.kind) {
-        Some(ChannelType::GuildForum | ChannelType::GuildMedia) => (
-            "Posts Are Not Listed Here Yet",
-            "The posts you follow are under this channel in the channel list.",
-        ),
         Some(kind) if !kind.holds_messages() => ("Nothing to Show Here", "Kubecord does not know this kind of channel."),
         // Discord answers with no messages at all.
         Some(_) if state.permissions_in(channel_id) & permissions::READ_MESSAGE_HISTORY == 0 => (
@@ -767,6 +763,8 @@ impl AppState {
 
         if entries.is_empty() && failed {
             self.show_history_failed(channel_id);
+        } else if store.read(|state| state.channels.get(&channel_id).is_some_and(|channel| channel.kind.is_forum())) {
+            self.show_posts(channel_id);
         } else if entries.is_empty() && !loading {
             let (title, description) = store.read(|state| empty_channel(state, channel_id));
             self.show_placeholder(
@@ -1599,6 +1597,13 @@ impl AppState {
         divider: bool,
         state: &State,
     ) -> (gtk::ListBoxRow, gtk::Box) {
+        // First in a thread stands the message it was started from.
+        let starter = message.referenced_message.as_ref().filter(|_| message.kind == Message::THREAD_STARTER).map(|first| {
+            let mut first = (**first).clone();
+            (first.id, first.channel_id, first.guild_id) = (message.id, message.channel_id, message.guild_id);
+            first
+        });
+        let message = starter.as_ref().unwrap_or(message);
         let guild = message.guild_id.or_else(|| {
             state
                 .channels
@@ -1841,6 +1846,13 @@ impl AppState {
             column.set_hexpand(true);
             column.append(&text_label);
             column.append(&self.wave_button(message, Some(guild_id), state.my_id()));
+            row.append(&column);
+            return row;
+        }
+        if let Some(thread) = self.thread_chip(message, state) {
+            let column = gtk::Box::new(gtk::Orientation::Vertical, 6);
+            column.append(&text_label);
+            column.append(&thread);
             row.append(&column);
             return row;
         }
@@ -2119,6 +2131,10 @@ impl AppState {
             .with_borrow_mut(|lists| lists.seen(message.id, reactions, std::time::Instant::now()));
         if !message.reactions.is_empty() {
             column.append(&self.reactions_row(message, new));
+        }
+        if let Some(thread) = self.thread_chip(message, state) {
+            thread.set_margin_top(4);
+            column.append(&thread);
         }
         // Deleted on Discord, kept by the message logger: says so, and a
         // right-click can take it out of the log.
@@ -2718,6 +2734,35 @@ impl AppState {
             menu.append(&forward);
         }
 
+        // A thread started from a message has the message's id.
+        if state.channels.contains_key(&message_id) {
+            let open = item("Open Thread");
+            let app = self.clone();
+            let inner = popover.clone();
+            open.connect_clicked(move |_| {
+                inner.popdown();
+                app.open_thread(message_id);
+            });
+            menu.append(&open);
+        } else if message.flags & (Message::FLAG_HAS_THREAD | Message::FLAG_EPHEMERAL) == 0
+            && !message.deleted
+            && message.send_state == kc_state::SendState::Sent
+            && matches!(message.kind, 0 | Message::REPLY | Message::CHAT_INPUT_COMMAND | Message::CONTEXT_MENU_COMMAND)
+            && state.can_start_thread(channel_id)
+        {
+            let start = item("Create Thread");
+            let app = self.clone();
+            let inner = popover.clone();
+            let resolver = crate::content::StateResolver { state, guild: message.guild_id };
+            let name = kc_app::threads::suggested_name(&rich::to_plain(&rich::parse(&message.content), &resolver, false));
+            start.connect_clicked(move |_| {
+                inner.popdown();
+                let draft = crate::new_thread::ThreadDraft { name: name.clone(), from: Some(message_id), ..Default::default() };
+                app.new_thread_dialog(channel_id, Some(draft));
+            });
+            menu.append(&start);
+        }
+
         let link = item("Copy Message Link");
         let guild_part = message
             .guild_id
@@ -3306,9 +3351,8 @@ mod typing_tests {
         assert_eq!(says(&mut state, 0, view | history), "No Messages Yet");
         assert!(!empty_channel(&state, Snowflake(10)).1.starts_with("Say something"));
         assert_eq!(says(&mut state, 0, view | send), "No Message History");
-        // A server's space, and a forum.
+        // A server's space.
         assert_eq!(says(&mut state, 20, view | send | history), "Nothing to Show Here");
-        assert_eq!(says(&mut state, 15, view | send | history), "Posts Are Not Listed Here Yet");
     }
 
     fn names(list: &[&str]) -> Vec<String> {

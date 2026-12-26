@@ -71,7 +71,8 @@ discordo, discord-userdoccers).
 - [ ] animated GIF attachments and animated custom emoji (first frame only); inline video attachment playback (opens externally)
 - [ ] clickable links in messages that also contain custom emoji
 - [ ] local echo of sent messages; unread divider; jump-to-present button
-- [ ] threads and forum browser; thread member list
+- [x] threads and forum browser
+- [ ] thread member list
 - [ ] notifications, AFK presence, quick switcher (Ctrl+K currently focuses search)
 - [x] replace the three deprecated `gtk::Dialog`s with libadwaita dialogs
 - [ ] member list range subscription on scroll (fixed `[0,199]` today)

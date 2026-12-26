@@ -62,6 +62,8 @@ struct Model {
     status: String,
     /// The custom status, else the activity, else "Online" and the like.
     status_text: String,
+    /// When they were last seen, while they are offline.
+    last_seen: Option<String>,
     /// The custom status's emoji, drawn ahead of `status_text`.
     status_emoji: Option<kc_state::StatusEmoji>,
     is_me: bool,
@@ -518,6 +520,7 @@ impl AppState {
                     .map(|line| line.text.clone())
                     .filter(|text| !text.is_empty())
                     .unwrap_or_else(|| status_label(&state.dot_status(user_id)).to_owned()),
+                last_seen: crate::last_seen::seen(state, user_id),
                 status_emoji: status_line.and_then(|line| line.emoji),
                 is_me: me == Some(user_id),
                 bot: user.bot == Some(true),
@@ -711,6 +714,11 @@ impl Profile {
         let handle = wrapped(&handle, &["caption"]);
         handle.set_selectable(true);
         body.append(&handle);
+        if let Some(seen) = &model.last_seen {
+            let seen = wrapped(seen, &["caption", "dim-label"]);
+            seen.set_tooltip_text(Some(crate::last_seen::NOTE));
+            body.append(&seen);
+        }
         // Where they are signed in right now.
         if !model.devices.is_empty() && model.status != "offline" {
             let devices = gtk::Box::new(gtk::Orientation::Horizontal, 10);
