@@ -115,6 +115,11 @@ impl ChannelType {
         )
     }
 
+    /// Channels made of posts, each a thread.
+    pub const fn is_forum(self) -> bool {
+        matches!(self, Self::GuildForum | Self::GuildMedia)
+    }
+
     pub const fn is_category(self) -> bool {
         matches!(self, Self::GuildCategory)
     }
@@ -161,6 +166,27 @@ pub struct ThreadMetadata {
     pub archived: bool,
     #[serde(default)]
     pub locked: bool,
+    /// Minutes without messages until it closes by itself.
+    #[serde(default)]
+    pub auto_archive_duration: Option<u32>,
+    /// When it was last closed or opened (ISO 8601).
+    #[serde(default)]
+    pub archive_timestamp: Option<String>,
+}
+
+/// A tag of a forum, put on its posts.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ForumTag {
+    pub id: Snowflake,
+    #[serde(default)]
+    pub name: String,
+    /// Only those with Manage Threads may put it on a post.
+    #[serde(default)]
+    pub moderated: bool,
+    #[serde(default)]
+    pub emoji_id: Option<Snowflake>,
+    #[serde(default)]
+    pub emoji_name: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -218,6 +244,30 @@ pub struct Channel {
     /// See [`Channel::RESOURCE`].
     #[serde(default, deserialize_with = "crate::serde_util::null_default")]
     pub flags: u64,
+    /// Forums: the tags its posts can have.
+    #[serde(default, deserialize_with = "crate::serde_util::null_default")]
+    pub available_tags: Vec<ForumTag>,
+    /// Posts: the tags put on it.
+    #[serde(default, deserialize_with = "crate::serde_util::null_default")]
+    pub applied_tags: Vec<Snowflake>,
+    /// Forums: 0 newest activity first, 1 newest post first.
+    #[serde(default)]
+    pub default_sort_order: Option<u8>,
+    /// Forums: `match_some` or `match_all` of the tags filtered by.
+    #[serde(default)]
+    pub default_tag_setting: Option<String>,
+    /// Channels with threads: minutes until a new one closes by itself.
+    #[serde(default)]
+    pub default_auto_archive_duration: Option<u32>,
+    /// Forums: what a new post's text starts with.
+    #[serde(default)]
+    pub template: Option<String>,
+    /// Threads: messages in it, the first one of a thread aside.
+    #[serde(default)]
+    pub message_count: Option<u32>,
+    /// Threads: about how many people are in it (Discord stops at 50).
+    #[serde(default)]
+    pub member_count: Option<u32>,
     /// Present on a thread the current user has joined.
     #[serde(default, skip_serializing)]
     pub member: Option<serde_json::Value>,
@@ -226,6 +276,24 @@ pub struct Channel {
 impl Channel {
     /// In [`Channel::flags`]: one of the pages of the server's guide.
     pub const RESOURCE: u64 = 1 << 7;
+    /// In [`Channel::flags`]: a post kept at the top of its forum.
+    pub const PINNED: u64 = 1 << 1;
+    /// In [`Channel::flags`]: a forum whose posts need a tag.
+    pub const REQUIRE_TAG: u64 = 1 << 4;
+
+    pub fn is_archived(&self) -> bool {
+        self.thread_metadata.as_ref().is_some_and(|metadata| metadata.archived)
+    }
+
+    pub fn is_locked(&self) -> bool {
+        self.thread_metadata.as_ref().is_some_and(|metadata| metadata.locked)
+    }
+
+    /// How long a new thread here stays open without messages, in minutes:
+    /// the channel's own, or the web client's three days.
+    pub fn new_thread_duration(&self) -> u32 {
+        self.default_auto_archive_duration.unwrap_or(4320)
+    }
 
     /// Discord no longer tells user accounts the names of channels they
     /// cannot view: they come with this name instead.

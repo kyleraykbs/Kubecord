@@ -5,6 +5,7 @@
 pub mod account_watch;
 pub mod captcha;
 pub mod focus;
+pub mod last_seen;
 pub mod links;
 pub mod logger;
 pub mod login;
@@ -13,4 +14,5 @@ pub mod pages;
 pub mod rich;
 pub mod session;
 pub mod sound_packs;
+pub mod threads;
 pub mod volumes;

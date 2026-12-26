@@ -416,7 +416,10 @@ impl State {
             permissions::SEND_MESSAGES
         };
         let granted = self.permissions_in(channel_id);
-        granted & permissions::VIEW_CHANNEL != 0 && granted & needed != 0
+        let locked = self.channels.get(&channel_id).is_some_and(Channel::is_locked);
+        granted & permissions::VIEW_CHANNEL != 0
+            && granted & needed != 0
+            && (!locked || granted & permissions::MANAGE_THREADS != 0)
     }
 
     /// The slowmode that applies to the account in a channel, in seconds:

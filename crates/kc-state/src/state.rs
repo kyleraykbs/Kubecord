@@ -358,6 +358,11 @@ pub struct State {
     /// since: Discord names only those online, so by the end of
     /// READY_SUPPLEMENTAL these are not.
     presences_before: HashSet<Snowflake>,
+    /// When people were last online, as far as this client saw.
+    pub last_seen: crate::LastSeen,
+    /// The first messages of threads, for lists of a forum's posts; `None`
+    /// where it was deleted.
+    pub(crate) first_messages: HashMap<Snowflake, Option<Box<Message>>>,
     pub relationships: HashMap<Snowflake, Relationship>,
     pub streams: HashMap<String, Stream>,
     streams_opened: u64,
@@ -452,9 +457,16 @@ impl State {
             }
             "CHANNEL_CREATE" | "CHANNEL_UPDATE" | "THREAD_CREATE" | "THREAD_UPDATE" => {
                 self.channel_upsert(data, &mut events);
+                // A post made just now comes with its text.
+                if let (Some(id), Some(message)) = (snowflake(data, "id"), data.get("message").filter(|message| message.is_object())) {
+                    self.first_message_told(id, Some(message));
+                }
             }
+            "THREAD_MEMBERS_UPDATE" => self.thread_members_update(data, &mut events),
+            "THREAD_MEMBER_UPDATE" => self.thread_member_update(data, &mut events),
             "CHANNEL_DELETE" | "THREAD_DELETE" => {
                 if let Some(id) = snowflake(data, "id") {
+                    self.first_messages.remove(&id);
                     self.channels.remove(&id);
                     self.messages.remove(&id);
                     self.calls.remove(&id);
@@ -465,6 +477,21 @@ impl State {
                 if let (Some(guild_id), Some(threads)) =
                     (snowflake(data, "guild_id"), data["threads"].as_array())
                 {
+                    // It names every open thread of these channels (of the
+                    // server, without any): the others closed while away.
+                    let of: Option<HashSet<Snowflake>> = data["channel_ids"]
+                        .as_array()
+                        .map(|ids| ids.iter().filter_map(|id| id.as_str()?.parse().ok()).collect());
+                    let open: HashSet<Snowflake> = threads.iter().filter_map(|thread| snowflake(thread, "id")).collect();
+                    for channel in self.channels.values_mut() {
+                        if channel.guild_id == Some(guild_id)
+                            && channel.kind.is_thread()
+                            && !open.contains(&channel.id)
+                            && of.as_ref().is_none_or(|of| channel.parent_id.is_some_and(|parent| of.contains(&parent)))
+                        {
+                            channel.thread_metadata.get_or_insert_with(Default::default).archived = true;
+                        }
+                    }
                     for thread in threads {
                         if let Ok(mut channel) = serde_json::from_value::<Channel>(thread.clone()) {
                             channel.guild_id = Some(guild_id);
@@ -477,6 +504,7 @@ impl State {
                             self.channels.insert(id, channel);
                         }
                     }
+                    self.own_memberships(&data["members"]);
                     events.push(StoreEvent::GuildChannelsLoaded(guild_id));
                 }
             }
@@ -1001,6 +1029,7 @@ impl State {
         if let Some(buffer) = self.messages.get_mut(&channel_id) {
             buffer.remove(id);
         }
+        self.first_message_changed(channel_id, id, None);
         if self.gone.len() == GONE_KEPT {
             self.gone.pop_front();
         }
@@ -1419,7 +1448,7 @@ impl State {
         events.push(StoreEvent::GuildUpdated(id));
     }
 
-    fn channel_upsert(&mut self, data: &Value, events: &mut Vec<StoreEvent>) {
+    pub(crate) fn channel_upsert(&mut self, data: &Value, events: &mut Vec<StoreEvent>) {
         let Ok(mut channel) = serde_json::from_value::<Channel>(data.clone()) else {
             return;
         };
@@ -1455,6 +1484,7 @@ impl State {
         };
         let channel_id = message.channel_id;
         let id = message.id;
+        self.wrote(&message);
         self.upsert_user(message.author.clone());
         for user in &message.mentions {
             self.upsert_user(user.clone());
@@ -1503,6 +1533,10 @@ impl State {
             });
         }
         if let Some(channel) = self.channels.get_mut(&channel_id) {
+            // Your own comes twice.
+            if channel.kind.is_thread() && channel.last_message_id < Some(id) && id != channel_id {
+                channel.message_count = Some(channel.message_count.unwrap_or(0) + 1);
+            }
             channel.last_message_id = channel.last_message_id.max(Some(id));
         }
         if !gone {
@@ -1559,6 +1593,7 @@ impl State {
         else {
             return;
         };
+        self.first_message_changed(channel_id, id, Some(data));
 
         // A full message (e.g. link-preview embed completion) replaces the row.
         if data.get("author").is_some() {
@@ -1784,7 +1819,7 @@ impl State {
 
     /// Stores a member object (`{user, nick, roles, ...}` or the deduplicated
     /// `{user_id, ...}` form). Returns the user id.
-    fn upsert_member(&mut self, guild_id: Snowflake, value: &Value) -> Option<Snowflake> {
+    pub(crate) fn upsert_member(&mut self, guild_id: Snowflake, value: &Value) -> Option<Snowflake> {
         if let Some(user) = value.get("user")
             && user.get("username").is_some()
         {
@@ -1812,6 +1847,10 @@ impl State {
     fn upsert_presence(&mut self, value: &Value) -> Option<(Option<Snowflake>, Snowflake)> {
         let presence = Presence::from_value(value)?;
         let key = (presence.guild_id, presence.user_id);
+        let at = value["processed_at_timestamp"]
+            .as_u64()
+            .or_else(|| value["processed_at_timestamp"].as_str()?.parse().ok());
+        self.presence_changes(presence.user_id, presence.status(), at);
         self.presences_before.remove(&presence.user_id);
         self.presences.insert(presence.user_id, presence);
         Some(key)
@@ -2098,7 +2137,7 @@ impl State {
         }
     }
 
-    fn upsert_user(&mut self, user: User) {
+    pub(crate) fn upsert_user(&mut self, user: User) {
         self.users.insert(user.id, user);
     }
 
@@ -2141,6 +2180,15 @@ impl Store {
 
     pub fn write<R>(&self, f: impl FnOnce(&mut State) -> R) -> R {
         f(&mut self.inner.write())
+    }
+
+    /// [`Store::write`], publishing the changes it answers with.
+    pub fn change<R>(&self, f: impl FnOnce(&mut State) -> (R, Vec<StoreEvent>)) -> R {
+        let (result, events) = self.write(f);
+        for event in events {
+            let _ = self.tx.send(event);
+        }
+        result
     }
 
     /// Applies one dispatch payload and publishes the resulting changes.

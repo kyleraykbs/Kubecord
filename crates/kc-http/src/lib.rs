@@ -10,6 +10,7 @@ pub mod cookies;
 pub mod error;
 mod favorites;
 mod rate_limit;
+pub mod threads;
 pub mod search;
 
 pub use client::{
@@ -22,5 +23,6 @@ pub use commands::{
     InteractionPlace,
 };
 pub use error::{ApiError, Error, Result};
+pub use wreq::StatusCode;
 
 pub const API_BASE: &str = "https://discord.com/api/v9";
