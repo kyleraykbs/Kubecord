@@ -42,6 +42,7 @@ mod log;
 mod people;
 mod servers;
 mod share;
+mod threads;
 #[cfg(test)]
 mod admin_tests;
 #[cfg(test)]
@@ -50,6 +51,8 @@ mod people_tests;
 mod card_tests;
 #[cfg(test)]
 mod share_tests;
+#[cfg(test)]
+mod thread_tests;
 
 /// How long changes gather before the interface hears of them, so a burst
 /// (READY, a busy channel) is drawn once.
@@ -203,6 +206,8 @@ enum Request {
     Admin(admin::Request),
     #[serde(untagged)]
     Call(calls::Request),
+    #[serde(untagged)]
+    Thread(threads::Request),
     #[serde(untagged)]
     Talk(chat::Request),
 }
@@ -642,6 +647,7 @@ impl Shared {
             Request::Server(request) => return self.server_request(request),
             Request::Admin(request) => return self.admin_request(request),
             Request::Call(request) => return self.call_request(request),
+            Request::Thread(request) => return self.thread_request(request),
             Request::Talk(request) => return self.chat_request(request),
         }
         Value::Null
@@ -1164,14 +1170,17 @@ impl Shared {
                 self.tell_read(account, channel);
                 changed::LISTS | changed::INBOX
             }
+            // The open thread was closed, say, or a thread was started from a
+            // message of the open channel.
+            StoreEvent::ChannelUpdated(id) if selected == Some(id) => changed::LISTS | changed::MESSAGES,
+            StoreEvent::GuildChannelsLoaded(_) | StoreEvent::ChannelAdded(_) | StoreEvent::ChannelRemoved(_) => {
+                changed::LISTS | changed::MESSAGES
+            }
             StoreEvent::SettingsUpdated
             | StoreEvent::GuildAdded(_)
             | StoreEvent::GuildUpdated(_)
             | StoreEvent::GuildRemoved(_)
-            | StoreEvent::GuildChannelsLoaded(_)
-            | StoreEvent::ChannelAdded(_)
-            | StoreEvent::ChannelUpdated(_)
-            | StoreEvent::ChannelRemoved(_) => changed::LISTS,
+            | StoreEvent::ChannelUpdated(_) => changed::LISTS,
             _ => return,
         };
         self.mark(bits);
@@ -1570,6 +1579,10 @@ impl Shared {
             let mut inner = self.lock();
             inner.reading = reading;
             inner.shown = shown;
+            // Back from a forum, which is a page of its own.
+            if shown && let Some(session) = &inner.session && let Some(open) = session.selected_channel {
+                kc_core::page::show_channel(session.selected_guild, open);
+            }
         }
         self.note_viewed(shown);
         self.read_open_channel();

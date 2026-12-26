@@ -15,6 +15,7 @@ use serde::Serialize;
 pub mod cards;
 pub mod parts;
 pub mod share;
+pub mod threads;
 
 /// Icons are asked for at this many pixels, enough for 48 dp on any phone.
 const ICON: u32 = 128;
@@ -116,7 +117,7 @@ fn kind_name(kind: ChannelType) -> &'static str {
 /// Whether the phone can show a channel: text channels, forums, threads and
 /// DMs.
 pub fn opens(kind: ChannelType) -> bool {
-    kind.holds_messages() && !kind.is_voice() || parts::is_forum(kind)
+    kind.holds_messages() && !kind.is_voice() || kind.is_forum()
 }
 
 /// The channels the account lists; `open`, those it has open, always. With
@@ -513,6 +514,8 @@ pub struct MessageRow {
     pub thinking: bool,
     /// Only this account sees it, and Discord keeps no copy.
     pub ephemeral: bool,
+    /// The thread it leads to.
+    pub thread: Option<String>,
     /// Has link previews this account may take off.
     pub removable: bool,
     /// It holds only something the phone has no drawing for.
@@ -543,6 +546,11 @@ pub struct Chat {
     pub can_react: bool,
     /// Whether others' messages can be deleted too.
     pub can_manage: bool,
+    /// It has a list of threads, and whether one can be started here.
+    pub threads: bool,
+    pub can_thread: bool,
+    /// It is a thread or a post itself.
+    pub thread: Option<threads::ThreadState>,
     /// The largest file that can be sent here, in bytes.
     pub upload_limit: u64,
     pub loading: bool,
@@ -589,6 +597,9 @@ pub fn chat(session: &Session, channel: &Channel, width: i32, scale: f32) -> Cha
                 || state.can_send(channel.id) && granted & permissions::ATTACH_FILES != 0,
             can_react: channel.is_private() || granted & permissions::ADD_REACTIONS != 0,
             can_manage: !channel.is_private() && granted & permissions::MANAGE_MESSAGES != 0,
+            threads: threads::has_threads(channel.kind),
+            can_thread: state.can_start_thread(channel.id),
+            thread: threads::thread(state, channel),
             upload_limit: upload_limit(session, state, channel),
             loading: history.loading,
             failed: history.failed && list.is_empty(),
@@ -744,7 +755,28 @@ fn continues(above: &Message, message: &Message) -> bool {
         && message.id.timestamp().saturating_sub(above.id.timestamp()) < GROUP_WINDOW_MS
 }
 
+/// Discord's kind for the first line of a thread started from a message.
+const THREAD_STARTER: u8 = 21;
+
 fn row(state: &State, guild: Option<Snowflake>, message: &Message, above: Option<&Message>, screen: Screen) -> MessageRow {
+    // It says nothing itself: the message is shown again, to read only.
+    if message.kind == THREAD_STARTER
+        && let Some(started) = message.referenced_message.as_deref().filter(|started| started.kind != THREAD_STARTER)
+    {
+        let id = message.id.to_string();
+        return MessageRow {
+            key: id.clone(),
+            id,
+            raw: None,
+            pinned: false,
+            thread: None,
+            removable: false,
+            reactions: Vec::new(),
+            parts: Vec::new(),
+            poll: None,
+            ..row(state, guild, started, None, screen)
+        };
+    }
     let names = Names { state, guild, mentions: &message.mentions };
     // A forwarded message's content is in its snapshot.
     let forwarded = message.message_snapshots.first().map(|snapshot| &snapshot.message);
@@ -804,6 +836,7 @@ fn row(state: &State, guild: Option<Snowflake>, message: &Message, above: Option
         forwarded: forwarded.is_some(),
         pinned: message.pinned,
         ephemeral: message.flags & Message::FLAG_EPHEMERAL != 0,
+        thread: threads::thread_of(state, message),
         removable: !message.embeds.is_empty()
             && message.flags & Message::FLAG_SUPPRESS_EMBEDS == 0
             && (me == Some(message.author.id)
@@ -1094,6 +1127,7 @@ fn system_text(message: &Message, name: &str) -> String {
         7 => format!("{name} joined the server."),
         8..=11 => format!("{name} boosted the server!"),
         12 => format!("{name} added {} to this channel.", message.content),
+        THREAD_STARTER => format!("{name} started this thread from a message that is gone."),
         18 => format!("{name} started a thread: {}", message.content),
         46 => "A poll has ended.".to_owned(),
         _ if message.content.is_empty() => format!("{name} did something this app cannot show yet."),

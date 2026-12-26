@@ -256,6 +256,8 @@ impl Shared {
                     "canInvite": known.guild_id.is_some()
                         && !known.kind.is_category()
                         && state.can(channel, permissions::CREATE_INSTANT_INVITE),
+                    "thread": crate::view::threads::thread(state, known),
+                    "threads": crate::view::threads::has_threads(known.kind),
                     "manage": known.guild_id.is_some() && state.can(channel, permissions::MANAGE_CHANNELS),
                     "roles": known.guild_id.is_some() && state.can(channel, permissions::MANAGE_ROLES),
                     "me": state.my_id().map(|me| me.to_string()),

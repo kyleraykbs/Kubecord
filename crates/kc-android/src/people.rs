@@ -32,6 +32,11 @@ pub fn status(line: &StatusLine) -> Status {
     Status { text: line.text.clone(), emoji, picture }
 }
 
+/// "Last seen 5 minutes ago", of someone offline whom this phone saw online.
+fn last_seen(state: &State, user: Snowflake) -> Option<String> {
+    Some(kc_state::last_seen_words(state.last_seen(user)?, kc_state::time::unix_millis_now()))
+}
+
 /// The other person of an open one-to-one DM, for the chat's top bar.
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -41,6 +46,7 @@ pub struct Partner {
     pub status: String,
     /// Their custom status, or what they are doing.
     pub line: Option<Status>,
+    pub last_seen: Option<String>,
 }
 
 /// None in a group or a server.
@@ -51,6 +57,7 @@ pub fn partner(state: &State, channel: Snowflake) -> Option<Partner> {
         user: user.to_string(),
         // Activities of someone who left stay in their last presence.
         line: state.presence(user).filter(|_| status != "offline").and_then(|presence| presence.status_line()).as_ref().map(self::status),
+        last_seen: last_seen(state, user),
         status,
     })
 }
@@ -166,6 +173,7 @@ pub struct Friend {
     pub avatar: String,
     pub status: String,
     pub line: Option<Status>,
+    pub last_seen: Option<String>,
 }
 
 /// Everyone the account has some relationship with, by kind.
@@ -185,13 +193,18 @@ pub fn friends(state: &State) -> Friends {
         state
             .relationships_of(kind)
             .into_iter()
-            .map(|(_, user)| Friend {
-                id: user.id.to_string(),
-                name: state.display_name(None, user),
-                username: user.username.clone(),
-                avatar: cdn::user_avatar(user.id, user.avatar.as_deref(), FACE),
-                status: state.dot_status(user.id),
-                line: state.presence(user.id).and_then(|presence| presence.status_line()).as_ref().map(status),
+            .map(|(_, user)| {
+                let dot = state.dot_status(user.id);
+                Friend {
+                    id: user.id.to_string(),
+                    name: state.display_name(None, user),
+                    username: user.username.clone(),
+                    avatar: cdn::user_avatar(user.id, user.avatar.as_deref(), FACE),
+                    // As in the top bar: what they did before they left is over.
+                    line: state.presence(user.id).filter(|_| dot != "offline").and_then(|presence| presence.status_line()).as_ref().map(status),
+                    last_seen: last_seen(state, user.id),
+                    status: dot,
+                }
             })
             .collect()
     };
@@ -259,6 +272,7 @@ pub fn picking(state: &State, group: Option<Snowflake>, with: Option<Snowflake>)
                 avatar: cdn::user_avatar(user.id, user.avatar.as_deref(), FACE),
                 status: state.dot_status(user.id),
                 line: None,
+                last_seen: None,
             },
         );
     }
@@ -332,6 +346,7 @@ pub struct Profile {
     pub server_name: Option<String>,
     pub global: ProfileLook,
     pub status: String,
+    pub last_seen: Option<String>,
     pub line: Status,
     pub devices: Vec<String>,
     pub relation: Option<&'static str>,
@@ -411,6 +426,7 @@ pub fn profile(state: &State, model: &Model, note: Option<&str>, answer: Option<
         server_name: in_server.then(|| model.guild_name.clone()),
         global: look(&model.global, View::Global),
         status: model.status.clone(),
+        last_seen: last_seen(state, model.user_id),
         line: status(&StatusLine { emoji: model.status_emoji.clone(), text: model.status_text.clone() }),
         devices: if model.status == "offline" { Vec::new() } else { model.devices.clone() },
         relation: relation(model.relationship),

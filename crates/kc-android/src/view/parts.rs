@@ -1,5 +1,5 @@
 //! What the phone draws of polls and of apps' buttons, menus and layouts,
-//! and the lists the chat's own screens show: pins, search results, posts.
+//! and the lists the chat's own screens show: pins and search results.
 
 use kc_app::components::{self, kind};
 use kc_app::polls;
@@ -7,7 +7,7 @@ use kc_app::rich;
 use kc_app::session::Session;
 use kc_core::Snowflake;
 use kc_http::cdn;
-use kc_state::{Attachment, ChannelType, Message, State};
+use kc_state::{Attachment, Message, State};
 use serde::Serialize;
 use serde_json::Value;
 
@@ -328,46 +328,4 @@ pub fn found(session: &Session, messages: &[Message], width: i32, scale: f32) ->
             })
             .collect()
     })
-}
-
-/// A post in a forum or media channel.
-#[derive(Debug, Serialize)]
-pub struct Post {
-    pub id: String,
-    pub name: String,
-    /// When something was last said in it.
-    pub millis: u64,
-    pub unread: bool,
-    pub mentions: u32,
-}
-
-#[derive(Debug, Serialize)]
-pub struct Forum {
-    pub title: String,
-    pub topic: Option<String>,
-    pub posts: Vec<Post>,
-}
-
-/// A forum's active posts, the latest first: threads the store has, which
-/// come with the server.
-pub fn forum(state: &State, id: Snowflake) -> Option<Forum> {
-    let forum = state.channels.get(&id)?;
-    let mut posts: Vec<Post> = state
-        .channels
-        .values()
-        .filter(|channel| channel.parent_id == Some(id) && channel.kind.is_thread())
-        .map(|channel| Post {
-            id: channel.id.to_string(),
-            name: state.channel_title(channel),
-            millis: channel.last_message_id.unwrap_or(channel.id).timestamp(),
-            unread: state.unread(channel.id),
-            mentions: state.mention_count(channel.id),
-        })
-        .collect();
-    posts.sort_by_key(|post| std::cmp::Reverse(post.millis));
-    Some(Forum { title: state.channel_title(forum), topic: forum.topic.clone().filter(|topic| !topic.trim().is_empty()), posts })
-}
-
-pub fn is_forum(kind: ChannelType) -> bool {
-    matches!(kind, ChannelType::GuildForum | ChannelType::GuildMedia)
 }

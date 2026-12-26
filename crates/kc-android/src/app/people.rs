@@ -452,6 +452,8 @@ impl Shared {
         if !matches!(
             event,
             StoreEvent::PresenceUpdated { .. } | StoreEvent::GuildMembersUpdated(_) | StoreEvent::GuildAdded(_) | StoreEvent::GuildUpdated(_)
+                // Someone "offline" who writes was seen just now.
+                | StoreEvent::MessageAdded { .. }
         ) {
             return 0;
         }

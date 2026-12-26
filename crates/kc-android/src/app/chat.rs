@@ -94,8 +94,6 @@ pub(super) enum Request {
     Newer { channel: Snowflake },
     /// Back to the newest messages.
     Present { channel: Snowflake },
-    /// The posts of a forum.
-    Forum { channel: Snowflake },
     /// What could come next in the search box.
     SearchHints { text: String, cursor: usize },
     /// Joins the server of an invite under a message.
@@ -162,6 +160,9 @@ pub(super) enum Ask {
     /// What the message log keeps, and what it holds.
     LogSettings,
     Search { channel: Snowflake, text: String, tab: String, sort: String, offset: u32, width: i32, scale: f32 },
+
+    #[serde(untagged)]
+    Thread(super::threads::Ask),
 }
 
 #[derive(Deserialize)]
@@ -239,6 +240,8 @@ pub(super) struct Talk {
     asked_top_emojis: HashSet<Snowflake>,
     pub(super) lookups: super::cards::Lookups,
     pub(super) gathered: Option<super::share::Gathered>,
+    /// The posts whose first message was asked for.
+    pub(super) previewed: HashSet<Snowflake>,
 }
 
 fn guild_of(session: &Session) -> Option<Snowflake> {
@@ -404,9 +407,6 @@ impl Shared {
             Request::Jump { channel, message } => self.jump(channel, message),
             Request::Newer { channel } => self.load_newer(channel),
             Request::Present { channel } => self.jump_to_present(channel),
-            Request::Forum { channel } => {
-                return self.draw(|session| to_json(session.store.read(|state| parts::forum(state, channel))));
-            }
             Request::SearchHints { text, cursor } => return self.search_hints(&text, cursor),
 
             Request::JoinFrom { channel, message, code, anyway } => {
@@ -451,6 +451,7 @@ impl Shared {
                         .collect::<Vec<_>>()
                 })));
             }
+            Ask::Thread(ask) => return self.thread_answer(ask).await,
             ask => ask,
         };
         let http = self.http().ok_or("Not connected")?;
@@ -508,7 +509,7 @@ impl Shared {
                 http.send_voice_message(channel, ogg, seconds, &waveform, reply_to).await.map_err(failed)?;
                 Ok(Value::Bool(true))
             }
-            Ask::Highlight { .. } | Ask::LogSettings => Ok(Value::Null),
+            Ask::Highlight { .. } | Ask::LogSettings | Ask::Thread(_) => Ok(Value::Null),
             Ask::Search { channel, text, tab, sort, offset, width, scale } => {
                 self.search(&http, channel, &text, &tab, &sort, offset, width, scale).await
             }
@@ -1259,7 +1260,7 @@ impl Shared {
         (!content.is_empty()).then_some(content)
     }
 
-    fn outgoing(&self, typed: &str, mut tokens: Vec<(String, String)>) -> String {
+    pub(super) fn outgoing(&self, typed: &str, mut tokens: Vec<(String, String)>) -> String {
         compose::longest_first(&mut tokens);
         let inner = self.lock();
         let emoji = inner.session.as_ref().map_or_else(Vec::new, |session| {
@@ -1268,7 +1269,7 @@ impl Shared {
         compose::outgoing(typed, &tokens, &emoji)
     }
 
-    fn message_limit(&self) -> usize {
+    pub(super) fn message_limit(&self) -> usize {
         message_limit(&self.lock())
     }
 
@@ -1741,10 +1742,7 @@ mod tests {
         session.store.apply("GUILD_CREATE", &json!({
             "id": "5", "name": "Garden Club", "owner_id": "1", "roles": [{"id": "5", "name": "@everyone", "permissions": "3072"},
                 {"id": "7", "name": "Growers", "permissions": "0"}],
-            "channels": [{"id": "10", "type": 0, "name": "general"}, {"id": "11", "type": 0, "name": "roses", "rate_limit_per_user": 30},
-                {"id": "12", "type": 15, "name": "help", "topic": "Ask here"}],
-            "threads": [{"id": "13", "type": 11, "parent_id": "12", "name": "Yellow leaves", "last_message_id": "900000000000000"},
-                {"id": "14", "type": 11, "parent_id": "12", "name": "Slugs", "last_message_id": "990000000000000"}],
+            "channels": [{"id": "10", "type": 0, "name": "general"}, {"id": "11", "type": 0, "name": "roses", "rate_limit_per_user": 30}],
             "emojis": [{"id": "55", "name": "bee", "available": true}],
             "members": [{"user": {"id": "2", "username": "ann", "global_name": "Ann"}, "roles": []}],
         }));
@@ -1807,15 +1805,6 @@ mod tests {
         let chat = ask(&app, json!({"do": "chat", "channel": "11", "width": 300, "scale": 2.0}));
         assert_eq!(chat["slowmode"], 30);
         assert!(chat["slowUntil"].as_u64().unwrap() > kc_state::time::unix_millis_now());
-    }
-
-    #[test]
-    fn a_forum_lists_its_latest_posts_first() {
-        let (app, _told) = app();
-        let forum = ask(&app, json!({"do": "forum", "channel": "12"}));
-        assert_eq!(forum["topic"], "Ask here");
-        let names: Vec<&str> = forum["posts"].as_array().unwrap().iter().map(|post| post["name"].as_str().unwrap()).collect();
-        assert_eq!(names, ["Slugs", "Yellow leaves"]);
     }
 
     #[test]

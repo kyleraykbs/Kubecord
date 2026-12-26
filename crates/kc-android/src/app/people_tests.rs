@@ -174,12 +174,12 @@ fn an_open_dm_says_how_the_other_person_is_and_when_that_changes() {
     };
     phone.ask(json!({"do": "openChannel", "channel": "10"}));
     let partner = || phone.ask(json!({"do": "partner", "channel": "10"}));
-    assert_eq!(partner(), json!({"user": "2", "status": "online-mobile", "line": {"text": "repotting", "emoji": "🌱", "picture": null}}));
+    assert_eq!(partner(), json!({"user": "2", "status": "online-mobile", "line": {"text": "repotting", "emoji": "🌱", "picture": null}, "lastSeen": null}));
 
     // Through a server both are in, not as a friend.
     apply("PRESENCE_UPDATE", json!({"guild_id": "5", "user": {"id": "2"}, "status": "idle", "activities": [], "client_status": {"desktop": "idle"}}));
     assert!(changed("partner") && changed("dms"));
-    assert_eq!(partner(), json!({"user": "2", "status": "idle", "line": null}));
+    assert_eq!(partner(), json!({"user": "2", "status": "idle", "line": null, "lastSeen": null}));
     // Nothing new, or someone else: the bar is not drawn again.
     apply("PRESENCE_UPDATE", json!({"user": {"id": "2"}, "status": "idle", "activities": [], "client_status": {"desktop": "idle"}}));
     assert!(!changed("partner"));
@@ -189,7 +189,22 @@ fn an_open_dm_says_how_the_other_person_is_and_when_that_changes() {
     // Gone, with their last activity still in what Discord sent.
     apply("PRESENCE_UPDATE", json!({"user": {"id": "2"}, "status": "offline", "activities": [{"type": 0, "name": "Celeste"}], "client_status": {}}));
     assert!(changed("partner"));
-    assert_eq!(partner(), json!({"user": "2", "status": "offline", "line": null}));
+    assert_eq!(partner(), json!({"user": "2", "status": "offline", "line": null, "lastSeen": "Last seen just now"}));
+    // The lists and the profile say it too, not what they did before.
+    let friends = phone.ask(json!({"do": "friends"}));
+    assert_eq!((&friends["friends"][0]["lastSeen"], &friends["friends"][0]["line"]), (&json!("Last seen just now"), &Value::Null));
+    assert_eq!(friends["friends"][1]["lastSeen"], Value::Null, "never seen here");
+    phone.ask(json!({"do": "openProfile", "user": "2", "server": null}));
+    assert_eq!(phone.ask(json!({"do": "profile"}))["lastSeen"], "Last seen just now");
+
+    // They left an hour ago, and then write all the same.
+    let hour_ago = kc_state::time::unix_millis_now() - 3_600_000;
+    phone.store().write(|state| state.last_seen = kc_state::LastSeen::new(HashMap::from([(Snowflake(2), hour_ago)])));
+    assert_eq!(partner()["lastSeen"], "Last seen 1 hour ago");
+    let now = Snowflake::from_unix_millis(kc_state::time::unix_millis_now(), 0);
+    apply("MESSAGE_CREATE", json!({"id": now.to_string(), "channel_id": "10", "content": "psst", "author": {"id": "2", "username": "ann"}, "timestamp": "2026-12-01T00:00:00+00:00"}));
+    assert!(changed("partner"));
+    assert_eq!(partner()["lastSeen"], "Last seen just now");
 
     // A group has no one to show, nor has a server.
     for channel in ["11", "20"] {
@@ -576,7 +591,7 @@ const DM: Snowflake = Snowflake(10);
 const THEIRS: Snowflake = Snowflake(90);
 
 impl Phone {
-    fn event(&self, event: UiEvent) {
+    pub(super) fn event(&self, event: UiEvent) {
         self.app.shared.event(event);
     }
 
