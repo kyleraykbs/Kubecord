@@ -72,10 +72,20 @@ impl AccountStore {
             path: path.clone(),
             source,
         })?;
-        let file: AccountsFile = serde_json::from_slice(&bytes).map_err(|source| Error::Json {
-            path: path.clone(),
-            source,
-        })?;
+        let file: AccountsFile = match serde_json::from_slice(&bytes) {
+            Ok(file) => file,
+            // Set aside, not kept in the way: with it there no login could
+            // ever be saved, and the tokens in it may still be readable.
+            Err(source) => {
+                let error = Error::Json { path: path.clone(), source };
+                let aside = path.with_extension("json.unreadable");
+                if std::fs::rename(&path, &aside).is_err() {
+                    return Err(error);
+                }
+                tracing::error!(%error, "the account list is damaged; it was set aside");
+                AccountsFile::default()
+            }
+        };
         let mut accounts = file.accounts;
         for account in &mut accounts {
             account.token = secret::open(&account.token).map_err(|source| Error::Io {
@@ -105,17 +115,7 @@ impl AccountStore {
         };
         let bytes = serde_json::to_vec_pretty(&file).expect("accounts serialise");
 
-        let tmp = self.path.with_extension("json.tmp");
-        std::fs::write(&tmp, &bytes).map_err(|source| Error::Io {
-            path: tmp.clone(),
-            source,
-        })?;
-        paths::restrict(&tmp)?;
-        std::fs::rename(&tmp, &self.path).map_err(|source| Error::Io {
-            path: self.path.clone(),
-            source,
-        })?;
-        Ok(())
+        paths::replace_file_synced(&self.path, &bytes)
     }
 
     pub fn accounts(&self) -> &[Account] {
@@ -199,6 +199,23 @@ mod tests {
         assert_eq!(loaded.get(Snowflake(7)).unwrap().display_name(), "main");
         assert_eq!(loaded.accounts()[0].token.expose(), "abc");
 
+        std::fs::remove_dir_all(path.parent().unwrap()).ok();
+    }
+
+    #[test]
+    fn a_damaged_file_is_set_aside_and_logins_can_be_saved_again() {
+        let path = temp_path("damaged");
+        std::fs::write(&path, r#"{"version": 1, "accounts": [{"tok"#).unwrap();
+        let mut store = AccountStore::load_from(path.clone()).unwrap();
+        assert!(store.is_empty());
+        store.upsert(Account {
+            user_id: Some(Snowflake(7)),
+            token: Token::new("abc"),
+            label: None,
+        });
+        store.save().unwrap();
+        assert_eq!(AccountStore::load_from(path.clone()).unwrap().accounts().len(), 1);
+        assert!(path.with_extension("json.unreadable").exists());
         std::fs::remove_dir_all(path.parent().unwrap()).ok();
     }
 
