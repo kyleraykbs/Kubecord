@@ -85,6 +85,8 @@ pub(crate) struct AppState {
     /// Runs the search in the box.
     pub search_button: gtk::Button,
     pub pins_button: gtk::Button,
+    /// The channel's threads, or what can be done with the open one.
+    pub threads_button: gtk::Button,
     /// Recent mentions.
     pub inbox_button: gtk::Button,
     /// Share mode: choose messages to export as a picture or text.
@@ -539,6 +541,7 @@ impl AppState {
         search_entry.set_valign(gtk::Align::Center);
 
         let pins_button = icon_button("view-pin-symbolic", "Pinned Messages");
+        let threads_button = crate::threads::threads_button();
         let inbox_button = icon_button(
             first_icon(&["mail-inbox-symbolic", "inbox-symbolic", "mail-unread-symbolic"]),
             "Inbox",
@@ -585,6 +588,7 @@ impl AppState {
         content_header.pack_end(&members_toggle);
         content_header.pack_end(&share_button);
         content_header.pack_end(&pins_button);
+        content_header.pack_end(&threads_button);
         content_header.pack_end(&dm_call_button);
         content_header.pack_end(&dm_add_button);
         content_header.pack_end(&side_chat_toggle);
@@ -1045,6 +1049,7 @@ impl AppState {
             search_entry,
             search_button,
             pins_button,
+            threads_button,
             inbox_button,
             share_button,
             members_toggle,

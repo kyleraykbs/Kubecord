@@ -84,8 +84,12 @@ impl AppState {
         let Some(guild) = channel.guild_id else {
             return;
         };
-        let manage = self.can_in_channel(channel.id, permissions::MANAGE_CHANNELS);
-        let roles = self.can_in_channel(channel.id, permissions::MANAGE_ROLES);
+        // A thread is its moderators' to change, and has no permissions of
+        // its own.
+        let thread = channel.kind.is_thread();
+        let manage =
+            self.can_in_channel(channel.id, if thread { permissions::MANAGE_THREADS } else { permissions::MANAGE_CHANNELS });
+        let roles = !thread && self.can_in_channel(channel.id, permissions::MANAGE_ROLES);
         let id = channel.id;
         let add = |text: &str, danger: bool, action: MenuAction| {
             let item = menu_item(text, danger);
@@ -114,6 +118,8 @@ impl AppState {
             add(
                 if category {
                     "Edit Category"
+                } else if thread {
+                    "Edit Thread"
                 } else {
                     "Edit Channel"
                 },
@@ -144,6 +150,8 @@ impl AppState {
             add(
                 if category {
                     "Delete Category"
+                } else if thread {
+                    "Delete Thread"
                 } else {
                     "Delete Channel"
                 },
@@ -668,6 +676,8 @@ impl AppState {
         };
         let what = if channel.kind.is_category() {
             "Category"
+        } else if channel.kind.is_thread() {
+            "Thread"
         } else {
             "Channel"
         };

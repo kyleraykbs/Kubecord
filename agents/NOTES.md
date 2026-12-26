@@ -1897,7 +1897,7 @@ not yet in a real one.
   the raw forms.
 - The box is a `TextFieldState`; it and `AppModel.drafts` follow each other in
   `Composer`, with the last text handed over telling whose change it was.
-- **Forums and threads:** see "Threads, forums and last seen on the phone".
+- **Forums and threads:** see "Threads, forums and last seen".
   Marking unread is left out: no capture covers it.
 - A jump into older messages leaves the chat `detached`: scrolling down loads
   newer ones, nothing is marked read, and the arrow goes to the present.
@@ -2340,7 +2340,32 @@ From one run's log of 2026-12-25/26 (it filled its 20 MB in a day, 124,812 of it
   theme with every icon, so its buttons show as text and are wider: add one to
   XDG_DATA_DIRS for a screenshot.
 
-## Threads, forums and last seen on the phone (2026-12-26)
+## Threads, forums and last seen (2026-12-26)
+
+- What is sent is in `kc-http/src/threads.rs` (from the web client of
+  2026-12-02), what is done in `kc-app/src/threads.rs`, who may do it and
+  which threads are listed in `kc-state/src/threads.rs`; the desktop and the
+  phone share all three. Discord changes nothing in a closed thread: locking
+  one opens it, locks it and closes it again, as the web client does.
+- A thread started from a message has that message's id, and a post's first
+  message has the post's. `State::first_message` is `None` for one not asked
+  about yet and `Some(None)` for one that was deleted.
+- A post list asks for first messages ten at a time, once each, for the rows
+  it draws; closed posts come when the end of the open ones is near, 25 at a
+  time. A thread closed while it is listed moves below the others.
+- THREAD_LIST_SYNC names every open thread of its channels: those it leaves
+  out were closed meanwhile.
+- Discord has no "last seen". `kc-state/src/last_seen.rs` notes when somebody
+  goes offline or writes (that shows invisible people too); friends and people
+  in DMs who are online are noted every two minutes, so a crash loses little.
+  `kc-app/src/last_seen.rs` keeps it in `<data>/last-seen/<account>.json`.
+  Each device has its own.
+- `KUBECORD_DEMO=threads-forum` (`-post`, `-locked`, `-new-post`, `-list`,
+  `-new`, `-chip`, `-seen`, `-friends`) shows the screens without an account;
+  `threads-check` uses them against a pretend Discord and ends with 1 if
+  something does not happen.
+
+### On the phone
 
 - `kc-android/src/app/threads.rs` and `view/threads.rs`; `Forums.kt` (screens),
   `ThreadsModel.kt` (`PostList`: one list; `NewThread`: what is being written).

@@ -386,6 +386,11 @@ impl Profile {
         let handle = wrapped(&handle, &["caption"]);
         handle.set_selectable(true);
         body.append(&handle);
+        if let Some(seen) = &model.last_seen {
+            let seen = wrapped(seen, &["caption", "dim-label"]);
+            seen.set_tooltip_text(Some(crate::last_seen::NOTE));
+            body.append(&seen);
+        }
         // Where they are signed in right now.
         if !model.devices.is_empty() && model.status != "offline" {
             let devices = gtk::Box::new(gtk::Orientation::Horizontal, 10);

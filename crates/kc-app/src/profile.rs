@@ -39,6 +39,8 @@ pub struct Model {
     pub status: String,
     /// The custom status, else the activity, else "Online" and the like.
     pub status_text: String,
+    /// "Last seen 5 minutes ago", while they are offline.
+    pub last_seen: Option<String>,
     /// The custom status's emoji, drawn ahead of `status_text`.
     pub status_emoji: Option<kc_state::StatusEmoji>,
     pub is_me: bool,
@@ -259,6 +261,7 @@ pub fn model(state: &State, guild: Option<Snowflake>, user_id: Snowflake) -> Opt
         server_nick: member.and_then(|member| member.nick.clone()),
         friend_nick: relationship.and_then(|relationship| relationship.nickname.clone()),
         status: state.dot_status(user_id),
+        last_seen: state.last_seen(user_id).map(|at| kc_state::last_seen_words(at, kc_state::time::unix_millis_now())),
         status_text: status_line
             .as_ref()
             .map(|line| line.text.clone())

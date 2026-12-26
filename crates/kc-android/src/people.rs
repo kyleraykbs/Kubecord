@@ -426,7 +426,7 @@ pub fn profile(state: &State, model: &Model, note: Option<&str>, answer: Option<
         server_name: in_server.then(|| model.guild_name.clone()),
         global: look(&model.global, View::Global),
         status: model.status.clone(),
-        last_seen: last_seen(state, model.user_id),
+        last_seen: model.last_seen.clone(),
         line: status(&StatusLine { emoji: model.status_emoji.clone(), text: model.status_text.clone() }),
         devices: if model.status == "offline" { Vec::new() } else { model.devices.clone() },
         relation: relation(model.relationship),

@@ -2641,6 +2641,8 @@ impl AppState {
             "leaks" => self.demo_leaks(&store, (GENERAL, DM, ADA)),
             // `narrow`: see there.
             "narrow" => self.demo_narrow(&store, GENERAL, DM),
+            // `threads-…`: see there.
+            mode if mode.starts_with("threads") => self.demo_threads(&store, mode, (GUILD, GENERAL, DM)),
             // `channel-list`: see `channel_list_audit`.
             "channel-list" => self.demo_channel_list(&store),
             // `windows`, `heavy`: see `heavy`.

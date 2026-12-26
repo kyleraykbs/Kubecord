@@ -24,6 +24,8 @@ struct FriendRow {
     avatar: String,
     status: String,
     summary: Option<String>,
+    /// When they were last seen, while they are offline.
+    seen: Option<String>,
     kind: u8,
 }
 
@@ -126,6 +128,7 @@ impl AppState {
                             summary: state
                                 .presence(user.id)
                                 .and_then(|presence| presence.summary()),
+                            seen: crate::last_seen::seen(state, user.id),
                             kind: relationship.kind,
                         })
                         .filter(|row| tab != FriendsTab::Online || row.status != "offline")
@@ -343,6 +346,7 @@ impl AppState {
             _ => friend
                 .summary
                 .clone()
+                .or_else(|| friend.seen.clone())
                 .unwrap_or_else(|| status_label(&friend.status).to_owned()),
         };
         row.set_subtitle(&glib::markup_escape_text(&subtitle));
