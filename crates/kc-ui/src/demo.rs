@@ -901,10 +901,10 @@ impl AppState {
                 // KUBECORD_WEB_STEPS says what happens when (`2:play:0`,
                 // seconds first): `play:<n>` clicks the n-th, `react:<n>`
                 // draws its message anew, `press:<tooltip>` clicks a button,
-                // `hover` shows the player's buttons, `run:<script>` runs in the
-                // player's page, `state` prints where
+                // `hover` shows the player's buttons, `run:<script>` (or
+                // `run:@<file>`) runs in the player's page, `state` prints where
                 // it is, `channel` opens another, `shot:<file>` saves every
-                // window.
+                // window, `quit` ends the program.
                 let links = std::env::var("KUBECORD_WEB_VIDEOS").unwrap_or_else(|_| {
                     "https://www.youtube.com/watch?v=aqz-KE-bpKQ|https://www.youtube.com/embed/aqz-KE-bpKQ".to_owned()
                 });
@@ -966,16 +966,15 @@ impl AppState {
                                 }
                             }
                             "hover" => {
-                                // As with the pointer over the video.
-                                let stop = descendants::<gtk::Button>(&window)
-                                    .into_iter()
-                                    .find(|button| button.tooltip_text().as_deref() == Some("Stop"));
-                                if let Some(buttons) = stop.and_then(|button| button.parent()) {
-                                    buttons.set_visible(true);
-                                }
+                                #[cfg(all(not(windows), feature = "activities"))]
+                                crate::web_video::demo_hover();
                             }
                             #[cfg(any(windows, feature = "activities"))]
-                            "run" => crate::web_video::demo_run(with),
+                            "run" => match with.strip_prefix('@').map(std::fs::read_to_string) {
+                                Some(Ok(script)) => crate::web_video::demo_run(&script),
+                                Some(Err(error)) => eprintln!("demo: {with}: {error}"),
+                                None => crate::web_video::demo_run(with),
+                            },
                             "channel" => {
                                 let other = store.read(|state| {
                                     state
@@ -1003,18 +1002,30 @@ impl AppState {
                                 );
                             }
                             "shot" => {
-                                for (index, window) in gtk::Window::list_toplevels()
-                                    .into_iter()
-                                    .filter_map(|window| window.downcast::<gtk::Window>().ok())
-                                    .filter(|window| window.is_visible())
-                                    .enumerate()
-                                {
-                                    let path = format!("{with}-{index}.png");
-                                    if let Err(error) = crate::app::save_window_png(&window, std::path::Path::new(&path)) {
-                                        eprintln!("demo: {path}: {error}");
+                                // Between two frames there may be nothing to
+                                // draw from: tried again then.
+                                let (path, tries) = (with.to_owned(), std::cell::Cell::new(0));
+                                glib::timeout_add_local(Duration::from_millis(60), move || {
+                                    let mut whole = true;
+                                    for (index, window) in gtk::Window::list_toplevels()
+                                        .into_iter()
+                                        .filter_map(|window| window.downcast::<gtk::Window>().ok())
+                                        .filter(|window| window.is_visible())
+                                        .enumerate()
+                                    {
+                                        let path = format!("{path}-{index}.png");
+                                        if let Err(error) = crate::app::save_window_png(&window, std::path::Path::new(&path)) {
+                                            whole = false;
+                                            if tries.get() == 20 {
+                                                eprintln!("demo: {path}: {error}");
+                                            }
+                                        }
                                     }
-                                }
+                                    tries.set(tries.get() + 1);
+                                    if whole || tries.get() > 20 { glib::ControlFlow::Break } else { glib::ControlFlow::Continue }
+                                });
                             }
+                            "quit" => std::process::exit(0),
                             _ => eprintln!("demo: no such step"),
                         }
                     });

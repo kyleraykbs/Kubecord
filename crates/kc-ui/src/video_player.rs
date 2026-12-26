@@ -77,6 +77,7 @@ impl AppState {
         );
         let title = file_title(url);
         let (window, _) = self.aux_window(&key, &title, size, &view);
+        fills_window(&video, &window, &view);
         window.present();
 
         // Download into the cache, then play the local file. GTK's media
@@ -216,6 +217,8 @@ impl AppState {
                         }
                         Err(error) => {
                             (restore.get_ref())();
+                            // Not the address: what you watch stays out of the log.
+                            tracing::warn!(?error, "a website's video could not be played here");
                             let message = match error {
                                 ResolveError::Missing if crate::web_video::WebVideo::of(&key, None, "").is_some() => {
                                     "This video only plays on its own site: opening it in your browser".to_owned()
@@ -223,7 +226,7 @@ impl AppState {
                                 ResolveError::Missing => {
                                     "Videos from websites play here with yt-dlp installed: opening it in your browser".to_owned()
                                 }
-                                ResolveError::Failed(reason) => format!("Could not play this here ({reason}): opening it in your browser"),
+                                ResolveError::Failed(reason) => format!("Could not play this here ({}): opening it in your browser", short_reason(&reason)),
                             };
                             app.tell(&message, 6);
                             open_uri(Some(app.window.upcast_ref()), &key);
@@ -309,6 +312,16 @@ impl AppState {
         };
         let close = Rc::new(close);
 
+        // Full screen: in its own window, which stays after.
+        let (app, closer, moving, target) = (Rc::downgrade(self), close.clone(), video.downgrade(), link.clone());
+        video.on_full_screen(move || {
+            if let (Some(app), Some(video)) = (app.upgrade(), moving.upgrade()) {
+                closer(true);
+                app.pop_out_chat_video(video.clone(), &target);
+                video.fill_screen();
+            }
+        });
+
         let app = self.clone();
         let closer = close.clone();
         let moving = video.clone();
@@ -372,6 +385,7 @@ impl AppState {
         let (window, _) = self.aux_window(&key, &title, size, &view);
         // Closing the window ends the video.
         let playing = stream.clone();
+        fills_window(&video, &window, &view);
         window.connect_close_request(move |_| {
             playing.pause();
             glib::Propagation::Proceed
@@ -381,6 +395,35 @@ impl AppState {
             stream.play();
         }
     }
+}
+
+/// Gives the video its window's keys, and the full screen.
+fn fills_window(video: &crate::video_controls::Player, window: &adw::Window, view: &adw::ToolbarView) {
+    let (shown, bars) = (video.downgrade(), view.downgrade());
+    window.connect_fullscreened_notify(move |window| {
+        if let (Some(video), Some(bars)) = (shown.upgrade(), bars.upgrade()) {
+            bars.set_reveal_top_bars(!window.is_fullscreen());
+            video.show_full_screen(window.is_fullscreen());
+        }
+    });
+    let filled = window.downgrade();
+    video.on_full_screen(move || {
+        if let Some(window) = filled.upgrade() {
+            window.set_fullscreened(!window.is_fullscreen());
+        }
+    });
+    video.take_keys_of(window);
+}
+
+/// The first sentence of what yt-dlp says is wrong, without the site and
+/// video it says it about: `[youtube] abc: Private video. Sign in …`.
+fn short_reason(reason: &str) -> &str {
+    let said = reason.strip_prefix('[').and_then(|rest| rest.split_once("] ")).map_or(reason, |(_, said)| said);
+    let said = match said.split_once(": ") {
+        Some((id, said)) if !id.contains(' ') => said,
+        _ => said,
+    };
+    said.split_once(". ").map_or(said, |(first, _)| first).trim_end_matches('.')
 }
 
 /// A short window title from a media URL: its file name, or "Video".
@@ -417,6 +460,14 @@ mod tests {
     fn title_is_the_file_name() {
         assert_eq!(file_title("https://cdn.example.com/a/b/clip.mp4?x=1"), "clip.mp4");
         assert_eq!(file_title("https://cdn.example.com/"), "Video");
+    }
+
+    #[test]
+    fn what_went_wrong_is_one_sentence() {
+        let said = "[youtube] aqz-KE-bpKQ: Sign in to confirm you’re not a bot. This helps protect our community. Use --cookies";
+        assert_eq!(short_reason(said), "Sign in to confirm you’re not a bot");
+        assert_eq!(short_reason("yt-dlp took too long"), "yt-dlp took too long");
+        assert_eq!(short_reason("[generic] Unsupported URL: https://example.org/a.b"), "Unsupported URL: https://example.org/a.b");
     }
 
     #[test]

@@ -157,6 +157,12 @@ pub fn run() -> glib::ExitCode {
         crate::motion::apply(&state.capture.borrow());
         crate::interface_size::apply(state.capture.borrow().interface_size);
         crate::smooth_scroll::set(state.capture.borrow().smooth_scrolling);
+        let keeps = Rc::downgrade(&state);
+        crate::video_controls::remember_volume(state.capture.borrow().video_volume, move |volume| {
+            if let Some(app) = keeps.upgrade() {
+                app.update_prefs(|prefs| prefs.video_volume = volume);
+            }
+        });
         state.install_notification_actions(app);
         crate::platform::install(&state);
         state.watch_memory();
@@ -841,6 +847,7 @@ impl AppState {
                 crate::window_size::remember(window);
             }
             app.close_popouts();
+            crate::web_video::stop();
             app.close_aux_windows();
             if leaving.get() {
                 return glib::Propagation::Proceed;
@@ -1090,6 +1097,7 @@ impl AppState {
     /// removes it from the on-disk store, and if it was active switches to
     /// another signed-in account or shows the login page.
     pub(crate) fn log_out_account(self: &Rc<Self>, id: AccountId) {
+        crate::web_video::stop();
         // Find the account's token (to remove it from the store and stop its
         // loop) and whether it is the active one. The token is only used to
         // identify the account; it is never printed.

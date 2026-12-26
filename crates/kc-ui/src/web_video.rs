@@ -15,6 +15,8 @@ use gtk::glib;
 use gtk::prelude::*;
 
 use crate::shell::AppState;
+#[cfg(any(windows, feature = "activities"))]
+use crate::site_stream::Report;
 use crate::video_player::InlineSource;
 use crate::widgets::open_uri;
 
@@ -43,10 +45,14 @@ mod shown {
 pub(crate) use shown::{enter, leave, stop};
 #[cfg(any(windows, feature = "activities"))]
 pub(crate) use shown::demo_run;
+#[cfg(all(not(windows), feature = "activities"))]
+pub(crate) use shown::demo_hover;
 
 /// The page the players are told they are on.
 #[cfg(any(windows, feature = "activities"))]
 const PAGE_ADDRESS: &str = "https://discord.com/";
+
+const YOUTUBE: &str = "https://www.youtube.com";
 
 /// A video in its site's embedded player.
 #[derive(Clone, Debug, PartialEq)]
@@ -161,7 +167,7 @@ impl WebVideo {
                 player: format!(
                     "https://www.youtube.com/embed/{id}?autoplay=1&playsinline=1&rel=0&enablejsapi=1&origin=https://discord.com{start}"
                 ),
-                origin: "https://www.youtube.com".to_owned(),
+                origin: YOUTUBE.to_owned(),
                 tall: either.iter().any(|at| at.as_ref().is_some_and(|at| at.path.starts_with("/shorts/"))),
             });
         }
@@ -190,11 +196,18 @@ impl WebVideo {
         })
     }
 
-    /// The page around the player. It tells what the player says:
-    /// `state:<number> <seconds>`, `title:<text>` and `error:<number>`
-    /// (YouTube's).
+    /// Whether the site's player can be shown bare, with our controls.
+    #[cfg(all(not(windows), feature = "activities"))]
+    fn takes_controls(&self) -> bool {
+        self.origin == YOUTUBE
+    }
+
+    /// The page around the player, which starts at second `from` if one is
+    /// given. `bare`: without the site's own controls. The page tells what
+    /// the player says: `info:<a Report>`, `title:<text>` and
+    /// `error:<number>` (YouTube's).
     #[cfg(any(windows, feature = "activities"))]
-    fn page(&self) -> String {
+    fn page(&self, bare: bool, from: Option<u64>) -> String {
         const PAGE: &str = r#"<!DOCTYPE html>
 <meta charset="utf-8">
 <meta name="referrer" content="strict-origin-when-cross-origin">
@@ -206,7 +219,7 @@ iframe { display: block; border: 0; width: 100%; height: 100% }</style>
 const frame = document.getElementById("player"), site = "%ORIGIN%";
 const tell = (text) => window.webkit.messageHandlers.kubecord.postMessage(text);
 const ask = (what) => frame.contentWindow.postMessage(JSON.stringify({ id: 1, channel: "widget", ...what }), site);
-let at = 0, title = "", answered = false;
+let title = "", answered = false;
 addEventListener("message", (event) => {
   if (event.source !== frame.contentWindow || event.origin !== site) return;
   let said = event.data;
@@ -216,8 +229,13 @@ addEventListener("message", (event) => {
   const info = said.info;
   if (said.event === "onError") tell("error:" + (info?.errorCode ?? info));
   if (info?.videoData?.title && info.videoData.title !== title) tell("title:" + (title = info.videoData.title));
-  if (typeof info?.currentTime === "number") at = info.currentTime;
-  if (typeof info?.playerState === "number") tell("state:" + info.playerState + " " + at.toFixed(1));
+  if (!info || typeof info !== "object") return;
+  const now = {}, number = (name, value) => { if (typeof value === "number" && isFinite(value)) now[name] = value; };
+  number("state", info.playerState);
+  number("at", info.currentTime);
+  number("duration", info.duration ?? info.progressState?.duration);
+  if (typeof info.videoData?.isLive === "boolean") now.live = info.videoData.isLive;
+  if (Object.keys(now).length) tell("info:" + JSON.stringify(now));
 });
 if (site === "https://www.youtube.com") {
   const listen = setInterval(() => {
@@ -229,7 +247,17 @@ if (site === "https://www.youtube.com") {
 }
 frame.src = "%PLAYER%";
 </script>"#;
-        PAGE.replace("%ORIGIN%", &self.origin).replace("%PLAYER%", &self.player)
+        let mut player = self.player.clone();
+        if let Some(from) = from {
+            if let Some(at) = player.find("&start=") {
+                player.truncate(at);
+            }
+            player.push_str(&format!("&start={from}"));
+        }
+        if bare {
+            player.push_str("&controls=0&disablekb=1&fs=0&iv_load_policy=3");
+        }
+        PAGE.replace("%ORIGIN%", &self.origin).replace("%PLAYER%", &player)
     }
 }
 
@@ -241,8 +269,8 @@ const PAUSE: &str = r#"ask({ event: "command", func: "pauseVideo", args: [] })"#
 #[cfg(any(windows, feature = "activities"))]
 #[derive(Debug, PartialEq)]
 enum Told {
-    /// The player is there.
-    State,
+    /// Where the player is and what it does.
+    Info(Report),
     Title(String),
     /// The site will not play it here.
     Refused,
@@ -252,6 +280,11 @@ enum Told {
 
 #[cfg(any(windows, feature = "activities"))]
 fn told(text: &str) -> Option<Told> {
+    // Development aid (`STATS` in web_video_webkit.rs).
+    if let Some(stats) = text.strip_prefix("stats:") {
+        eprintln!("demo: player {stats}");
+        return None;
+    }
     if let Some(code) = text.strip_prefix("error:") {
         tracing::info!(code, "the video's player reported an error");
         // Not to be embedded (101, 150), or not on this page (153).
@@ -260,12 +293,7 @@ fn told(text: &str) -> Option<Told> {
     if let Some(title) = text.strip_prefix("title:") {
         return Some(Told::Title(title.to_owned()));
     }
-    let state = text.strip_prefix("state:")?;
-    tracing::debug!(state, "video player");
-    if std::env::var_os("KUBECORD_WEB_STEPS").is_some() {
-        eprintln!("demo: player state {state}");
-    }
-    Some(Told::State)
+    serde_json::from_str(text.strip_prefix("info:")?).ok().map(Told::Info)
 }
 
 /// Where a video was clicked in the chat.
@@ -390,13 +418,28 @@ mod tests {
         assert_eq!(WebVideo::of("https://example.org/", Some("https://player.vimeo.com/video/1?a=\"x"), ""), None);
     }
 
+    #[cfg(all(not(windows), feature = "activities"))]
+    #[test]
+    fn youtube_is_shown_bare_from_where_it_was() {
+        let video = WebVideo::of("https://youtu.be/aqz-KE-bpKQ?t=90", None, "").unwrap();
+        assert!(video.takes_controls());
+        let page = video.page(true, None);
+        assert!(page.contains("&start=90&controls=0&disablekb=1"), "{page}");
+        let page = video.page(false, Some(200));
+        assert!(page.contains("&start=200\"") && !page.contains("controls=0") && !page.contains("start=90"), "{page}");
+        let vimeo = WebVideo::of("https://vimeo.com/1", Some("https://player.vimeo.com/video/1"), "").unwrap();
+        assert!(!vimeo.takes_controls());
+    }
+
     #[cfg(any(windows, feature = "activities"))]
     #[test]
     fn what_the_player_says_is_understood() {
         assert_eq!(told("error:150"), Some(Told::Refused));
         assert_eq!(told("error:153"), Some(Told::Refused));
         assert_eq!(told("error:100"), Some(Told::Error));
-        assert_eq!(told("state:1 3.5"), Some(Told::State));
+        let info = Report { state: Some(1), at: Some(3.5), ..Report::default() };
+        assert_eq!(told(r#"info:{"state":1,"at":3.5}"#), Some(Told::Info(info)));
+        assert_eq!(told("info:nonsense"), None);
         assert_eq!(told("title:a:b"), Some(Told::Title("a:b".to_owned())));
         assert_eq!(told("hello"), None);
     }

@@ -2006,3 +2006,14 @@ Demos: `KUBECORD_DEMO=places-…` (list at the top of `demo.rs`).
   opening the output waits for the sound server. A voice state redraws the
   call on show only if it is one of that call's (`voice_states_changed`);
   before, anyone joining any voice channel of any server rebuilt it.
+
+## YouTube under our own controls, and the mini player (2026-12-26)
+
+- At the 420 px of a chat preview YouTube's own controls (title, "More videos", share, logo) cover most of the picture, paused above all. On Linux its player is now loaded with `controls=0` and driven through its player API (`postMessage`, `ask` in the page of `web_video.rs`). `site_stream.rs` makes a `GtkMediaStream` of it, so `video_controls::Player` works on it as on any video (`Player::over`).
+- An advert, a consent question or an error must get the clicks. There is no word from the API for them, but the video's time stands still meanwhile: `SiteStream::is_ours` is false until the time has moved, and when it stops moving for 2.5 s while playing; then the controls step aside (`set_hands_off`). Not seen with a real advert: none came up in testing.
+- The still stays until the time moves, and returns at the end (YouTube shows suggestions there). After a seek YouTube shows its title for about 3 s; nothing turns that off.
+- `loadModule("captions")` / `unloadModule` turn captions on and off, `setPlaybackRate` works. Quality cannot be asked for: YouTube picks it from the size.
+- `mini_player.rs`: a playing video moves to a corner of the window when its row goes (`mini_player` setting). Go to Message brings it back. Never give what is moved about a `gtk::Picture` as an overlay's main child: it asks for the picture's own size.
+- The page's content policy forbids `eval`: give `KUBECORD_WEB_STEPS` scripts as `run:@<file>`. `KUBECORD_VIDEO_STATS=1` prints size, frames and drops each second. Measured: 854x480 at 30 fps in the chat, no drops, 1280x720 and up in full screen.
+- yt-dlp is now often refused by YouTube ("Sign in to confirm you're not a bot"), so it can only be what comes after the site's player.
+- Vimeo 76979871 loads and never starts, 1084537 shows Vimeo's browser check in WebKitGTK; not solved.

@@ -255,6 +255,15 @@ impl AppState {
             |p| p.media_in_window,
             |p, on| p.media_in_window = on,
         );
+        #[cfg(not(windows))]
+        self.feature(
+            &media,
+            "Keep Videos Playing",
+            "A YouTube video that is playing moves to a corner of the window when you open another chat, instead of stopping.",
+            "mini_player",
+            |p| p.mini_player,
+            |p, on| p.mini_player = on,
+        );
         page.append(&media);
         page
     }

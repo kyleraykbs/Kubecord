@@ -727,6 +727,22 @@ popover.kc-autoscroll.background > contents {
     border-radius: 8px;
 }
 
+.kc-web-still {
+    background-color: black;
+}
+
+/* Our controls lie over a picture of any colour, in either theme. */
+.kc-web-video .kc-player-bar,
+.kc-web-video .kc-player-volume {
+    box-shadow: 0 1px 6px alpha(black, 0.3);
+}
+
+.kc-mini-player {
+    border-radius: 12px;
+    background-color: black;
+    box-shadow: 0 6px 24px alpha(black, 0.45), 0 0 0 1px alpha(white, 0.12);
+}
+
 .kc-web-video-buttons > button {
     background-color: alpha(black, 0.6);
     color: white;
