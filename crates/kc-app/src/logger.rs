@@ -14,7 +14,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use kc_core::Snowflake;
 use kc_state::Message;
@@ -415,9 +415,18 @@ const SCHEMA: &str = "
 fn open_db() -> Option<Connection> {
     let dir = folder()?;
     std::fs::create_dir_all(&dir).ok()?;
+    // Everyone's messages and pictures: for no other user of this computer.
+    if let Err(error) = kc_core::paths::restrict(&dir) {
+        tracing::warn!(%error, "could not make the message log private");
+    }
     let connection = Connection::open(dir.join("log.sqlite3"))
         .inspect_err(|error| tracing::warn!(%error, "could not open the message log"))
         .ok()?;
+    set_up(&connection)?;
+    Some(connection)
+}
+
+fn set_up(connection: &Connection) -> Option<()> {
     // Reading goes on while another connection writes; a write waits its
     // turn rather than failing.
     let _ = connection.pragma_update(None, "journal_mode", "WAL");
@@ -434,7 +443,7 @@ fn open_db() -> Option<Connection> {
     ] {
         let _ = connection.execute(column, []);
     }
-    Some(connection)
+    Some(())
 }
 
 /// Runs `work` on the open log (opening it the first time).
@@ -539,37 +548,60 @@ fn log_message(account: AccountId, data: &Value, store: &kc_state::Store, delete
     if pair.text == Keep::Off && pair.media == Keep::Off {
         return;
     }
-    let now = now();
+    let has_media = !message.attachments.is_empty() && pair.media != Keep::Off;
+    with_db(|db| insert(db, &message, data, pair, rank, deleted, now()));
+    if has_media {
+        download_media(&message, prefs);
+    }
+}
+
+/// Takes the text out of a logged message: only its media is kept.
+fn without_text(json: &mut Value) {
+    json["content"] = Value::String(String::new());
+    json["embeds"] = Value::Array(Vec::new());
+}
+
+/// Puts `message` (`data`, as Discord sent it) in the log, to be kept as
+/// `pair` says.
+fn insert(
+    db: &Connection,
+    message: &Message,
+    data: &Value,
+    pair: KeepPair,
+    rank: i64,
+    deleted: bool,
+    now: i64,
+) -> rusqlite::Result<usize> {
     let mut json = data.clone();
-    // Media only: the text is not kept.
     if pair.text == Keep::Off {
-        json["content"] = Value::String(String::new());
-        json["embeds"] = Value::Array(Vec::new());
+        without_text(&mut json);
     }
     let has_media = !message.attachments.is_empty() && pair.media != Keep::Off;
     let text_until = if pair.text == Keep::Off { Some(now) } else { pair.text.until(now) };
     let media_until = if has_media { pair.media.until(now) } else { Some(0) };
-    let id = message.id.get() as i64;
-    with_db(|db| {
-        db.execute(
-            "INSERT INTO logged (id, channel_id, received_at, json, text_until, media_until, deleted_at, kind)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
-             ON CONFLICT(id) DO UPDATE SET json = excluded.json",
-            params![
-                id,
-                message.channel_id.get() as i64,
-                now,
-                json.to_string(),
-                text_until,
-                media_until,
-                deleted.then_some(now),
-                rank,
-            ],
-        )
-    });
-    if has_media {
-        download_media(&message, prefs);
-    }
+    // Another account in the same server may have logged it already, for
+    // longer or for less time (null: for ever): the longest stands.
+    db.execute(
+        "INSERT INTO logged (id, channel_id, received_at, json, text_until, media_until, deleted_at, kind)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+         ON CONFLICT(id) DO UPDATE SET
+             json = CASE WHEN excluded.text_until <= ?3 THEN json ELSE excluded.json END,
+             text_until = CASE WHEN text_until IS NULL OR excluded.text_until IS NULL THEN NULL
+                               ELSE MAX(text_until, excluded.text_until) END,
+             media_until = CASE WHEN media_until IS NULL OR excluded.media_until IS NULL THEN NULL
+                                ELSE MAX(media_until, excluded.media_until) END,
+             kind = MIN(kind, excluded.kind)",
+        params![
+            message.id.get() as i64,
+            message.channel_id.get() as i64,
+            now,
+            json.to_string(),
+            text_until,
+            media_until,
+            deleted.then_some(now),
+            rank,
+        ],
+    )
 }
 
 /// Keeps copies of a message's attachments, in the background.
@@ -602,7 +634,12 @@ fn download_media(message: &Message, prefs: LoggerPrefs) {
             }
             let path = dir.join(format!("{attachment_id}-{name}"));
             let size = bytes.len() as i64;
-            if tokio::fs::write(&path, bytes).await.is_ok() {
+            if let Err(error) = tokio::fs::write(&path, bytes).await {
+                // A full disk: the half written is not in the log, so nothing
+                // would ever remove it.
+                tracing::warn!(%error, "could not keep an attachment");
+                let _ = tokio::fs::remove_file(&path).await;
+            } else {
                 let path = path.to_string_lossy().into_owned();
                 with_db(|db| {
                     db.execute(
@@ -612,11 +649,27 @@ fn download_media(message: &Message, prefs: LoggerPrefs) {
                 });
             }
         }
-        // New media may take the log past a limit.
-        if prefs.week_cap_mb + prefs.month_cap_mb + prefs.year_cap_mb > 0 {
+        // New media may take the log past a limit. Finding out reads all of
+        // it, so not after every picture (the clean-up each hour does too).
+        if prefs.week_cap_mb + prefs.month_cap_mb + prefs.year_cap_mb > 0 && limits_due(Instant::now()) {
             let _ = tokio::task::spawn_blocking(move || enforce_limits(&prefs)).await;
         }
     });
+}
+
+/// Whether the limits were last looked at long enough ago (and if so, notes
+/// that they are now).
+fn limits_due(now: Instant) -> bool {
+    const APART: Duration = Duration::from_secs(5 * 60);
+    static LAST: Mutex<Option<Instant>> = Mutex::new(None);
+    let Ok(mut last) = LAST.lock() else {
+        return false;
+    };
+    let due = last.is_none_or(|last| now.duration_since(last) >= APART);
+    if due {
+        *last = Some(now);
+    }
+    due
 }
 
 /// The attachments kept under a per-message limit of `mb` (0: all): the
@@ -740,6 +793,51 @@ fn enforce_on(db: &Connection, prefs: &LoggerPrefs, now: i64) -> rusqlite::Resul
     Ok(removed)
 }
 
+/// Follows an edit (or an embed filling in) of the message `id`, when it is
+/// logged.
+fn edit(db: &Connection, id: i64, data: &Value, now: i64) -> rusqlite::Result<()> {
+    let stored: Option<(String, Option<i64>)> = db
+        .query_row("SELECT json, text_until FROM logged WHERE id = ?1", params![id], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })
+        .optional()?;
+    let Some((stored, text_until)) = stored else {
+        return Ok(());
+    };
+    let mut json: Value = serde_json::from_str(&stored).unwrap_or(Value::Null);
+    // The text changed: the old version goes in the history, dated when it
+    // was written.
+    if let Some(new) = data.get("content").and_then(Value::as_str)
+        && let Some(old) = json["content"].as_str()
+        && old != new
+        && !old.is_empty()
+    {
+        let written = json["edited_timestamp"]
+            .as_str()
+            .or_else(|| json["timestamp"].as_str())
+            .unwrap_or_default();
+        db.execute(
+            "INSERT INTO logged_edits (message_id, edited_at, content) VALUES (?1, ?2, ?3)",
+            params![id, written, old],
+        )?;
+    }
+    // A full message replaces the copy; a partial one (an embed filling in)
+    // patches it.
+    if data.get("author").is_some() {
+        json = data.clone();
+    } else if let Some(object) = data.as_object() {
+        for (key, value) in object {
+            json[key] = value.clone();
+        }
+    }
+    // Its text is not kept (or not any more): neither is the new one.
+    if text_until.is_some_and(|until| until <= now) {
+        without_text(&mut json);
+    }
+    db.execute("UPDATE logged SET json = ?2 WHERE id = ?1", params![id, json.to_string()])?;
+    Ok(())
+}
+
 /// Watches a gateway event for `account` before the store applies it:
 /// logs new messages, follows edits, and marks deletions (logging a
 /// deleted message the store still has, if it was not logged yet).
@@ -752,63 +850,24 @@ pub fn observe(account: AccountId, name: &str, data: &Value, store: &kc_state::S
             };
             let snowflake = id;
             let id = id.get() as i64;
-            let read = || -> Option<String> {
-                with_db(|db| {
-                    db.query_row("SELECT json FROM logged WHERE id = ?1", params![id], |row| row.get(0))
-                        .optional()
-                })
+            let logged = with_db(|db| db.query_row("SELECT 1 FROM logged WHERE id = ?1", params![id], |_| Ok(())).optional())
                 .flatten()
-            };
+                .is_some();
             // Not logged when it came (loaded with the history): logged now,
             // from the copy the store still has, so its old text is kept.
-            let stored = read().or_else(|| {
-                let channel = id_of(&data["channel_id"])?;
-                let copy = store.read(|state| {
+            if !logged
+                && let Some(channel) = id_of(&data["channel_id"])
+                && let Some(copy) = store.read(|state| {
                     state
                         .messages
                         .get(&channel)
                         .and_then(|buffer| buffer.get(snowflake))
                         .and_then(|message| serde_json::to_value(message).ok())
-                })?;
-                log_message(account, &copy, store, false);
-                read()
-            });
-            let Some(stored) = stored else {
-                return;
-            };
-            let mut json: Value = serde_json::from_str(&stored).unwrap_or(Value::Null);
-            // The text changed: the old version goes in the history, dated
-            // when it was written.
-            if let Some(new) = data.get("content").and_then(Value::as_str)
-                && let Some(old) = json["content"].as_str()
-                && old != new
-                && !old.is_empty()
+                })
             {
-                let written = json["edited_timestamp"]
-                    .as_str()
-                    .or_else(|| json["timestamp"].as_str())
-                    .unwrap_or_default()
-                    .to_owned();
-                let old = old.to_owned();
-                with_db(|db| {
-                    db.execute(
-                        "INSERT INTO logged_edits (message_id, edited_at, content) VALUES (?1, ?2, ?3)",
-                        params![id, written, old],
-                    )
-                });
+                log_message(account, &copy, store, false);
             }
-            // A full message replaces the copy; a partial one (an embed
-            // filling in) patches it.
-            if data.get("author").is_some() {
-                json = data.clone();
-            } else if let Some(object) = data.as_object() {
-                for (key, value) in object {
-                    json[key] = value.clone();
-                }
-            }
-            with_db(|db| {
-                db.execute("UPDATE logged SET json = ?2 WHERE id = ?1", params![id, json.to_string()])
-            });
+            with_db(|db| edit(db, id, data, now()));
         }
         "MESSAGE_DELETE" | "MESSAGE_DELETE_BULK" => {
             let Some(channel) = id_of(&data["channel_id"]) else {
@@ -1006,58 +1065,60 @@ pub fn forget(message_id: Snowflake) {
 pub fn prune() {
     let prefs = LOGGER.settings.lock().map(|settings| settings.0).unwrap_or_default();
     enforce_limits(&prefs);
-    let now = now();
-    let paths: Vec<String> = with_own_db(|db| {
-        let mut query = db.prepare(
-            "SELECT m.path FROM logged_media m JOIN logged l ON l.id = m.message_id
-             WHERE l.media_until IS NOT NULL AND l.media_until < ?1",
-        )?;
-        let paths: Vec<String> = query
-            .query_map(params![now], |row| row.get(0))?
-            .collect::<rusqlite::Result<_>>()?;
-        db.execute(
-            "DELETE FROM logged_media WHERE message_id IN
-             (SELECT id FROM logged WHERE media_until IS NOT NULL AND media_until < ?1)",
-            params![now],
-        )?;
-        db.execute(
-            "UPDATE logged SET media_until = 0 WHERE media_until IS NOT NULL AND media_until < ?1",
-            params![now],
-        )?;
-        // Text expired with no media left: gone.
-        db.execute(
-            "DELETE FROM logged WHERE text_until IS NOT NULL AND text_until < ?1 AND media_until = 0",
-            params![now],
-        )?;
-        db.execute(
-            "DELETE FROM logged_edits WHERE message_id NOT IN (SELECT id FROM logged)",
-            [],
-        )?;
-        db.execute(
-            "DELETE FROM logged_edits WHERE message_id IN
-             (SELECT id FROM logged WHERE text_until IS NOT NULL AND text_until < ?1)",
-            params![now],
-        )?;
-        // Text expired with media still kept: the text goes.
-        let mut blank = db.prepare(
-            "SELECT id, json FROM logged WHERE text_until IS NOT NULL AND text_until < ?1",
-        )?;
-        let rows: Vec<(i64, String)> = blank
-            .query_map(params![now], |row| Ok((row.get(0)?, row.get(1)?)))?
-            .collect::<rusqlite::Result<_>>()?;
-        for (id, json) in rows {
-            let mut json: Value = serde_json::from_str(&json).unwrap_or(Value::Null);
-            json["content"] = Value::String(String::new());
-            json["embeds"] = Value::Array(Vec::new());
-            db.execute(
-                "UPDATE logged SET json = ?2, text_until = NULL WHERE id = ?1",
-                params![id, json.to_string()],
-            )?;
-        }
-        Ok(paths)
-    })
-    .unwrap_or_default();
+    let paths = with_own_db(|db| prune_on(db, now())).unwrap_or_default();
     remove_media_files(&paths);
+}
+
+/// [`prune`] on `db` at time `now`; returns the media files to delete.
+fn prune_on(db: &Connection, now: i64) -> rusqlite::Result<Vec<String>> {
+    let mut query = db.prepare(
+        "SELECT m.path FROM logged_media m JOIN logged l ON l.id = m.message_id
+         WHERE l.media_until IS NOT NULL AND l.media_until < ?1",
+    )?;
+    let paths: Vec<String> = query
+        .query_map(params![now], |row| row.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    db.execute(
+        "DELETE FROM logged_media WHERE message_id IN
+         (SELECT id FROM logged WHERE media_until IS NOT NULL AND media_until < ?1)",
+        params![now],
+    )?;
+    db.execute(
+        "UPDATE logged SET media_until = 0 WHERE media_until IS NOT NULL AND media_until < ?1",
+        params![now],
+    )?;
+    // Text expired with no media left: gone.
+    db.execute(
+        "DELETE FROM logged WHERE text_until IS NOT NULL AND text_until < ?1 AND media_until = 0",
+        params![now],
+    )?;
+    db.execute(
+        "DELETE FROM logged_edits WHERE message_id NOT IN (SELECT id FROM logged)",
+        [],
+    )?;
+    db.execute(
+        "DELETE FROM logged_edits WHERE message_id IN
+         (SELECT id FROM logged WHERE text_until IS NOT NULL AND text_until < ?1)",
+        params![now],
+    )?;
+    // Text expired with media still kept: the text goes. 0, as for media:
+    // expired and dealt with. (Not null, which is for ever: the message
+    // would stay when its media goes.)
+    let mut blank = db.prepare(
+        "SELECT id, json FROM logged WHERE text_until > 0 AND text_until < ?1",
+    )?;
+    let rows: Vec<(i64, String)> = blank
+        .query_map(params![now], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    for (id, json) in rows {
+        let mut json: Value = serde_json::from_str(&json).unwrap_or(Value::Null);
+        without_text(&mut json);
+        db.execute(
+            "UPDATE logged SET json = ?2, text_until = 0 WHERE id = ?1",
+            params![id, json.to_string()],
+        )?;
+    }
+    Ok(paths)
 }
 
 /// How much is logged: messages, deleted ones, and the media's size.
@@ -1087,9 +1148,17 @@ fn folder_size(dir: &Path) -> u64 {
         .sum()
 }
 
+/// Removes every message, and gives the room they took back to the disk:
+/// a database only marks it as free, with the text still in the file.
+fn empty(db: &Connection) -> rusqlite::Result<()> {
+    db.execute_batch("DELETE FROM logged_media; DELETE FROM logged_edits; DELETE FROM logged; VACUUM;")?;
+    // The changes are in the journal beside it until then.
+    db.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))
+}
+
 /// Empties the log.
 pub fn clear() {
-    with_db(|db| db.execute_batch("DELETE FROM logged_media; DELETE FROM logged_edits; DELETE FROM logged;"));
+    with_db(empty);
     if let Some(dir) = media_folder() {
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -1423,6 +1492,105 @@ mod tests {
         let edits: i64 = db.query_row("SELECT COUNT(*) FROM logged_edits", [], |row| row.get(0)).unwrap();
         let left: i64 = db.query_row("SELECT COUNT(*) FROM logged", [], |row| row.get(0)).unwrap();
         assert_eq!((left, edits), (1, 0));
+    }
+
+    fn log() -> Connection {
+        let db = Connection::open_in_memory().unwrap();
+        set_up(&db).unwrap();
+        db
+    }
+
+    fn sent(id: &str, text: &str) -> (Message, Value) {
+        let data = serde_json::json!({
+            "id": id, "channel_id": "1", "content": text,
+            "author": {"id": "2", "username": "a"}, "timestamp": "2026-11-21T10:00:00+00:00",
+            "attachments": [{"id": "9", "filename": "cat.png", "size": 5, "url": "https://cdn/cat.png"}]
+        });
+        (serde_json::from_value(data.clone()).unwrap(), data)
+    }
+
+    fn text_of(db: &Connection, id: i64) -> Option<String> {
+        let json: Option<String> =
+            db.query_row("SELECT json FROM logged WHERE id = ?1", params![id], |row| row.get(0)).optional().unwrap();
+        json.map(|json| serde_json::from_str::<Value>(&json).unwrap()["content"].as_str().unwrap().to_owned())
+    }
+
+    #[test]
+    fn a_message_goes_when_its_text_and_then_its_media_expired() {
+        let db = log();
+        let (message, data) = sent("5", "hi");
+        let day = 24 * 60 * 60;
+        insert(&db, &message, &data, KeepPair { text: Keep::Day, media: Keep::Week }, 2, false, 0).unwrap();
+        prune_on(&db, 2 * day).unwrap();
+        assert_eq!(text_of(&db, 5).as_deref(), Some(""), "the media is still kept");
+        prune_on(&db, 8 * day).unwrap();
+        assert_eq!(text_of(&db, 5), None);
+        // Media kept for ever, text not.
+        insert(&db, &message, &data, KeepPair { text: Keep::Day, media: Keep::Forever }, 2, false, 0).unwrap();
+        prune_on(&db, 2 * day).unwrap();
+        prune_on(&db, 400 * day).unwrap();
+        assert_eq!(text_of(&db, 5).as_deref(), Some(""));
+    }
+
+    #[test]
+    fn an_edit_brings_back_no_text_that_is_not_kept() {
+        let db = log();
+        let (message, data) = sent("5", "hi");
+        insert(&db, &message, &data, KeepPair { text: Keep::Off, media: Keep::Week }, 2, false, 100).unwrap();
+        assert_eq!(text_of(&db, 5).as_deref(), Some(""));
+        edit(&db, 5, &sent("5", "hello").1, 101).unwrap();
+        assert_eq!(text_of(&db, 5).as_deref(), Some(""));
+        edit(&db, 5, &serde_json::json!({"id": "5", "channel_id": "1", "content": "hey"}), 102).unwrap();
+        assert_eq!(text_of(&db, 5).as_deref(), Some(""));
+        // Kept text follows its edits, the old one beside it.
+        let (message, data) = sent("6", "hi");
+        insert(&db, &message, &data, KeepPair { text: Keep::Day, media: Keep::Off }, 2, false, 100).unwrap();
+        edit(&db, 6, &sent("6", "hello").1, 101).unwrap();
+        assert_eq!(text_of(&db, 6).as_deref(), Some("hello"));
+        assert_eq!(edits_of(&db, 6).unwrap()[0].content, "hi");
+    }
+
+    /// Both accounts are in the server, and log what they get.
+    #[test]
+    fn of_two_accounts_the_one_that_keeps_longer_wins() {
+        let kept = |first: KeepPair, second: KeepPair| {
+            let db = log();
+            let (message, data) = sent("5", "hi");
+            insert(&db, &message, &data, first, 2, false, 100).unwrap();
+            insert(&db, &message, &data, second, 1, false, 100).unwrap();
+            let row: (Option<i64>, Option<i64>, i64) = db
+                .query_row("SELECT text_until, media_until, kind FROM logged", [], |row| {
+                    Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+                })
+                .unwrap();
+            (text_of(&db, 5).unwrap(), row)
+        };
+        let long = KeepPair { text: Keep::Forever, media: Keep::Week };
+        let short = KeepPair { text: Keep::Day, media: Keep::Off };
+        let none = KeepPair { text: Keep::Off, media: Keep::Forever };
+        let week = Keep::Week.until(100);
+        assert_eq!(kept(short, long), ("hi".to_owned(), (None, week, 1)));
+        assert_eq!(kept(long, short), ("hi".to_owned(), (None, week, 1)));
+        assert_eq!(kept(none, short), ("hi".to_owned(), (Keep::Day.until(100), None, 1)));
+        assert_eq!(kept(short, none), ("hi".to_owned(), (Keep::Day.until(100), None, 1)));
+    }
+
+    #[test]
+    fn an_emptied_log_gives_its_room_back() {
+        let dir = std::env::temp_dir().join(format!("kubecord-test-log-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("log.sqlite3");
+        let db = Connection::open(&path).unwrap();
+        set_up(&db).unwrap();
+        for id in 1..=200 {
+            let (message, data) = sent(&id.to_string(), &"a secret ".repeat(1000));
+            insert(&db, &message, &data, LoggerPrefs::default().viewed, 0, false, 0).unwrap();
+        }
+        empty(&db).unwrap();
+        let left: u64 = std::fs::read_dir(&dir).unwrap().map(|entry| entry.unwrap().metadata().unwrap().len()).sum();
+        assert!(left < 200_000, "{left} bytes left");
+        drop(db);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

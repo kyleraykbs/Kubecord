@@ -79,7 +79,7 @@ pub fn save_chrome_major(major: u32) {
         if let Some(dir) = path.parent() {
             let _ = std::fs::create_dir_all(dir);
         }
-        let _ = std::fs::write(path, major.to_string());
+        let _ = crate::paths::replace_file(&path, major.to_string().as_bytes());
     }
 }
 
@@ -195,7 +195,7 @@ pub fn set_installation_id(id: &str) -> bool {
         if let Some(dir) = path.parent() {
             let _ = std::fs::create_dir_all(dir);
         }
-        let _ = std::fs::write(path, id);
+        let _ = crate::paths::replace_file(&path, id.as_bytes());
     }
     true
 }
@@ -248,7 +248,7 @@ pub fn save_build_number(number: u64) {
         if let Some(dir) = path.parent() {
             let _ = std::fs::create_dir_all(dir);
         }
-        let _ = std::fs::write(path, number.to_string());
+        let _ = crate::paths::replace_file(&path, number.to_string().as_bytes());
     }
 }
 

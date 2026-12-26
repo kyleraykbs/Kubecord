@@ -2032,3 +2032,27 @@ From one run's log of 2026-12-25/26 (it filled its 20 MB in a day, 124,812 of it
 - `kc-voice/src/server_tests.rs` is a voice server for tests, on `ws://` (`cfg!(test)`).
 - `kubecord.log` keeps its newest: at 10 MB it becomes `kubecord.log.0` and a new one begins.
 - `cargo test -p kc-app` alone builds without the `gstreamer` feature, and `local_preview_starts_on_a_keyframe...` then always fails; test it together with `-p kc-ui`.
+
+## The core read through (2026-12-26)
+
+- `MessageBuffer::opened`: a channel no page of history was loaded into keeps
+  30 messages. A session of 33 hours had 17,000 in 284 channels, nearly all
+  never opened, and its heap grew with them (about 18 KB a message overnight,
+  pictures left out).
+- A second READY (no resume) empties the channels not opened yet. Opened ones
+  still miss what was sent in between: kc-ui never fetches again what is in
+  `Session::fetched`; kc-android's `after_ready` clears it.
+- Your own message is applied twice, from the gateway and as the answer to
+  sending it, in either order. The second changes nothing. Deleted ids are
+  remembered (`State::gone`, the last 512): a page asked for before a delete
+  still has the message.
+- wreq gives every connection a TCP keepalive (15 s) and `TCP_USER_TIMEOUT`
+  (30 s), so a request on a dead network fails by itself, without a timeout
+  of ours. Its `read_timeout` also counts the time the reader takes between
+  two reads, and `timeout` the whole body: neither suits a video read as fast
+  as it plays (`cdn::answered` instead).
+- Files are saved with `kc_core::paths::replace_file` (a new file, then a
+  rename): `std::fs::write` empties the old file first, and on a full disk
+  that is what stays.
+- kc-gateway's tests can run a gateway on this machine: a `Session` with an id
+  and a `ws://` resume URL connects there.

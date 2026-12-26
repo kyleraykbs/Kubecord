@@ -4,16 +4,32 @@
 //! media proxy, and third-party embed hosts) must never see it.
 
 use std::sync::LazyLock;
+use std::time::Duration;
 
 use kc_core::Snowflake;
 
-use crate::error::Result;
+use crate::error::{Error, Result};
 
 pub const CDN_BASE: &str = "https://cdn.discordapp.com";
 pub const MEDIA_BASE: &str = "https://media.discordapp.net";
 
 /// Largest single download the client will buffer (attachments previews, GIFs).
 const MAX_DOWNLOAD_BYTES: usize = 32 * 1024 * 1024;
+
+/// How long a server may send nothing before it is given up. Never a limit
+/// on the whole transfer: a big file on a slow line takes minutes, and a
+/// video is read as fast as it plays, or not at all while it is paused.
+const SILENCE: Duration = if cfg!(test) { Duration::from_millis(400) } else { Duration::from_secs(30) };
+
+/// `step` of a transfer (the answer's head, its next bytes), given up when
+/// nothing comes. wreq's own `read_timeout` will not do: it counts the time
+/// between two reads as well, so a paused video would fail when it goes on.
+async fn answered<T>(step: impl Future<Output = wreq::Result<T>>) -> Result<T> {
+    match tokio::time::timeout(SILENCE, step).await {
+        Ok(done) => Ok(done?),
+        Err(_) => Err(Error::Other("the server stopped answering".to_owned())),
+    }
+}
 
 static CLIENT: LazyLock<wreq::Client> = LazyLock::new(|| {
     crate::browser::client_builder()
@@ -23,7 +39,6 @@ static CLIENT: LazyLock<wreq::Client> = LazyLock::new(|| {
         // to another server, embed images move. Nothing here carries
         // credentials, so following them is safe.
         .redirect(wreq::redirect::Policy::limited(10))
-        .timeout(std::time::Duration::from_secs(30))
         .build()
         .expect("cdn client")
 });
@@ -154,7 +169,7 @@ pub fn video_poster(proxy_url: &str, width: u32, height: u32) -> String {
 
 /// Downloads a media URL without credentials.
 pub async fn fetch(url: &str) -> Result<Vec<u8>> {
-    fetch_up_to(url, MAX_DOWNLOAD_BYTES).await
+    fetch_up_to(&CLIENT, url, MAX_DOWNLOAD_BYTES).await
 }
 
 /// The largest file saved on request (a video, say).
@@ -162,22 +177,27 @@ const MAX_SAVE_BYTES: usize = 1024 * 1024 * 1024;
 
 /// Downloads a media URL to save it: like [`fetch`], with room for videos.
 pub async fn fetch_to_save(url: &str) -> Result<Vec<u8>> {
-    fetch_up_to(url, MAX_SAVE_BYTES).await
+    fetch_up_to(&CLIENT, url, MAX_SAVE_BYTES).await
 }
 
-async fn fetch_up_to(url: &str, most: usize) -> Result<Vec<u8>> {
-    let response = CLIENT.get(url).send().await?.error_for_status()?;
-    if response
-        .content_length()
-        .is_some_and(|length| length as usize > most)
-    {
-        return Err(crate::Error::TooLarge);
+async fn fetch_up_to(client: &wreq::Client, url: &str, most: usize) -> Result<Vec<u8>> {
+    use futures_util::StreamExt as _;
+    let response = answered(client.get(url).send()).await?.error_for_status()?;
+    let length = response.content_length().unwrap_or(0) as usize;
+    if length > most {
+        return Err(Error::TooLarge);
     }
-    let bytes = response.bytes().await?;
-    if bytes.len() > most {
-        return Err(crate::Error::TooLarge);
+    // Not all of `length` ahead: it is only what the server says.
+    let mut bytes = Vec::with_capacity(length.min(MAX_DOWNLOAD_BYTES));
+    let mut body = Box::pin(response.bytes_stream());
+    while let Some(more) = answered(async { body.next().await.transpose() }).await? {
+        // Not every server says how long the file is.
+        if bytes.len() + more.len() > most {
+            return Err(Error::TooLarge);
+        }
+        bytes.extend_from_slice(&more);
     }
-    Ok(bytes.to_vec())
+    Ok(bytes)
 }
 
 /// Warms up an Activity's host before it launches, as the web client does
@@ -187,7 +207,7 @@ async fn fetch_up_to(url: &str, most: usize) -> Result<Vec<u8>> {
 /// The answer is not needed.
 pub async fn activity_prewarm(application_id: Snowflake) -> Result<()> {
     use kc_core::super_properties as identity;
-    CLIENT
+    let request = CLIENT
         .get(format!("https://{application_id}.discordsays.com/.discord/prewarm"))
         .orig_headers(crate::browser::fetch_order())
         .header("accept", "*/*")
@@ -199,9 +219,8 @@ pub async fn activity_prewarm(application_id: Snowflake) -> Result<()> {
         .header("sec-ch-ua-platform", "\"Windows\"")
         .header("sec-fetch-dest", "empty")
         .header("sec-fetch-mode", "no-cors")
-        .header("sec-fetch-site", "cross-site")
-        .send()
-        .await?;
+        .header("sec-fetch-site", "cross-site");
+    answered(request.send()).await?;
     Ok(())
 }
 
@@ -221,22 +240,32 @@ impl RangePiece {
     /// The next bytes of the piece, or `None` at its end.
     pub async fn next(&mut self) -> Result<Option<Vec<u8>>> {
         use futures_util::StreamExt as _;
-        Ok(self.body.next().await.transpose()?)
+        answered(async { self.body.next().await.transpose() }).await
     }
 }
 
 /// Starts fetching bytes `start..=end` of `url` with these request
 /// headers (a site's own, as yt-dlp reports them). No credentials.
 pub async fn fetch_range(url: &str, headers: &[(String, String)], start: u64, end: u64) -> Result<RangePiece> {
-    let mut request = CLIENT.get(url).header("range", format!("bytes={start}-{end}"));
+    fetch_range_with(&CLIENT, url, headers, start, end).await
+}
+
+async fn fetch_range_with(
+    client: &wreq::Client,
+    url: &str,
+    headers: &[(String, String)],
+    start: u64,
+    end: u64,
+) -> Result<RangePiece> {
+    let mut request = client.get(url).header("range", format!("bytes={start}-{end}"));
     for (name, value) in headers {
         request = request.header(name.as_str(), value.as_str());
     }
-    let response = request.send().await?.error_for_status()?;
+    let response = answered(request.send()).await?.error_for_status()?;
     // Anything else (a redirect not followed, say) has no bytes of the file.
     let status = response.status().as_u16();
     if status != 200 && status != 206 {
-        return Err(crate::error::Error::Other(format!("the site answered {} instead of the video", response.status())));
+        return Err(Error::Other(format!("the site answered {} instead of the video", response.status())));
     }
     let header = |name: &str| response.headers().get(name).and_then(|value| value.to_str().ok()).map(str::to_owned);
     let total = header("content-range")
@@ -251,6 +280,63 @@ pub async fn fetch_range(url: &str, headers: &[(String, String)], start: u64, en
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+    /// A server for one request: ten bytes in each of `pieces`, a quarter
+    /// of [`SILENCE`] apart, then silence with the connection open (so a
+    /// `length` longer than what it sends is a server that stopped).
+    async fn slow_server(pieces: usize, length: Option<usize>) -> String {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/file", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let _ = socket.read(&mut [0; 4096]).await;
+            let length = length.map_or_else(String::new, |length| format!("content-length: {length}\r\n"));
+            let head = format!("HTTP/1.1 200 OK\r\n{length}connection: close\r\n\r\n");
+            socket.write_all(head.as_bytes()).await.unwrap();
+            for _ in 0..pieces {
+                tokio::time::sleep(SILENCE / 4).await;
+                if socket.write_all(&[7; 10]).await.is_err() {
+                    return;
+                }
+            }
+            tokio::time::sleep(SILENCE * 20).await;
+        });
+        url
+    }
+
+    fn client() -> wreq::Client {
+        crate::browser::client_builder().build().unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_long_download_is_no_silence_but_a_stopped_one_is() {
+        // Twice as long as a server may be silent.
+        let url = slow_server(8, Some(80)).await;
+        assert_eq!(fetch_up_to(&client(), &url, 1000).await.unwrap().len(), 80);
+        let url = slow_server(2, Some(80)).await;
+        assert!(fetch_up_to(&client(), &url, 1000).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn a_download_of_unknown_length_stops_at_the_limit() {
+        // Its end would never come.
+        let url = slow_server(6, None).await;
+        assert!(matches!(fetch_up_to(&client(), &url, 40).await, Err(Error::TooLarge)));
+    }
+
+    /// The player takes a video as fast as it shows it.
+    #[tokio::test]
+    async fn a_paused_video_goes_on() {
+        let url = slow_server(4, Some(40)).await;
+        let mut piece = fetch_range_with(&client(), &url, &[], 0, 39).await.unwrap();
+        let mut read = piece.next().await.unwrap().unwrap().len();
+        tokio::time::sleep(SILENCE * 2).await;
+        while let Some(bytes) = piece.next().await.unwrap() {
+            read += bytes.len();
+        }
+        assert_eq!(read, 40);
+    }
 
     #[test]
     fn avatar_sizes_round_up_to_a_power_of_two() {

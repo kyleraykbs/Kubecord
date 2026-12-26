@@ -957,8 +957,8 @@ fn spawn_account(
     store: Store,
     ui: async_channel::Sender<UiEvent>,
 ) {
-    // Forward every store change to the GTK thread. Lagged messages are fine:
-    // the UI re-reads the store for each event it handles.
+    // Forward every store change to the GTK thread, which re-reads the store
+    // for each.
     let store_ui = ui.clone();
     let mut events = store.subscribe();
     tokio::spawn(async move {
@@ -974,7 +974,7 @@ fn spawn_account(
                     }
                 }
                 Err(RecvError::Lagged(skipped)) => {
-                    debug!(skipped, "store events lagged");
+                    warn!(skipped, "store events lost: the interface missed changes");
                 }
                 Err(RecvError::Closed) => break,
             }

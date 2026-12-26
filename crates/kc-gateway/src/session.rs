@@ -268,6 +268,7 @@ pub struct Gateway {
     activity: Arc<Activity>,
 }
 
+#[derive(Default)]
 struct Session {
     id: Option<String>,
     resume_url: Option<String>,
@@ -278,6 +279,9 @@ struct Session {
     identifies: u32,
     /// The presence last sent (op 3), which a new identify repeats.
     presence: Option<Value>,
+    /// Commands over the send budget, taken before READY, or lost with the
+    /// connection they were written to: the next one sends them.
+    pending: VecDeque<Value>,
 }
 
 /// A handle for sending payloads (voice state, streams, presence) over the
@@ -591,16 +595,17 @@ impl Gateway {
     async fn run_with(
         self,
         events: mpsc::UnboundedSender<GatewayEvent>,
+        commands: mpsc::UnboundedReceiver<Value>,
+    ) {
+        self.run_session(Session::default(), events, commands).await;
+    }
+
+    async fn run_session(
+        self,
+        mut session: Session,
+        events: mpsc::UnboundedSender<GatewayEvent>,
         mut commands: mpsc::UnboundedReceiver<Value>,
     ) {
-        let mut session = Session {
-            id: None,
-            resume_url: None,
-            seq: None,
-            qos_token: None,
-            identifies: 0,
-            presence: None,
-        };
         let mut backoff = FIRST_WAIT;
         let mut link = Link::new();
 
@@ -627,6 +632,10 @@ impl Gateway {
                 session.id = None;
                 session.resume_url = None;
                 session.seq = None;
+                // Said anew once the new session is ready.
+                session.pending.retain(|command| {
+                    !matches!(command["op"].as_i64(), Some(3 | GUILD_SUBSCRIPTIONS_BULK))
+                });
             }
             let wait = wait_after(outcome, established, &mut backoff);
             warn!(wait_ms = wait.as_millis() as u64, resumable, "gateway reconnecting");
@@ -727,8 +736,7 @@ impl Gateway {
                     }
                 }
                 Some(Ok(Message::Close(frame))) => {
-                    let (code, reason) = close_parts(frame);
-                    return fatal_or_reconnect(code, reason);
+                    return closed(frame, events);
                 }
                 Some(Ok(_)) => continue,
                 Some(Err(error)) => {
@@ -760,8 +768,6 @@ impl Gateway {
         let mut unacked_since: Option<Moment> = None;
         // By when a beat sent because the network changed must be answered.
         let mut answer_by: Option<Moment> = None;
-        // Commands over the budget, or sent before READY, wait here.
-        let mut pending: VecDeque<Value> = VecDeque::new();
         // When to send the time-spent message and a heartbeat after READY.
         let mut after_ready: Option<tokio::time::Instant> = None;
 
@@ -769,8 +775,8 @@ impl Gateway {
             // Send what the budget allows; a timer wakes for the rest.
             // Nothing goes before READY (or RESUMED): the web client sends
             // no command before then.
-            while *established && !pending.is_empty() && budget.command_wait(Instant::now()).is_none() {
-                let Some(payload) = pending.pop_front() else {
+            while *established && !session.pending.is_empty() && budget.command_wait(Instant::now()).is_none() {
+                let Some(payload) = session.pending.pop_front() else {
                     break;
                 };
                 budget.record(Instant::now());
@@ -779,16 +785,17 @@ impl Gateway {
                 }
                 if let Err(error) = write.send(Message::Text(payload.to_string().into())).await {
                     warn!(%error, "gateway command send failed");
+                    session.pending.push_front(payload);
                     return Outcome::Reconnect { resumable: true };
                 }
             }
-            let throttled = if pending.is_empty() {
+            let throttled = if session.pending.is_empty() {
                 None
             } else {
                 budget.command_wait(Instant::now())
             };
             if let Some(wait) = throttled {
-                debug!(queued = pending.len(), ?wait, "gateway send budget spent; holding commands");
+                debug!(queued = session.pending.len(), ?wait, "gateway send budget spent; holding commands");
             }
             let mut beat = false;
             tokio::select! {
@@ -809,7 +816,7 @@ impl Gateway {
                         unacked_since.get_or_insert_with(Moment::now);
                         continue;
                     }
-                    enqueue(&mut pending, payload);
+                    enqueue(&mut session.pending, payload);
                 }
                 _ = tokio::time::sleep(throttled.unwrap_or(Duration::ZERO)), if throttled.is_some() => {}
                 _ = tokio::time::sleep_until(after_ready.unwrap_or_else(tokio::time::Instant::now)), if after_ready.is_some() => {
@@ -879,7 +886,7 @@ impl Gateway {
                     };
                     match message {
                         Message::Text(text) => {
-                            let Ok(value) = serde_json::from_str::<Value>(&text) else {
+                            let Ok(mut value) = serde_json::from_str::<Value>(&text) else {
                                 debug!("gateway sent non-JSON text frame");
                                 continue;
                             };
@@ -890,7 +897,8 @@ impl Gateway {
                                         session.seq = Some(seq);
                                     }
                                     let name = value["t"].as_str().unwrap_or("UNKNOWN").to_owned();
-                                    let data = value["d"].clone();
+                                    // Moved, not copied: READY is megabytes.
+                                    let data = value["d"].take();
                                     if name == "READY" {
                                         session.id = data["session_id"].as_str().map(str::to_owned);
                                         session.resume_url = data["resume_gateway_url"]
@@ -950,15 +958,7 @@ impl Gateway {
                         }
                         Message::Binary(_) => {}
                         Message::Close(frame) => {
-                            let (code, reason) = close_parts(frame);
-                            error!(?code, reason, "gateway closed");
-                            let outcome = fatal_or_reconnect(code, reason.clone());
-                            let _ = events.send(GatewayEvent::Closed {
-                                code,
-                                reason,
-                                fatal: matches!(outcome, Outcome::Fatal),
-                            });
-                            return outcome;
+                            return closed(frame, events);
                         }
                         Message::Ping(payload) => {
                             let _ = write.send(Message::Pong(payload)).await;
@@ -1200,11 +1200,27 @@ fn close_parts(frame: Option<CloseFrame>) -> (Option<u16>, String) {
     }
 }
 
+/// Discord closed the socket: says so, and what follows.
+fn closed(frame: Option<CloseFrame>, events: &mpsc::UnboundedSender<GatewayEvent>) -> Outcome {
+    let (code, reason) = close_parts(frame);
+    error!(?code, reason, "gateway closed");
+    let outcome = fatal_or_reconnect(code, reason.clone());
+    let _ = events.send(GatewayEvent::Closed {
+        code,
+        reason,
+        fatal: matches!(outcome, Outcome::Fatal),
+    });
+    outcome
+}
+
 fn fatal_or_reconnect(code: Option<u16>, reason: String) -> Outcome {
     match code {
-        // Authentication failed, invalid shard, invalid intents,
-        // disallowed intents, invalid API version.
-        Some(4004 | 4010 | 4011 | 4013 | 4014) => Outcome::Fatal,
+        // Authentication failed, invalid shard, sharding required, invalid
+        // API version, invalid intents, disallowed intents.
+        Some(4004 | 4010 | 4011 | 4012 | 4013 | 4014) => Outcome::Fatal,
+        // The resume named a sequence number Discord never sent: the same
+        // resume would be refused for ever.
+        Some(4007) => Outcome::Reconnect { resumable: false },
         _ => {
             warn!(?code, reason, "gateway connection closed; reconnecting");
             Outcome::Reconnect { resumable: true }
@@ -1316,14 +1332,7 @@ mod tests {
     }
 
     fn session() -> Session {
-        Session {
-            id: None,
-            resume_url: None,
-            seq: None,
-            qos_token: None,
-            identifies: 0,
-            presence: None,
-        }
+        Session::default()
     }
 
     #[test]
@@ -1476,6 +1485,91 @@ mod tests {
         assert!(matches!(
             fatal_or_reconnect(Some(1000), String::new()),
             Outcome::Reconnect { resumable: true }
+        ));
+        // An API version Discord no longer takes: no later try is accepted.
+        assert_eq!(fatal_or_reconnect(Some(4012), String::new()), Outcome::Fatal);
+        // A sequence number Discord does not know: only a new session helps.
+        assert_eq!(
+            fatal_or_reconnect(Some(4007), String::new()),
+            Outcome::Reconnect { resumable: false }
+        );
+    }
+
+    type Served = tokio_tungstenite::WebSocketStream<tokio::net::TcpStream>;
+
+    /// A gateway on this machine, and a session that resumes at it.
+    async fn local_gateway() -> (tokio::net::TcpListener, Session) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let session = Session {
+            id: Some("old".to_owned()),
+            resume_url: Some(format!("ws://{}", listener.local_addr().unwrap())),
+            seq: Some(3),
+            ..Session::default()
+        };
+        (listener, session)
+    }
+
+    async fn accept(listener: &tokio::net::TcpListener) -> Served {
+        let (stream, _) = listener.accept().await.unwrap();
+        tokio_tungstenite::accept_async(stream).await.unwrap()
+    }
+
+    async fn say(socket: &mut Served, value: Value) {
+        socket
+            .send(tokio_tungstenite::tungstenite::Message::Text(value.to_string().into()))
+            .await
+            .unwrap();
+    }
+
+    /// The next thing the client sends.
+    async fn hear(socket: &mut Served) -> Value {
+        let message = tokio::time::timeout(Duration::from_secs(10), socket.next()).await;
+        let message = message.expect("the client said nothing").unwrap().unwrap();
+        serde_json::from_str(message.to_text().unwrap()).unwrap()
+    }
+
+    /// Hanging up while the connection was being made again: Discord must
+    /// hear of it from whichever connection gets through.
+    #[tokio::test]
+    async fn a_command_outlives_the_connection_that_took_it() {
+        let (listener, session) = local_gateway().await;
+        let (events, _heard) = mpsc::unbounded_channel();
+        let (commands, taken) = mpsc::unbounded_channel();
+        let gateway = Gateway::new(Token::new("t"));
+        let running = tokio::spawn(gateway.run_session(session, events, taken));
+
+        let mut first = accept(&listener).await;
+        assert_eq!(hear(&mut first).await["op"], 6);
+        say(&mut first, json!({"op": 10, "d": {"heartbeat_interval": 41_250}})).await;
+        commands.send(json!({"op": 4, "d": {"guild_id": null, "channel_id": null}})).unwrap();
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        say(&mut first, json!({"op": 7, "d": null})).await;
+
+        let mut second = accept(&listener).await;
+        assert_eq!(hear(&mut second).await["op"], 6);
+        say(&mut second, json!({"op": 10, "d": {"heartbeat_interval": 41_250}})).await;
+        say(&mut second, json!({"op": 0, "s": 4, "t": "RESUMED", "d": {}})).await;
+        assert_eq!(hear(&mut second).await["op"], 4);
+        running.abort();
+    }
+
+    #[tokio::test]
+    async fn a_fatal_close_before_hello_is_told() {
+        use tokio_tungstenite::tungstenite::protocol::CloseFrame;
+        let (listener, session) = local_gateway().await;
+        let (events, mut heard) = mpsc::unbounded_channel();
+        let (_commands, taken) = mpsc::unbounded_channel();
+        let gateway = Gateway::new(Token::new("t"));
+        let running = tokio::spawn(gateway.run_session(session, events, taken));
+
+        let mut socket = accept(&listener).await;
+        assert_eq!(hear(&mut socket).await["op"], 6);
+        let frame = CloseFrame { code: 4004.into(), reason: "Authentication failed.".into() };
+        socket.close(Some(frame)).await.unwrap();
+        tokio::time::timeout(Duration::from_secs(10), running).await.unwrap().unwrap();
+        assert!(matches!(
+            heard.recv().await,
+            Some(GatewayEvent::Closed { code: Some(4004), fatal: true, .. })
         ));
     }
 }

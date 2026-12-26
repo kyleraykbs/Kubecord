@@ -240,10 +240,9 @@ pub fn save(user_id: Snowflake, saved: &Saved) {
     }
     match serde_json::to_vec_pretty(saved) {
         Ok(bytes) => {
-            if let Err(error) = std::fs::write(&path, bytes) {
+            if let Err(error) = kc_core::paths::replace_file(&path, &bytes) {
                 tracing::warn!(%error, "could not save the account watch file");
             }
-            let _ = kc_core::paths::restrict(&path);
         }
         Err(error) => tracing::warn!(%error, "could not encode the account watch file"),
     }
