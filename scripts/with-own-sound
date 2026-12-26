@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+# Runs a command with a sound server of its own (a PulseAudio with nothing but
+# a null output), never the desktop's, for the tests that stop and start one:
+#
+#   scripts/with-own-sound cargo test -p kc-media sound_server -- --ignored --nocapture
+set -euo pipefail
+
+dir=$(mktemp -d)
+export CARGO_HOME=${CARGO_HOME:-$HOME/.cargo}
+export XDG_RUNTIME_DIR=$dir HOME=$dir XDG_CONFIG_HOME=$dir/config
+export PULSE_SERVER=unix:$dir/native PULSE_CLIENTCONFIG=$dir/client.conf
+unset PULSE_SINK PULSE_SOURCE PIPEWIRE_REMOTE PIPEWIRE_RUNTIME_DIR DBUS_SESSION_BUS_ADDRESS
+# Nothing that could reach the real devices while the server is down.
+export GST_PLUGIN_FEATURE_RANK=alsasrc:NONE,alsasink:NONE,pipewiresrc:NONE,pipewiresink:NONE,osssrc:NONE,osssink:NONE,oss4src:NONE,oss4sink:NONE,jackaudiosrc:NONE,jackaudiosink:NONE,openalsrc:NONE,openalsink:NONE
+echo "autospawn = no" > "$dir/client.conf"
+
+cat > "$dir/start" <<EOF
+pulseaudio -n --daemonize=no --use-pid-file=no --exit-idle-time=-1 \\
+  -L "module-native-protocol-unix socket=$dir/native auth-anonymous=1" \\
+  -L "module-null-sink sink_name=own" > "$dir/log" 2>&1 &
+echo \$! > "$dir/pid"
+for _ in \$(seq 50); do [ -S "$dir/native" ] && exit 0; sleep 0.1; done
+cat "$dir/log"; exit 1
+EOF
+export KUBECORD_TEST_RESTART_SOUND="kill \$(cat $dir/pid); sleep 3; rm -f $dir/native; sh $dir/start"
+trap 'kill "$(cat "$dir/pid")" 2>/dev/null || true; rm -rf "$dir"' EXIT
+sh "$dir/start"
+"$@"

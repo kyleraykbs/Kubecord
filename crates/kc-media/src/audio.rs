@@ -3,6 +3,7 @@
 use std::collections::VecDeque;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::time::{Duration, Instant};
 
 use gstreamer as gst;
 use gstreamer_app::prelude::*;
@@ -108,6 +109,8 @@ impl Capture {
                 generation,
                 processed,
                 shown: shown.clone(),
+                retry_at: None,
+                retries: 0,
             }),
             shown,
             on_frame,
@@ -194,12 +197,21 @@ impl Capture {
                     running = replacement;
                     pending.clear();
                 }
+                let asked = Instant::now();
                 let Some(sample) = running
                     .appsink
                     .try_pull_sample(gst::ClockTime::from_mseconds(20))
                 else {
+                    // One that has ended answers at once: without a pause
+                    // this would go round as fast as the processor can.
+                    std::thread::sleep(Duration::from_millis(20).saturating_sub(asked.elapsed()));
                     continue;
                 };
+                if let Some(rebuild) = &mut rebuild
+                    && !running.stand_in
+                {
+                    rebuild.works();
+                }
                 let Some(buffer) = sample.buffer() else {
                     continue;
                 };
@@ -232,6 +244,41 @@ struct Running {
     _watch: Option<crate::windows::endpoints::Watch>,
     pipeline: gst::Pipeline,
     appsink: gstreamer_app::AppSink,
+    /// See [`stands_in`].
+    stand_in: bool,
+}
+
+impl Running {
+    /// Why it will give no more sound, if it has stopped: the device was
+    /// taken out, or the sound server went away or was restarted.
+    fn failure(&self) -> Option<String> {
+        if let Some(message) = self
+            .pipeline
+            .bus()
+            .and_then(|bus| bus.pop_filtered(&[gst::MessageType::Error]))
+            && let gst::MessageView::Error(error) = message.view()
+        {
+            return Some(format!("{} ({:?})", error.error(), error.debug()));
+        }
+        if self.appsink.is_eos() {
+            return Some("the sound ended".to_owned());
+        }
+        self.stand_in.then(|| "there is no microphone".to_owned())
+    }
+}
+
+/// Whether `pipeline` records nothing real: without a sound server,
+/// `autoaudiosrc` puts a silent test tone in the microphone's place and says
+/// nothing of it.
+fn stands_in(pipeline: &gst::Pipeline) -> bool {
+    pipeline.iterate_recurse().into_iter().flatten().any(|element| {
+        element.factory().is_some_and(|factory| factory.name() == "audiotestsrc")
+            && element
+                .parent()
+                .and_then(|parent| parent.downcast::<gst::Element>().ok())
+                .and_then(|parent| parent.factory())
+                .is_some_and(|factory| factory.name() == "autoaudiosrc")
+    })
 }
 
 /// Parses `line`, lets `configure` adjust it, and starts it.
@@ -260,12 +307,14 @@ fn launch(line: &str, configure: impl FnOnce(&gst::Pipeline)) -> Result<Running>
             crate::windows::endpoints::Direction::Microphone,
             crate::devices::input_device,
         ),
+        stand_in: stands_in(&pipeline),
         pipeline,
         appsink,
     })
 }
 
-/// How a microphone capture remakes itself when its settings change.
+/// How a microphone capture remakes itself when its settings change, or its
+/// device goes away.
 struct Rebuild {
     line: LineBuilder,
     /// The settings generation the running pipeline was made for.
@@ -274,29 +323,55 @@ struct Rebuild {
     processed: bool,
     /// The same, for [`Capture::is_processed`].
     shown: Arc<AtomicBool>,
+    /// When a pipeline that failed is made again, and how many times it has
+    /// been without any sound coming.
+    retry_at: Option<Instant>,
+    retries: u32,
 }
 
+/// The longest wait before a failed microphone is tried again.
+const CAPTURE_RETRY_MOST: Duration = Duration::from_secs(5);
+
 impl Rebuild {
-    /// A new pipeline if the settings changed or the processed one
-    /// failed; the old one is stopped first.
+    /// Sound arrives.
+    fn works(&mut self) {
+        self.retries = 0;
+    }
+
+    /// A new pipeline if the settings changed or the running one failed;
+    /// the old one is stopped first.
     fn check(&mut self, running: &Running) -> Option<Running> {
         let generation = crate::processing::generation();
-        let failed = self.processed
-            && running.pipeline.bus().is_some_and(|bus| {
-                bus.pop_filtered(&[gst::MessageType::Error])
-                    .is_some_and(|message| {
-                        if let gst::MessageView::Error(error) = message.view() {
-                            tracing::warn!(error = %error.error(), debug = ?error.debug(), "microphone processing failed; capturing without it");
-                        }
-                        true
-                    })
-            });
-        if generation == self.generation && !failed {
+        let changed = generation != self.generation;
+        if !changed && self.retry_at.is_none() {
+            let error = running.failure()?;
+            if self.processed && self.retries == 0 {
+                // The processing is the first suspect: at once without it.
+                tracing::warn!(error, "microphone failed; capturing without processing");
+                self.retries = 1;
+                return self.replace(running, false);
+            }
+            // The device or the sound server, then. It may come back, so it
+            // is tried again for as long as the call lasts: this used to be
+            // the end of the microphone until the call was joined again.
+            let delay = Duration::from_secs(1 << self.retries.min(3)).min(CAPTURE_RETRY_MOST);
+            self.retries += 1;
+            if self.retries <= 2 {
+                tracing::warn!(error, "microphone failed; trying again until it works");
+            }
+            let _ = running.pipeline.set_state(gst::State::Null);
+            self.retry_at = Some(Instant::now() + delay);
+        }
+        if !changed && self.retry_at.is_some_and(|at| Instant::now() < at) {
             return None;
         }
         self.generation = generation;
+        self.retry_at = None;
+        self.replace(running, true)
+    }
+
+    fn replace(&mut self, running: &Running, mut processed: bool) -> Option<Running> {
         let _ = running.pipeline.set_state(gst::State::Null);
-        let mut processed = !failed;
         let replacement = launch(&(self.line)(processed), |_| {}).or_else(|error| {
             tracing::warn!(%error, "microphone processing could not start; capturing without it");
             processed = false;
@@ -304,15 +379,21 @@ impl Rebuild {
         });
         match replacement {
             Ok(replacement) => {
-                tracing::info!(processed, "microphone pipeline rebuilt");
+                if !replacement.stand_in {
+                    tracing::info!(processed, "microphone pipeline rebuilt");
+                }
                 self.processed = processed;
                 self.shown.store(processed, Ordering::Relaxed);
                 Some(replacement)
             }
             Err(error) => {
-                // Keep what ran before rather than going silent.
+                // Keep what ran before rather than going silent; if that
+                // does not run either, it is tried again.
                 tracing::warn!(%error, "microphone pipeline could not be rebuilt");
-                let _ = running.pipeline.set_state(gst::State::Playing);
+                if running.pipeline.set_state(gst::State::Playing).is_err() {
+                    self.retries += 1;
+                    self.retry_at = Some(Instant::now() + CAPTURE_RETRY_MOST);
+                }
                 None
             }
         }
@@ -616,9 +697,14 @@ impl VoiceAudio {
         self.mic_enabled.store(enabled, Ordering::Relaxed);
     }
 
-    /// Deafen means no microphone and no playback; undeafen restores both.
+    /// Deafen means no microphone and no playback; undeafen restores the
+    /// playback.
     pub fn set_deafened(&self, deafened: bool) {
-        self.mic_enabled.store(!deafened, Ordering::Relaxed);
+        // The microphone may be muted besides: hearing again does not open it
+        // (see `set_mic_enabled`).
+        if deafened {
+            self.mic_enabled.store(false, Ordering::Relaxed);
+        }
         self.set_master_volume(if deafened { 0.0 } else { 1.0 });
     }
 
@@ -787,6 +873,35 @@ mod tests {
             .recv_timeout(std::time::Duration::from_secs(2))
             .expect("capture produced no frames");
         assert_eq!(first, FRAME_INTERLEAVED);
+    }
+
+    /// A headset pulled out, a sound server restarted: the capture ends three
+    /// times before it stays.
+    #[test]
+    fn a_microphone_that_goes_away_is_picked_up_again() {
+        let launches = Arc::new(AtomicU32::new(0));
+        let counted = launches.clone();
+        let line: LineBuilder = Box::new(move |_| {
+            // The processed one, the plain one, and the first retry end.
+            let count = if counted.fetch_add(1, Ordering::Relaxed) < 3 { 20 } else { -1 };
+            format!(
+                "audiotestsrc is-live=true num-buffers={count} ! audioconvert ! audioresample \
+                 ! {CAPTURE_CAPS} ! appsink name=sink sync=false"
+            )
+        });
+        let (tx, rx) = std::sync::mpsc::channel();
+        let _capture = Capture::start_rebuilding(line, move |frame| {
+            let _ = tx.send(frame.len());
+        })
+        .unwrap();
+        // Twenty buffers are under half a second of sound; this many frames
+        // only come from the microphone that stayed.
+        for heard in 0..150 {
+            rx.recv_timeout(Duration::from_secs(8))
+                .unwrap_or_else(|_| panic!("silent after {heard} frames"));
+        }
+        // (More if another test changed the processing settings meanwhile.)
+        assert!(launches.load(Ordering::Relaxed) >= 4);
     }
 
     /// A microphone made of a test tone, with `processing` applied the

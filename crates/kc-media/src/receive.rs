@@ -131,10 +131,12 @@ pub struct ReceiveStats {
     pub late: u64,
     /// Frames rebuilt from the following packet's error correction data.
     pub recovered: u64,
-    /// Frames the decoder had to invent.
+    /// Frames the decoder had to invent in the middle of speech.
     pub concealed: u64,
     /// Packets dropped to catch up after falling behind.
     pub skipped: u64,
+    /// Packets taken out one at a time to shed delay no longer needed.
+    pub shed: u64,
     /// Packets the decoder rejected.
     pub undecodable: u64,
     /// Packets whose sequence number did not follow the previous one's
@@ -152,6 +154,7 @@ impl ReceiveStats {
             recovered: self.recovered + other.recovered,
             concealed: self.concealed + other.concealed,
             skipped: self.skipped + other.skipped,
+            shed: self.shed + other.shed,
             undecodable: self.undecodable + other.undecodable,
             odd_sequence: self.odd_sequence + other.odd_sequence,
             frames_with_voice: self.frames_with_voice + other.frames_with_voice,
@@ -208,6 +211,9 @@ struct Speaker {
     pcm: VecDeque<i16>,
     /// Consecutive pulls that found the buffer empty.
     dry: u32,
+    /// Frames invented for those: a gap in the speech if more of it comes,
+    /// and only its end if none does (the usual case, at every pause).
+    bridged: u64,
     /// The fewest packets waiting at a pull in this drain window.
     shallowest: usize,
     /// Pulls so far in this drain window.
@@ -233,6 +239,7 @@ impl Speaker {
             floor: None,
             pcm: VecDeque::with_capacity(FRAME_INTERLEAVED * 2),
             dry: 0,
+            bridged: 0,
             shallowest: usize::MAX,
             window_pulls: 0,
             volume: 1.0,
@@ -298,6 +305,7 @@ impl Speaker {
             // what follows.
             self.packets.clear();
             self.pcm.clear();
+            self.bridged = 0;
             self.newest = None;
             self.next = None;
             self.floor = None;
@@ -347,6 +355,7 @@ impl Speaker {
 
         if let Some(packet) = self.packets.remove(&next) {
             self.dry = 0;
+            stats.concealed += std::mem::take(&mut self.bridged);
             self.next = Some(next + 1);
             let mut buffer = vec![0i16; MAX_OPUS_SAMPLES * 2];
             return match self.decoder.decode(&packet, &mut buffer, false) {
@@ -377,15 +386,20 @@ impl Speaker {
                 // `next` itself has not played, either way.
                 self.floor = Some(next);
                 self.dry = 0;
+                self.bridged = 0;
                 return false;
             }
             if !depths.wait {
                 self.next = Some(next + 1);
             }
-            return self.conceal(None, stats);
+            let mut unsure = ReceiveStats::default();
+            let filled = self.conceal(None, &mut unsure);
+            self.bridged += unsure.concealed;
+            return filled;
         };
 
         self.dry = 0;
+        stats.concealed += std::mem::take(&mut self.bridged);
         if first - next > MAX_CONCEALED_GAP {
             // Too much is missing to invent; resume at what did arrive.
             self.next = Some(first);
@@ -463,7 +477,7 @@ impl Speaker {
             let mut buffer = vec![0i16; MAX_OPUS_SAMPLES * 2];
             let _ = self.decoder.decode(&packet, &mut buffer, false);
             self.next = Some(next + 1);
-            stats.skipped += 1;
+            stats.shed += 1;
         }
     }
 }
@@ -561,6 +575,74 @@ impl Mixer {
     }
 }
 
+/// What the thread that brings a failed playback back is told.
+#[cfg(not(windows))]
+enum Playback {
+    Failed(String),
+    Over,
+}
+
+/// Starts `pipeline` again whenever it fails: the output was taken away or
+/// the sound server restarted. Without it nobody was heard again until the
+/// call was joined anew. (On Windows the output watch does this.)
+#[cfg(not(windows))]
+fn keep_playing(pipeline: &gst::Pipeline, frames: Arc<std::sync::atomic::AtomicU64>) -> std::sync::mpsc::Sender<Playback> {
+    use std::sync::mpsc::RecvTimeoutError;
+    use std::time::Duration;
+
+    let (tx, rx) = std::sync::mpsc::channel();
+    if let Some(bus) = pipeline.bus() {
+        let tx = tx.clone();
+        bus.set_sync_handler(move |_, message| {
+            if let gst::MessageView::Error(error) = message.view() {
+                let _ = tx.send(Playback::Failed(format!("{} ({:?})", error.error(), error.debug())));
+            }
+            // Nothing else reads this bus.
+            gst::BusSyncReply::Drop
+        });
+    }
+    let pipeline = pipeline.downgrade();
+    std::thread::spawn(move || {
+        while let Ok(Playback::Failed(error)) = rx.recv() {
+            tracing::warn!(error, "playback failed; trying again until it works");
+            let mut delay = Duration::from_millis(500);
+            loop {
+                // Pausing also lets a failure's further messages come in.
+                std::thread::sleep(delay);
+                delay = (delay * 2).min(Duration::from_secs(5));
+                loop {
+                    match rx.try_recv() {
+                        Ok(Playback::Over) => return,
+                        Ok(Playback::Failed(_)) => {}
+                        Err(_) => break,
+                    }
+                }
+                let Some(pipeline) = pipeline.upgrade() else {
+                    return;
+                };
+                let _ = pipeline.set_state(gst::State::Null);
+                // The clock starts over with the pipeline, and so must the
+                // times on the sound, or it would wait to be played.
+                frames.store(0, std::sync::atomic::Ordering::Relaxed);
+                if pipeline.set_state(gst::State::Playing).is_err() {
+                    continue;
+                }
+                match rx.recv_timeout(Duration::from_secs(1)) {
+                    Ok(Playback::Failed(_)) => {}
+                    Ok(Playback::Over) | Err(RecvTimeoutError::Disconnected) => {
+                        // Ended while it was being started again here.
+                        let _ = pipeline.set_state(gst::State::Null);
+                        return;
+                    }
+                    Err(RecvTimeoutError::Timeout) => break,
+                }
+            }
+            tracing::info!("playback works again");
+        }
+    });
+    tx
+}
+
 /// Plays a stream that is generated on demand. The sound device's own clock
 /// decides when the next frame is needed, so playback cannot drift against it
 /// the way a timer would.
@@ -569,6 +651,9 @@ pub(crate) struct Output {
     #[cfg(windows)]
     _watch: Option<crate::windows::endpoints::Watch>,
     pipeline: gst::Pipeline,
+    /// Tells the thread that brings a failed playback back to stop.
+    #[cfg(not(windows))]
+    failed: std::sync::mpsc::Sender<Playback>,
     /// Present while the playback carries the echo probe.
     _probe: Option<crate::processing::EchoProbeGuard>,
 }
@@ -631,7 +716,8 @@ impl Output {
         appsrc.set_max_bytes(FRAME_INTERLEAVED as u64 * 2);
 
         let frame_duration = gst::ClockTime::from_mseconds(20);
-        let mut frames: u64 = 0;
+        let frames = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let counted = frames.clone();
         appsrc.set_callbacks(
             AppSrcCallbacks::builder()
                 .need_data(move |appsrc, _| {
@@ -642,19 +728,26 @@ impl Output {
                     }
                     let mut buffer = gst::Buffer::from_slice(bytes);
                     if let Some(buffer) = buffer.get_mut() {
+                        let frames = counted.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                         buffer.set_pts(frame_duration * frames);
                         buffer.set_duration(frame_duration);
                     }
-                    frames += 1;
                     let _ = appsrc.push_buffer(buffer);
                 })
                 .build(),
         );
 
-        pipeline
-            .set_state(gst::State::Playing)
-            .map_err(|error| Error::Message(format!("playback state: {error}")))?;
+        #[cfg(not(windows))]
+        let failed = keep_playing(&pipeline, frames);
+        if let Err(error) = pipeline.set_state(gst::State::Playing) {
+            #[cfg(not(windows))]
+            let _ = failed.send(Playback::Over);
+            let _ = pipeline.set_state(gst::State::Null);
+            return Err(Error::Message(format!("playback state: {error}")));
+        }
         Ok(Self {
+            #[cfg(not(windows))]
+            failed,
             #[cfg(windows)]
             _watch: crate::windows::endpoints::watch(
                 &pipeline,
@@ -669,6 +762,8 @@ impl Output {
 
 impl Drop for Output {
     fn drop(&mut self) {
+        #[cfg(not(windows))]
+        let _ = self.failed.send(Playback::Over);
         let _ = self.pipeline.set_state(gst::State::Null);
     }
 }
@@ -737,6 +832,7 @@ impl RemoteAudio {
                 lost_recovered = new.recovered,
                 concealed = new.concealed,
                 skipped = new.skipped,
+                shed = new.shed,
                 undecodable = new.undecodable,
                 odd_sequence = new.odd_sequence,
                 "someone's sound had trouble"
@@ -762,6 +858,7 @@ fn difference(now: ReceiveStats, before: ReceiveStats) -> ReceiveStats {
         recovered: now.recovered - before.recovered,
         concealed: now.concealed - before.concealed,
         skipped: now.skipped - before.skipped,
+        shed: now.shed - before.shed,
         undecodable: now.undecodable - before.undecodable,
         odd_sequence: now.odd_sequence - before.odd_sequence,
         frames_with_voice: now.frames_with_voice - before.frames_with_voice,
@@ -1094,7 +1191,7 @@ mod tests {
         // The next arrival brings it to the target depth at the next pull.
         let depth = mixer.speakers[&(1, 0)].packets.len() + 1;
         assert_eq!(depth, mixer.depths.target, "{:?}", mixer.stats);
-        assert_eq!(mixer.stats.skipped, 8);
+        assert_eq!(mixer.stats.shed, 8);
         assert_eq!(mixer.stats.concealed + mixer.stats.late, 0);
     }
 
@@ -1201,5 +1298,76 @@ mod tests {
         }
         let voiced = (0..8).filter(|_| loud(&mixer.mix())).count();
         assert!(voiced >= 6);
+    }
+
+    #[test]
+    fn the_end_of_speech_is_not_trouble_but_a_gap_in_it_is() {
+        let packets = tone_packets(40, false);
+        let mut mixer = Mixer::new();
+        let mut sequence = 0;
+        let mut speak = |mixer: &mut Mixer, count: usize| {
+            for _ in 0..count {
+                mixer.push(1, sequence, &packets[usize::from(sequence)]).unwrap();
+                sequence += 1;
+            }
+        };
+        // Somebody says something and stops.
+        speak(&mut mixer, 10);
+        for _ in 0..20 {
+            mixer.mix();
+        }
+        assert_eq!(mixer.stats.concealed, 0, "{:?}", mixer.stats);
+        assert!(mixer.troubled().is_empty());
+        // Again, and this time a packet comes only after it was needed.
+        speak(&mut mixer, 10);
+        for _ in 0..11 {
+            mixer.mix();
+        }
+        speak(&mut mixer, 5);
+        for _ in 0..20 {
+            mixer.mix();
+        }
+        assert_eq!(mixer.stats.concealed, 1, "{:?}", mixer.stats);
+        assert_eq!(mixer.troubled().len(), 1);
+    }
+
+    /// Needs a sound server of its own, which it stops and starts again:
+    /// `scripts/with-own-sound cargo test -p kc-media sound_server -- --ignored`.
+    #[test]
+    #[ignore]
+    fn playback_comes_back_after_the_sound_server_restarts() {
+        use std::sync::atomic::{AtomicU32, Ordering};
+        use std::time::{Duration, Instant};
+
+        let restart = std::env::var("KUBECORD_TEST_RESTART_SOUND").expect("the command that restarts the server");
+        let asked = Arc::new(AtomicU32::new(0));
+        let counted = asked.clone();
+        let _output = Output::start(move || {
+            counted.fetch_add(1, Ordering::Relaxed);
+            vec![0; FRAME_INTERLEAVED]
+        })
+        .unwrap();
+        let mic = Arc::new(AtomicU32::new(0));
+        let heard = mic.clone();
+        let _capture = crate::audio::Capture::start(move |_| {
+            heard.fetch_add(1, Ordering::Relaxed);
+        })
+        .unwrap();
+        let both_run = |what: &str| {
+            let started = Instant::now();
+            loop {
+                let before = (asked.load(Ordering::Relaxed), mic.load(Ordering::Relaxed));
+                std::thread::sleep(Duration::from_secs(1));
+                let after = (asked.load(Ordering::Relaxed), mic.load(Ordering::Relaxed));
+                println!("{what}: frames played {}, recorded {}", after.0 - before.0, after.1 - before.1);
+                if after.0 - before.0 > 25 && after.1 - before.1 > 25 {
+                    return;
+                }
+                assert!(started.elapsed() < Duration::from_secs(20), "{what}: no sound");
+            }
+        };
+        both_run("at first");
+        assert!(std::process::Command::new("sh").args(["-c", &restart]).status().unwrap().success());
+        both_run("after the restart");
     }
 }
