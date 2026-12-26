@@ -174,14 +174,24 @@ impl AppState {
                 let Some(frame) = frame.upgrade() else {
                     return;
                 };
-                if let Some(spinner) = spinner.upgrade() {
-                    frame.remove_overlay(&spinner);
-                }
                 let Some(stream) = crate::media_stream::UriStream::new(&uris) else {
                     restore();
                     app.tell("This video cannot be played here.", 5);
                     return;
                 };
+                // Until its first picture is there, or will not come.
+                let loaded = {
+                    let (frame, spinner) = (frame.downgrade(), spinner.clone());
+                    move |_: &crate::media_stream::UriStream| {
+                        if let (Some(frame), Some(spinner)) = (frame.upgrade(), spinner.upgrade())
+                            && spinner.parent().as_ref() == Some(frame.upcast_ref())
+                        {
+                            frame.remove_overlay(&spinner);
+                        }
+                    }
+                };
+                stream.connect_prepared_notify(loaded.clone());
+                stream.connect_error_notify(loaded);
                 app.show_inline_stream(&frame, cover.clone(), stream, link.clone(), page);
             };
             move |uris: Vec<String>| crate::platform::when_media_ready(move || start(uris))
@@ -399,6 +409,8 @@ impl AppState {
 
 /// Gives the video its window's keys, and the full screen.
 fn fills_window(video: &crate::video_controls::Player, window: &adw::Window, view: &adw::ToolbarView) {
+    // Black around a picture of another shape than the window's.
+    video.add_css_class("kc-video-alone");
     let (shown, bars) = (video.downgrade(), view.downgrade());
     window.connect_fullscreened_notify(move |window| {
         if let (Some(video), Some(bars)) = (shown.upgrade(), bars.upgrade()) {

@@ -377,7 +377,8 @@ pub(crate) fn poster_of(picture: &gtk::Picture, path: &std::path::Path) {
     let target = picture.downgrade();
     let held = keep.clone();
     media.connect_invalidate_contents(move |media| {
-        if media.intrinsic_width() <= 0 {
+        // Nothing is drawn before.
+        if media.intrinsic_width() <= 0 || !media.is_prepared() {
             return;
         }
         if let Some(picture) = target.upgrade()

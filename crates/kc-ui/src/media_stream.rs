@@ -89,6 +89,11 @@ mod imp {
 
     impl PaintableImpl for UriStream {
         fn snapshot(&self, snapshot: &gdk::Snapshot, width: f64, height: f64) {
+            // The sink paints black until it has a picture: nothing is drawn
+            // then, and the still the video lies on shows.
+            if !self.prepared.get() {
+                return;
+            }
             if let Some(paintable) = self.paintable.borrow().as_ref() {
                 paintable.snapshot(snapshot, width, height);
             }
@@ -307,6 +312,7 @@ mod imp {
                             duration.is_some(),
                             duration.map_or(0, |d| d.useconds() as i64),
                         );
+                        obj.invalidate_contents();
                         if obj.is_playing()
                             && let Some(pipeline) = self.pipeline.borrow().clone()
                         {

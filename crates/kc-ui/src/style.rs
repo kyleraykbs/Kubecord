@@ -727,6 +727,7 @@ popover.kc-autoscroll.background > contents {
     border-radius: 8px;
 }
 
+.kc-video-alone { background: black; }
 .kc-web-still {
     background-color: black;
 }

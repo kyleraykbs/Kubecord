@@ -897,9 +897,11 @@ impl AppState {
             }
             "web-video" => {
                 // Links whose sites have a player of their own
-                // (KUBECORD_WEB_VIDEOS, `link|player` with spaces between).
+                // (KUBECORD_WEB_VIDEOS, `link|player` with spaces between; a
+                // `file://` one is a video sent as a file).
                 // KUBECORD_WEB_STEPS says what happens when (`2:play:0`,
-                // seconds first): `play:<n>` clicks the n-th, `react:<n>`
+                // seconds first): `play:<n>` clicks the n-th,
+                // `inline:<n>` plays a file in the chat, `react:<n>`
                 // draws its message anew, `press:<tooltip>` clicks a button,
                 // `hover` shows the player's buttons, `run:<script>` (or
                 // `run:@<file>`) runs in the player's page, `state` prints where
@@ -917,6 +919,14 @@ impl AppState {
                         "thumbnail": {"url": "https://i.ytimg.com/vi/aqz-KE-bpKQ/maxresdefault.jpg", "width": 1280, "height": 720},
                         "video": {"url": player, "width": 1280, "height": 720}
                     }]);
+                    if link.starts_with("file://") {
+                        linked["content"] = json!("");
+                        linked["embeds"] = json!([]);
+                        linked["attachments"] = json!([{
+                            "id": "901", "filename": "clip.mp4", "size": 300000, "url": link, "proxy_url": "",
+                            "content_type": "video/mp4", "width": 1280, "height": 720
+                        }]);
+                    }
                     store.apply("MESSAGE_CREATE", &linked);
                     ids.push(linked["id"].as_str().and_then(|id| id.parse::<Snowflake>().ok()));
                 }
@@ -925,7 +935,7 @@ impl AppState {
                 for step in steps.split(',') {
                     let Some((after, what)) = step.split_once(':') else { continue };
                     let (Ok(after), what) = (after.trim().parse::<f64>(), what.to_owned()) else { continue };
-                    let (app, ids, store, general) = (self.clone(), ids.clone(), store.clone(), general.clone());
+                    let (app, ids, store, general, links) = (self.clone(), ids.clone(), store.clone(), general.clone(), links.clone());
                     glib::timeout_add_local_once(Duration::from_secs_f64(after), move || {
                         eprintln!("demo: {after}s {what}");
                         let (what, with) = what.split_once(':').unwrap_or((&what, ""));
@@ -945,6 +955,17 @@ impl AppState {
                                     .filter(|click| click.button() == 1)
                                 {
                                     click.emit_by_name::<()>("released", &[&1i32, &10.0f64, &10.0f64]);
+                                }
+                            }
+                            // In the chat, not in the viewer.
+                            "inline" => {
+                                let frame = descendants::<gtk::Overlay>(&window)
+                                    .into_iter()
+                                    .filter(|frame| frame.has_css_class("kc-video-frame"))
+                                    .nth(number);
+                                if let (Some(frame), Some(link)) = (frame, links.split_whitespace().nth(number)) {
+                                    let source = crate::video_player::InlineSource::Direct(link.to_owned());
+                                    app.play_inline(&frame, Vec::new(), source, link.to_owned());
                                 }
                             }
                             "react" => {
@@ -996,10 +1017,31 @@ impl AppState {
                                     .filter(|frame| frame.has_css_class("kc-inline-playing"))
                                     .count();
                                 eprintln!(
-                                    "demo: playing in the chat: {playing}, windows: {}, web processes: {}",
+                                    "demo: playing in the chat: {playing}, windows: {}, full screen: {}, web processes: {}",
                                     gtk::Window::list_toplevels().len(),
+                                    gtk::Window::list_toplevels()
+                                        .iter()
+                                        .filter_map(|window| window.downcast_ref::<gtk::Window>())
+                                        .filter(|window| window.is_fullscreen())
+                                        .count(),
                                     web_processes()
                                 );
+                                for player in gtk::Window::list_toplevels()
+                                    .iter()
+                                    .flat_map(descendants::<crate::video_controls::Player>)
+                                {
+                                    let Some(stream) = player.media_stream() else { continue };
+                                    eprintln!(
+                                        "demo: a video at {:.1}s of {:.1}s, {}x{}, playing: {}, prepared: {}, error: {:?}",
+                                        stream.timestamp() as f64 / 1e6,
+                                        stream.duration() as f64 / 1e6,
+                                        stream.intrinsic_width(),
+                                        stream.intrinsic_height(),
+                                        stream.is_playing(),
+                                        stream.is_prepared(),
+                                        stream.error().map(|error| error.to_string())
+                                    );
+                                }
                             }
                             "shot" => {
                                 // Between two frames there may be nothing to

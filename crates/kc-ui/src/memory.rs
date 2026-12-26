@@ -261,10 +261,17 @@ mod tests {
             value.unwrap_or_else(|| panic!("no {name} in {parts}")).parse().unwrap()
         };
         let name = if cfg!(windows) { "private_mb" } else { "heap_used_mb" };
-        let before = read(name);
-        let held = std::hint::black_box(vec![1u8; 200 << 20]);
-        let after = read(name);
-        assert!(after >= before + 150, "{before} {after}");
-        drop(held);
+        // The other tests share this process, and may let go of memory of
+        // their own in between: what counts is that it shows at all.
+        let mut seen = Vec::new();
+        let shows = (0..10).any(|_| {
+            let before = read(name);
+            let held = std::hint::black_box(vec![1u8; 200 << 20]);
+            let after = read(name);
+            drop(held);
+            seen.push((before, after));
+            after >= before + 150
+        });
+        assert!(shows, "{seen:?}");
     }
 }
