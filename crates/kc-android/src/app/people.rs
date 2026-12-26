@@ -25,6 +25,9 @@ pub(super) enum Request {
     /// A channel's member list, on screen until `membersClosed`.
     Members { channel: Snowflake },
     MembersClosed,
+    /// Who an open one-to-one DM is with, and how they are; `partner` says
+    /// when that changed.
+    Partner { channel: Snowflake },
 
     /// Opens someone's profile: `profile` then draws it.
     OpenProfile {
@@ -134,6 +137,8 @@ impl Place {
 pub(super) struct People {
     /// The channel whose member list shows.
     members: Option<Snowflake>,
+    /// The open DM, and what its top bar was last given (see `partner`).
+    partner: Option<(Snowflake, Value)>,
     profile: Option<Open>,
     /// Counts profiles opened, so a late answer finds its own.
     opened: u64,
@@ -181,6 +186,7 @@ impl Shared {
         match request {
             Request::Members { channel } => return self.members(channel),
             Request::MembersClosed => self.lock().people.members = None,
+            Request::Partner { channel } => return self.partner(channel),
 
             Request::OpenProfile { user, server, own } => self.open_profile(user, server, own),
             Request::Profile => return self.profile(),
@@ -426,6 +432,36 @@ impl Shared {
             session.subscribed.insert(channel);
             gateway.subscribe_member_list(guild, channel);
         }
+    }
+
+    /// The open DM's other person, as the top bar has them.
+    fn partner(&self, channel: Snowflake) -> Value {
+        let mut inner = self.lock();
+        let Some(session) = &inner.session else { return Value::Null };
+        let partner = to_json(session.store.read(|state| people::partner(state, channel)));
+        if session.selected_channel == Some(channel) {
+            inner.people.partner = Some((channel, partner.clone()));
+        }
+        partner
+    }
+
+    /// Whether what the top bar has of the open DM's other person is out of
+    /// date. Compared, not taken from the event: their presence comes with a
+    /// server's as well as with the friends', and in member lists.
+    pub(super) fn partner_event(&self, event: &StoreEvent) -> u32 {
+        if !matches!(
+            event,
+            StoreEvent::PresenceUpdated { .. } | StoreEvent::GuildMembersUpdated(_) | StoreEvent::GuildAdded(_) | StoreEvent::GuildUpdated(_)
+        ) {
+            return 0;
+        }
+        let inner = self.lock();
+        let (Some(session), Some((channel, known))) = (&inner.session, &inner.people.partner) else { return 0 };
+        if known.is_null() || session.selected_channel != Some(*channel) {
+            return 0;
+        }
+        let now = to_json(session.store.read(|state| people::partner(state, *channel)));
+        if now == *known { 0 } else { changed::PARTNER }
     }
 
     /// What an event changes on the screens about people that are up.

@@ -152,6 +152,49 @@ impl Phone {
 }
 
 #[test]
+fn an_open_dm_says_how_the_other_person_is_and_when_that_changes() {
+    let phone = Phone::new(1040, vec![]);
+    let changed = |what: &str| {
+        phone.said.lock().unwrap().iter().any(|said| said["type"] == "changed" && said["what"].as_array().unwrap().iter().any(|part| part == what))
+    };
+    // As the gateway hands it on: into the store, then to the app.
+    let apply = |name: &str, data: Value| {
+        phone.said.lock().unwrap().clear();
+        let mut events = phone.store().subscribe();
+        phone.store().apply(name, &data);
+        while let Ok(event) = events.try_recv() {
+            phone.event(UiEvent::StoreEvent { account: ME, event });
+        }
+        // Longer than changes gather.
+        std::thread::sleep(GATHER * 4);
+    };
+    phone.ask(json!({"do": "openChannel", "channel": "10"}));
+    let partner = || phone.ask(json!({"do": "partner", "channel": "10"}));
+    assert_eq!(partner(), json!({"user": "2", "status": "online-mobile", "line": {"text": "repotting", "emoji": "🌱", "picture": null}}));
+
+    // Through a server both are in, not as a friend.
+    apply("PRESENCE_UPDATE", json!({"guild_id": "5", "user": {"id": "2"}, "status": "idle", "activities": [], "client_status": {"desktop": "idle"}}));
+    assert!(changed("partner") && changed("dms"));
+    assert_eq!(partner(), json!({"user": "2", "status": "idle", "line": null}));
+    // Nothing new, or someone else: the bar is not drawn again.
+    apply("PRESENCE_UPDATE", json!({"user": {"id": "2"}, "status": "idle", "activities": [], "client_status": {"desktop": "idle"}}));
+    assert!(!changed("partner"));
+    apply("PRESENCE_UPDATE", json!({"guild_id": "5", "user": {"id": "9"}, "status": "dnd", "activities": [], "client_status": {"desktop": "dnd"}}));
+    assert!(!changed("partner") && !changed("dms"));
+
+    // Gone, with their last activity still in what Discord sent.
+    apply("PRESENCE_UPDATE", json!({"user": {"id": "2"}, "status": "offline", "activities": [{"type": 0, "name": "Celeste"}], "client_status": {}}));
+    assert!(changed("partner"));
+    assert_eq!(partner(), json!({"user": "2", "status": "offline", "line": null}));
+
+    // A group has no one to show, nor has a server.
+    for channel in ["11", "20"] {
+        phone.ask(json!({"do": "openChannel", "channel": channel}));
+        assert_eq!(phone.ask(json!({"do": "partner", "channel": channel})), Value::Null);
+    }
+}
+
+#[test]
 fn a_profile_shows_at_once_and_then_what_discord_adds() {
     let phone = Phone::new(1001, vec![
         ("GET /users/2/profile", json!({

@@ -3,6 +3,7 @@ package io.github.kyleraykbs.kubecord
 import android.content.Context
 import android.net.Uri
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -60,6 +61,17 @@ class AppModel(
         private set
     var typing by mutableStateOf("")
         private set
+    /** Who the open DM is with, and how they are; none in a group or server. */
+    var partner by mutableStateOf<Partner?>(null)
+        private set
+
+    /** Counts the times a notification led to the chat already open: it
+     * shows its newest message then, wherever it was scrolled to. */
+    var toNewest by mutableIntStateOf(0)
+        private set
+
+    /** The picture or video of the chat that is over everything. */
+    var viewing by mutableStateOf<Picture?>(null)
 
     /** The server whose channels are listed; none: the DMs. */
     var server by mutableStateOf<Server?>(null)
@@ -206,6 +218,7 @@ class AppModel(
             "dms" -> dms = read<List<DmRow>>("dms").orEmpty()
             "channels" -> readChannels()
             "messages" -> readChat()
+            "partner" -> readPartner()
             "typing" -> typing = read<String>("typingLine").orEmpty()
         }
         if ("servers" in what) openWantedServer()
@@ -244,6 +257,12 @@ class AppModel(
         val open = channel ?: return
         val read = read<Chat>("chat", "channel" to open, "width" to chatWidth, "scale" to chatScale)
         if (channel == open) chat = read
+    }
+
+    private suspend fun readPartner() {
+        val open = channel ?: return
+        val read = read<Partner>("partner", "channel" to open)
+        if (channel == open) partner = read
     }
 
     private fun tell(what: String, vararg fields: Pair<String, Any?>) {
@@ -310,6 +329,8 @@ class AppModel(
         calls.watch(null)
         channel = null
         chat = null
+        partner = null
+        viewing = null
         chatShown = false
         settingsShown = false
         channels = emptyList()
@@ -371,13 +392,19 @@ class AppModel(
             tooLong = null
             talk.jumpTo = null
             chat = null
+            partner = null
+            viewing = null
             typing = ""
             editing = null
         }
         channel = id
         chatShown = true
         tell("openChannel", "channel" to id)
-        scope.launch { readChat() }
+        scope.launch {
+            // First, so the name does not come before the status beside it.
+            readPartner()
+            readChat()
+        }
     }
 
     fun showChat(shown: Boolean) {

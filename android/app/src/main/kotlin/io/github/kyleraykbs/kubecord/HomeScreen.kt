@@ -505,26 +505,35 @@ private fun RowName(name: String, unread: Boolean, modifier: Modifier = Modifier
     )
 }
 
+private val PRESENT = listOf("online", "online-mobile", "idle", "dnd")
+
+/** Someone's status as a dot with a rim of what is [behind] it, on a face or
+ * beside a name. Those [offline] have none, unless asked for. */
 @Composable
-fun StatusDot(status: String, modifier: Modifier) {
+fun StatusDot(status: String, modifier: Modifier, behind: Color = MaterialTheme.colorScheme.surface, offline: Boolean = false) {
     val color = when (status) {
         "online", "online-mobile" -> Color(0xFF3BA55D)
         "idle" -> Color(0xFFF0B232)
         "dnd" -> Color(0xFFED4245)
-        else -> return
+        else -> if (offline) MaterialTheme.colorScheme.outline else return
     }
+    val said = modifier.semantics { contentDescription = statusName(status) }
     // Only on their phone: a small phone, as in Discord.
     if (status == "online-mobile") {
         val edge = RoundedCornerShape(4.dp)
-        Box(modifier.size(13.dp, 18.dp).clip(edge).background(MaterialTheme.colorScheme.surface).padding(2.dp)) {
+        Box(said.size(13.dp, 18.dp).clip(edge).background(behind).padding(2.dp)) {
             Box(Modifier.fillMaxSize().clip(RoundedCornerShape(2.5.dp)).background(color).padding(1.5.dp, 2.dp, 1.5.dp, 3.5.dp)) {
-                Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface))
+                Box(Modifier.fillMaxSize().background(behind))
             }
         }
         return
     }
-    Box(modifier.size(14.dp).clip(CircleShape).background(MaterialTheme.colorScheme.surface).padding(2.5.dp)) {
-        Box(Modifier.fillMaxSize().clip(CircleShape).background(color))
+    Box(said.size(14.dp).clip(CircleShape).background(behind).padding(2.5.dp)) {
+        // A ring, not a dot, for someone who is not there.
+        val away = status !in PRESENT
+        Box(Modifier.fillMaxSize().clip(CircleShape).background(color).padding(if (away) 2.dp else 0.dp)) {
+            if (away) Box(Modifier.fillMaxSize().clip(CircleShape).background(behind))
+        }
     }
 }
 

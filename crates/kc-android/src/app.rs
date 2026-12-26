@@ -79,8 +79,10 @@ mod changed {
     pub const INBOX: u32 = 1 << 10;
     /// A server's or channel's settings on screen.
     pub const ADMIN: u32 = 1 << 11;
-    pub const ALL: u32 = (1 << 12) - 1;
-    pub const NAMES: [(u32, &str); 12] = [
+    /// The other person of the open DM.
+    pub const PARTNER: u32 = 1 << 12;
+    pub const ALL: u32 = (1 << 13) - 1;
+    pub const NAMES: [(u32, &str); 13] = [
         (SESSION, "session"),
         (SERVERS, "servers"),
         (CHANNELS, "channels"),
@@ -93,6 +95,7 @@ mod changed {
         (PROFILE, "profile"),
         (INBOX, "inbox"),
         (ADMIN, "admin"),
+        (PARTNER, "partner"),
     ];
 }
 
@@ -1071,7 +1074,7 @@ impl Shared {
         if !matches!(event, StoreEvent::HistoryLoaded(_)) {
             self.chat_store_event(&event);
         }
-        let people = self.people_event(&event);
+        let people = self.people_event(&event) | self.partner_event(&event);
         if people != 0 {
             self.mark(people);
         }
@@ -1136,6 +1139,14 @@ impl Shared {
             // Names and colours in the open channel.
             StoreEvent::GuildMembersUpdated(_) => changed::MESSAGES,
             StoreEvent::PresenceUpdated { guild_id: None, .. } | StoreEvent::RelationshipsUpdated => changed::DMS,
+            // Someone who is no friend: known from a server we share.
+            StoreEvent::PresenceUpdated { user_id, .. } => {
+                let dm = self.draw(|session| Value::Bool(session.store.read(|state| state.dm_with(user_id).is_some())));
+                if dm != true {
+                    return;
+                }
+                changed::DMS
+            }
             StoreEvent::ReadStateUpdated(channel) => {
                 self.tell_read(account, channel);
                 changed::LISTS | changed::INBOX

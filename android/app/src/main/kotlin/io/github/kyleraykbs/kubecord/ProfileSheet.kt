@@ -56,7 +56,8 @@ private val day = DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM)
 private fun date(millis: Long): String = day.format(Instant.ofEpochMilli(millis).atZone(ZoneId.systemDefault()))
 
 fun statusName(status: String) = when (status) {
-    "online", "online-mobile" -> "Online"
+    "online" -> "Online"
+    "online-mobile" -> "Online on Mobile"
     "idle" -> "Idle"
     "dnd" -> "Do Not Disturb"
     "invisible" -> "Invisible"

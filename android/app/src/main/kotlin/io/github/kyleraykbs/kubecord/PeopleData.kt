@@ -11,6 +11,10 @@ data class StatusText(val text: String = "", val emoji: String? = null, val pict
     val empty get() = text.isEmpty() && emoji == null && picture == null
 }
 
+/** The other person of an open one-to-one DM. */
+@Immutable @Serializable
+data class Partner(val user: String, val status: String = "offline", val line: StatusText? = null)
+
 /** Someone signed in on this phone. */
 @Immutable @Serializable
 data class AccountRow(

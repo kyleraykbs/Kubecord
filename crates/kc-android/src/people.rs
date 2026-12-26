@@ -32,6 +32,29 @@ pub fn status(line: &StatusLine) -> Status {
     Status { text: line.text.clone(), emoji, picture }
 }
 
+/// The other person of an open one-to-one DM, for the chat's top bar.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Partner {
+    pub user: String,
+    /// `online-mobile`: on a phone only.
+    pub status: String,
+    /// Their custom status, or what they are doing.
+    pub line: Option<Status>,
+}
+
+/// None in a group or a server.
+pub fn partner(state: &State, channel: Snowflake) -> Option<Partner> {
+    let user = state.channels.get(&channel)?.dm_recipient()?.id;
+    let status = state.dot_status(user);
+    Some(Partner {
+        user: user.to_string(),
+        // Activities of someone who left stay in their last presence.
+        line: state.presence(user).filter(|_| status != "offline").and_then(|presence| presence.status_line()).as_ref().map(self::status),
+        status,
+    })
+}
+
 /// What picking an emoji gives (`name:id` for a server's, the character
 /// otherwise), as a status keeps it.
 pub fn picked_emoji(key: &str) -> Option<StatusEmoji> {

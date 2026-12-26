@@ -91,6 +91,11 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
@@ -195,6 +200,37 @@ private fun Nothing(title: String, text: String, again: (() -> Unit)? = null) {
     }
 }
 
+/** The chat's name, with the other person's status in a one-to-one DM. Under
+ * it what they are up to, the channel's topic, or that we are not connected
+ * (then the status is only the last one known). */
+@Composable
+private fun Title(model: AppModel, chat: Chat?, modifier: Modifier) {
+    val partner = model.partner?.takeIf { chat?.private == true }
+    val away = model.session.connection.takeIf { model.session.signedIn && !model.session.ready && it.isNotEmpty() }
+    // Read out as one: "Ann, Online, in the garden".
+    Column(modifier.semantics(mergeDescendants = true) { heading() }) {
+        Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                if (chat == null || chat.private) chat?.title.orEmpty() else "#${chat.title}",
+                // A long name gives way to the status, not the other way around.
+                Modifier.weight(1f, fill = false),
+                style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis,
+            )
+            if (partner != null) StatusDot(
+                partner.status, Modifier.alpha(if (away == null) 1f else 0.4f), MaterialTheme.colorScheme.surfaceContainer, offline = true,
+            )
+        }
+        val line = partner?.line?.takeUnless { it.empty }
+        when {
+            away != null -> Dim(away, lines = 1)
+            line != null -> StatusLine(line)
+            // The dot has said it already.
+            partner != null -> Dim(statusName(partner.status), Modifier.clearAndSetSemantics {}, lines = 1)
+            else -> chat?.topic?.let { Dim(it, lines = 1) }
+        }
+    }
+}
+
 @Composable
 private fun Header(model: AppModel, show: (Overlay) -> Unit) {
     val chat = model.chat
@@ -204,23 +240,12 @@ private fun Header(model: AppModel, show: (Overlay) -> Unit) {
             verticalAlignment = Alignment.CenterVertically,
         ) {
             IconButton({ model.showChat(false) }) { Icon(painterResource(R.drawable.back), "Back") }
-            Column(Modifier.weight(1f)) {
-                Text(
-                    if (chat == null || chat.private) chat?.title.orEmpty() else "#${chat.title}",
-                    style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                )
-                chat?.topic?.let {
-                    Text(
-                        it, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            }
+            Title(model, chat, Modifier.weight(1f))
             if (chat != null) {
                 IconButton({ show(Overlay.Search) }) { Icon(painterResource(R.drawable.search), "Search Messages") }
             }
             // Who is here: one person's profile, or the member list.
-            val person = model.dms.firstOrNull { it.id == chat?.id }?.user
+            val person = model.partner?.user ?: model.dms.firstOrNull { it.id == chat?.id }?.user
             if (chat?.private == true) CallButton(model.calls, chat.id, group = person == null)
             if (person != null) IconButton({ model.people.openProfile(person, null) }) {
                 Icon(painterResource(R.drawable.person), "Profile")
