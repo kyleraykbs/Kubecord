@@ -65,7 +65,7 @@ pub fn has_threads(kind: ChannelType) -> bool {
 /// id), or told of by Discord's line about it.
 pub(super) fn thread_of(state: &State, message: &Message) -> Option<String> {
     let id = match message.kind {
-        18 => message.message_reference.as_ref()?.channel_id?,
+        Message::THREAD_CREATED => message.message_reference.as_ref()?.channel_id?,
         // The first message of a post has the post's id, and is in it.
         _ if message.id == message.channel_id => return None,
         _ => message.id,

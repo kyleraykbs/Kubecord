@@ -93,6 +93,8 @@ fun Composer(model: AppModel, chat: Chat?) {
     val talk = model.talk
     if (chat?.request != null) return RequestBar(model, chat)
     if (model.voice.channel == channel) return VoiceBar(model)
+    val thread = chat?.thread
+    if (thread?.locked == true && !chat.canSend) return LockedBar(thread)
     val editing = model.editing
     val uploads = if (editing != null) emptyList() else model.uploads[channel].orEmpty()
     val reply = model.replies[channel]
@@ -160,6 +162,7 @@ fun Composer(model: AppModel, chat: Chat?) {
 
     Surface(color = MaterialTheme.colorScheme.surfaceContainer) {
         Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 10.dp, vertical = 6.dp)) {
+            if (thread != null && (thread.closed || thread.locked)) ClosedThread(model, chat.id, thread)
             SuggestionList(if (canSend) talk.suggestions.items else emptyList()) {
                 if (it.file == null) return@SuggestionList take(it)
                 pickedFor = it
@@ -178,7 +181,7 @@ fun Composer(model: AppModel, chat: Chat?) {
                     IconButton({ model.edit(null) }) { Icon(painterResource(R.drawable.close), "Stop Editing", Modifier.size(20.dp)) }
                 }
             }
-            if (uploads.isNotEmpty()) UploadTray(uploads, model::detach)
+            if (uploads.isNotEmpty()) UploadTray(uploads) { model.detach(it) }
             AnimatedVisibility(reply != null && editing == null, enter = expandVertically(Motion.quick()) + fadeIn(), exit = shrinkVertically(Motion.quick()) + fadeOut()) {
                 Row(Modifier.fillMaxWidth().padding(start = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                     // Keeps the name while it closes.
@@ -200,7 +203,9 @@ fun Composer(model: AppModel, chat: Chat?) {
             }
             val wait = if (editing == null) secondsUntil(chat?.slowUntil) else 0
             Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(8.dp), Alignment.Bottom) {
-                if ((chat?.canAttach == true || chat?.canPoll == true || chat?.canVoice == true) && editing == null) AttachButton(model)
+                if ((chat?.canAttach == true || chat?.canPoll == true || chat?.canVoice == true) && editing == null) AttachButton(
+                    model, channel, chat.uploadLimit, chat.canAttach, chat,
+                )
                 Row(
                     Modifier.weight(1f).clip(RoundedCornerShape(24.dp)).background(MaterialTheme.colorScheme.surfaceContainerHighest)
                         .animateContentSize(Motion.quick()),
@@ -225,7 +230,7 @@ fun Composer(model: AppModel, chat: Chat?) {
                             if (text.isEmpty()) Text(
                                 when {
                                     !canSend -> "You cannot send messages here"
-                                    else -> "Message ${if (chat?.private == false) "#" else ""}${chat?.title.orEmpty()}"
+                                    else -> "Message ${if (chat?.private == false && thread == null) "#" else ""}${chat?.title.orEmpty()}"
                                 },
                                 color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis,
                             )
@@ -301,6 +306,20 @@ private fun SuggestionList(items: List<Suggestion>, take: (Suggestion) -> Unit) 
                     )
                 }
             }
+        }
+    }
+}
+
+/** In a locked thread: why there is no message box. */
+@Composable
+private fun LockedBar(thread: ThreadState) {
+    val what = if (thread.post) "post" else "thread"
+    Surface(color = MaterialTheme.colorScheme.surfaceContainer) {
+        Row(
+            Modifier.fillMaxWidth().navigationBarsPadding().padding(20.dp, 16.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically,
+        ) {
+            Icon(painterResource(R.drawable.lock), null, Modifier.size(20.dp), MaterialTheme.colorScheme.onSurfaceVariant)
+            Text("This $what is ${if (thread.closed) "closed and locked" else "locked"}. Only those who manage it can write here.", color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
 }

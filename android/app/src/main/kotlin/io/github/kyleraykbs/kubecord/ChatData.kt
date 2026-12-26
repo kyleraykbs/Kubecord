@@ -125,11 +125,82 @@ data class SearchPage(val total: Int = 0, val next: Int = 0, val found: List<Fou
 @Immutable @Serializable
 data class SearchHint(val title: String, val detail: String = "", val insert: String, val from: Int, val to: Int)
 
+/** A thread of a channel, or a post of a forum. As `view/threads.rs` has
+ * these three, field for field. */
 @Immutable @Serializable
-data class Post(val id: String, val name: String, val millis: Long = 0, val unread: Boolean = false, val mentions: Int = 0)
+data class Post(
+    val id: String,
+    val name: String,
+    val author: String? = null,
+    val color: Int? = null,
+    /** How its first message starts; none until that is known. */
+    val text: String? = null,
+    val picture: String? = null,
+    /** Its first message was not asked for yet. */
+    val unknown: Boolean = false,
+    val tags: List<String> = emptyList(),
+    val messages: Int = 0,
+    /** When something was last said in it, and when it was made. */
+    val millis: Long = 0,
+    val created: Long = 0,
+    val unread: Boolean = false,
+    val mentions: Int = 0,
+    val pinned: Boolean = false,
+    val closed: Boolean = false,
+    val locked: Boolean = false,
+)
 
 @Immutable @Serializable
-data class Forum(val title: String, val topic: String? = null, val posts: List<Post> = emptyList())
+data class ForumTag(val id: String, val name: String, val emoji: SmallEmoji? = null, /** Only for those who manage threads. */ val moderated: Boolean = false)
+
+/** A forum with its posts, or a text channel with its threads. */
+@Immutable @Serializable
+data class Forum(
+    val title: String,
+    /** A forum's guidelines. */
+    val topic: List<Span> = emptyList(),
+    /** It is a forum: its threads are posts. */
+    val posted: Boolean = false,
+    val tags: List<ForumTag> = emptyList(),
+    val order: String = "activity",
+    val needsTag: Boolean = false,
+    val manages: Boolean = false,
+    /** Making a post, or starting a public or private thread, is allowed. */
+    val canPost: Boolean = false,
+    val canPrivate: Boolean = false,
+    val canAttach: Boolean = false,
+    val uploadLimit: Long = 0,
+    val template: String = "",
+    /** How many are open; [posts] may be fewer. */
+    val open: Int = 0,
+    val posts: List<Post> = emptyList(),
+    val closed: List<Post> = emptyList(),
+)
+
+/** How a thread is, and what the account may do with it. */
+@Immutable @Serializable
+data class ThreadState(
+    /** In a forum or media channel. */
+    val post: Boolean = false,
+    /** The channel or forum it is in. */
+    val place: String? = null,
+    val joined: Boolean = false,
+    val closed: Boolean = false,
+    val locked: Boolean = false,
+    val pinned: Boolean = false,
+    val canClose: Boolean = false,
+    val canOpen: Boolean = false,
+    val canLock: Boolean = false,
+    val canPin: Boolean = false,
+)
+
+/** A page of closed threads, or those found. */
+@Immutable @Serializable
+data class ThreadPage(val threads: List<String> = emptyList(), val more: Boolean = false)
+
+/** [failed]: why its first message was not sent. */
+@Immutable @Serializable
+data class MadeThread(val thread: String, val failed: String? = null)
 
 /** A form an app opened. */
 @Immutable @Serializable

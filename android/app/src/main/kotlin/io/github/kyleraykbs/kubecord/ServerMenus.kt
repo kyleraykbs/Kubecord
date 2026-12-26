@@ -103,7 +103,15 @@ fun ChannelMenuView(model: AppModel) {
     val people = model.people
     val channel = people.channelMenu ?: return Spinner(Modifier.height(240.dp))
     Column {
-        SheetTitle(if (channel.category) channel.name else "#${channel.name}")
+        SheetTitle(
+            if (channel.category || channel.thread != null) channel.name else "#${channel.name}",
+            channel.thread?.place?.let { "In ${if (channel.thread.post) "" else "#"}$it" },
+        )
+        for (act in channel.thread?.acts().orEmpty()) SheetRow(act.text) {
+            people.closeSheet()
+            model.talk.setThread(channel.id, act.act, "list")
+        }
+        if (channel.threads) SheetRow("Threads") { people.open(Page.Threads(channel.id)) }
         if (channel.unread) SheetRow("Mark as Read") {
             people.closeSheet()
             people.markRead(channel.id)
@@ -111,20 +119,20 @@ fun ChannelMenuView(model: AppModel) {
         if (channel.canInvite && channel.server != null) SheetRow("Invite People") {
             people.show(Sheet.Invite(channel.server, channel.id))
         }
-        SwitchRow(if (channel.category) "Mute Category" else "Mute Channel", channel.muted) {
+        val kind = if (channel.category) "Category" else if (channel.thread == null) "Channel" else if (channel.thread.post) "Post" else "Thread"
+        SwitchRow("Mute $kind", channel.muted) {
             people.muteChannel(channel.id, it)
         }
         Heading("Notifications", Modifier.padding(start = 8.dp))
         for ((name, level) in LEVELS) {
             RadioRow(name, channel.level == level) { people.channelLevel(channel.id, level) }
         }
-        val kind = if (channel.category) "Category" else "Channel"
         val here = place("channel", "channel" to channel.id)
         if (channel.manage && channel.category) SheetRow("Create Channel") {
             people.show(Sheet.Admin(place("newChannel", "server" to channel.server, "category" to channel.id)))
         }
-        if (channel.manage) SheetRow("Edit $kind") { people.open(Page.Admin(here)) }
-        if (channel.roles) SheetRow("Permissions") { people.open(Page.Admin(place("overwrites", "channel" to channel.id))) }
+        if (channel.manage && channel.thread == null) SheetRow("Edit $kind") { people.open(Page.Admin(here)) }
+        if (channel.roles && channel.thread == null) SheetRow("Permissions") { people.open(Page.Admin(place("overwrites", "channel" to channel.id))) }
         if (channel.server != null) SheetRow("Your Permissions Here") {
             people.open(Page.Admin(place("allowed", "server" to channel.server, "user" to channel.me, "channel" to channel.id)))
         }

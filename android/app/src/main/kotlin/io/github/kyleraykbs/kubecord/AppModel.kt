@@ -116,6 +116,12 @@ class AppModel(
     /** Plays the voice messages. */
     val player = VoicePlayer(calls)
 
+    /** Threads and posts being made. */
+    val threads = ThreadsModel(scope, talk, uploads, ::threadMade) {
+        // Where it is written says so itself.
+        if (!writes(it)) tellUser("Not made: ${it.name}. ${it.failed}")
+    }
+
     /** Saves and shares what is in messages. */
     val saver = Saver(scope, ::tellUser)
 
@@ -216,7 +222,10 @@ class AppModel(
             "login" -> read<LoginState>("login")?.let { login = it }
             "servers" -> servers = read<List<RailItem>>("servers").orEmpty()
             "dms" -> dms = read<List<DmRow>>("dms").orEmpty()
-            "channels" -> readChannels()
+            "channels" -> {
+                threads.changes++
+                readChannels()
+            }
             "messages" -> readChat()
             "partner" -> readPartner()
             "typing" -> typing = read<String>("typingLine").orEmpty()
@@ -340,7 +349,8 @@ class AppModel(
         for (files in uploads.values) files.forEach { it.file.delete() }
         uploads.clear()
         editing = null
-        forum = null
+        showForum(null)
+        threads.forget()
         talk.forget()
     }
 
@@ -348,14 +358,14 @@ class AppModel(
 
     fun showDms() {
         server = null
-        forum = null
+        showForum(null)
         calls.watch(null)
     }
 
     fun showServer(open: Server) {
         if (server?.id == open.id) return
         server = open
-        forum = null
+        showForum(null)
         channels = emptyList()
         tell("openServer", "server" to open.id)
         calls.watch(open.id)
@@ -367,7 +377,29 @@ class AppModel(
         private set
 
     fun showForum(id: String?) {
+        if (forum == id) return
         forum = id
+        // On screen it is read, as the web client does.
+        if (id != null) talk.openForum(id) else talk.closeForum()
+    }
+
+    private fun writes(new: NewThread) = people.sheet == Sheet.NewThread(new.channel, new.from)
+
+    private fun threadMade(new: NewThread, made: MadeThread) {
+        if (made.failed != null) {
+            tellUser("The thread was made, but not its first message: ${made.failed}")
+            if (drafts[made.thread].isNullOrEmpty()) {
+                drafts[made.thread] = new.text
+                keepDraft(made.thread)
+            }
+        }
+        // Not away from what is being read since.
+        if (writes(new)) people.go(made.thread) else tellUser("Made: ${new.name}")
+    }
+
+    /** What says how long ago someone was here is not told as changed. */
+    fun readPartnerAgain() {
+        scope.launch { readPartner() }
     }
 
     /** Shows a message, in whichever channel it is. */
@@ -619,9 +651,9 @@ class AppModel(
 
     suspend fun emojis(): List<EmojiGroup> = read<List<EmojiGroup>>("emojis").orEmpty()
 
-    fun attach(context: Context, picked: List<Uri>) {
-        val open = channel ?: return
-        val limit = chat?.uploadLimit ?: return
+    fun attach(context: Context, picked: List<Uri>, to: String? = channel, most: Long? = chat?.uploadLimit) {
+        val open = to ?: return
+        val limit = most ?: return
         val app = context.applicationContext
         scope.launch {
             for (uri in picked) {
@@ -683,8 +715,8 @@ class AppModel(
         if (open != null && reply != null) replies.putIfAbsent(open, reply)
     }
 
-    fun detach(upload: Upload) {
-        val open = channel ?: return
+    fun detach(upload: Upload, from: String? = channel) {
+        val open = from ?: return
         uploads[open] = uploads[open].orEmpty() - upload
         upload.file.delete()
     }

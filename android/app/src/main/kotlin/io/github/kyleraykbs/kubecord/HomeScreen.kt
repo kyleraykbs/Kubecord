@@ -128,7 +128,7 @@ private fun Home(model: AppModel) {
                     ) { (server, forum) ->
                         when {
                             server == null -> DmList(model)
-                            forum != null -> ForumList(model, forum) { ListTitle(model, it) }
+                            forum != null -> ForumList(model, forum) { title, end -> ListTitle(model, title, end = end) }
                             else -> ChannelList(model)
                         }
                     }
@@ -156,6 +156,8 @@ private fun Home(model: AppModel) {
             ) { ChatScreen(model) }
         }
         PeopleOverlays(model)
+        // Files are also picked in a sheet: it is asked over that.
+        model.tooLarge.firstOrNull()?.let { TooLargeDialog(model, it) }
     }
 }
 

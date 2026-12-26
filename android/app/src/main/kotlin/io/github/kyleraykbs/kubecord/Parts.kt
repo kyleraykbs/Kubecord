@@ -46,6 +46,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -60,7 +61,11 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import kotlin.coroutines.cancellation.CancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 // What the screens about people and servers are put together from.
@@ -235,6 +240,22 @@ fun PersonRow(
             if (line != null && !line.empty) StatusLine(line) else if (detail != null) Dim(detail, lines = 1)
         }
         end()
+    }
+}
+
+/** Does [act] once a minute while it is [on] and on screen: for words that
+ * say how long ago something was. */
+@Composable
+fun EachMinute(on: Boolean, act: () -> Unit) {
+    val now by rememberUpdatedState(act)
+    val life = LocalLifecycleOwner.current
+    if (on) LaunchedEffect(life) {
+        life.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (true) {
+                delay(60_000)
+                now()
+            }
+        }
     }
 }
 

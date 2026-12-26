@@ -313,6 +313,7 @@ impl Shared {
             inner.admin.leave();
             inner.reading = false;
             inner.shown = false;
+            inner.forum = None;
             if let Some(session) = &mut inner.session {
                 // Nothing of it is on screen yet.
                 session.selected_channel = None;

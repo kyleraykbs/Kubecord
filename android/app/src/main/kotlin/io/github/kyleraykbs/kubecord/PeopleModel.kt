@@ -21,6 +21,8 @@ sealed interface Page {
     data object Inbox : Page
     data object Removals : Page
     data class MemberList(val channel: String) : Page
+    /** Those of a text channel. */
+    data class Threads(val channel: String) : Page
     /** Friends to start a DM or group with, or to add to [group]. */
     data class Pick(val group: String? = null, val with: String? = null) : Page
     /** The account's profile, its own or in a server. */
@@ -41,6 +43,8 @@ sealed interface Sheet {
     data class Invite(val server: String, val channel: String?) : Sheet
     data class Admin(val place: JsonObject) : Sheet
     data class AddApp(val app: AddingApp) : Sheet
+    /** A post in a forum, or a thread in a channel, about [message] or not. */
+    data class NewThread(val channel: String, val message: String? = null) : Sheet
 }
 
 /** The safety limits asked: [again] does it anyway. */

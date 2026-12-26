@@ -73,6 +73,7 @@ fun ProfileView(model: AppModel) {
     var everywhere by remember(profile.id) { mutableStateOf(false) }
     val look = if (everywhere) profile.global else profile.server ?: profile.global
     var picture by remember { mutableStateOf<Picture?>(null) }
+    EachMinute(profile.lastSeen != null) { people.changed("profile") }
     Column(Modifier.animateContentSize(Motion.quick())) {
         Top(profile, look) { picture = Picture(0, 0, 1, 1, look.avatar, look.full, alt = look.name) }
         Column(Modifier.padding(horizontal = 20.dp), Arrangement.spacedBy(12.dp)) {
@@ -142,7 +143,8 @@ private fun Names(profile: Profile, look: ProfileLook) {
         // A nickname hides who they are elsewhere.
         if (look.name != profile.globalName) Dim("Also known as ${profile.globalName}")
         val where = if (profile.devices.isEmpty()) "" else " on ${profile.devices.joinToString(", ")}"
-        Dim(statusName(profile.status) + where)
+        Dim(statusName(profile.status) + where + profile.lastSeen?.let { " · $it" }.orEmpty())
+        if (profile.lastSeen != null) Dim("As seen by this phone: Discord doesn't tell when people were last online.")
     }
 }
 

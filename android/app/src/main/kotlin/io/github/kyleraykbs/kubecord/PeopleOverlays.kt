@@ -14,6 +14,7 @@ fun PeopleOverlays(model: AppModel) {
             Page.Inbox -> InboxPage(model)
             Page.Removals -> RemovalsPage(model)
             is Page.MemberList -> MembersPage(model, page)
+            is Page.Threads -> ThreadsPage(model, page)
             is Page.Pick -> PickPage(model, page)
             is Page.EditProfile -> EditProfilePage(model, page)
             is Page.Admin -> AdminScreen(model, page.place)
@@ -34,6 +35,7 @@ fun PeopleOverlays(model: AppModel) {
                     is Sheet.Invite -> InviteView(people, sheet)
                     is Sheet.Admin -> AdminSheet(model, sheet.place)
                     is Sheet.AddApp -> AddAppView(people, sheet.app)
+                    is Sheet.NewThread -> NewThreadView(model, sheet)
                     is Sheet.OfDm -> {}
                 }
             }

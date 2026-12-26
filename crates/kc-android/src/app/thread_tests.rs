@@ -171,7 +171,7 @@ fn a_thread_is_started_from_a_message_and_then_opened_from_it() {
     // A private one, whose first message is refused: it is there all the same.
     let made = find(&phone, 2, json!({"do": "startThread", "channel": "20", "from": null, "name": "Secret", "private": true, "text": "hi"}));
     assert_eq!(made["value"]["thread"], "950");
-    assert!(made["value"]["failed"].as_str().unwrap().contains("Missing Permissions"), "{made}");
+    assert!(made["value"]["failed"].as_str().unwrap().starts_with("You don't have permission"), "{made}");
     assert!(phone.asked("POST /channels/20/threads").contains(r#""type":12"#));
     assert!(phone.asked("POST /channels/950/messages").contains(r#""content":"hi""#));
     let list = phone.ask(json!({"do": "forum", "channel": "20"}));
@@ -211,7 +211,7 @@ fn what_is_done_with_a_thread_is_asked_of_discord_and_shown() {
     phone.ask(json!({"do": "setThread", "thread": "500", "act": "unpin", "place": "list"}));
     assert_eq!(phone.asked("PATCH /channels/500"), r#"PATCH /channels/500 {"flags":0}"#);
     let notice = phone.told("notice")["text"].as_str().unwrap().to_owned();
-    assert!(notice.starts_with("Could not unpin the post: ") && notice.contains("Missing Permissions"), "{notice}");
+    assert!(notice.starts_with("Could not unpin the post: You don't have permission"), "{notice}");
 }
 
 #[test]
@@ -225,6 +225,47 @@ fn a_locked_thread_is_only_read_by_those_who_do_not_manage_it() {
     assert!(chat()["canSend"] == true && chat()["thread"]["canOpen"] == true, "writing opens it again");
     phone.store().apply("THREAD_UPDATE", &post(500, 2, json!({"thread_metadata": {"archived": true, "locked": true}})));
     assert!(chat()["canSend"] == false && chat()["thread"]["canOpen"] == false);
+}
+
+#[test]
+fn a_forum_is_read_when_it_opens_and_when_a_post_comes_while_it_shows() {
+    let phone = garden(1109, 0, vec![]);
+    let acks = || -> Vec<String> { phone.asked.lock().unwrap().iter().filter(|asked| asked.contains("/ack")).cloned().collect() };
+    let unread = || phone.store().read(|state| state.unread(Snowflake(30)));
+    let comes = |id: u64| {
+        let mut events = phone.store().subscribe();
+        phone.store().apply("THREAD_CREATE", &post(id, 2, json!({"newly_created": true})));
+        while let Ok(event) = events.try_recv() {
+            phone.event(UiEvent::StoreEvent { account: ME, event });
+        }
+    };
+    phone.store().mark_read(Snowflake(30), Snowflake(450));
+    phone.ask(json!({"do": "focus", "focused": true}));
+    phone.ask(json!({"do": "openChannel", "channel": "20"}));
+    phone.ask(json!({"do": "reading", "reading": false, "shown": false}));
+    assert!(unread(), "made by someone else, and not looked at");
+    phone.ask(json!({"do": "openForum", "channel": "30"}));
+    assert!(phone.asked("POST /channels/30/messages/500/ack").contains("token"));
+    assert!(!unread());
+    comes(600);
+    phone.asked("POST /channels/30/messages/600/ack");
+    assert!(!unread());
+
+    // The chat is over it; then it is back.
+    phone.ask(json!({"do": "openChannel", "channel": "500"}));
+    comes(700);
+    assert!(unread());
+    phone.ask(json!({"do": "reading", "reading": false, "shown": false}));
+    phone.asked("POST /channels/30/messages/700/ack");
+    // Away from it, and with the phone put away.
+    phone.ask(json!({"do": "closeForum"}));
+    comes(800);
+    phone.ask(json!({"do": "openForum", "channel": "30"}));
+    phone.asked("POST /channels/30/messages/800/ack");
+    phone.ask(json!({"do": "focus", "focused": false}));
+    comes(900);
+    assert!(unread());
+    assert_eq!(acks().iter().filter(|ack| ack.contains("/channels/30/")).count(), 4, "{:?}", acks());
 }
 
 #[test]

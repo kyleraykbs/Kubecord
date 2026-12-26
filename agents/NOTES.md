@@ -1887,7 +1887,7 @@ not yet in a real one.
   `emoji_usage.rs`, `emoji_text.rs`. Fix a rule there, not in one app.
 - **kc-android/src/app/chat.rs** answers the phone's requests about them
   (`Request::Talk`), `view/parts.rs` has what is drawn: polls, apps' layouts,
-  forums, found messages. `ChatData.kt` mirrors it field for field.
+  found messages. `ChatData.kt` mirrors it field for field.
 - **What Discord has to answer** goes through `later`: the phone sends a
   `ticket`, an `answer` event brings it back. `ChatModel.find` hides that.
 - **Tokens.** The message box shows `@Ann`; `ChatModel.tokens` keeps that it
@@ -1897,9 +1897,8 @@ not yet in a real one.
   the raw forms.
 - The box is a `TextFieldState`; it and `AppModel.drafts` follow each other in
   `Composer`, with the last text handed over telling whose change it was.
-- A **forum** lists the posts the store has and asks for nothing: the desktop
-  has no forum view and no capture covers one. Making posts and threads, and
-  marking unread, are left out for the same reason.
+- **Forums and threads:** see "Threads, forums and last seen on the phone".
+  Marking unread is left out: no capture covers it.
 - A jump into older messages leaves the chat `detached`: scrolling down loads
   newer ones, nothing is marked read, and the arrow goes to the present.
 - Sheets and dialogs are windows of their own: `ChatBench.picture` draws the
@@ -2340,3 +2339,31 @@ From one run's log of 2026-12-25/26 (it filled its 20 MB in a day, 124,812 of it
   over the chat; `KUBECORD_DEMO=narrow` checks it. The dev shell has no icon
   theme with every icon, so its buttons show as text and are wider: add one to
   XDG_DATA_DIRS for a screenshot.
+
+## Threads, forums and last seen on the phone (2026-12-26)
+
+- `kc-android/src/app/threads.rs` and `view/threads.rs`; `Forums.kt` (screens),
+  `ThreadsModel.kt` (`PostList`: one list; `NewThread`: what is being written).
+  A forum's posts and a text channel's threads are one list and one request,
+  `forum`. The Rust side keeps no list: the phone names the closed ones Discord
+  answered with, and the open ones it has shown, so one that is closed while
+  the list shows moves below. `offset` counts only what Discord answered.
+- How posts start is asked for once those in view have been still for 250 ms,
+  each once per session (`Talk::previewed`; again after a failure, when the
+  forum is next opened). Only for forums: threads of a text channel have none.
+- A forum is a page without messages of its own. `openForum` does what
+  `open_channel` does besides: the server's subscription (else no posts are
+  told of), the referring page, and the ack of its newest post. While it is on
+  screen (`Inner::forum`, with the chat not over it) new posts are read too.
+- Of a closed thread that was started from a message only that message tells
+  (`Message::thread`; the store moves it to the channels). A row's `thread` is
+  what "Open Thread" goes to.
+- A thread can be made though its first message is refused: it opens, with the
+  text in its message box.
+- What is written for a new post or thread stays in memory until it is made,
+  also when the sheet is closed; its files are in `AppModel.uploads` under the
+  forum's id. `AttachButton` and `attach` are told whom the files are for.
+- "Last seen" is words from the Rust side; `EachMinute` asks for them again,
+  only while they are on screen.
+- `ThreadsTest` sets Robolectric's clock: it starts in 1970, and Android's "an
+  hour ago" goes by it.

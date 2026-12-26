@@ -18,6 +18,8 @@ const MOST: usize = 40;
 pub(super) enum Request {
     /// A forum's list comes on screen.
     OpenForum { channel: Snowflake },
+    /// It goes away; the chat may come over it without this.
+    CloseForum,
     /// The posts of a forum, or the threads of a text channel.
     Forum {
         channel: Snowflake,
@@ -135,6 +137,7 @@ impl Shared {
     pub(super) fn thread_request(self: &Arc<Self>, request: Request) -> Value {
         match request {
             Request::OpenForum { channel } => self.open_forum(channel),
+            Request::CloseForum => self.lock().forum = None,
             Request::Forum { channel, order, tags, most, closed, found, scale } => {
                 let wanted = Wanted { order: order.map(Into::into), tags, most: most.unwrap_or(MOST), closed, found };
                 return self.draw(|session| to_json(forum(session, channel, wanted, scale.unwrap_or(1.0))));
@@ -211,8 +214,9 @@ impl Shared {
     /// What opening any other channel also does: a forum has no messages of
     /// its own, but its posts are told of only once its server is subscribed
     /// to.
-    fn open_forum(&self, id: Snowflake) {
+    fn open_forum(self: &Arc<Self>, id: Snowflake) {
         let mut inner = self.lock();
+        inner.forum = Some(id);
         let account = inner.account;
         let Some(session) = &mut inner.session else { return };
         let Some(guild) = session.store.read(|state| state.channels.get(&id)?.guild_id) else { return };
@@ -222,6 +226,8 @@ impl Shared {
         {
             gateway.subscribe_guild(guild);
         }
+        drop(inner);
+        self.read_open_channel();
     }
 
     /// Each is asked for once, also while the answer is on its way.

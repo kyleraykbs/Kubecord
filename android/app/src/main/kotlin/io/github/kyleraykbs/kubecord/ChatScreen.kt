@@ -160,7 +160,6 @@ fun ChatScreen(model: AppModel) {
     chosen?.let { MessageMenu(model, it) { chosen = null } }
     if (sharing?.asking == true) ShareSheet(sharing)
     model.talk.form?.let { FormSheet(model, it) }
-    model.tooLarge.firstOrNull()?.let { TooLargeDialog(model, it) }
     model.tooLong?.let { TooLongDialog(model, it) }
     val player = model.player
     LaunchedEffect(model.calls.call != null, model.calls.sound.held) { player.callChanged() }
@@ -208,11 +207,12 @@ private fun Nothing(title: String, text: String, again: (() -> Unit)? = null) {
 private fun Title(model: AppModel, chat: Chat?, modifier: Modifier) {
     val partner = model.partner?.takeIf { chat?.private == true }
     val away = model.session.connection.takeIf { model.session.signedIn && !model.session.ready && it.isNotEmpty() }
+    EachMinute(partner?.lastSeen != null && model.chatShown, model::readPartnerAgain)
     // Read out as one: "Ann, Online, in the garden".
     Column(modifier.semantics(mergeDescendants = true) { heading() }) {
         Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
             Text(
-                if (chat == null || chat.private) chat?.title.orEmpty() else "#${chat.title}",
+                if (chat == null || chat.private || chat.thread != null) chat?.title.orEmpty() else "#${chat.title}",
                 // A long name gives way to the status, not the other way around.
                 Modifier.weight(1f, fill = false),
                 style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis,
@@ -225,8 +225,10 @@ private fun Title(model: AppModel, chat: Chat?, modifier: Modifier) {
         when {
             away != null -> Dim(away, lines = 1)
             line != null -> StatusLine(line)
+            partner?.lastSeen != null -> Dim(partner.lastSeen, lines = 1)
             // The dot has said it already.
             partner != null -> Dim(statusName(partner.status), Modifier.clearAndSetSemantics {}, lines = 1)
+            chat?.thread?.place != null -> Dim("In ${if (chat.thread.post) "" else "#"}${chat.thread.place}", lines = 1)
             else -> chat?.topic?.let { Dim(it, lines = 1) }
         }
     }
@@ -257,6 +259,14 @@ private fun Header(model: AppModel, show: (Overlay) -> Unit) {
                 var open by remember { mutableStateOf(false) }
                 IconButton({ open = true }) { Icon(painterResource(R.drawable.more), "More") }
                 DropdownMenu(open, { open = false }) {
+                    if (chat.threads) DropdownMenuItem({ Text("Threads") }, {
+                        open = false
+                        model.people.open(Page.Threads(chat.id))
+                    }, leadingIcon = { Icon(painterResource(R.drawable.thread_channel), null, Modifier.size(22.dp)) })
+                    for (act in chat.thread?.acts().orEmpty()) DropdownMenuItem({ Text(act.text) }, {
+                        open = false
+                        model.talk.setThread(chat.id, act.act, "header")
+                    }, leadingIcon = { Icon(painterResource(act.icon), null, Modifier.size(22.dp)) })
                     DropdownMenuItem({ Text("Pinned Messages") }, {
                         open = false
                         show(Overlay.Pins)
@@ -355,6 +365,7 @@ private fun Messages(model: AppModel, chat: Chat, sharing: Sharing?, view: (Pict
                         if (sharing == null && chat.canSend && row.system == null && row.sent == "sent" && !row.deleted) Modifier.swipeToReply { model.reply(row) } else Modifier,
                         lit == row.id, { row.reply?.id?.let { model.goTo(chat.id, it) } },
                         person = { row.user?.let { model.people.openProfile(it, if (chat.private) null else model.server?.id) } },
+                        thread = row.thread?.let { { model.openChannel(it) } },
                     ) { choose(row) } }
                 }
             }
@@ -478,23 +489,38 @@ private fun Modifier.swipeToReply(reply: () -> Unit): Modifier {
     }.graphicsLayer { translationX = moved.value }
 }
 
+/** Under what a thread was started from. */
+@Composable
+private fun ThreadLink(modifier: Modifier, open: () -> Unit) {
+    Row(
+        modifier.pressable(onClick = open).padding(vertical = 8.dp), Arrangement.spacedBy(6.dp), Alignment.CenterVertically,
+    ) {
+        Icon(painterResource(R.drawable.thread_channel), null, Modifier.size(18.dp), MaterialTheme.colorScheme.primary)
+        Text("Open Thread", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelLarge)
+    }
+}
+
 /** One message. [talk]: none where its polls and buttons cannot be used. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun Message(
     row: MessageRow, continued: Boolean, talk: ChatModel?, busy: List<String>, view: (Picture) -> Unit, react: (ReactionChip) -> Unit,
     modifier: Modifier = Modifier, lit: Boolean = false, toReply: () -> Unit = {}, tap: () -> Unit = {}, person: () -> Unit = {},
+    thread: (() -> Unit)? = null,
     choose: () -> Unit,
 ) {
     val dim = MaterialTheme.colorScheme.onSurfaceVariant
     val export = LocalExport.current
     if (row.system != null) {
-        Text(
-            if (export == null) "${row.system}  ${clock(row.millis)}" else if (export.times) "${row.system}  ${stamp(row.millis)}" else row.system,
-            Modifier.fillMaxWidth().padding(start = SIDE + AVATAR + GAP, end = SIDE, top = 8.dp, bottom = 4.dp),
-            style = MaterialTheme.typography.bodyMedium, color = dim,
-        )
-        if (row.wave != null && talk != null) WaveButton(row, row.wave, Modifier.padding(start = SIDE + AVATAR + GAP, top = 4.dp, bottom = 4.dp))
+        Column {
+            Text(
+                if (export == null) "${row.system}  ${clock(row.millis)}" else if (export.times) "${row.system}  ${stamp(row.millis)}" else row.system,
+                Modifier.fillMaxWidth().padding(start = SIDE + AVATAR + GAP, end = SIDE, top = 8.dp, bottom = 4.dp),
+                style = MaterialTheme.typography.bodyMedium, color = dim,
+            )
+            if (row.wave != null && talk != null) WaveButton(row, row.wave, Modifier.padding(start = SIDE + AVATAR + GAP, top = 4.dp, bottom = 4.dp))
+            if (thread != null && export == null) ThreadLink(Modifier.padding(start = SIDE + AVATAR + GAP), thread)
+        }
         return
     }
     val opacity by animateFloatAsState(if (row.sent == "sending") 0.55f else 1f, label = "sent")
@@ -564,6 +590,7 @@ fun Message(
             if (row.reactions.isNotEmpty()) FlowRow(
                 Modifier.padding(top = 2.dp), Arrangement.spacedBy(6.dp), Arrangement.spacedBy(6.dp),
             ) { for (reaction in row.reactions) Reaction(row, reaction, talk) { react(reaction) } }
+            if (thread != null && export == null) ThreadLink(Modifier, thread)
             if (row.ephemeral) Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("Only you can see this", style = MaterialTheme.typography.bodySmall, color = dim)
                 if (talk != null) Text(

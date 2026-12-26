@@ -13,7 +13,13 @@ data class StatusText(val text: String = "", val emoji: String? = null, val pict
 
 /** The other person of an open one-to-one DM. */
 @Immutable @Serializable
-data class Partner(val user: String, val status: String = "offline", val line: StatusText? = null)
+data class Partner(
+    val user: String,
+    val status: String = "offline",
+    val line: StatusText? = null,
+    /** "Last seen 5 minutes ago", of someone offline this phone saw online. */
+    val lastSeen: String? = null,
+)
 
 /** Someone signed in on this phone. */
 @Immutable @Serializable
@@ -62,6 +68,7 @@ data class Friend(
     val avatar: String,
     val status: String = "offline",
     val line: StatusText? = null,
+    val lastSeen: String? = null,
 )
 
 @Immutable @Serializable
@@ -136,6 +143,7 @@ data class Profile(
     val serverName: String? = null,
     val global: ProfileLook,
     val status: String = "offline",
+    val lastSeen: String? = null,
     val line: StatusText = StatusText(),
     val devices: List<String> = emptyList(),
     val relation: String? = null,
@@ -217,6 +225,10 @@ data class ChannelMenu(
     val manage: Boolean = false,
     val roles: Boolean = false,
     val me: String? = null,
+    /** It is a thread or a post. */
+    val thread: ThreadState? = null,
+    /** It has a list of threads. */
+    val threads: Boolean = false,
 )
 
 @Immutable @Serializable

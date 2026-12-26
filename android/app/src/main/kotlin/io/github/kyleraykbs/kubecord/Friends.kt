@@ -52,6 +52,7 @@ fun FriendsPage(model: AppModel) {
             }
         }
         if (all == null) return@PageFrame Spinner()
+        EachMinute(tab == 1 && people.pages.lastOrNull() == Page.FriendList && all.friends.any { it.lastSeen != null }) { people.changed("people") }
         val lists = when (tab) {
             0 -> listOf(null to all.friends.filter { it.status != "offline" })
             1 -> listOf(null to all.friends)
@@ -71,7 +72,7 @@ fun FriendsPage(model: AppModel) {
                 if (title != null) item(title) { Heading("$title · ${list.size}") }
                 items(list, { "$title ${it.id}" }) { friend ->
                     PersonRow(
-                        friend.name, friend.avatar, Modifier.animateItem(), friend.status, friend.line, friend.username,
+                        friend.name, friend.avatar, Modifier.animateItem(), friend.status, friend.line, friend.lastSeen ?: friend.username,
                         click = { people.openProfile(friend.id, null) },
                         end = { FriendButtons(people, tab, title == "Received", friend) },
                     )

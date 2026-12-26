@@ -220,7 +220,26 @@ class ChatModel(
     fun loadNewer() = tell("newer", "channel" to channel())
     fun toPresent() = tell("present", "channel" to channel())
 
-    suspend fun forum(id: String) = read<Forum>("forum", "channel" to id)
+    // -- threads and forums
+
+    fun openForum(id: String) = tell("openForum", "channel" to id)
+    fun closeForum() = tell("closeForum")
+
+    /** [known]: the closed ones to list, among others. [found]: only these. */
+    suspend fun forum(
+        id: String, order: String? = null, tags: Set<String> = emptySet(), most: Int = 0, known: Set<String> = emptySet(),
+        found: List<String>? = null, scale: Float = 1f,
+    ) = read<Forum>(
+        "forum", "channel" to id, "order" to order, "tags" to JSONArray(tags), "most" to most, "closed" to JSONArray(known),
+        "found" to found?.let { JSONArray(it) }, "scale" to scale,
+    )
+
+    fun previewPosts(id: String, posts: List<String>) = tell("postPreviews", "channel" to id, "posts" to JSONArray(posts))
+
+    suspend fun threadName(channel: String, message: String) = read<String>("threadName", "channel" to channel, "message" to message).orEmpty()
+
+    /** [act]: see [ThreadAct]. [place]: `header`, or `list` from holding it there. */
+    fun setThread(id: String, act: String, place: String) = tell("setThread", "thread" to id, "act" to act, "place" to place)
 
     suspend fun searchHints(text: String, cursor: Int) =
         read<List<SearchHint>>("searchHints", "text" to text, "cursor" to cursor).orEmpty()

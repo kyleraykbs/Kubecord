@@ -303,6 +303,8 @@ struct Inner {
     reading: bool,
     /// Whether the open channel's chat is what the app shows.
     shown: bool,
+    /// The forum whose posts are listed, where the chat is not over them.
+    forum: Option<Snowflake>,
     network: Option<String>,
     /// Channels that may have a notification up.
     notified: HashSet<Snowflake>,
@@ -393,6 +395,7 @@ impl App {
                 focused,
                 reading: false,
                 shown: false,
+                forum: None,
                 network: None,
                 notified: HashSet::new(),
                 told: VecDeque::new(),
@@ -1093,6 +1096,10 @@ impl Shared {
         if !matches!(event, StoreEvent::HistoryLoaded(_)) {
             self.chat_store_event(&event);
         }
+        // A new post in the forum that is listed is read.
+        if matches!(event, StoreEvent::ChannelAdded(_) | StoreEvent::ChannelUpdated(_) | StoreEvent::GuildChannelsLoaded(_)) && self.lock().forum.is_some() {
+            self.read_open_channel();
+        }
         let people = self.people_event(&event) | self.partner_event(&event);
         if people != 0 {
             self.mark(people);
@@ -1579,9 +1586,12 @@ impl Shared {
             let mut inner = self.lock();
             inner.reading = reading;
             inner.shown = shown;
-            // Back from a forum, which is a page of its own.
-            if shown && let Some(session) = &inner.session && let Some(open) = session.selected_channel {
-                kc_core::page::show_channel(session.selected_guild, open);
+            // A forum is a page of its own: from it to the chat, or back.
+            if let Some(session) = &inner.session
+                && let Some(open) = if shown { session.selected_channel } else { inner.forum }
+            {
+                let guild = session.store.read(|state| state.channels.get(&open).and_then(|channel| channel.guild_id));
+                kc_core::page::show_channel(guild, open);
             }
         }
         self.note_viewed(shown);
@@ -1589,17 +1599,18 @@ impl Shared {
     }
 
     /// Marks the open channel read up to its newest message while it is in
-    /// view: at once here, and on Discord at once too unless an ack of it
+    /// view, or the forum that is (its newest message is its newest post): at once here, and on Discord at once too unless an ack of it
     /// went out less than [`ACK_DELAY`] ago, when the newest one read goes
     /// out as that time runs out.
     fn read_open_channel(self: &Arc<Self>) {
         let mut inner = self.lock();
-        if !inner.focused || !inner.reading {
+        if !inner.focused {
             return;
         }
         let Some(account) = inner.account else { return };
         let Some(session) = &inner.session else { return };
-        let Some(channel) = session.selected_channel else { return };
+        let in_view = if inner.reading { session.selected_channel } else { inner.forum.filter(|_| !inner.shown) };
+        let Some(channel) = in_view else { return };
         let (http, store) = (session.http.clone(), session.store.clone());
         let newest = store.read(|state| {
             let newest = state.last_message_id(channel);

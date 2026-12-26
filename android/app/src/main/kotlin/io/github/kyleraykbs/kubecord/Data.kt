@@ -233,6 +233,8 @@ data class MessageRow(
     val pinned: Boolean = false,
     val thinking: Boolean = false,
     val ephemeral: Boolean = false,
+    /** The thread it leads to. */
+    val thread: String? = null,
     /** Has link previews this account may take off. */
     val removable: Boolean = false,
     val unsupported: Boolean = false,
@@ -292,6 +294,11 @@ data class Chat(
     val unreadAfter: String? = null,
     /** Buttons and menus whose app has not answered yet. */
     val busy: List<String> = emptyList(),
+    /** It has a list of threads, and whether one can be started from a message. */
+    val threads: Boolean = false,
+    val canThread: Boolean = false,
+    /** It is a thread or a post itself. */
+    val thread: ThreadState? = null,
     val messages: List<MessageRow> = emptyList(),
 )
 

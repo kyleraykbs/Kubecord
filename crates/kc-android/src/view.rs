@@ -755,13 +755,10 @@ fn continues(above: &Message, message: &Message) -> bool {
         && message.id.timestamp().saturating_sub(above.id.timestamp()) < GROUP_WINDOW_MS
 }
 
-/// Discord's kind for the first line of a thread started from a message.
-const THREAD_STARTER: u8 = 21;
-
 fn row(state: &State, guild: Option<Snowflake>, message: &Message, above: Option<&Message>, screen: Screen) -> MessageRow {
     // It says nothing itself: the message is shown again, to read only.
-    if message.kind == THREAD_STARTER
-        && let Some(started) = message.referenced_message.as_deref().filter(|started| started.kind != THREAD_STARTER)
+    if message.kind == Message::THREAD_STARTER
+        && let Some(started) = message.referenced_message.as_deref().filter(|started| started.kind != Message::THREAD_STARTER)
     {
         let id = message.id.to_string();
         return MessageRow {
@@ -1127,8 +1124,8 @@ fn system_text(message: &Message, name: &str) -> String {
         7 => format!("{name} joined the server."),
         8..=11 => format!("{name} boosted the server!"),
         12 => format!("{name} added {} to this channel.", message.content),
-        THREAD_STARTER => format!("{name} started this thread from a message that is gone."),
-        18 => format!("{name} started a thread: {}", message.content),
+        Message::THREAD_STARTER => format!("{name} started this thread from a message that is gone."),
+        Message::THREAD_CREATED => format!("{name} started a thread: {}", message.content),
         46 => "A poll has ended.".to_owned(),
         _ if message.content.is_empty() => format!("{name} did something this app cannot show yet."),
         _ => message.content.clone(),

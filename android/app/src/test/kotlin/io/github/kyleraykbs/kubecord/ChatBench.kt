@@ -64,7 +64,7 @@ abstract class ChatBench {
                 "emojis" -> """[{"name": "Frequently Used", "emojis": [{"key": "🌹", "name": "rose"}]},
                     {"name": "Garden Club", "emojis": [{"key": "bee:5", "name": "bee", "url": "bee", "raw": "<:bee:5>"}]}]"""
                 "stickers" -> """[{"name": "Garden Club", "stickers": [{"id": "80", "name": "Waving Bee", "tags": "wave", "sticker": {"name": "Waving Bee"}}]}]"""
-                "forum" -> """{"title": "questions", "topic": "Ask anything about plants", "posts": [
+                "forum" -> """{"title": "questions", "topic": [{"text": "Ask anything about plants"}], "posted": true, "open": 2, "posts": [
                     {"id": "50", "name": "Why are my leaves yellow?", "millis": 1766390000000, "unread": true, "mentions": 1},
                     {"id": "51", "name": "Best soil for cacti", "millis": 1766300000000}]}"""
                 "searchHints" -> if (request.getString("text") == "fr") """[{"title": "from:", "detail": "Who sent it", "insert": "from:", "from": 0, "to": 2}]""" else "[]"

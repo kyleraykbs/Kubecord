@@ -94,6 +94,10 @@ fun MessageMenu(model: AppModel, row: MessageRow, close: () -> Unit) {
                     if (here && chat?.canSend == true) Choice("Reply") { model.reply(row) }
                     if (here && !row.raw.isNullOrEmpty()) Choice("Edit") { model.edit(row) }
                     if (here && row.system == null) Further("Forward", Step.Forward)
+                    if (row.thread != null) Choice("Open Thread") { model.openChannel(row.thread) }
+                    else if (here && row.system == null && chat?.canThread == true) Choice("Create Thread") {
+                        model.people.show(Sheet.NewThread(chat.id, row.id))
+                    }
                     val text = plainText(row.text)
                     if (text.isNotBlank()) Choice("Copy Text") { copy(text) }
                     val things = if (row.sent == "sent") row.savable() else emptyList()

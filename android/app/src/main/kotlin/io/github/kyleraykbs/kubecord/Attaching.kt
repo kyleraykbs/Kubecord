@@ -48,16 +48,17 @@ import java.time.format.DateTimeFormatter
 /** Picks pictures, videos or files to send, or takes a photo. Android's own
  * pickers: the app sees only what is chosen in them, so it needs no
  * permission. The phone's camera app takes the photo, but Android wants the
- * camera allowed for that too in an app that also uses it itself. */
+ * camera allowed for that too in an app that also uses it itself.
+ * [files]: whether files may go to [channel], of [limit] bytes at most;
+ * [chat]: the open one, where voice messages and polls are sent too. */
 @Composable
-fun AttachButton(model: AppModel) {
+fun AttachButton(model: AppModel, channel: String, limit: Long, files: Boolean, chat: Chat? = null) {
     val context = LocalContext.current
     var open by remember { mutableStateOf(false) }
     var polling by remember { mutableStateOf(false) }
-    val chat = model.chat
-    val attach = { picked: List<Uri> -> if (picked.isNotEmpty()) model.attach(context, picked) }
+    val attach = { picked: List<Uri> -> if (picked.isNotEmpty()) model.attach(context, picked, channel, limit) }
     val media = rememberLauncherForActivityResult(PickMultipleVisualMedia(Upload.MOST), attach)
-    val files = rememberLauncherForActivityResult(OpenMultipleDocuments(), attach)
+    val documents = rememberLauncherForActivityResult(OpenMultipleDocuments(), attach)
     // Kept while the camera app is in front: turning the phone starts this
     // screen anew.
     var taking by rememberSaveable { mutableStateOf<String?>(null) }
@@ -92,18 +93,18 @@ fun AttachButton(model: AppModel) {
             Alignment.Center,
         ) { Icon(painterResource(R.drawable.add), "Attach") }
         DropdownMenu(open, { open = false }) {
-            if (chat?.canAttach == true) DropdownMenuItem({ Text("Take Photo") }, {
+            if (files) DropdownMenuItem({ Text("Take Photo") }, {
                 open = false
                 if (context.checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) takePhoto()
                 else camera.launch(Manifest.permission.CAMERA)
             })
-            if (chat?.canAttach == true) DropdownMenuItem({ Text("Photos & Videos") }, {
+            if (files) DropdownMenuItem({ Text("Photos & Videos") }, {
                 open = false
                 media.launch(PickVisualMediaRequest())
             })
-            if (chat?.canAttach == true) DropdownMenuItem({ Text("Files") }, {
+            if (files) DropdownMenuItem({ Text("Files") }, {
                 open = false
-                files.launch(arrayOf("*/*"))
+                documents.launch(arrayOf("*/*"))
             })
             if (chat?.canVoice == true) DropdownMenuItem({ Text("Voice Message") }, {
                 open = false
