@@ -398,7 +398,7 @@ dispatch; contains account data).
 - A webcam's MJPEG frame that loses a USB packet still arrives, shorter; `jpegdec` decodes it with garbage and gray from the hole on (a libjpeg warning, not an error). `kc_media::mjpeg::check` walks the entropy-coded data (Huffman codes, 64-coefficient blocks, end marker right after the last block) and a pad probe on `jpegdec name=mjpeg` (`guard_mjpeg`) drops damaged frames; `videorate` repeats the previous one. Frames it cannot walk (progressive, no DHT of their own) pass unchecked; if most of the last 60 frames fail, the check switches itself off.
 - PipeWire hands camera frames over in full-size buffers (1,843,200 bytes for 720p) with stale data after the JPEG, so "ends with FFD9" is not a usable truncation test.
 - MJPEG decodes to full-range YUV. The encoder input caps now carry `colorimetry=bt709` (bt601 below 720p), so `videoconvert` converts to limited range; before, Discord's decoder stretched the full-range picture and viewers saw it darker with crushed shadows.
-- `~/.cache/kubecord/kubecord.log` (previous run in `.log.1`, mode 0600) records info-level logs of every crate. kc-voice logs a "sent video" line every 5 s while sending: frames, kbit, dropped, nack_requested/nack_found, keyframe_requests, backlog_max_ms, loss_max_percent, remb_kbit. Far-end camera freezes that do not show in the self-preview are still undiagnosed; read this log after a call that had them.
+- `~/.cache/kubecord/kubecord.log` (previous run in `.log.1`, mode 0600) records info-level logs of every crate. kc-voice logs a "sent video" line once a minute while sending, and at once when something is wrong: frames, kbit, dropped, nack_requested/nack_found, keyframe_requests, backlog_max_ms, loss_max_percent, remb_kbit. Far-end camera freezes that do not show in the self-preview are still undiagnosed; read this log after a call that had them.
 
 ## Ping and the first call log (2026-11-18)
 
@@ -424,7 +424,7 @@ dispatch; contains account data).
 
 ## Logging switches, defaults and guidance (2026-11-18)
 
-- Logging lives in `kc-ui/src/logging.rs` (`kc_ui::logging::init()` from main): terminal as before; the file layer uses a dynamic filter and a writer capped at 20 MB per run. Prefs `log_to_file` (default on) and `log_detailed` (default off; adds debug from kc_voice, kc_media and kc_ui::session) apply live through `logging::configure`, called from `apply_devices`. Settings → Debug has the switches, this run's size and Open Folder. Normal logging measured 20 KB for a 7-minute session with several streams (about 170 KB/hour). `RUST_LOG`, when set, overrides both outputs.
+- Logging lives in `kc-ui/src/logging.rs` (`kc_ui::logging::init()` from main): terminal as before; the file layer uses a dynamic filter and a writer that keeps the newest 10 to 20 MB of a run (`kubecord.log.0` is its earlier part). Prefs `log_to_file` (default on) and `log_detailed` (default off; adds debug from kc_voice, kc_media and kc_ui::session) apply live through `logging::configure`, called from `apply_devices`. Settings → Debug has the switches, this run's size and Open Folder. Normal logging measured 20 KB for a 7-minute session with several streams (about 170 KB/hour). `RUST_LOG`, when set, overrides both outputs.
 - Defaults reviewed: Go Live delay 1 s (the user's choice: it evens out uneven capture; each loss-recovery keyframe waits that long in the delay queue), automatic bitrate lowered to 0.07 × pixels × fps, clamped 800-6000 kbit/s (1.9 Mbit/s at 720p30, 4.4 at 1080p30; the server's REMB for a stream was 4.2), keyframes on demand in `VideoSettings::default` too. Every quality row carries a subtitle saying what it trades and what to leave alone.
 
 ## Camera plus Go Live together (2026-11-18)
@@ -2006,3 +2006,17 @@ Demos: `KUBECORD_DEMO=places-…` (list at the top of `demo.rs`).
   opening the output waits for the sound server. A voice state redraws the
   call on show only if it is one of that call's (`voice_states_changed`);
   before, anyone joining any voice channel of any server rebuilt it.
+
+## Calls and streams, from a day's log (2026-12-26)
+
+From one run's log of 2026-12-25/26 (it filled its 20 MB in a day, 124,812 of its lines being one per NACK).
+
+- `encryption failed, no ratchet`: everybody else had left. The server then starts a new group (op 24, epoch 1), which has no key until somebody joins; davey's `is_ready` stays true, `can_encrypt` does not. Frames are now held (`Outgoing::Held`), one line at each end, and a keyframe is asked for when a key is there again. DAVE version 0 (a downgrade, op 21) sends without end-to-end encryption, as the protocol says; before a call's first group exists we do too, as we always have.
+- `Encrypted frame is too small`: about a second of Opus frames under 11 bytes, unencrypted, all at once after a join. Silence; dropped as before, without a warning each.
+- `encoded stream frame gap`: a still screen gives one frame a second, so only gaps over 1.5 s are logged. `video RTP pacing backlog` of 200 to 400 ms: a keyframe of 150 to 280 KB each 1024 frames, the most the VA encoder goes without one.
+- The Go Live was asked for 0.4 to 0.6 packets again per frame for four hours, nearly always a frame's first or second, repaired at once; the camera beside it 1,335 times in 158,678 frames. The cause is NOT known. The bitrate controller took it for a bad line and held the stream at 20 fps. `adapt.rs` now blames the line when cutting does not lower the loss, also at the floor.
+- A voice server's close code during the handshake is passed on (4006 was retried five times with the same dead session). 30 s without a word from it counts as closed. A packet the system refuses to send no longer ends the call. Microphone sound queued while connecting is dropped, not sent late in one burst.
+- A microphone or output that fails (device pulled, sound server restarted) is tried again for as long as the call lasts. `autoaudiosrc` without a sound server plays a silent `audiotestsrc` and reports nothing. Test: `scripts/with-own-sound cargo test -p kc-media sound_server -- --ignored --nocapture`; it has a PulseAudio of its own.
+- `kc-voice/src/server_tests.rs` is a voice server for tests, on `ws://` (`cfg!(test)`).
+- `kubecord.log` keeps its newest: at 10 MB it becomes `kubecord.log.0` and a new one begins.
+- `cargo test -p kc-app` alone builds without the `gstreamer` feature, and `local_preview_starts_on_a_keyframe...` then always fails; test it together with `-p kc-ui`.
