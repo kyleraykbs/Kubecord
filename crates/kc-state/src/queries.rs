@@ -357,7 +357,7 @@ impl State {
         let newest_loaded = self
             .messages
             .get(&channel_id)
-            .and_then(|buffer| buffer.messages().last().map(|message| message.id));
+            .and_then(crate::state::MessageBuffer::newest_sent);
         let reported = self
             .channels
             .get(&channel_id)
@@ -503,18 +503,21 @@ impl State {
             .is_some_and(|channel| channel.mute.active(now))
     }
 
-    /// Whether a channel is muted, directly or through its category.
+    /// Whether a channel is muted, directly or through its category (a
+    /// thread: through its channel, or that one's category).
     pub fn is_muted(&self, channel_id: Snowflake) -> bool {
         let now = crate::time::now_iso();
-        let Some(channel) = self.channels.get(&channel_id) else {
-            return false;
-        };
-        if self.mute_active(channel.guild_id, channel_id, &now) {
-            return true;
+        let mut here = self.channels.get(&channel_id);
+        for _ in 0..3 {
+            let Some(channel) = here else {
+                break;
+            };
+            if self.mute_active(channel.guild_id, channel.id, &now) {
+                return true;
+            }
+            here = channel.parent_id.and_then(|parent| self.channels.get(&parent));
         }
-        channel
-            .parent_id
-            .is_some_and(|parent| self.mute_active(channel.guild_id, parent, &now))
+        false
     }
 
     pub fn guild_muted(&self, guild_id: Snowflake) -> bool {
@@ -585,21 +588,16 @@ impl State {
         let muted = self.guild_muted(guild_id);
         let mut unread = false;
         let mut mentions = 0;
-        for channel in self.channels.values() {
-            if channel.guild_id != Some(guild_id)
-                || !self.can(channel.id, permissions::VIEW_CHANNEL)
-            {
+        for channel in self.channels.values().filter(|channel| channel.guild_id == Some(guild_id)) {
+            let mentioned = self.mention_count(channel.id);
+            let maybe_unread = !unread && !muted && self.has_unread(channel);
+            // The cheap questions first: this runs for every server each time
+            // the rail is drawn, and few channels have anything new.
+            if (mentioned == 0 && !maybe_unread) || !self.can(channel.id, permissions::VIEW_CHANNEL) {
                 continue;
             }
-            mentions += self.mention_count(channel.id);
-            if !unread
-                && !muted
-                && !self.is_muted(channel.id)
-                && self.has_unread(channel)
-                && self.left_out(channel) == LeftOut::No
-            {
-                unread = true;
-            }
+            mentions += mentioned;
+            unread |= maybe_unread && !self.is_muted(channel.id) && self.left_out(channel) == LeftOut::No;
         }
         (unread || mentions > 0, mentions)
     }

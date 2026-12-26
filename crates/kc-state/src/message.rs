@@ -526,6 +526,40 @@ pub struct MessageSnapshot {
 }
 
 impl Message {
+    /// Reads a message as Discord sent it. One with something in it that is
+    /// not as expected comes without that part: a card of a new kind must
+    /// not make the message vanish.
+    pub fn read(value: &serde_json::Value) -> serde_json::Result<Self> {
+        let error = match Self::deserialize(value) {
+            Ok(message) => return Ok(message),
+            Err(error) => error,
+        };
+        tracing::warn!(id = %value["id"], kind = %value["type"], %error, "a message is not as expected");
+        let mut readable = serde_json::json!({
+            "id": value["id"],
+            "channel_id": value["channel_id"],
+            "type": value["type"].as_u64().unwrap_or(0).min(255),
+            "author": {
+                "id": value["author"]["id"],
+                "username": value["author"]["username"].as_str().unwrap_or("Unknown"),
+            },
+        });
+        let plain = Self::deserialize(&readable)?;
+        for (key, part) in value.as_object().into_iter().flatten() {
+            let before = readable[key].clone();
+            readable[key] = part.clone();
+            if Self::deserialize(&readable).is_err() {
+                readable[key] = before;
+                if readable[key].is_null()
+                    && let Some(readable) = readable.as_object_mut()
+                {
+                    readable.remove(key);
+                }
+            }
+        }
+        Ok(Self::deserialize(&readable).unwrap_or(plain))
+    }
+
     /// A message shown optimistically, before Discord confirms it. `nonce`
     /// is echoed back by the gateway, matching this to its confirmation.
     pub fn pending(

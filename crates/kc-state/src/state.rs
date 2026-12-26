@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -19,6 +19,19 @@ use crate::user::User;
 /// window slides as you scroll: older pages load in, the distant ones at the
 /// far end are dropped (and reloaded if you scroll back to them).
 const MESSAGE_WINDOW: usize = 2000;
+
+/// How many messages a channel nobody has opened keeps: about a screenful, to
+/// show while its first page loads. Left on for days, every busy channel of
+/// every server would otherwise fill a whole window nobody looks at.
+const UNOPENED_WINDOW: usize = 30;
+
+/// How many changes wait for a slow reader before the oldest are lost to it. A
+/// single event can bring one for each friend, and a lost one is a message
+/// that never shows.
+const EVENTS_KEPT: usize = 4096;
+
+/// How many deleted messages are remembered (see [`State::gone`]).
+const GONE_KEPT: usize = 512;
 
 /// Whether to drop distant messages to cap memory (the default), or keep every
 /// message scrolled into view. Set from the user's settings.
@@ -52,6 +65,9 @@ pub struct MessageBuffer {
     /// channel's newest one; new messages are not added until it does, so the
     /// window never has a gap in it.
     detached: bool,
+    /// A page of history was loaded into it: the channel was opened. Until
+    /// then it holds only messages that arrived.
+    opened: bool,
 }
 
 impl Default for MessageBuffer {
@@ -60,6 +76,7 @@ impl Default for MessageBuffer {
             messages: Vec::new(),
             limit: MESSAGE_WINDOW,
             detached: false,
+            opened: false,
         }
     }
 }
@@ -89,12 +106,14 @@ impl MessageBuffer {
             _ => false,
         };
         self.messages = messages;
+        self.opened = true;
     }
 
     /// Merges a page of messages newer than the window. A short page means
     /// the window has reached the present.
     pub fn extend_newer(&mut self, messages: Vec<Message>, full_page: bool) {
         self.detached = full_page;
+        self.opened = true;
         self.extend(messages);
         // Newer messages came in at the bottom; the distant ones to drop are
         // the oldest, at the top.
@@ -104,8 +123,10 @@ impl MessageBuffer {
     /// Caps the window by dropping the oldest messages (the top). Used when
     /// the bottom grows — a new live message or a newer page.
     fn cap_oldest(&mut self) {
-        if unload_distant() && self.messages.len() > self.limit {
-            let excess = self.messages.len() - self.limit;
+        // Whatever the setting says: it is about what was scrolled into view.
+        let limit = if !self.opened { UNOPENED_WINDOW } else { self.limit };
+        if (!self.opened || unload_distant()) && self.messages.len() > limit {
+            let excess = self.messages.len() - limit;
             self.messages.drain(..excess);
         }
     }
@@ -140,10 +161,29 @@ impl MessageBuffer {
         self.cap_oldest();
     }
 
-    /// Adds a message shown before Discord confirms it. Its synthetic id
-    /// sorts after every real message, so it appears at the bottom.
-    pub fn insert_pending(&mut self, message: Message) {
+    /// Adds a message shown before Discord confirms it, at the bottom.
+    /// Returns the id it has here: its own is the time on this computer's
+    /// clock, which may be behind Discord's, and the messages must stay in
+    /// the order of their ids to be found.
+    pub fn insert_pending(&mut self, mut message: Message) -> Snowflake {
+        if let Some(last) = self.messages.last()
+            && message.id <= last.id
+        {
+            message.id = Snowflake(last.id.0 + 1);
+        }
+        let id = message.id;
         self.messages.push(message);
+        id
+    }
+
+    /// The newest message Discord has (not one still being sent, or that
+    /// could not be).
+    pub fn newest_sent(&self) -> Option<Snowflake> {
+        self.messages
+            .iter()
+            .rev()
+            .find(|message| message.send_state == SendState::Sent)
+            .map(|message| message.id)
     }
 
     /// Removes and returns the id of the optimistic message with this nonce,
@@ -169,12 +209,23 @@ impl MessageBuffer {
     /// Merges a page of messages, deduplicating by id. Does not cap; the
     /// caller caps the correct end for its direction.
     pub fn extend(&mut self, messages: impl IntoIterator<Item = Message>) {
-        for message in messages {
+        for mut message in messages {
             match self
                 .messages
                 .binary_search_by_key(&message.id, |existing| existing.id)
             {
-                Ok(index) => self.messages[index] = message,
+                Ok(index) => {
+                    let existing = &mut self.messages[index];
+                    // Edited while the page was on its way (both times are
+                    // Discord's, in one form).
+                    if existing.edited_timestamp > message.edited_timestamp {
+                        continue;
+                    }
+                    if message.edits.is_empty() {
+                        message.edits = std::mem::take(&mut existing.edits);
+                    }
+                    *existing = message;
+                }
                 Err(index) => self.messages.insert(index, message),
             }
         }
@@ -289,6 +340,12 @@ pub struct State {
     pub guild_order: Vec<Snowflake>,
     pub channels: HashMap<Snowflake, Channel>,
     pub messages: HashMap<Snowflake, MessageBuffer>,
+    /// The messages deleted last, oldest first: a page of history asked for
+    /// before one was deleted still has it when it arrives.
+    gone: VecDeque<Snowflake>,
+    /// Private channels from before a new session that READY did not name
+    /// (READY_SUPPLEMENTAL names the rest).
+    unnamed_dms: HashSet<Snowflake>,
     pub read_states: HashMap<Snowflake, ReadState>,
     pub voice_states: HashMap<(Option<Snowflake>, Snowflake), VoiceState>,
     /// How often every voice state was told anew, and those of one server or
@@ -382,11 +439,9 @@ impl State {
             "GUILD_UPDATE" => self.guild_update(data, &mut events),
             "GUILD_DELETE" => {
                 if let Some(id) = snowflake(data, "id") {
-                    self.guilds.remove(&id);
-                    self.guild_order.retain(|guild| *guild != id);
-                    self.channels
-                        .retain(|_, channel| channel.guild_id != Some(id));
-                    self.member_lists.remove(&id);
+                    // In an outage it comes back by itself, as it was.
+                    let outage = data["unavailable"].as_bool().unwrap_or(false);
+                    self.forget_guild(id, !outage);
                     self.replace_voice_states(id, |voice| voice.guild_id == Some(id), Vec::new(), &mut events);
                     events.push(StoreEvent::GuildRemoved(id));
                 }
@@ -460,9 +515,7 @@ impl State {
                 if let (Some(channel_id), Some(id)) =
                     (snowflake(data, "channel_id"), snowflake(data, "id"))
                 {
-                    if let Some(buffer) = self.messages.get_mut(&channel_id) {
-                        buffer.remove(id);
-                    }
+                    self.forget_message(channel_id, id);
                     events.push(StoreEvent::MessageDeleted {
                         channel_id,
                         message_id: id,
@@ -475,9 +528,7 @@ impl State {
                 {
                     for value in ids {
                         if let Some(id) = value.as_str().and_then(|s| s.parse().ok()) {
-                            if let Some(buffer) = self.messages.get_mut(&channel_id) {
-                                buffer.remove(id);
-                            }
+                            self.forget_message(channel_id, id);
                             events.push(StoreEvent::MessageDeleted {
                                 channel_id,
                                 message_id: id,
@@ -922,6 +973,36 @@ impl State {
         events
     }
 
+    /// Drops a server and its channels; `for_good`, also its members and
+    /// messages.
+    fn forget_guild(&mut self, id: Snowflake, for_good: bool) {
+        self.guilds.remove(&id);
+        self.guild_order.retain(|guild| *guild != id);
+        self.channels.retain(|channel_id, channel| {
+            let gone = channel.guild_id == Some(id);
+            if gone && for_good {
+                self.messages.remove(channel_id);
+            }
+            !gone
+        });
+        self.member_lists.remove(&id);
+        if for_good {
+            self.guild_members.remove(&id);
+            self.members.retain(|(guild, _), _| *guild != id);
+        }
+    }
+
+    /// Removes a deleted message, and remembers it.
+    fn forget_message(&mut self, channel_id: Snowflake, id: Snowflake) {
+        if let Some(buffer) = self.messages.get_mut(&channel_id) {
+            buffer.remove(id);
+        }
+        if self.gone.len() == GONE_KEPT {
+            self.gone.pop_front();
+        }
+        self.gone.push_back(id);
+    }
+
     fn note_ringing(&mut self, data: &Value) {
         if let Some(channel_id) = snowflake(data, "channel_id") {
             self.calls.entry(channel_id).or_default().ringing = crate::calls::ringing_in(data);
@@ -936,6 +1017,15 @@ impl State {
         // Streams belong to the session; those still wanted are created anew.
         events.extend(self.streams.drain().map(|(key, _)| StoreEvent::StreamUpdated(key)));
         self.session_id = data["session_id"].as_str().map(str::to_owned);
+        // What arrived in the last session does not reach the present any
+        // more. A channel not opened yet loads a page when it is; an old
+        // stretch above that would hide the gap between them.
+        self.messages.retain(|_, buffer| {
+            if !buffer.opened {
+                buffer.messages.retain(|message| message.send_state != SendState::Sent);
+            }
+            buffer.opened || !buffer.messages.is_empty()
+        });
         if let Ok(user) = serde_json::from_value::<User>(data["user"].clone()) {
             self.users.insert(user.id, user.clone());
             self.me = Some(user);
@@ -953,10 +1043,7 @@ impl State {
             let still: HashSet<Snowflake> = guilds.iter().filter_map(|guild| snowflake(guild, "id")).collect();
             let gone: Vec<Snowflake> = self.guilds.keys().copied().filter(|id| !still.contains(id)).collect();
             for id in gone {
-                self.guilds.remove(&id);
-                self.guild_order.retain(|guild| *guild != id);
-                self.channels.retain(|_, channel| channel.guild_id != Some(id));
-                self.member_lists.remove(&id);
+                self.forget_guild(id, true);
                 events.push(StoreEvent::GuildRemoved(id));
             }
             for guild in guilds {
@@ -1003,6 +1090,15 @@ impl State {
         self.merged_members(data);
 
         if let Some(channels) = data["private_channels"].as_array() {
+            // One closed (or a group left) on another device while we were
+            // away is in neither list.
+            let named: HashSet<Snowflake> = channels.iter().filter_map(|channel| snowflake(channel, "id")).collect();
+            self.unnamed_dms = self
+                .channels
+                .values()
+                .filter(|channel| channel.is_private() && !named.contains(&channel.id))
+                .map(|channel| channel.id)
+                .collect();
             for channel in channels {
                 if let Ok(mut channel) = serde_json::from_value::<Channel>(channel.clone()) {
                     self.resolve_recipients(&mut channel);
@@ -1013,6 +1109,8 @@ impl State {
         }
 
         if let Some(relationships) = data["relationships"].as_array() {
+            // All of them: one that ended while we were away is not here.
+            self.relationships.clear();
             for relationship in relationships {
                 if let Some(user) = relationship.get("user") {
                     self.upsert_user_from_value(user);
@@ -1321,6 +1419,7 @@ impl State {
             return;
         };
         let id = channel.id;
+        self.unnamed_dms.remove(&id);
         self.resolve_recipients(&mut channel);
         if let Some(existing) = self.channels.get(&id) {
             // Updates do not carry `last_message_id`, and thread updates do
@@ -1345,7 +1444,7 @@ impl State {
     }
 
     fn message_create(&mut self, data: &Value, events: &mut Vec<StoreEvent>) {
-        let Ok(message) = serde_json::from_value::<Message>(data.clone()) else {
+        let Ok(message) = Message::read(data) else {
             warn!("could not parse MESSAGE_CREATE");
             return;
         };
@@ -1359,16 +1458,21 @@ impl State {
             self.store_member(guild_id, message.author.id, member);
         }
 
+        // Your own message comes twice, from the gateway and as the answer to
+        // sending it: by the second time others may have written.
+        let last = self.channels.get(&channel_id).and_then(|channel| channel.last_message_id);
         let my_id = self.me.as_ref().map(|me| me.id);
         if my_id == Some(message.author.id) {
             // Sending marks the channel read.
-            self.read_states.insert(
-                channel_id,
-                ReadState {
-                    last_message_id: Some(id),
-                    mention_count: 0,
-                },
-            );
+            if last <= Some(id) {
+                self.read_states.insert(
+                    channel_id,
+                    ReadState {
+                        last_message_id: Some(id),
+                        mention_count: 0,
+                    },
+                );
+            }
         } else if self.mentions_me(&message) {
             self.read_states
                 .entry(channel_id)
@@ -1376,12 +1480,15 @@ impl State {
                 .mention_count += 1;
         }
 
+        let gone = self.gone.contains(&id);
         let buffer = self.messages.entry(channel_id).or_default();
         // The real message replaces the optimistic one shown while it sent.
         let replaced = nonce_str(&message.nonce)
             .and_then(|nonce| buffer.take_pending(&nonce))
             .filter(|pending| *pending != id);
-        if !buffer.is_detached() {
+        // The second time, the copy here may have reactions already, or the
+        // message may be deleted already.
+        if !buffer.is_detached() && !gone && buffer.get(id).is_none() {
             buffer.insert(message);
         }
         if let Some(pending) = replaced {
@@ -1391,12 +1498,14 @@ impl State {
             });
         }
         if let Some(channel) = self.channels.get_mut(&channel_id) {
-            channel.last_message_id = Some(id);
+            channel.last_message_id = channel.last_message_id.max(Some(id));
         }
-        events.push(StoreEvent::MessageAdded {
-            channel_id,
-            message_id: id,
-        });
+        if !gone {
+            events.push(StoreEvent::MessageAdded {
+                channel_id,
+                message_id: id,
+            });
+        }
         events.push(StoreEvent::ReadStateUpdated(channel_id));
     }
 
@@ -1448,18 +1557,18 @@ impl State {
 
         // A full message (e.g. link-preview embed completion) replaces the row.
         if data.get("author").is_some() {
-            if let Ok(mut message) = serde_json::from_value::<Message>(data.clone()) {
+            if let Ok(mut message) = Message::read(data) {
                 self.upsert_user(message.author.clone());
-                let buffer = self.messages.entry(channel_id).or_default();
-                // Updates omit reactions; keep the ones already counted.
-                if message.reactions.is_empty()
-                    && let Some(existing) = buffer.get(id)
-                {
-                    message.reactions = existing.reactions.clone();
-                }
                 // Do not let an edit of an old message outside the window in.
-                if buffer.get(id).is_some() {
-                    buffer.insert(message);
+                if let Some(buffer) = self.messages.get_mut(&channel_id) {
+                    buffer.update_with(id, |existing| {
+                        // Updates omit reactions; keep the ones already counted.
+                        if message.reactions.is_empty() {
+                            message.reactions = std::mem::take(&mut existing.reactions);
+                        }
+                        message.edits = std::mem::take(&mut existing.edits);
+                        *existing = message;
+                    });
                 }
             }
         } else {
@@ -1606,9 +1715,17 @@ impl State {
         }
     }
 
+    /// A page of history without the messages deleted while it was on its way.
+    fn without_gone(&self, mut messages: Vec<Message>) -> Vec<Message> {
+        messages.retain(|message| !self.gone.contains(&message.id));
+        messages
+    }
+
     pub fn load_history(&mut self, channel_id: Snowflake, messages: Vec<Message>) {
         self.note_authors(&messages);
+        let messages = self.without_gone(messages);
         let buffer = self.messages.entry(channel_id).or_default();
+        buffer.opened = true;
         buffer.extend(messages);
         // A history page is older-or-equal (scroll-back or the first page), so
         // the distant end to drop is the newest. This never fires on the first
@@ -1619,6 +1736,7 @@ impl State {
     /// Replaces a channel's window with the page around an older message.
     pub fn load_around(&mut self, channel_id: Snowflake, messages: Vec<Message>) {
         self.note_authors(&messages);
+        let messages = self.without_gone(messages);
         let newest = self
             .channels
             .get(&channel_id)
@@ -1633,6 +1751,7 @@ impl State {
     /// Discord may have more after it.
     pub fn load_newer(&mut self, channel_id: Snowflake, messages: Vec<Message>, full_page: bool) {
         self.note_authors(&messages);
+        let messages = self.without_gone(messages);
         self.messages
             .entry(channel_id)
             .or_default()
@@ -1871,8 +1990,14 @@ impl State {
             if let Ok(mut channel) = serde_json::from_value::<Channel>(channel.clone()) {
                 self.resolve_recipients(&mut channel);
                 self.index_recipients(&channel);
+                self.unnamed_dms.remove(&channel.id);
                 self.channels.insert(channel.id, channel);
             }
+        }
+        for id in std::mem::take(&mut self.unnamed_dms) {
+            self.channels.remove(&id);
+            self.messages.remove(&id);
+            events.push(StoreEvent::ChannelRemoved(id));
         }
 
         // Everyone in every voice channel now: who left while we were away is
@@ -1976,7 +2101,7 @@ impl Default for Store {
 
 impl Store {
     pub fn new() -> Self {
-        let (tx, _) = broadcast::channel(512);
+        let (tx, _) = broadcast::channel(EVENTS_KEPT);
         Self {
             inner: Arc::new(RwLock::new(State::default())),
             tx,
@@ -2052,15 +2177,14 @@ impl Store {
     /// nothing while the channel's window is on older messages, since the
     /// pending row would sit below a gap.
     pub fn add_pending(&self, channel_id: Snowflake, message: Message) {
-        let id = message.id;
-        {
+        let id = {
             let mut state = self.inner.write();
             let buffer = state.messages.entry(channel_id).or_default();
             if buffer.is_detached() {
                 return;
             }
-            buffer.insert_pending(message);
-        }
+            buffer.insert_pending(message)
+        };
         let _ = self.tx.send(StoreEvent::MessageAdded {
             channel_id,
             message_id: id,
@@ -2162,7 +2286,7 @@ mod tests {
         assert!(back.is_detached());
 
         // Live/newer growth drops the oldest, keeping the newest.
-        let mut live = MessageBuffer::default();
+        let mut live = MessageBuffer { opened: true, ..MessageBuffer::default() };
         live.extend(over.clone());
         live.cap_oldest();
         assert_eq!(live.messages().len(), MESSAGE_WINDOW);
@@ -2173,7 +2297,7 @@ mod tests {
 
         // Turned off, nothing is dropped.
         set_unload_distant(false);
-        let mut keep = MessageBuffer::default();
+        let mut keep = MessageBuffer { opened: true, ..MessageBuffer::default() };
         keep.extend(over);
         keep.cap_newest();
         keep.cap_oldest();
@@ -2261,6 +2385,215 @@ mod tests {
             state.channels[&Snowflake(30)].recipients.iter().flatten().map(|user| user.id.0).collect()
         });
         assert_eq!(now, [3, 2]);
+    }
+
+    fn ids(store: &Store, channel: u64) -> Vec<u64> {
+        store.read(|state| state.messages(Snowflake(channel)).iter().map(|message| message.id.0).collect())
+    }
+
+    fn general() -> Store {
+        let store = Store::new();
+        store.apply("READY", &json!({"user": {"id": "1", "username": "kyle"}, "guilds": []}));
+        store.apply(
+            "CHANNEL_CREATE",
+            &json!({"id": "10", "type": 0, "guild_id": "5", "name": "general", "position": 1}),
+        );
+        store
+    }
+
+    fn pending(id: u64, nonce: &str) -> Message {
+        let mut pending = parsed(id, 10);
+        pending.send_state = SendState::Sending;
+        pending.nonce = Some(json!(nonce));
+        pending
+    }
+
+    /// Kyle's session after 33 hours: 17,000 messages in 284 channels, nearly
+    /// all in channels never opened.
+    #[test]
+    fn a_channel_never_opened_keeps_a_screenful() {
+        let store = general();
+        for id in 1..=200 {
+            store.apply("MESSAGE_CREATE", &message(id, 10, "x"));
+        }
+        assert_eq!(ids(&store, 10), Vec::from_iter(171..=200));
+        // Opened, its messages stay.
+        store.load_history(Snowflake(10), (151..=200).map(|id| parsed(id, 10)).collect());
+        for id in 201..=300 {
+            store.apply("MESSAGE_CREATE", &message(id, 10, "x"));
+        }
+        assert_eq!(ids(&store, 10), Vec::from_iter(151..=300));
+        // An edit in a channel nothing is kept of makes no window for it.
+        store.apply("MESSAGE_UPDATE", &message(5, 11, "x"));
+        assert!(store.read(|state| !state.messages.contains_key(&Snowflake(11))));
+    }
+
+    /// READY after a session that could not be resumed: messages were missed.
+    /// The page loaded on opening the channel would sit below the old ones
+    /// with nothing to show for what is missing between them.
+    #[test]
+    fn a_new_session_drops_what_an_unopened_channel_had() {
+        let store = general();
+        store.apply("MESSAGE_CREATE", &message(1, 10, "x"));
+        store.add_pending(Snowflake(10), pending(2, "a"));
+        store.load_history(Snowflake(12), vec![parsed(3, 12)]);
+        store.apply("READY", &json!({"user": {"id": "1", "username": "kyle"}, "guilds": []}));
+        assert_eq!(ids(&store, 10), [2], "one being sent stays");
+        assert_eq!(ids(&store, 12), [3]);
+    }
+
+    #[test]
+    fn a_message_deleted_while_its_page_loads_stays_deleted() {
+        let store = general();
+        store.apply("MESSAGE_CREATE", &message(1, 10, "x"));
+        store.apply("MESSAGE_CREATE", &message(2, 10, "x"));
+        store.apply("MESSAGE_DELETE", &json!({"id": "2", "channel_id": "10"}));
+        store.apply("MESSAGE_DELETE_BULK", &json!({"ids": ["3"], "channel_id": "10"}));
+        // Pages Discord made before that.
+        store.load_history(Snowflake(10), vec![parsed(1, 10), parsed(2, 10)]);
+        assert_eq!(ids(&store, 10), [1]);
+        store.write(|state| state.load_newer(Snowflake(10), vec![parsed(2, 10), parsed(3, 10)], false));
+        assert_eq!(ids(&store, 10), [1]);
+        store.write(|state| state.load_around(Snowflake(10), vec![parsed(1, 10), parsed(3, 10)]));
+        assert_eq!(ids(&store, 10), [1]);
+    }
+
+    #[test]
+    fn a_message_edited_while_its_page_loads_stays_edited() {
+        let store = general();
+        store.apply("MESSAGE_CREATE", &message(1, 10, "old"));
+        let mut edit = message(1, 10, "new");
+        edit["edited_timestamp"] = json!("2026-11-12T00:01:00.000000+00:00");
+        store.apply("MESSAGE_UPDATE", &edit);
+        store.load_history(Snowflake(10), vec![parsed(1, 10)]);
+        assert_eq!(store.read(|state| state.messages(Snowflake(10))[0].content.clone()), "new");
+    }
+
+    /// This computer's clock is behind Discord's.
+    #[test]
+    fn a_message_being_sent_goes_last_whatever_the_clock_says() {
+        let store = general();
+        store.apply("MESSAGE_CREATE", &message(500, 10, "x"));
+        let mut events = store.subscribe();
+        store.add_pending(Snowflake(10), pending(100, "a"));
+        let Ok(StoreEvent::MessageAdded { message_id, .. }) = events.try_recv() else {
+            panic!("not told")
+        };
+        store.read(|state| {
+            let buffer = &state.messages[&Snowflake(10)];
+            assert!(buffer.messages().is_sorted_by_key(|message| message.id));
+            assert_eq!(buffer.get(message_id).unwrap().send_state, SendState::Sending);
+            assert_eq!(buffer.get(Snowflake(500)).unwrap().id, Snowflake(500));
+        });
+    }
+
+    /// Its id is made up here: marking the channel read up to it would tell
+    /// Discord so.
+    #[test]
+    fn a_message_not_sent_is_not_the_newest_of_its_channel() {
+        let store = general();
+        store.apply("MESSAGE_CREATE", &message(500, 10, "x"));
+        store.add_pending(Snowflake(10), pending(900, "a"));
+        store.set_send_state(Snowflake(10), "a", SendState::Failed);
+        store.read(|state| {
+            assert_eq!(state.last_message_id(Snowflake(10)), Some(Snowflake(500)));
+            assert!(!state.unread(Snowflake(10)));
+        });
+    }
+
+    /// Your message comes from the gateway, and once more as the answer to
+    /// sending it.
+    #[test]
+    fn the_answer_to_sending_undoes_nothing_that_came_before_it() {
+        let store = general();
+        let mine = message(20, 10, "hi");
+        store.apply("MESSAGE_CREATE", &mine);
+        store.apply(
+            "MESSAGE_REACTION_ADD",
+            &json!({"channel_id": "10", "message_id": "20", "user_id": "2", "emoji": {"id": null, "name": "x"}}),
+        );
+        let mut reply = message(21, 10, "hey");
+        reply["author"] = json!({"id": "2", "username": "ada"});
+        reply["mentions"] = json!([{"id": "1", "username": "kyle"}]);
+        store.apply("MESSAGE_CREATE", &reply);
+        store.apply("MESSAGE_CREATE", &mine);
+        store.read(|state| {
+            assert_eq!(state.messages(Snowflake(10))[0].reactions.len(), 1);
+            assert_eq!(state.channels[&Snowflake(10)].last_message_id, Some(Snowflake(21)));
+            assert_eq!(state.mention_count(Snowflake(10)), 1);
+            assert!(state.unread(Snowflake(10)));
+        });
+        // Removed at once by a moderation bot.
+        store.apply("MESSAGE_DELETE", &json!({"id": "20", "channel_id": "10"}));
+        store.apply("MESSAGE_CREATE", &mine);
+        assert_eq!(ids(&store, 10), [21]);
+    }
+
+    /// A field in a form this version does not know.
+    #[test]
+    fn a_message_that_cannot_all_be_read_still_shows() {
+        let store = general();
+        let mut odd = message(1, 10, "hello");
+        odd["embeds"] = json!([{"title": {"new": "form"}}]);
+        odd["mentions"] = json!([{"id": "2", "username": "ada"}]);
+        store.apply("MESSAGE_CREATE", &odd);
+        store.read(|state| {
+            let message = &state.messages(Snowflake(10))[0];
+            assert_eq!((message.content.as_str(), message.mentions.len(), message.embeds.len()), ("hello", 1, 0));
+        });
+        store.apply("MESSAGE_CREATE", &json!({"id": "2"}));
+        assert_eq!(ids(&store, 10), [1]);
+    }
+
+    #[test]
+    fn a_new_session_knows_which_friends_and_dms_are_gone() {
+        let store = Store::new();
+        let dm = |id: &str, who: &str| json!({"id": id, "type": 1, "recipient_ids": [who]});
+        let friend = |id: &str| json!({"id": id, "type": 1, "user_id": id});
+        let ready = |friends: Value, dms: Value| {
+            json!({"user": {"id": "1", "username": "kyle"}, "guilds": [],
+                "users": [{"id": "2", "username": "ada"}, {"id": "3", "username": "bo"}, {"id": "4", "username": "cy"}],
+                "relationships": friends, "private_channels": dms})
+        };
+        store.apply("READY", &ready(json!([friend("2"), friend("3")]), json!([dm("20", "2"), dm("30", "3"), dm("40", "4")])));
+        store.apply("READY", &ready(json!([friend("3")]), json!([dm("30", "3")])));
+        store.apply("READY_SUPPLEMENTAL", &json!({"lazy_private_channels": [dm("40", "4")]}));
+        store.read(|state| {
+            assert_eq!(state.relationships.len(), 1);
+            let mut left: Vec<u64> = state.channels.keys().map(|id| id.0).collect();
+            left.sort_unstable();
+            assert_eq!(left, [30, 40]);
+        });
+    }
+
+    #[test]
+    fn leaving_a_server_leaves_nothing_of_it() {
+        let store = Store::new();
+        let guild = json!({"id": "5", "name": "s", "channels": [{"id": "10", "type": 0, "name": "g"}],
+            "members": [{"user": {"id": "2", "username": "ada"}, "roles": []}]});
+        store.apply("GUILD_CREATE", &guild);
+        store.apply("MESSAGE_CREATE", &message(1, 10, "x"));
+        // An outage: it comes back by itself.
+        store.apply("GUILD_DELETE", &json!({"id": "5", "unavailable": true}));
+        store.apply("GUILD_CREATE", &guild);
+        assert_eq!(ids(&store, 10), [1]);
+        store.apply("GUILD_DELETE", &json!({"id": "5"}));
+        store.read(|state| {
+            assert!(state.messages.is_empty());
+            assert!(state.members.is_empty() && state.guild_members.is_empty());
+        });
+    }
+
+    #[test]
+    fn a_thread_is_muted_with_the_category_of_its_channel() {
+        let store = Store::new();
+        store.apply("GUILD_CREATE", &json!({"id": "5", "name": "s", "channels": [
+            {"id": "9", "type": 4, "name": "c"}, {"id": "10", "type": 0, "name": "g", "parent_id": "9"}],
+            "threads": [{"id": "11", "type": 11, "name": "t", "parent_id": "10"}]}));
+        assert!(!store.read(|state| state.is_muted(Snowflake(11))));
+        store.apply("USER_GUILD_SETTINGS_UPDATE", &json!({"guild_id": "5",
+            "channel_overrides": [{"channel_id": "9", "muted": true, "mute_config": null}]}));
+        assert!(store.read(|state| state.is_muted(Snowflake(11))));
     }
 
     #[test]
