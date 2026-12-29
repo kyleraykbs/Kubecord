@@ -24,6 +24,12 @@ thread_local! {
 const TAU_SECS: f64 = 0.05;
 /// Closer than this (pixels), the view is at its target.
 const ARRIVED: f64 = 0.5;
+/// The same for a glide to the end ([`glide_to_end`]), which goes further.
+const TO_END_TAU_SECS: f64 = 0.085;
+/// How long a glide to the end takes to come up to speed.
+const TO_END_START_SECS: f64 = 0.12;
+/// A glide to the end begins at most this many views away from it.
+const TO_END_VIEWS: f64 = 5.0;
 /// How long a glide aimed past the top waits there for older messages.
 const WAIT_AT_TOP_US: i64 = 1_000_000;
 
@@ -99,6 +105,8 @@ struct Glide {
     /// More loads above the top (the chat): a glide aimed past it carries
     /// on into what loads.
     past_top: bool,
+    /// Headed for the end, wherever that is by then, and for how long (s).
+    to_end: Option<f64>,
 }
 
 /// A view and its glide.
@@ -161,6 +169,50 @@ pub(crate) fn glide_by(scroll: &gtk::ScrolledWindow, steps: f64) -> bool {
     let step = wheel_step(adjustment.page_size());
     state.aimed = aim(from, steps, step, lower, highest, state.past_top);
     state.target = add_steps(from, steps, step, lower, highest);
+    state.to_end = None;
+    begin(scroll, &glide, state, gliding);
+    true
+}
+
+/// Glides `scroll` quickly to its end, and on to where the end moves
+/// meanwhile. False when it does not glide (the setting, or nothing to go).
+pub(crate) fn glide_to_end(scroll: &gtk::ScrolledWindow) -> bool {
+    let adjustment = scroll.vadjustment();
+    let page = adjustment.page_size();
+    let highest = adjustment.upper() - page;
+    if !wanted() || highest - adjustment.value() <= ARRIVED {
+        return false;
+    }
+    stop(scroll);
+    if highest - adjustment.value() > page * TO_END_VIEWS {
+        adjustment.set_value(highest - page * TO_END_VIEWS);
+    }
+    let glide = glide_of(scroll);
+    let mut state = glide.borrow_mut();
+    state.aimed = highest;
+    state.target = highest;
+    state.to_end = Some(0.0);
+    begin(scroll, &glide, state, false);
+    true
+}
+
+/// Whether `scroll` is on its way to its end ([`glide_to_end`]), and nothing
+/// else moved it since.
+pub(crate) fn gliding_to_end(scroll: &gtk::ScrolledWindow) -> bool {
+    let glide = glide_of(scroll);
+    let state = glide.borrow();
+    state.tick.is_some() && state.to_end.is_some() && !moved_by_another(state.last, scroll.vadjustment().value())
+}
+
+/// How much of `dt` a glide to the end uses after `going` seconds: little at
+/// first, and less than a wheel step's glide throughout.
+pub(crate) fn to_end_time(going: f64, dt: f64) -> f64 {
+    dt * (TAU_SECS / TO_END_TAU_SECS) * ((going + dt) / TO_END_START_SECS).clamp(0.1, 1.0)
+}
+
+/// Sets the glide in `state` going, unless it is (`gliding`).
+fn begin(scroll: &gtk::ScrolledWindow, glide: &Rc<RefCell<Glide>>, mut state: std::cell::RefMut<Glide>, gliding: bool) {
+    let adjustment = scroll.vadjustment();
     state.wait_until = None;
     state.generation += 1;
     if !gliding {
@@ -186,9 +238,22 @@ pub(crate) fn glide_by(scroll: &gtk::ScrolledWindow, steps: f64) -> bool {
             // The first frame moves by one frame's worth.
             let dt = state.frame_time.map_or(1.0 / 60.0, |before| (now - before) as f64 / 1_000_000.0);
             state.frame_time = Some(now);
+            let dt = match state.to_end {
+                Some(going) => {
+                    state.target = (adjustment.upper() - adjustment.page_size()).max(adjustment.lower());
+                    state.aimed = state.target;
+                    state.to_end = Some(going + dt);
+                    to_end_time(going, dt)
+                }
+                None => dt,
+            };
             let next = chase(adjustment.value(), state.target, dt);
             if (next - adjustment.value()).abs() > f64::EPSILON {
+                // Not held while others hear of it: they may ask about it.
+                state.last = next;
+                drop(state);
                 adjustment.set_value(next);
+                state = glide.borrow_mut();
             }
             state.last = adjustment.value();
             if (state.target - adjustment.value()).abs() < ARRIVED {
@@ -207,7 +272,6 @@ pub(crate) fn glide_by(scroll: &gtk::ScrolledWindow, steps: f64) -> bool {
             glib::ControlFlow::Continue
         }));
     }
-    true
 }
 
 /// Ends the glide under way where the view is now.
@@ -282,6 +346,25 @@ mod tests {
         assert_eq!(aim(start_from(true, -300.0, 0.0, -1.0), -1.0, 100.0, 0.0, 5000.0, true), -400.0);
         // Never past the bottom.
         assert_eq!(aim(4950.0, 1.0, 100.0, 0.0, 5000.0, true), 5000.0);
+    }
+
+    #[test]
+    fn a_glide_to_the_end_starts_gently_and_is_soon_there() {
+        for hz in [60.0, 120.0, 240.0] {
+            let (mut value, mut going, dt) = (0.0, 0.0, 1.0 / hz);
+            let mut fastest = 0.0_f64;
+            let mut first = None;
+            while 4000.0 - value > ARRIVED {
+                let next = chase(value, 4000.0, to_end_time(going, dt));
+                assert!(next > value && next <= 4000.0);
+                first.get_or_insert(next - value);
+                fastest = fastest.max(next - value);
+                value = next;
+                going += dt;
+                assert!(going < 1.0, "still {} away after a second at {hz} Hz", 4000.0 - value);
+            }
+            assert!(first.unwrap() < fastest / 1.5, "{first:?} of {fastest} at {hz} Hz");
+        }
     }
 
     #[test]

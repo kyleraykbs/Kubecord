@@ -1514,6 +1514,12 @@ button.kc-dm-close:focus-visible {
     opacity: 1;
 }
 
+/* Jump to the latest: drops out of sight once used. */
+.kc-present.kc-away {
+    opacity: 0;
+    transform: translateY(26px) scale(0.6);
+}
+
 /* Cards: people, chats and the like. Each has a faint ground of its own, a
    brighter one under the pointer, and the brightest when open. A card never
    changes its size: nothing around it moves. */

@@ -2232,3 +2232,12 @@ From one run's log of 2026-12-25/26 (it filled its 20 MB in a day, 124,812 of it
   and moves it over for the ×. Demo `card-hover` shows both hover states.
 - The × asks first unless you are friends (`ask_to_close_dm`, demo `close-dm`).
 - Something with nothing to show yet gets `list_loader`, not "Loading…".
+
+## Jump to the latest (2026-12-28)
+
+- The round button glides there (`smooth_scroll::glide_to_end`): at most five
+  views, gently at first, and on to wherever the end is by then. While it
+  does, the button stays away and no newer pages are asked for. The button
+  drops out (`kc-away`) and is hidden after. Demo `jump-down` checks it.
+- `flake.nix`: the dependencies' source names only `vendor/http2`. With all of
+  `src` each change to Kubecord rebuilt them (2.5 minutes a deploy).

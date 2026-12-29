@@ -240,6 +240,7 @@ popover.kc-popmenu > contents {{ animation: kc-menu-in {menu} {ease}; }}
 .kc-channel, list > row.activatable, .kc-search-result {{ transition: background-color {fade} ease; }}
 .kc-channel label.kc-channel-name, .kc-channel-chat {{ transition: opacity {fade} ease; }}
 .kc-dm-close {{ transition: opacity {fade} ease, background-color {quick} ease, color {quick} ease; }}
+.kc-present {{ transition: opacity {fade} ease, transform {menu} {ease}, background-color {quick} ease; }}
 .kc-dm-close-room {{ transition: min-width {quick} {ease}; }}
 .kc-drop-above, .kc-drop-below, .kc-drop-into {{ transition: box-shadow {quick} ease, background-color {quick} ease; }}
 ",

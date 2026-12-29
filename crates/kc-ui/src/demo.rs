@@ -2594,6 +2594,64 @@ impl AppState {
                 self.open_channel(general);
                 self.show_settings_page(&page["prefs-".len()..]);
             }
+            // `jump-down`: the button that jumps to the latest messages, from a
+            // long way up. Prints each frame, and FAULT where the view turns
+            // back, does not get there, or the button stays or never came.
+            "jump-down" => {
+                let older: Vec<kc_state::Message> = (0..200u64)
+                    .filter_map(|n| {
+                        let value = message(id_at((300 + n) * 3_600_000, n), 2 + n % 3, &format!("Older message {n}"));
+                        serde_json::from_value(value).ok()
+                    })
+                    .collect();
+                store.load_history(general.id, older);
+                self.open_channel(general);
+                let app = self.clone();
+                glib::spawn_future_local(async move {
+                    let wait = |ms| glib::timeout_future(Duration::from_millis(ms));
+                    wait(1500).await;
+                    let at = app.messages_scroll.vadjustment();
+                    let away = |at: &gtk::Adjustment| at.upper() - at.page_size() - at.value();
+                    let check = |what: &str, right: bool| println!("{}: {what}", if right { "jump-down" } else { "FAULT" });
+                    let button = app.chat.borrow().present.clone().expect("the button");
+                    check("no button at the bottom", !button.is_visible());
+                    // Until the page has settled, it goes back to the bottom.
+                    for _ in 0..20 {
+                        at.set_value(at.value() / 2.0);
+                        wait(500).await;
+                        if away(&at) > 1000.0 {
+                            break;
+                        }
+                    }
+                    check("the button is there", button.is_visible() && !button.has_css_class("kc-away"));
+                    println!("jump-down: from {:.0} away, a view is {:.0}", away(&at), at.page_size());
+                    button.emit_clicked();
+                    check("the button goes at once", button.has_css_class("kc-away") && button.is_visible());
+                    let mut last = away(&at);
+                    let mut back = false;
+                    let mut steps = 0;
+                    for _ in 0..70 {
+                        wait(16).await;
+                        let now = away(&at);
+                        back |= now > last + 1.0;
+                        steps += u32::from((now - last).abs() > 0.5);
+                        println!("jump-down: {now:.0} away");
+                        last = now;
+                    }
+                    check("never turned back", !back);
+                    check("glided there", steps > 8 && last < 1.0);
+                    check("the button stays away", !button.is_visible() && app.chat.borrow().at_bottom);
+                    // Turned back by the wheel on the way.
+                    at.set_value(at.value() / 2.0);
+                    wait(500).await;
+                    button.emit_clicked();
+                    wait(120).await;
+                    crate::smooth_scroll::glide_by(&app.messages_scroll, -2.0);
+                    wait(900).await;
+                    check("the wheel takes over", away(&at) > 100.0 && button.is_visible() && !button.has_css_class("kc-away"));
+                    println!("jump-down: done");
+                });
+            }
             // `smooth-scroll`: the chat glides up three wheel steps; prints
             // where the view is each frame (a run of values, not one jump).
             "smooth-scroll" => {

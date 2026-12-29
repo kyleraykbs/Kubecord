@@ -92,7 +92,7 @@ pub(crate) struct ChatView {
     /// short of the present.
     newer_loading: bool,
     /// "Jump to Present", shown while the window stops short of the present.
-    present: Option<gtk::Button>,
+    pub(crate) present: Option<gtk::Button>,
     /// A message to jump to once this channel's first page of history is in
     /// (set when a notification opens a channel that is still loading).
     pending_jump: Option<(Snowflake, Snowflake)>,
@@ -482,6 +482,8 @@ impl AppState {
         present.set_valign(gtk::Align::End);
         present.set_margin_bottom(12);
         present.set_margin_end(16);
+        present.add_css_class("kc-present");
+        present.add_css_class("kc-away");
         present.set_visible(false);
         let app = self.clone();
         present.connect_clicked(move |_| {
@@ -490,11 +492,14 @@ impl AppState {
                 .borrow()
                 .channel
                 .is_some_and(|channel| app.detached(channel));
+            let glides = crate::smooth_scroll::glide_to_end(&app.messages_scroll);
             if detached {
+                // The newest page takes the place of these as it comes.
                 app.jump_to_present();
-            } else {
+            } else if !glides {
                 app.scroll_to_bottom();
             }
+            app.update_present();
         });
         self.message_overlay.add_overlay(&present);
         self.chat.borrow_mut().present = Some(present);
@@ -595,7 +600,10 @@ impl AppState {
             }
             app.chat.borrow_mut().pin = None;
             let adjustment = app.messages_scroll.vadjustment();
-            if app.chat.borrow().at_bottom && !app.gliding_up() {
+            if app.chat.borrow().at_bottom
+                && !app.gliding_up()
+                && !crate::smooth_scroll::gliding_to_end(&app.messages_scroll)
+            {
                 adjustment.set_value(adjustment.upper() - adjustment.page_size());
             }
         });
@@ -855,9 +863,35 @@ impl AppState {
         };
         // Shown whenever scrolled up at all, or when the window has slid away
         // from the present (so the latest is one click away either way).
-        let show = channel.is_some_and(|channel| !at_bottom || self.detached(channel));
-        if let Some(button) = &self.chat.borrow().present {
-            button.set_visible(show);
+        let show = channel.is_some_and(|channel| !at_bottom || self.detached(channel))
+            && !crate::smooth_scroll::gliding_to_end(&self.messages_scroll);
+        let Some(button) = self.chat.borrow().present.clone() else {
+            return;
+        };
+        if show == button.can_target() && show == !button.has_css_class("kc-away") {
+            return;
+        }
+        // It comes up and drops away (style.rs), and takes no click then.
+        button.set_can_target(show);
+        if show {
+            button.set_visible(true);
+            // Once it has been styled as away, or there is no way to go.
+            button.add_tick_callback(|button, _| {
+                if button.can_target() {
+                    button.remove_css_class("kc-away");
+                }
+                glib::ControlFlow::Break
+            });
+        } else {
+            button.add_css_class("kc-away");
+            let button = button.downgrade();
+            glib::timeout_add_local_once(std::time::Duration::from_millis(400), move || {
+                if let Some(button) = button.upgrade()
+                    && !button.can_target()
+                {
+                    button.set_visible(false);
+                }
+            });
         }
     }
 
@@ -867,7 +901,11 @@ impl AppState {
         let Some(channel_id) = self.chat.borrow().channel else {
             return;
         };
-        if self.chat.borrow().newer_loading || !self.detached(channel_id) {
+        if self.chat.borrow().newer_loading
+            || !self.detached(channel_id)
+            // On the way to the newest page itself.
+            || crate::smooth_scroll::gliding_to_end(&self.messages_scroll)
+        {
             return;
         }
         let Some(newest_shown) = self.chat.borrow().rows.last().map(|entry| entry.id) else {
