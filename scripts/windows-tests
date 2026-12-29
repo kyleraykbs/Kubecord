@@ -77,10 +77,16 @@ check() {
     shift 2
     wanted "$name" || return 0
     export WINEPREFIX=$out/p-$name note=$out/$name.note log=$out/$name.txt
-    cp -r "$out/$base" "$WINEPREFIX"
     : > "$note"
-    faults=$("$@" 2>> "$log")
+    if cp -r "$out/$base" "$WINEPREFIX" 2> /dev/null; then
+        faults=$("$@" 2>> "$log")
+    else
+        faults="no room for a Windows folder: is the disk full?"
+    fi
     wineserver -k 2> /dev/null; wineserver -w
+    # Not kept till the end: all of them are many gigabytes, and on a full
+    # disk every check after fails without a word.
+    rm -rf "${WINEPREFIX:?}"
     if [ -n "$faults" ]; then
         printf 'FAIL %-15s %3d s  %s\n%s\n' "$name" $((SECONDS - began)) "$(cat "$note")" "$(sed 's/^/       /' <<< "$faults")"
         touch "$out/failed"
