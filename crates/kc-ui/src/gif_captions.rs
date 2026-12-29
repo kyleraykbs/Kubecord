@@ -38,6 +38,21 @@ thread_local! {
     static UNREADABLE: RefCell<HashSet<String>> = RefCell::new(HashSet::new());
     /// There is no Tesseract: not tried again until the next start.
     static CANNOT: Cell<bool> = const { Cell::new(false) };
+    /// Asked to wait: nothing more is loaded or read.
+    static PAUSED: Cell<bool> = const { Cell::new(false) };
+}
+
+pub(crate) fn paused() -> bool {
+    PAUSED.get()
+}
+
+/// Stops after the one being read, or lets it go on: the picker then asks
+/// for the next.
+pub(crate) fn set_paused(paused: bool) {
+    PAUSED.set(paused);
+    if paused {
+        WAITING.take();
+    }
 }
 
 /// `told` hears of every GIF read from now on.
@@ -73,7 +88,7 @@ pub(crate) fn idle() -> bool {
 
 /// Reads the favourite `gif`, whose file is at `path`, when its turn comes.
 pub(crate) fn read_later(gif: &Gif, path: &Path) {
-    if !unread(gif) {
+    if paused() || !unread(gif) {
         return;
     }
     let key = crate::gif_search::key(gif);
@@ -85,6 +100,11 @@ pub(crate) fn read_later(gif: &Gif, path: &Path) {
     if !READING.replace(true) {
         glib::spawn_future_local(async {
             while let Some((gif, path)) = WAITING.with_borrow_mut(VecDeque::pop_front) {
+                // Paused and resumed while it was being read, it came twice.
+                if !unread(&gif) {
+                    tell(&gif);
+                    continue;
+                }
                 match gtk::gio::spawn_blocking(move || read(&path)).await {
                     Ok(Ok(caption)) => {
                         crate::gif_search::set_caption(&gif, caption);

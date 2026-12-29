@@ -2309,7 +2309,27 @@ impl AppState {
         turning.set_size_request(16, 16);
         line.append(&turning);
         let progress_text = label("", &["caption", "dim-label"]);
+        progress_text.set_xalign(0.0);
+        progress_text.set_hexpand(true);
         line.append(&progress_text);
+        let pause = crate::widgets::icon_button("media-playback-pause-symbolic", "Pause");
+        pause.add_css_class("kc-gif-pause");
+        pause.set_valign(gtk::Align::Center);
+        crate::gif_captions::set_paused(self.capture.borrow().gif_captions_paused);
+        let app = Rc::downgrade(self);
+        pause.connect_clicked(move |_| {
+            let Some(app) = app.upgrade() else { return };
+            let paused = !crate::gif_captions::paused();
+            crate::gif_captions::set_paused(paused);
+            app.update_prefs(|prefs| prefs.gif_captions_paused = paused);
+            app.read_more_gifs();
+            GIF_NONE.with_borrow(|none| {
+                if let Some(none) = none {
+                    none.set_text(no_gif_text());
+                }
+            });
+        });
+        line.append(&pause);
         reading.append(&line);
         let progress = gtk::ProgressBar::new();
         reading.append(&progress);
@@ -2318,7 +2338,7 @@ impl AppState {
         // Over the grid's foot: nothing moves as it comes and goes.
         reading.add_css_class("kc-gif-reading");
         reading.set_valign(gtk::Align::End);
-        GIF_READING.set(Some((reading.clone(), progress_text, progress)));
+        GIF_READING.set(Some(GifReading { row: reading.clone(), turning, text: progress_text, pause, progress }));
         let app = Rc::downgrade(self);
         crate::gif_captions::watch(move |gif| {
             if let Some(app) = app.upgrade() {
@@ -2670,7 +2690,7 @@ impl AppState {
     /// Has the caption of `gif` read, from the file it plays from.
     fn read_gif(self: &Rc<Self>, gif: &kc_http::Gif) {
         let media = if gif.src.is_empty() { &gif.gif_src } else { &gif.src };
-        if media.is_empty() || !crate::gif_captions::unread(gif) {
+        if media.is_empty() || crate::gif_captions::paused() || !crate::gif_captions::unread(gif) {
             return;
         }
         let read = gif.clone();
@@ -2690,7 +2710,7 @@ impl AppState {
     /// those further down too, each loaded when the last is done.
     fn read_more_gifs(self: &Rc<Self>) {
         self.show_gif_reading();
-        if !self.gif_favorites_open() || !crate::gif_captions::idle() {
+        if !self.gif_favorites_open() || crate::gif_captions::paused() || !crate::gif_captions::idle() {
             return;
         }
         let next = crate::gif_favorites::with(|cache| {
@@ -2701,16 +2721,24 @@ impl AppState {
         }
     }
 
-    /// Shows how many favourites were read, while some are not.
+    /// Shows how many favourites were read, while some are not: paused too,
+    /// so that it can go on.
     fn show_gif_reading(&self) {
         let (total, left) = crate::gif_favorites::with(|cache| {
             let gifs = cache.unwrap_or_default();
             (gifs.len(), gifs.iter().filter(|gif| crate::gif_captions::unread(gif)).count())
         });
         GIF_READING.with_borrow(|reading| {
-            if let Some((row, text, progress)) = reading {
+            if let Some(GifReading { row, turning, text, pause, progress }) = reading {
+                let paused = crate::gif_captions::paused();
                 row.set_visible(left > 0 && GIF_TAB.with(std::cell::Cell::get));
-                text.set_text(&format!("Reading captions, {} of {total}", total - left));
+                turning.set_visible(!paused);
+                let doing = if paused { "Captions paused" } else { "Reading captions" };
+                text.set_text(&format!("{doing}, {} of {total}", total - left));
+                let (icon, does) =
+                    if paused { ("media-playback-start-symbolic", "Resume") } else { ("media-playback-pause-symbolic", "Pause") };
+                pause.set_icon_name(icon);
+                pause.set_tooltip_text(Some(does));
                 progress.set_fraction((total - left) as f64 / total.max(1) as f64);
             }
         });
@@ -2910,6 +2938,39 @@ impl AppState {
             crate::gif_favorites::set_all(favorites);
             app.load_gifs(String::new());
         });
+        // KUBECORD_GIF_PAUSE: whether it stops, stays so after a restart (run
+        // it twice with the same folders), and goes on.
+        if std::env::var_os("KUBECORD_GIF_PAUSE").is_some() {
+            glib::spawn_future_local(async move {
+                let wait = |ms| glib::timeout_future(Duration::from_millis(ms));
+                let press = || GIF_READING.with_borrow(|reading| reading.as_ref().map(|reading| reading.pause.clone())).unwrap().emit_clicked();
+                let read = || gifs.iter().filter(|gif| !crate::gif_captions::unread(gif)).count();
+                let shows = || {
+                    GIF_READING.with_borrow(|reading| {
+                        let reading = reading.as_ref().unwrap();
+                        format!("{:?}, shown {}", reading.text.text(), reading.row.is_mapped())
+                    })
+                };
+                wait(5000).await;
+                eprintln!("gif-pause: starts paused {}, {}", crate::gif_captions::paused(), shows());
+                if !crate::gif_captions::paused() {
+                    press();
+                    // The one being read ends.
+                    wait(2500).await;
+                }
+                let before = read();
+                wait(3000).await;
+                eprintln!("gif-pause: paused: {before} then {} of {}, {}", read(), gifs.len(), shows());
+                if std::env::var("KUBECORD_GIF_PAUSE").as_deref() == Ok("resume") {
+                    press();
+                    wait(5000).await;
+                    eprintln!("gif-pause: resumed: {}, {}", read(), shows());
+                }
+                wait(1000).await;
+                eprintln!("gif-pause: end");
+            });
+            return;
+        }
         let started = std::time::Instant::now();
         // How long the window was held up, while reading and after: the same
         // GIFs play in both.
@@ -3396,7 +3457,7 @@ thread_local! {
     /// The picker's loading spinner, shown while a fetch is in flight.
     /// Shown when no favourite answers what was typed.
     /// How far reading the captions has come: the row, its text and bar.
-    static GIF_READING: std::cell::RefCell<Option<(gtk::Box, gtk::Label, gtk::ProgressBar)>> = const { std::cell::RefCell::new(None) };
+    static GIF_READING: std::cell::RefCell<Option<GifReading>> = const { std::cell::RefCell::new(None) };
     static GIF_NONE: std::cell::RefCell<Option<gtk::Label>> = const { std::cell::RefCell::new(None) };
     static GIF_SPINNER: std::cell::RefCell<Option<libadwaita::Spinner>> = const { std::cell::RefCell::new(None) };
 }
@@ -3477,6 +3538,15 @@ impl GifGrid {
     }
 }
 
+/// How far reading the captions of the favourites has come.
+struct GifReading {
+    row: gtk::Box,
+    turning: libadwaita::Spinner,
+    text: gtk::Label,
+    pause: gtk::Button,
+    progress: gtk::ProgressBar,
+}
+
 /// Says that no favourite answers the search, or stops saying it.
 fn show_no_gif(show: bool) {
     GIF_NONE.with_borrow(|none| {
@@ -3489,7 +3559,9 @@ fn show_no_gif(show: bool) {
 
 fn no_gif_text() -> &'static str {
     let reading = crate::gif_favorites::with(|cache| cache.unwrap_or_default().iter().any(crate::gif_captions::unread));
-    if reading {
+    if reading && crate::gif_captions::paused() {
+        "Nothing among those read so far.\nReading captions is paused."
+    } else if reading {
         "Nothing yet. Captions are still being read:\nwhat matches shows up here."
     } else {
         "No favorite matches.\nRight-click one to give it words of your own."

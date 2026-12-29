@@ -2434,6 +2434,8 @@ time tries again, or measures how long it really took.
   that lasts no time (every still WebP). `stills.rs` picks frames by their
   times itself. Its ignored test reads a whole folder (`KC_STILLS_DIR`): try
   it on copies of a real cache, still pictures too, on the packaged GStreamer.
+- Its bar has Pause (`gif_captions_paused` in the settings, so it stays so).
+  Paused, nothing further down is loaded either, and the bar stays to go on.
 - `KUBECORD_DEMO=gif-words` with `KUBECORD_GIF_DIR` and `KUBECORD_GIF_FIND`
   checks it all, and tells how long the window was held up meanwhile.
 

@@ -1577,6 +1577,15 @@ button.kc-ring-button:active {
     background-color: @popover_bg_color;
     box-shadow: 0 1px 6px alpha(black, 0.4);
 }
+.kc-gif-pause {
+    min-width: 26px;
+    min-height: 26px;
+    padding: 0;
+    background-color: alpha(@window_fg_color, 0.1);
+}
+.kc-gif-pause:hover {
+    background-color: alpha(@window_fg_color, 0.18);
+}
 /* A text view puts a picture's bottom on the text's baseline, and the line
    grew by what was taller than its letters. This one reaches under the
    baseline as far as letters do. */
