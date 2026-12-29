@@ -161,6 +161,20 @@ pub(crate) fn set_24_hour(enabled: bool) {
     USE_24_HOUR.store(enabled, Ordering::Relaxed);
 }
 
+/// `text` without the backslashes that keep a sign from being markdown:
+/// Discord reads the titles of embeds as markdown too.
+fn unescaped(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut signs = text.chars().peekable();
+    while let Some(sign) = signs.next() {
+        match signs.next_if(|next| sign == '\\' && next.is_ascii_punctuation()) {
+            Some(kept) => out.push(kept),
+            None => out.push(sign),
+        }
+    }
+    out
+}
+
 /// A time of day as the clock setting shows it: `5:58 PM` or `17:58`
 /// (with `seconds`, `5:58:07 PM` or `17:58:07`).
 fn clock_text(hour: u32, minute: u32, second: Option<u32>, use_24_hour: bool) -> String {
@@ -1923,7 +1937,7 @@ impl AppState {
             heading.set_xalign(0.0);
             heading.set_wrap(true);
             heading.set_wrap_mode(gtk::pango::WrapMode::WordChar);
-            let escaped = glib::markup_escape_text(title);
+            let escaped = glib::markup_escape_text(&unescaped(title));
             match embed.url.as_deref() {
                 Some(url) => heading.set_markup(&format!(
                     "<a href=\"{}\"><b>{escaped}</b></a>",
@@ -1944,7 +1958,7 @@ impl AppState {
             body.append(&text);
         }
         for field in &embed.fields {
-            let name = label(&field.name, &["caption-heading"]);
+            let name = label(&unescaped(&field.name), &["caption-heading"]);
             name.set_margin_top(4);
             body.append(&name);
             if let Some(value) = self.text_widget(&field.value, guild, state) {
@@ -2040,6 +2054,12 @@ impl AppState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn titles_lose_the_backslashes_of_markdown() {
+        assert_eq!(super::unescaped(r"Im sick\(irl\) of \_it\_"), "Im sick(irl) of _it_");
+        assert_eq!(super::unescaped(r"C:\Users \\ \"), r"C:\Users \ \");
+    }
 
     #[test]
     fn media_fits_inside_the_preview_box() {

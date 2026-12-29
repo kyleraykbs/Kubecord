@@ -212,7 +212,7 @@ mod cleared {
     }
 }
 
-/// Its size inside, and what making cards may take of a frame.
+/// Its size inside with text of the usual size, and what making cards may take of a frame.
 const SIZE: (i32, i32) = (468, 568);
 const CARDS_BUDGET: std::time::Duration = std::time::Duration::from_millis(5);
 
@@ -309,11 +309,17 @@ impl AppState {
         // As large as this whatever comes into it: when it grew with its
         // cards its window moved, seen on Windows as a jump.
         let room = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        room.set_size_request(SIZE.0, SIZE.1);
         let fixed = gtk::Overlay::new();
         fixed.set_child(Some(&room));
         fixed.add_overlay(&content);
         popover.set_child(Some(&fixed));
+        // Larger with larger text, and never too narrow for its first row
+        // (with the filter, which only Mentions has).
+        let larger = crate::interface_size::text_scale();
+        let (_, row, _, _) = header.measure(gtk::Orientation::Horizontal, -1);
+        let wide = ((f64::from(SIZE.0) * larger) as i32).max(row);
+        let tall = ((f64::from(SIZE.1) * larger) as i32).min(self.window.height() - 100).max(SIZE.1);
+        room.set_size_request(wide, tall);
 
         let inbox = Rc::new(Inbox {
             filling: Cell::new(0),

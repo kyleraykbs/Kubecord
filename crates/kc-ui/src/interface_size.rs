@@ -91,8 +91,18 @@ fn outer(size: i32, scale: f64) -> i32 {
 /// large.
 fn smallest(text: f64) -> (i32, i32) {
     let (width, height) = (860, 440);
-    let larger = (text / 16.0).max(1.0);
+    let larger = larger(text);
     ((f64::from(width) * larger) as i32, (f64::from(height) * larger) as i32)
+}
+
+fn larger(text: f64) -> f64 {
+    (text / 16.0).max(1.0)
+}
+
+/// How many times larger than usual the system's text is, at least 1: what
+/// has a size of its own and text in it needs as much more room.
+pub(crate) fn text_scale() -> f64 {
+    larger(text_pixels())
 }
 
 /// The size of the system's text in pixels.
