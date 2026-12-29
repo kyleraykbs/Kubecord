@@ -807,6 +807,7 @@ impl AppState {
                 let button = gtk::Button::new();
                 button.add_css_class("flat");
                 button.add_css_class("kc-channel");
+                button.add_css_class("kc-member");
                 if status == "offline" {
                     button.add_css_class("kc-muted");
                 }

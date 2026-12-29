@@ -951,7 +951,7 @@ impl AppState {
         members_count_label.set_margin_start(14);
         members_count_label.set_margin_bottom(2);
 
-        let members_box = crate::long_list::long_box(1);
+        let members_box = crate::long_list::long_box(3);
         members_box.set_margin_bottom(8);
         members_box.set_margin_start(8);
         members_box.set_margin_end(8);

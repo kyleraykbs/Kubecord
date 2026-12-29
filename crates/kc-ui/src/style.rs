@@ -1766,6 +1766,29 @@ button.kc-dm-close:focus-visible {
 .kc-dm-row > button.kc-channel:not(.kc-selected):active {
     background-color: alpha(@window_fg_color, 0.13);
 }
+/* The member list: the same cards. All equally high, with a status under the
+   name or without (which the room left for those to come counts on too). */
+button.kc-member {
+    border-radius: 10px;
+    padding: 4px 8px;
+    background-color: alpha(@window_fg_color, 0.035);
+}
+button.kc-member > box {
+    min-height: 2.75em;
+}
+button.kc-member:hover {
+    background-color: alpha(@window_fg_color, 0.075);
+}
+button.kc-member:active {
+    background-color: alpha(@window_fg_color, 0.13);
+}
+/* Offline: the person is faint, their card is as the others. */
+button.kc-member.kc-muted {
+    opacity: 1;
+}
+button.kc-member.kc-muted > box {
+    opacity: 0.45;
+}
 /* Places above the chats (Friends, Message Requests): sunk rather than
    raised, to be told from people. */
 button.kc-channel.kc-place {
