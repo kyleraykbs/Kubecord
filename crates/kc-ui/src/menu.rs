@@ -665,6 +665,7 @@ impl AppState {
                 )
             })
             .unwrap_or((false, false));
+        let watching = watching || self.voice_demo.borrow().as_ref().is_some_and(|demo| demo.watching == Some(user_id));
         let popover = gtk::Popover::new();
         self.anchor_popover(&popover, anchor, x, y);
         let menu = gtk::Box::new(gtk::Orientation::Vertical, 2);
