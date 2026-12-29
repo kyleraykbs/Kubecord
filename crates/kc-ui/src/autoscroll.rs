@@ -431,7 +431,7 @@ pub(crate) fn drive(scroll: &gtk::ScrolledWindow, distance: f64) -> bool {
     started
 }
 
-/// For tests: how far `scroll` was moved this way so far, while it is.
+/// How far `scroll` was moved this way so far, while it is.
 pub(crate) fn travelled(scroll: &gtk::ScrolledWindow) -> Option<f64> {
     SESSION.with_borrow(|session| session.as_ref().filter(|session| session.scroll == *scroll).map(|session| session.travelled))
 }

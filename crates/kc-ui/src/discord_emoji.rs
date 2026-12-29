@@ -424,7 +424,8 @@ impl AppState {
     }
 
     fn refresh_emoji_map(self: &Rc<Self>) {
-        if DISCOVERING.replace(true) {
+        // A test must not depend on when Discord answers, or whether.
+        if std::env::var_os("KUBECORD_NO_EMOJI_LOOKUP").is_some() || DISCOVERING.replace(true) {
             return;
         }
         crate::video_setup::spawn_local(self, discover(), |app, result| {
@@ -452,7 +453,15 @@ impl AppState {
     /// Re-renders what shows emoji: the open channel and the people lists.
     fn redraw_for_emoji(self: &Rc<Self>) {
         GENERATION.set(GENERATION.get().wrapping_add(1));
-        self.redraw_times();
+        // Not under someone reading further up or scrolling: that would end
+        // it, and lose their place. New rows have the new emoji.
+        let at = self.messages_scroll.vadjustment();
+        let reading = at.upper() - at.page_size() - at.value() > 1.0
+            || crate::autoscroll::travelled(&self.messages_scroll).is_some()
+            || crate::smooth_scroll::glide_state(&self.messages_scroll).is_some();
+        if !reading {
+            self.redraw_times();
+        }
         self.remake_members();
         self.render_user_bar();
         self.queue_composer_emoji();

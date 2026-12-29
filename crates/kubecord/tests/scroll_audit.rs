@@ -62,6 +62,7 @@ fn demo(name: &str, hz: u32, settings: &[(&str, &str)]) {
         .env("WAYLAND_DISPLAY", &socket)
         .env("GDK_BACKEND", "wayland")
         .env("KUBECORD_DEMO", name)
+        .env("KUBECORD_NO_EMOJI_LOOKUP", "1")
         .env("XDG_CONFIG_HOME", &scratch)
         .env("XDG_CACHE_HOME", &scratch)
         .env("XDG_DATA_HOME", &scratch)
