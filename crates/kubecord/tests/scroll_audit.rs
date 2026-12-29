@@ -154,3 +154,9 @@ fn a_narrow_window_fits() {
 fn a_folder_opens_where_it_is() {
     demo("rail-folder", 60, &[]);
 }
+
+/// Scrolling the member list brings everyone, a hundred at a time.
+#[test]
+fn members_come_as_their_list_is_scrolled() {
+    demo("members-scroll", 60, &[]);
+}

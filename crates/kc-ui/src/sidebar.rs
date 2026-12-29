@@ -1599,6 +1599,7 @@ impl AppState {
             let had_any = !session.subscribed_guilds.is_empty() || !session.subscribed.is_empty();
             session.subscribed_guilds.clear();
             session.subscribed.clear();
+            session.member_ranges.clear();
             if !had_any || session.dm_mode {
                 return;
             }

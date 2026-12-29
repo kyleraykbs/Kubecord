@@ -1570,9 +1570,10 @@ impl AppState {
                     let text = std::env::var("KUBECORD_SEARCH_TYPE").unwrap_or_else(|_| "fr".to_owned());
                     app.search_entry.set_text(&text);
                     app.search_entry.set_position(-1);
+                    app.search_entry.connect_changed(|entry| eprintln!("demo: the search box says {:?}", entry.text()));
                     glib::timeout_add_local_once(Duration::from_millis(1200), move || {
                         let Ok(path) = std::env::var("KUBECORD_SCREENSHOT") else { return };
-                        let popover = app.search_entry.last_child().and_downcast::<gtk::Popover>();
+                        let popover = app.search_entry.parent().and_then(|around| around.last_child()).and_downcast::<gtk::Popover>();
                         match popover {
                             Some(popover) if popover.is_visible() => {
                                 let path = format!("{path}.menu.png");
@@ -2643,8 +2644,33 @@ impl AppState {
             // `leaks`: see there.
             "leaks" => self.demo_leaks(&store, (GENERAL, DM, ADA)),
             // `narrow`: see there.
+            "embed-parts" => {
+                // A link whose preview is made of components, as sites like
+                // fixsteamcommunity.com send. KUBECORD_DEMO_PICTURE: its GIF.
+                let mut posted = message(id_at(1_000, 60), 2, "https://example.org/post/1");
+                let picture = std::env::var("KUBECORD_DEMO_PICTURE").unwrap_or_default();
+                posted["embeds"] = json!([{"type": "components", "url": "https://example.org/post/1", "components": [
+                    {"type": 17, "accent_color": 0x66c0f4, "components": [
+                        {"type": 10, "content": "### [stargate: updated](https://example.org/1)\nBy [somebody](https://example.org/2)\n\nCollection - 8 items\n\nAn up-to-date version, temporary until the first one is updated.\n\nContent Type: [Addon](https://example.org/3)"},
+                        {"type": 12, "items": [{"media": {"url": picture, "proxy_url": picture, "width": 268, "height": 268, "content_type": "image/gif"}, "description": null, "spoiler": false}]},
+                        {"type": 14, "divider": true, "spacing": 1},
+                        {"type": 1, "components": [{"type": 2, "style": 5, "label": "Open on Steam", "url": "https://example.org/4"},
+                                                   {"type": 2, "style": 1, "label": "Not shown", "custom_id": "x"}]},
+                        {"type": 10, "content": "-# FxSteam by Rocks"}
+                    ]}]}]);
+                store.apply("MESSAGE_CREATE", &posted);
+                if let Some(general) = channel(GENERAL) {
+                    self.open_channel(general);
+                }
+            }
             "narrow" => self.demo_narrow(&store, GENERAL, DM),
             "rail-folder" => self.demo_rail_folder(&store),
+            "members-scroll" => {
+                if let Some(general) = channel(GENERAL) {
+                    self.open_channel(general);
+                }
+                self.demo_members_scroll(&store, GUILD, GENERAL);
+            }
             // `threads-…`: see there.
             mode if mode.starts_with("threads") => self.demo_threads(&store, mode, (GUILD, GENERAL, DM)),
             // `channel-list`: see `channel_list_audit`.

@@ -1734,6 +1734,9 @@ impl AppState {
         guild: Option<Snowflake>,
         state: &State,
     ) -> Option<gtk::Widget> {
+        if !embed.components.is_empty() {
+            return self.embed_components(embed, guild, state);
+        }
         let kind = embed.kind.as_deref().unwrap_or("rich");
         let media_of = |media: &Option<EmbedMedia>| -> Option<(String, u32, u32)> {
             let media = media.as_ref()?;

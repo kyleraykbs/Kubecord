@@ -9,7 +9,7 @@ use gtk::prelude::*;
 use libadwaita as adw;
 use kc_core::Snowflake;
 use kc_http::cdn;
-use kc_state::{Attachment, Message, State};
+use kc_state::{Attachment, Embed, Message, State};
 use serde_json::Value;
 
 use crate::interactions::{Outcome, Waiting};
@@ -120,14 +120,24 @@ impl AppState {
             message_id: message.id,
             flags: message.flags,
         };
+        self.components_column(&message.components, &owner, guild, state)
+    }
+
+    /// A link's preview made of components (nothing in it asks an app).
+    pub(crate) fn embed_components(self: &Rc<Self>, embed: &Embed, guild: Option<Snowflake>, state: &State) -> Option<gtk::Widget> {
+        let nobody = Owner { application_id: Snowflake::new(0), message_id: Snowflake::new(0), flags: 0 };
+        self.components_column(&embed.parts(), &nobody, guild, state)
+    }
+
+    fn components_column(self: &Rc<Self>, components: &[Value], owner: &Owner, guild: Option<Snowflake>, state: &State) -> Option<gtk::Widget> {
         let column = gtk::Box::new(gtk::Orientation::Vertical, 6);
         column.set_margin_top(4);
-        for component in &message.components {
-            if let Some(widget) = self.component(component, &owner, guild, state) {
+        for component in components {
+            if let Some(widget) = self.component(component, owner, guild, state) {
                 column.append(&widget);
             }
         }
-        Some(column.upcast())
+        column.first_child().is_some().then(|| column.upcast())
     }
 
     fn component(
