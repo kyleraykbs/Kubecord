@@ -137,13 +137,15 @@
           # Crane builds the dependencies from a copy of the source with every
           # crate in it stubbed out. The patched http2 in vendor/ is one of
           # those dependencies, so it keeps its real source there.
+          # Only that folder is named: with all of `src`, every change to
+          # Kubecord rebuilt every dependency.
           # Without the commit: with it, every commit rebuilt every dependency.
           cargoArtifacts = craneLib.buildDepsOnly (builtins.removeAttrs commonArgs [ "src" "GIT_HASH" ] // {
             dummySrc = craneLib.mkDummySrc {
               inherit src;
               extraDummyScript = ''
                 rm -rf $out/vendor/http2
-                cp -r ${src}/vendor/http2 $out/vendor/http2
+                cp -r ${./vendor/http2} $out/vendor/http2
                 chmod -R u+w $out/vendor/http2
               '';
             };
