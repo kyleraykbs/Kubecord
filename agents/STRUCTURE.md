@@ -52,6 +52,7 @@ each module below adds an `impl AppState` block for one part of the window.
 | `stream_preview.rs` | Go Live preview stills (`GET /streams/{key}/preview`): hover popover on LIVE rows, behind unwatched stream tiles |
 | `rail_drag.rs` | Server rail drag and drop: move servers/folders, make and join folders; saves `guild_folders` |
 | `server_sort.rs` | Server list kept sorted by use (Discord frecency + local opens), pins; Settings → Server List |
+| `settings_search.rs` | The search over the settings' page list, read off the pages' own rows |
 | `window_size.rs` | Main window's first size (fitted to the screen) and remembering it (`window.json`) |
 | `file_picker.rs` | `FileDialog` wrappers that fall back to GTK's in-process chooser when the portal can't show one |
 | `style.rs` / `widgets.rs` | application CSS and shared widget builders |

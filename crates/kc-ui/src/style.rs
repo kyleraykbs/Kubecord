@@ -586,11 +586,18 @@ list.kc-messages {
     background-color: alpha(@window_fg_color, 0.04);
 }
 
-/* A message jumped to: highlighted, then fading back (see chat::flash). */
-.kc-message.kc-flash {
+/* A message or a setting jumped to: highlighted, then fading back (see
+   chat::show_flash). */
+.kc-message.kc-flash,
+.kc-flash {
     background-color: alpha(@accent_bg_color, 0.30);
 }
-.kc-message.kc-flash-out {
+scale.kc-flash,
+dropdown.kc-flash {
+    border-radius: 6px;
+}
+.kc-message.kc-flash-out,
+.kc-flash-out {
     transition: background-color 2000ms ease-out;
 }
 

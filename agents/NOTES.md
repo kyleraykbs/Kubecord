@@ -2131,3 +2131,11 @@ From one run's log of 2026-12-25/26 (it filled its 20 MB in a day, 124,812 of it
 - The member list asks for the rows around those that show (`kc_state::member_list::ranges`): the top hundred always, the hundred looked at, the next one near its end. There is no capture of a scrolled list in Chrome yet: compare when there is one. `INVALIDATE` keeps the rows as last known, or the list would shrink under the reader. Demo and test: `members-scroll`.
 - A link's preview can be an embed of type `components` (fixsteamcommunity.com): the components of a message, drawn without what needs an app (`Embed::parts`). Demo: `embed-parts`.
 - Freezes at the first start: his log has plugin reading (`the media plugins are read`, 9-10 s, after every update only) at that time and nothing held for a second. It now runs below normal priority. Not proven to be the cause.
+
+## Searching the settings (2026-12-28)
+
+- `settings_search.rs`: a box over the page list (Ctrl+F, or just typing on the list). What it finds is read off the pages' own widgets: titled rows, labels with a mnemonic widget (`field_label`), buttons outside groups. A new row is found by itself; a row with a child of its own needs `set_title` (not shown). Everyday words are in `SYNONYMS`, only for settings that exist (there are no keybinds to find).
+- **Building a settings page must send and start nothing**: the first use of the box builds all of them unseen, one per idle turn. The account picture is therefore fetched when it is mapped, the cameras are asked for when Video is selected, and the sensitivity meter rests while unmapped. Checked with `strace`: a search connects to nothing but PulseAudio (the device list).
+- Rows are read again at the start of each search, so hidden ones (Border Fix on Windows, an account's own) are left out as they are then.
+- An option of a feature that is off cannot be opened without switching it on: the feature's row is shown instead.
+- Demos: `find-setting`, `find-setting-pick` (`KUBECORD_FIND`, `KUBECORD_FIND_FROM`), `find-setting-time`; `find-setting-check` is also a test (`every_setting_is_found`): every row of every page, every synonym, one pick per place, and the keys.
