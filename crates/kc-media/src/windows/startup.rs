@@ -44,6 +44,9 @@ const TRY_AGAIN: Duration = Duration::from_secs(7 * 24 * 3600);
 
 const ARGUMENT: &str = "--media-helper";
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+/// Reading every plugin takes seconds, just as the window opens for the
+/// first time after an update: the window goes first.
+const BELOW_NORMAL_PRIORITY_CLASS: u32 = 0x0000_4000;
 
 /// The decoder for what others share, by the card (DXVA).
 pub(crate) const DECODER: &str = "d3d11h264dec";
@@ -326,7 +329,7 @@ fn run_helper(program: &Path, task: &[&str], limit: Duration) -> std::result::Re
     command
         .arg(ARGUMENT)
         .args(task)
-        .creation_flags(CREATE_NO_WINDOW)
+        .creation_flags(CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());

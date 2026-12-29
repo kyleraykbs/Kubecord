@@ -137,6 +137,9 @@ struct DmRow {
     status: Option<String>,
     unread: bool,
     mentions: u32,
+    /// The account is in a call with them: theirs, or a server's voice
+    /// channel they are in too. For a group, in the group's call.
+    in_call: bool,
     /// Pinned to the top (Pin DMs).
     pinned: bool,
 }
@@ -154,6 +157,7 @@ impl DmRow {
         self.status.hash(&mut hasher);
         self.unread.hash(&mut hasher);
         self.mentions.hash(&mut hasher);
+        self.in_call.hash(&mut hasher);
         self.pinned.hash(&mut hasher);
         hasher.finish()
     }
@@ -288,7 +292,9 @@ impl AppState {
     fn render_dm_list(self: &Rc<Self>, selected: Option<Snowflake>, batched: bool) {
         let rows: Vec<DmRow> = self
             .with_session(|session| {
+                let own_call = session.voice.as_ref().map(|voice| voice.channel_id);
                 session.store.read(|state| {
+                    let in_own_call = own_call.map(|call| state.people_in_call(call)).unwrap_or_default();
                     state
                         .dm_channels()
                         .into_iter()
@@ -322,6 +328,10 @@ impl AppState {
                                 status: recipient.map(|user| state.dot_status(user.id)),
                                 unread: state.unread(channel.id),
                                 mentions: state.mention_count(channel.id),
+                                in_call: match recipient {
+                                    Some(user) => in_own_call.contains(&user.id),
+                                    None => own_call == Some(channel.id),
+                                },
                                 pinned: false,
                                 channel: channel.clone(),
                             }
@@ -545,6 +555,12 @@ impl AppState {
         };
         text.set_hexpand(true);
         content.append(&text);
+        if row.in_call {
+            let phone = gtk::Image::from_icon_name("call-start-symbolic");
+            phone.add_css_class("kc-voice-connected");
+            phone.set_tooltip_text(Some("In a call with you"));
+            content.append(&phone);
+        }
         content.append(&row_badge(row.mentions));
         // Room for the × laid over the row's end.
         let room = gtk::Box::new(gtk::Orientation::Horizontal, 0);
@@ -1473,6 +1489,7 @@ impl AppState {
         let filled = crate::paint_watch::channel_opens(&self.window);
         crate::autoscroll::stop();
         self.withdraw_channel_notification(active, channel.id);
+        self.note_unread(channel.id);
         kc_core::page::show_channel(channel.guild_id, channel.id);
         // Opening a DM, the web client asks whether a call is going on in it.
         if channel.is_private()
@@ -1554,7 +1571,10 @@ impl AppState {
         self.render_opened();
         self.show_opened();
         if !no_messages {
-            self.ack_channel(channel.id);
+            // Behind a call, nothing is read.
+            if !self.call_over_chat(channel.id) {
+                self.ack_channel(channel.id);
+            }
             self.composer.grab_focus();
         } else if channel.kind.is_forum() {
             self.ack_channel(channel.id);
@@ -1599,6 +1619,7 @@ impl AppState {
             let had_any = !session.subscribed_guilds.is_empty() || !session.subscribed.is_empty();
             session.subscribed_guilds.clear();
             session.subscribed.clear();
+            session.member_ranges.clear();
             if !had_any || session.dm_mode {
                 return;
             }

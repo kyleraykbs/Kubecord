@@ -30,6 +30,8 @@
 //!   `KUBECORD_DEMO_SCALE`), applied off the main thread as the gateway
 //!   does. Turns on the performance diagnostics, so the log shows what the
 //!   main thread spent on it.
+//! - `rail-folder`: opens and closes a folder far down a long server list,
+//!   which must stay where it is; prints PASS or FAIL.
 //! - `rail`: more servers, two of them folders (one closed, one open).
 //!   `rail-sorted`: the same, sorted by use with two items pinned.
 //! - `stream-viewers`: you and Ada live, with people watching each stream
@@ -164,6 +166,9 @@
 //! - `account-join`: Settings for New Servers on; a server is joined, the
 //!   settings are "saved" (made-up answers) and the dialog says which.
 //!   `account-server-notifications`: the server's Notification Settings.
+//! - `find-setting`, `find-setting-pick`: a search in Settings typed
+//!   (`KUBECORD_FIND`), and its first result chosen. `find-setting-check` and
+//!   `-time`: see `settings_search_demo`.
 //! - `account-devices`: the Devices list (made-up sessions).
 //!   `account-device-alert`: a new kind of device logs in (notice, and the
 //!   notification printed).
@@ -778,14 +783,15 @@ impl AppState {
                 });
             }
             "video-inline" => {
-                // A video attachment (KUBECORD_DEMO_VIDEO, a path) and a
+                // A video attachment (KUBECORD_DEMO_VIDEO, a path or a web address) and a
                 // YouTube embed; KUBECORD_VIDEO_PLAY=file|page plays one in
                 // place, KUBECORD_VIDEO_POPOUT then moves it to a window.
                 let file = std::env::var("KUBECORD_DEMO_VIDEO").unwrap_or_default();
+                let file = if file.starts_with("http") { file } else { format!("file://{file}") };
                 let mut posted = message(id_at(60_000, 30), 2, "");
                 posted["attachments"] = json!([{
                     "id": "901", "filename": "clip.mp4", "size": 300000,
-                    "url": format!("file://{file}"), "proxy_url": "",
+                    "url": file, "proxy_url": "",
                     "content_type": "video/mp4", "width": 640, "height": 360
                 }]);
                 store.apply("MESSAGE_CREATE", &posted);
@@ -817,12 +823,12 @@ impl AppState {
                         eprintln!("demo: {} video frames", frames.len());
                         if which == "window" {
                             // The separate player window.
-                            app.show_video(&format!("file://{file}"), "");
+                            app.show_video(&file, "");
                             return;
                         }
                         let (frame, source) = match which.as_str() {
                             "page" => (frames.last().cloned(), crate::video_player::InlineSource::Page(page.clone())),
-                            _ => (frames.first().cloned(), crate::video_player::InlineSource::Direct(format!("file://{file}"))),
+                            _ => (frames.first().cloned(), crate::video_player::InlineSource::Direct(file)),
                         };
                         if let Some(frame) = frame {
                             app.play_inline(&frame, Vec::new(), source, page.clone());
@@ -987,7 +993,7 @@ impl AppState {
                                 }
                             }
                             "hover" => {
-                                #[cfg(all(not(windows), feature = "activities"))]
+                                #[cfg(any(windows, feature = "activities"))]
                                 crate::web_video::demo_hover();
                             }
                             #[cfg(any(windows, feature = "activities"))]
@@ -1567,9 +1573,10 @@ impl AppState {
                     let text = std::env::var("KUBECORD_SEARCH_TYPE").unwrap_or_else(|_| "fr".to_owned());
                     app.search_entry.set_text(&text);
                     app.search_entry.set_position(-1);
+                    app.search_entry.connect_changed(|entry| eprintln!("demo: the search box says {:?}", entry.text()));
                     glib::timeout_add_local_once(Duration::from_millis(1200), move || {
                         let Ok(path) = std::env::var("KUBECORD_SCREENSHOT") else { return };
-                        let popover = app.search_entry.last_child().and_downcast::<gtk::Popover>();
+                        let popover = app.search_entry.parent().and_then(|around| around.last_child()).and_downcast::<gtk::Popover>();
                         match popover {
                             Some(popover) if popover.is_visible() => {
                                 let path = format!("{path}.menu.png");
@@ -2593,6 +2600,133 @@ impl AppState {
                     self.open_channel(channel);
                 }
             }
+            // `dm-call`: in a voice channel with Ada, whose DM says so.
+            "dm-call" => {
+                for person in [ME, ADA] {
+                    store.apply(
+                        "VOICE_STATE_UPDATE",
+                        &json!({"user_id": person.to_string(), "channel_id": LOUNGE.to_string(),
+                                "guild_id": GUILD.to_string(), "session_id": "x"}),
+                    );
+                }
+                self.with_session_mut(|session| {
+                    session.voice = Some(VoiceUiState {
+                        guild_id: Some(Snowflake::new(GUILD)),
+                        channel_id: Snowflake::new(LOUNGE),
+                        muted: false,
+                        deafened: false,
+                        camera: false,
+                        streaming: false,
+                        watching: None,
+                        since: std::time::Instant::now(),
+                    });
+                });
+                if let Some(channel) = store.read(|state| state.channels.get(&Snowflake::new(DM)).cloned()) {
+                    self.open_channel(channel);
+                }
+                self.render_voice_panel();
+            }
+            // `call-page`: a DM's call over its chat, in its own window and
+            // back; prints FAULT where a step is not as it should be. The
+            // picture is of the call over the chat with messages behind it.
+            "call-page" => {
+                for person in [ME, ADA] {
+                    store.apply(
+                        "VOICE_STATE_UPDATE",
+                        &json!({"user_id": person.to_string(), "channel_id": DM.to_string(),
+                                "guild_id": null, "session_id": "x"}),
+                    );
+                }
+                self.with_session_mut(|session| {
+                    session.voice = Some(VoiceUiState {
+                        guild_id: None,
+                        channel_id: Snowflake::new(DM),
+                        muted: false,
+                        deafened: false,
+                        camera: false,
+                        streaming: false,
+                        watching: None,
+                        since: std::time::Instant::now(),
+                    });
+                });
+                let ours = store.clone();
+                let find = move |id| ours.read(|state| state.channels.get(&Snowflake::new(id)).cloned());
+                if let Some(channel) = find(DM) {
+                    self.open_channel(channel);
+                }
+                self.render_voice_panel();
+                let app = self.clone();
+                let store = store.clone();
+                glib::spawn_future_local(async move {
+                    let wait = |ms| glib::timeout_future(Duration::from_millis(ms));
+                    let check = |what: &str, right: bool| {
+                        println!("{}: {what}", if right { "call page" } else { "FAULT" });
+                    };
+                    let send = |id: u64| {
+                        store.apply(
+                            "MESSAGE_CREATE",
+                            &json!({"id": id.to_string(), "channel_id": DM.to_string(), "content": "are you there?",
+                                    "timestamp": "2026-12-28T12:00:00+00:00", "type": 0,
+                                    "author": {"id": ADA.to_string(), "username": "ada"}}),
+                        );
+                    };
+                    let unread = || store.read(|state| state.unread(Snowflake::new(DM)));
+                    wait(1500).await;
+                    check("the call is above the chat", app.call_area.is_visible() && app.chat_box.is_visible());
+                    app.call_bar.expand.emit_clicked();
+                    wait(300).await;
+                    check("the call hides the chat", app.call_area.is_visible() && !app.chat_box.is_visible());
+                    let id = 1_500_000_000_000_000_000;
+                    send(id);
+                    send(id + 1);
+                    wait(300).await;
+                    check("two are counted", app.calls_over_chat.borrow().values().copied().eq([2]));
+                    check("and stay unread", unread());
+                    app.call_bar.expand.emit_clicked();
+                    wait(500).await;
+                    check("the chat is back", app.chat_box.is_visible() && app.call_area.is_visible());
+                    check("with the new messages", app.chat.borrow().rows.last().is_some_and(|row| row.id.get() == id + 1));
+                    check("which are read", !unread());
+                    app.call_bar.pop_out.emit_clicked();
+                    wait(500).await;
+                    check(
+                        "in its own window",
+                        app.call_away().is_some()
+                            && app.chat_box.is_visible()
+                            && app.call_area.root().is_some_and(|root| root != *app.window.upcast_ref::<gtk::Root>()),
+                    );
+                    if let Some(channel) = find(GENERAL) {
+                        app.open_channel(channel);
+                    }
+                    wait(500).await;
+                    check("where it stays as another channel opens", app.call_away().is_some() && app.call_area.is_mapped());
+                    if let Some(channel) = find(DM) {
+                        app.open_channel(channel);
+                    }
+                    wait(300).await;
+                    app.call_bar.pop_out.emit_clicked();
+                    wait(300).await;
+                    check(
+                        "back above its chat",
+                        app.call_away().is_none()
+                            && app.chat_box.is_visible()
+                            && app.call_area.is_mapped()
+                            && app.call_area.root().is_some_and(|root| root == *app.window.upcast_ref::<gtk::Root>()),
+                    );
+                    app.call_bar.full_screen.emit_clicked();
+                    wait(700).await;
+                    check("full screen", app.call_away().is_some());
+                    app.call_bar.full_screen.emit_clicked();
+                    wait(700).await;
+                    check("and back", app.call_away().is_none() && app.call_area.is_mapped());
+                    app.call_bar.expand.emit_clicked();
+                    send(id + 2);
+                    send(id + 3);
+                    send(id + 4);
+                    app.call_bar.show_now();
+                    println!("call page: done");
+                });
+            }
             // `dm-open`: times opening DMs (see `scroll_audit`).
             "dm-open" => self.dm_open_timings(&store),
             // `long-lists`: see `long_lists`.
@@ -2636,11 +2770,104 @@ impl AppState {
                 });
             }
             // `scroll-audit`: see `scroll_audit`.
+            "scroll-audit" if std::env::var("KUBECORD_AUDIT_TIMES").is_ok_and(|with| with == "big") => {
+                self.show_members.set(true);
+                self.demo_big_login(account, store.clone());
+                let (app, store) = (self.clone(), store.clone());
+                glib::timeout_add_local_once(Duration::from_millis(5000), move || app.scroll_audit(&store));
+            }
             "scroll-audit" => self.scroll_audit(&store),
             // `leaks`: see there.
+            // The settings search: see `settings_search_demo`.
+            mode if mode.starts_with("find-setting") => {
+                self.open_channel(general);
+                self.demo_find_setting(mode);
+            }
             "leaks" => self.demo_leaks(&store, (GENERAL, DM, ADA)),
             // `narrow`: see there.
+            "new-messages" => {
+                // Read up to a while ago: the red line and the bar.
+                let ids = [id_at(30, 71), id_at(20, 72)];
+                store.apply("MESSAGE_CREATE", &message(ids[0], 2, "The first new one."));
+                store.apply("MESSAGE_CREATE", &message(ids[1], 3, "And another."));
+                store.write(|state| state.mark_read(Snowflake::new(GENERAL), Snowflake::new(id_at(1_000, 0))));
+                if let Some(general) = channel(GENERAL) {
+                    self.open_channel(general);
+                }
+            }
+            "video-link" => {
+                // A link to an uploaded video with words after it, whose
+                // still does not load (offline).
+                let link = "https://cdn.discordapp.com/attachments/1/2/clip.mp4?ex=1&is=2&hm=3&";
+                let mut posted = message(id_at(1_000, 61), 2, &format!("{link}\n\nwords after the link"));
+                posted["embeds"] = json!([{"type": "video", "url": link, "video": {"url": link, "width": 1920, "height": 1080,
+                    "proxy_url": "https://media.discordapp.net/attachments/1/2/clip.mp4?ex=1&is=2&hm=3&"}}]);
+                store.apply("MESSAGE_CREATE", &posted);
+                if let Some(general) = channel(GENERAL) {
+                    self.open_channel(general);
+                }
+            }
+            "embed-parts" => {
+                // A link whose preview is made of components, as sites like
+                // fixsteamcommunity.com send. KUBECORD_DEMO_PICTURE: its GIF.
+                let mut posted = message(id_at(1_000, 60), 2, "https://example.org/post/1");
+                let picture = std::env::var("KUBECORD_DEMO_PICTURE").unwrap_or_default();
+                posted["embeds"] = json!([{"type": "components", "url": "https://example.org/post/1", "components": [
+                    {"type": 17, "accent_color": 0x66c0f4, "components": [
+                        {"type": 10, "content": "### [stargate: updated](https://example.org/1)\nBy [somebody](https://example.org/2)\n\nCollection - 8 items\n\nAn up-to-date version, temporary until the first one is updated.\n\nContent Type: [Addon](https://example.org/3)"},
+                        {"type": 12, "items": [{"media": {"url": picture, "proxy_url": picture, "width": 268, "height": 268, "content_type": "image/gif"}, "description": null, "spoiler": false}]},
+                        {"type": 14, "divider": true, "spacing": 1},
+                        {"type": 1, "components": [{"type": 2, "style": 5, "label": "Open on Steam", "url": "https://example.org/4"},
+                                                   {"type": 2, "style": 1, "label": "Not shown", "custom_id": "x"}]},
+                        {"type": 10, "content": "-# FxSteam by Rocks"}
+                    ]}]}]);
+                store.apply("MESSAGE_CREATE", &posted);
+                if let Some(general) = channel(GENERAL) {
+                    self.open_channel(general);
+                }
+            }
             "narrow" => self.demo_narrow(&store, GENERAL, DM),
+            "rail-folder" => self.demo_rail_folder(&store),
+            "rail-hover" => self.demo_rail_hover(&store),
+            // Opens the account menu and leaves it open.
+            "account-menu" => {
+                let popover = self.account_popover.clone();
+                self.render_account_controls();
+                let app = Rc::downgrade(self);
+                glib::spawn_future_local(async move {
+                    glib::timeout_future(std::time::Duration::from_secs(4)).await;
+                    popover.popup();
+                    glib::timeout_future(std::time::Duration::from_secs(1)).await;
+                    let row = |app: &Rc<Self>| app.account_popover_box.first_child();
+                    let Some(app) = app.upgrade() else { return };
+                    let before = row(&app);
+                    app.render_account_controls();
+                    eprintln!("demo: account-menu: {} high, {} when it says the same", popover.height(),
+                        if before.is_some() && before == row(&app) { "kept" } else { "FAULT: made anew" });
+                    if let Ok(path) = std::env::var("KUBECORD_SCREENSHOT") {
+                        let _ = crate::app::save_window_png(&popover, std::path::Path::new(&format!("{path}.menu.png")));
+                    }
+                });
+            }
+            // Three ways to go down, for what the log says then.
+            "crash" => {
+                glib::timeout_add_local_once(std::time::Duration::from_secs(2), || {
+                    // SAFETY: none; it is meant to fail.
+                    unsafe { std::ptr::write_volatile(std::hint::black_box(8) as *mut u32, 1) };
+                });
+            }
+            "abort" => {
+                glib::timeout_add_local_once(std::time::Duration::from_secs(2), || std::process::abort());
+            }
+            "library-error" => {
+                glib::timeout_add_local_once(std::time::Duration::from_secs(2), || glib::g_error!("Demo", "a library gives up"));
+            }
+            "members-scroll" => {
+                if let Some(general) = channel(GENERAL) {
+                    self.open_channel(general);
+                }
+                self.demo_members_scroll(&store, GUILD, GENERAL);
+            }
             // `threads-…`: see there.
             mode if mode.starts_with("threads") => self.demo_threads(&store, mode, (GUILD, GENERAL, DM)),
             // `channel-list`: see `channel_list_audit`.

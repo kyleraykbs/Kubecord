@@ -127,6 +127,7 @@ impl AppState {
                 gateway.update_presence_since("idle", custom, since, true);
                 // Opening a server or channel subscribes it again.
                 session.subscribed.clear();
+                session.member_ranges.clear();
                 true
             });
             if went == Some(true) {

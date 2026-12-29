@@ -35,6 +35,17 @@ pub(crate) struct CallBar {
     soundboard: gtk::Button,
     more: gtk::MenuButton,
     hang_up: gtk::Button,
+    /// Bottom left: the call over the chat, or the chat back, with how many
+    /// messages came in behind the call.
+    left: gtk::Revealer,
+    pub expand: gtk::Button,
+    behind: gtk::Label,
+    /// Bottom right: a window of its own, and the whole screen.
+    right: gtk::Revealer,
+    pub pop_out: gtk::Button,
+    pub full_screen: gtk::Button,
+    /// Whether the pointer is over the call.
+    near: Cell<bool>,
     /// Whether the call on show is the one you are in.
     enabled: Cell<bool>,
     /// The pending hide after the pointer rests.
@@ -73,6 +84,26 @@ fn split(main: &impl IsA<gtk::Widget>, menu: &gtk::MenuButton) -> gtk::Box {
     group.append(main);
     group.append(menu);
     group
+}
+
+/// Buttons in a lower corner of the call.
+fn corner(children: &[&gtk::Widget], side: gtk::Align) -> gtk::Revealer {
+    let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    row.add_css_class("kc-call-corner");
+    for child in children {
+        row.append(*child);
+    }
+    let revealer = gtk::Revealer::new();
+    revealer.set_transition_type(gtk::RevealerTransitionType::Crossfade);
+    revealer.set_transition_duration(150);
+    revealer.set_child(Some(&row));
+    revealer.set_halign(side);
+    revealer.set_valign(gtk::Align::End);
+    revealer.set_margin_bottom(22);
+    revealer.set_margin_start(16);
+    revealer.set_margin_end(16);
+    revealer.set_can_target(false);
+    revealer
 }
 
 impl CallBar {
@@ -125,6 +156,21 @@ impl CallBar {
         let overlay = gtk::Overlay::new();
         overlay.set_child(Some(call));
         overlay.add_overlay(&revealer);
+        let expand = bar_button("pan-down-symbolic", "Hide Chat");
+        expand.add_css_class("circular");
+        let behind = gtk::Label::new(None);
+        behind.add_css_class("kc-badge");
+        behind.set_valign(gtk::Align::Center);
+        behind.set_visible(false);
+        let left = corner(&[expand.upcast_ref(), behind.upcast_ref()], gtk::Align::Start);
+        let pop_out = bar_button(first_icon(&["window-new-symbolic", "view-restore-symbolic"]), "Pop Out Call");
+        let full_screen = bar_button("view-fullscreen-symbolic", "Full Screen");
+        for button in [&pop_out, &full_screen] {
+            button.add_css_class("circular");
+        }
+        let right = corner(&[pop_out.upcast_ref(), full_screen.upcast_ref()], gtk::Align::End);
+        overlay.add_overlay(&left);
+        overlay.add_overlay(&right);
         // It shows when the call does.
         call.bind_property("visible", &overlay, "visible")
             .sync_create()
@@ -143,6 +189,13 @@ impl CallBar {
             soundboard,
             more,
             hang_up,
+            left,
+            expand,
+            behind,
+            right,
+            pop_out,
+            full_screen,
+            near: Cell::new(false),
             enabled: Cell::new(false),
             idle: RefCell::new(None),
             over_bar: Cell::new(false),
@@ -185,6 +238,23 @@ impl CallBar {
             }
         });
         bar.add_controller(over);
+        for corner in [&this.left, &this.right] {
+            let over = gtk::EventControllerMotion::new();
+            let bar_state = Rc::downgrade(&this);
+            over.connect_enter(move |_, _, _| {
+                if let Some(bar) = bar_state.upgrade() {
+                    bar.over_bar.set(true);
+                }
+            });
+            let bar_state = Rc::downgrade(&this);
+            over.connect_leave(move |_| {
+                if let Some(bar) = bar_state.upgrade() {
+                    bar.over_bar.set(false);
+                    bar.poke();
+                }
+            });
+            corner.add_controller(over);
+        }
 
         // The icons follow the state: a struck-out microphone (in red) when
         // muted, a struck-out camera when it is off.
@@ -257,9 +327,11 @@ impl CallBar {
     }
 
     fn set_shown(&self, shown: bool) {
-        let shown = shown && self.enabled.get();
-        self.revealer.set_reveal_child(shown);
-        self.revealer.set_can_target(shown);
+        self.near.set(shown);
+        self.show_corners();
+        let bar = shown && self.enabled.get();
+        self.revealer.set_reveal_child(bar);
+        self.revealer.set_can_target(bar);
         if !shown {
             if let Some(source) = self.idle.borrow_mut().take() {
                 source.remove();
@@ -269,9 +341,6 @@ impl CallBar {
 
     /// The pointer moved over the call: shown, and the rest timer restarted.
     fn poke(self: &Rc<Self>) {
-        if !self.enabled.get() {
-            return;
-        }
         self.set_shown(true);
         if let Some(source) = self.idle.borrow_mut().take() {
             source.remove();
@@ -293,9 +362,43 @@ impl CallBar {
     /// Whether the call on show is the one you are in (the bar only offers
     /// itself then).
     pub(crate) fn set_enabled(&self, enabled: bool) {
-        self.enabled.set(enabled);
-        if !enabled {
-            self.set_shown(false);
+        if self.enabled.replace(enabled) != enabled {
+            self.set_shown(enabled && self.near.get());
+        }
+    }
+
+    /// The corners' buttons: `over` is whether the call hides the chat
+    /// (`None`: no arrow), `count` the messages behind it, and `away` whether
+    /// the call is in its own window, and if so whether that fills the screen.
+    pub(crate) fn show_room(&self, over: Option<bool>, count: u32, away: Option<bool>) {
+        self.expand.set_visible(over.is_some());
+        let over = over.unwrap_or(false);
+        self.expand
+            .set_icon_name(if over { "pan-up-symbolic" } else { "pan-down-symbolic" });
+        self.expand.set_tooltip_text(Some(if over { "Show Chat" } else { "Hide Chat" }));
+        self.behind.set_visible(over && count > 0);
+        self.behind
+            .set_label(&if count > 99 { "99+".to_owned() } else { count.to_string() });
+        self.pop_out
+            .set_tooltip_text(Some(if away.is_some() { "Pop Call Back In" } else { "Pop Out Call" }));
+        let full = away == Some(true);
+        self.full_screen.set_icon_name(if full && icon_available("view-restore-symbolic") {
+            "view-restore-symbolic"
+        } else {
+            "view-fullscreen-symbolic"
+        });
+        self.full_screen
+            .set_tooltip_text(Some(if full { "Exit Full Screen" } else { "Full Screen" }));
+        self.show_corners();
+    }
+
+    /// The arrow stays while something waits behind the call.
+    fn show_corners(&self) {
+        let left = self.near.get() || self.behind.get_visible();
+        let right = self.near.get() && self.enabled.get();
+        for (corner, shown) in [(&self.left, left), (&self.right, right)] {
+            corner.set_reveal_child(shown);
+            corner.set_can_target(shown);
         }
     }
 
@@ -311,11 +414,38 @@ impl CallBar {
     }
 }
 
+/// The microphones and the outputs.
+type Devices = (Vec<kc_media::devices::AudioDevice>, Vec<kc_media::devices::AudioDevice>);
+
+thread_local! {
+    /// As last seen, for the microphone's menu.
+    static DEVICES: RefCell<Option<Devices>> = const { RefCell::new(None) };
+}
+
+fn ask_for_devices() -> Devices {
+    (kc_media::devices::inputs(), kc_media::devices::outputs())
+}
+
 impl AppState {
+    /// Looks which sound devices there are, so that the menu has them when it
+    /// opens. Asking can take a tenth of a second: not while it does.
+    fn look_for_devices(self: &Rc<Self>) {
+        crate::video_setup::spawn_local(
+            self,
+            async { tokio::task::spawn_blocking(ask_for_devices).await.ok() },
+            |_, devices| {
+                if devices.is_some() {
+                    DEVICES.replace(devices);
+                }
+            },
+        );
+    }
+
     /// The bar's buttons: its toggles bound to the voice panel's, the rest
     /// doing what the panel's do.
     pub(crate) fn connect_call_bar(self: &Rc<Self>) {
         self.connect_share_menu();
+        self.connect_call_page();
         crate::paint_watch::install(&self.window);
         for (list, more) in [
             (self.channel_box.upcast_ref::<gtk::Widget>(), Self::more_dms as fn(&Rc<Self>)),
@@ -354,7 +484,16 @@ impl AppState {
         let app = self.clone();
         bar.hang_up.connect_clicked(move |_| app.leave_voice());
 
-        // The menus are built as they open, so the device lists are fresh.
+        // Each time the bar comes up, as a device may have come or gone.
+        let app = Rc::downgrade(self);
+        bar.revealer.connect_reveal_child_notify(move |revealer| {
+            if revealer.reveals_child()
+                && let Some(app) = app.upgrade()
+            {
+                app.look_for_devices();
+            }
+        });
+        // The menus are built as they open.
         let app = Rc::downgrade(self);
         bar.mute_menu.set_create_popup_func(move |menu| {
             if let Some(app) = app.upgrade() {
@@ -435,17 +574,10 @@ impl AppState {
         list.prepend(&self.deafen_item(&popover));
         let devices = gtk::Box::new(gtk::Orientation::Vertical, 2);
         list.prepend(&devices);
-        // Listing them asks the sound server, which can take a tenth of a
-        // second: not while the menu is opening.
-        crate::video_setup::spawn_local(
-            self,
-            async {
-                tokio::task::spawn_blocking(|| (kc_media::devices::inputs(), kc_media::devices::outputs()))
-                    .await
-                    .unwrap_or_default()
-            },
-            move |app, (inputs, outputs)| app.list_devices(&devices, inputs, outputs),
-        );
+        // All in it before it opens: GTK closes a popover whose content
+        // grows past the size it was opened with, when the two cross.
+        let (inputs, outputs) = DEVICES.with_borrow(Clone::clone).unwrap_or_else(ask_for_devices);
+        self.list_devices(&devices, inputs, outputs);
         popover
     }
 

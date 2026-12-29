@@ -144,7 +144,7 @@ impl AppState {
         popover.set_position(gtk::PositionType::Top);
         popover.connect_closed(|popover| popover.unparent());
         let content = gtk::Box::new(gtk::Orientation::Vertical, 6);
-        content.set_size_request(380, 420);
+        content.set_size_request(380, -1);
         let search = gtk::SearchEntry::new();
         search.set_placeholder_text(Some("Find a sound"));
         content.append(&search);
@@ -158,7 +158,9 @@ impl AppState {
         let scroll = gtk::ScrolledWindow::new();
         crate::smooth_scroll::attach(&scroll);
         scroll.set_hscrollbar_policy(gtk::PolicyType::Never);
-        scroll.set_vexpand(true);
+        // As high as the sounds need, up to this.
+        scroll.set_propagate_natural_height(true);
+        scroll.set_max_content_height(350);
         scroll.set_child(Some(&list));
         content.append(&scroll);
         popover.set_child(Some(&content));
@@ -216,7 +218,12 @@ impl AppState {
         fill();
         {
             let fill = fill.clone();
-            search.connect_search_changed(move |_| fill());
+            search.connect_search_changed(move |search| {
+                // It keeps its height while searching: it stands on the
+                // button, so the search field would move under the typing.
+                scroll.set_min_content_height(if search.text().is_empty() { -1 } else { scroll.height().min(350) });
+                fill();
+            });
         }
         // Servers' sounds come in on the gateway; redraw as they do.
         if let Some((_, _, store)) = self.active() {

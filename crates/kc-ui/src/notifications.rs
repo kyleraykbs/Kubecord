@@ -213,7 +213,9 @@ impl AppState {
         // about the channel you are reading with the other.
         let open = self
             .with_session(|session| session.selected_channel == Some(channel_id))
-            .unwrap_or(false);
+            .unwrap_or(false)
+            // Its messages are hidden behind the call.
+            && !self.call_over_chat(channel_id);
         let viewing = open
             && match prefs.open_channel_quiet {
                 crate::settings::OpenChannelQuiet::WhileFocused => self.window.is_active(),
@@ -448,7 +450,11 @@ impl AppState {
         } else {
             0
         };
-        self.window.set_title(Some(&window_title(&title, unseen)));
+        let title = window_title(&title, unseen);
+        // GTK hands even the same one to the system again.
+        if self.window.title().as_deref() != Some(title.as_str()) {
+            self.window.set_title(Some(&title));
+        }
     }
 
     /// Sets the window title (what is open); the count of unseen

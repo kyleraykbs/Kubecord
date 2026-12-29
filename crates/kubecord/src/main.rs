@@ -15,7 +15,10 @@ fn main() -> glib::ExitCode {
         return glib::ExitCode::SUCCESS;
     }
     kc_ui::logging::init();
-    kc_ui::run()
+    let ended = kc_ui::run();
+    // Without this line the run before was cut short.
+    tracing::info!("Kubecord closes");
+    ended
 }
 
 /// Has memory for pictures (128 KB and more) taken from the system one by one

@@ -741,6 +741,7 @@ impl AppState {
             let frame = gtk::Overlay::new();
             frame.set_child(Some(&place));
             frame.add_overlay(&picture);
+            self.images.loader_over(&frame, &picture, &[url], 20);
             frame.set_overflow(gtk::Overflow::Hidden);
             frame.add_css_class("kc-post-picture");
             frame.set_halign(gtk::Align::End);

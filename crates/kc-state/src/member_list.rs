@@ -60,6 +60,22 @@ fn murmur3_32(data: &[u8], seed: u32) -> u32 {
     hash
 }
 
+/// The rows to subscribe to while rows `first` to `last` of `total` show:
+/// the top hundred always, the hundred looked at and, near its end, the
+/// next. Three at most, as the web client keeps it (known from its code;
+/// no capture of a scrolled list yet).
+pub fn ranges(first: usize, last: usize, total: usize) -> Vec<[u32; 2]> {
+    const BLOCK: usize = 100;
+    /// Asked for this many rows before they show.
+    const AHEAD: usize = 40;
+    let end = total.saturating_sub(1) / BLOCK;
+    let from = (first / BLOCK).min(end);
+    let to = ((last + AHEAD) / BLOCK).clamp(from, end).min(from + 1);
+    let mut blocks = vec![0, from, to];
+    blocks.dedup();
+    blocks.into_iter().map(|block| [(block * BLOCK) as u32, (block * BLOCK + BLOCK - 1) as u32]).collect()
+}
+
 /// One row of the member list, in render order.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum MemberListItem {
@@ -131,15 +147,10 @@ impl MemberList {
         }
     }
 
-    pub fn invalidate(&mut self, start: usize, end: usize) {
-        for slot in self
-            .items
-            .iter_mut()
-            .skip(start)
-            .take(end.saturating_sub(start) + 1)
-        {
-            *slot = None;
-        }
+    /// How many rows the whole list has, those not known yet included.
+    pub fn total(&self) -> usize {
+        let groups = self.group_counts.values().filter(|count| **count > 0);
+        groups.map(|count| *count as usize + 1).sum::<usize>().max(self.items.len())
     }
 
     /// Known rows, in order.
@@ -167,8 +178,6 @@ mod tests {
         list.delete(0);
         list.update(0, member(8));
         assert_eq!(list.items, vec![member(8), member(2), member(3)]);
-        list.invalidate(1, 2);
-        assert_eq!(list.rows().count(), 1);
         // Out-of-range ops are ignored rather than panicking.
         list.delete(50);
         list.update(50, member(1));
@@ -220,5 +229,16 @@ mod tests {
         assert_ne!(id, "everyone");
         // sorted(["deny:1", "allow:42"]) = ["allow:42", "deny:1"] -> "allow:42,deny:1"
         assert_eq!(id, murmur3_32(b"allow:42,deny:1", 0).to_string());
+    }
+
+    #[test]
+    fn the_rows_looked_at_and_the_next_are_asked_for() {
+        assert_eq!(ranges(0, 25, 229), [[0, 99]]);
+        assert_eq!(ranges(40, 65, 229), [[0, 99], [100, 199]]);
+        assert_eq!(ranges(170, 195, 229), [[0, 99], [100, 199], [200, 299]]);
+        assert_eq!(ranges(205, 228, 229), [[0, 99], [200, 299]], "nothing after the last");
+        assert_eq!(ranges(70, 99, 100), [[0, 99]]);
+        assert_eq!(ranges(0, 0, 0), [[0, 99]]);
+        assert_eq!(ranges(380, 405, 5000), [[0, 99], [300, 399], [400, 499]]);
     }
 }

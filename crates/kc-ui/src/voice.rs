@@ -79,7 +79,7 @@ pub(crate) struct Participant {
 /// A made-up call for `KUBECORD_VIDEO_DEMO`.
 pub(crate) struct DemoCall {
     people: Vec<Participant>,
-    watching: Option<Snowflake>,
+    pub(crate) watching: Option<Snowflake>,
 }
 
 /// A video shown in a window of its own.
@@ -265,7 +265,10 @@ impl AppState {
     /// Someone's voice state changed, somewhere: in any channel of any
     /// server. Redraws the call on show if it was one of its own.
     pub(crate) fn voice_states_changed(self: &Rc<Self>) {
-        let shown = self.with_session(|session| session.selected_channel).flatten();
+        self.forget_ended_calls();
+        let shown = self
+            .call_away()
+            .or_else(|| self.with_session(|session| session.selected_channel).flatten());
         let now = shown.and_then(|channel_id| self.call_state(channel_id));
         if now.is_none() || self.voice_demo.borrow().is_some() || *self.call_drawn.borrow() != now {
             self.refresh_voice_view();
@@ -290,6 +293,7 @@ impl AppState {
     }
 
     fn refresh_voice_view_now(self: &Rc<Self>) {
+        self.check_call_window();
         let demo = self
             .voice_demo
             .borrow()
@@ -298,6 +302,11 @@ impl AppState {
         if let Some((people, watching)) = demo {
             let account = self.model.borrow().active.unwrap_or(0);
             self.build_call_view(account, &people, true, watching, None);
+            self.show_call_room();
+            return;
+        }
+        if let Some(channel_id) = self.call_away() {
+            self.render_voice_view(channel_id);
             return;
         }
         let Some(channel_id) = self
@@ -309,6 +318,10 @@ impl AppState {
         match self.call_layout(channel_id) {
             CallLayout::Hidden => {
                 *self.call_drawn.borrow_mut() = self.call_state(channel_id);
+                // The chat may have been hidden behind the call.
+                if !self.chat_box.get_visible() {
+                    self.render_messages();
+                }
                 self.set_call_layout(CallLayout::Hidden);
             }
             _ => self.render_voice_view(channel_id),
@@ -338,7 +351,7 @@ impl AppState {
                 }
             })
         })
-        .unwrap_or(CallLayout::Hidden)
+        .map_or(CallLayout::Hidden, |layout| self.call_room(channel_id, layout))
     }
 
     pub(crate) fn set_call_layout(&self, layout: CallLayout) {
@@ -361,7 +374,9 @@ impl AppState {
             };
             self.call_split.set_position(position);
         }
-        self.call_area.set_visible(layout != CallLayout::Hidden);
+        let away = self.call_window.borrow().is_some();
+        self.call_area.set_visible(away || layout != CallLayout::Hidden);
+        self.call_away.set_visible(away && layout != CallLayout::Hidden);
         self.chat_box.set_visible(layout != CallLayout::Only);
     }
 
@@ -401,7 +416,7 @@ impl AppState {
         );
     }
 
-    fn in_call_of(&self, channel_id: Snowflake) -> bool {
+    pub(crate) fn in_call_of(&self, channel_id: Snowflake) -> bool {
         self.with_session(|session| {
             session
                 .voice
@@ -563,13 +578,25 @@ impl AppState {
     }
 
     fn render_voice_view_now(self: &Rc<Self>, channel_id: Snowflake) {
+        // There is one call page: another channel's call takes it back.
+        if self.call_away().is_some_and(|away| away != channel_id) {
+            self.put_call_back();
+        }
         *self.call_drawn.borrow_mut() = self.call_state(channel_id);
-        let layout = match self.call_layout(channel_id) {
-            CallLayout::Only => CallLayout::Only,
-            CallLayout::Beside => CallLayout::Beside,
-            _ => CallLayout::WithChat,
-        };
-        self.set_call_layout(layout);
+        if self.call_away().is_some() {
+            // What is on show here may be another channel altogether.
+            if self.with_session(|session| session.selected_channel).flatten() == Some(channel_id) {
+                self.set_call_layout(self.call_layout(channel_id));
+            }
+        } else {
+            let layout = match self.call_layout(channel_id) {
+                CallLayout::Only => CallLayout::Only,
+                CallLayout::Beside => CallLayout::Beside,
+                _ => CallLayout::WithChat,
+            };
+            self.set_call_layout(layout);
+        }
+        self.show_call_room();
         if self.is_stage(channel_id) {
             self.render_stage_view(channel_id);
             return;
@@ -1398,6 +1425,12 @@ impl AppState {
             controls.append(&stop);
         }
         view.add_overlay(&controls);
+        // The same right-click menu as in the call: volume and so on.
+        if is_stream {
+            self.attach_stream_menu(&view, user_id);
+        } else {
+            self.attach_user_menu(&view, user_id);
+        }
         // A stream's viewers, bottom right, kept current by
         // `stream_viewers_changed`.
         let place = self
@@ -1497,6 +1530,7 @@ impl AppState {
         for popout in popouts {
             popout.close();
         }
+        self.put_call_back();
     }
 
     /// Development aid (`KUBECORD_VIDEO_DEMO`): a made-up call with
@@ -1572,7 +1606,8 @@ impl AppState {
         });
         *self.voice_demo.borrow_mut() = Some(DemoCall {
             people,
-            watching: Some(Snowflake::new(1)),
+            // The demo's own user is 1: a stream in its own window is another's.
+            watching: Some(Snowflake::new(if mode == "popout" { 2 } else { 1 })),
         });
         self.stack.set_visible_child_name("chat");
         self.set_call_layout(CallLayout::Only);
@@ -1584,7 +1619,7 @@ impl AppState {
             .and_then(|millis| millis.parse().ok())
             .unwrap_or(40);
         self.note_ping(Some(ping));
-        let stream = (Snowflake::new(1), true);
+        let stream = (Snowflake::new(if mode == "popout" { 2 } else { 1 }), true);
         let camera = (Snowflake::new(3), false);
         match mode {
             "focus" => self.focused_video.set(Some(stream)),
@@ -1606,7 +1641,7 @@ impl AppState {
             }
             "popout" => {
                 self.refresh_voice_view();
-                self.pop_out_video((account, stream.0, true), "kyleraykbs's stream");
+                self.pop_out_video((account, stream.0, true), "Lambda Ignition's stream");
                 // Save the pop-out window of its own (it is a separate
                 // surface, so the main screenshot does not hold it) to
                 // `<screenshot>.popout.png`, to check its controls.
@@ -1615,6 +1650,20 @@ impl AppState {
                     let key = (account, stream.0, true);
                     if let Some(window) = app.popouts.borrow().get(&key).map(|p| p.window.clone()) {
                         window.present();
+                        // Its right-click menu, as `<screenshot>.menu.png`.
+                        let (app, menu) = (self.clone(), format!("{path}.menu.png"));
+                        gtk::glib::timeout_add_local_once(Duration::from_millis(1000), move || {
+                            app.show_stream_menu(stream.0, window.upcast_ref(), 300.0, 200.0);
+                            gtk::glib::timeout_add_local_once(Duration::from_millis(1200), move || {
+                                let mut child = window.last_child();
+                                while let Some(widget) = child {
+                                    if let Some(popover) = widget.downcast_ref::<gtk::Popover>() {
+                                        let _ = crate::app::save_window_png(popover, std::path::Path::new(&menu));
+                                    }
+                                    child = widget.prev_sibling();
+                                }
+                            });
+                        });
                     }
                     gtk::glib::timeout_add_local_once(Duration::from_millis(3000), move || {
                         if let Some(window) =

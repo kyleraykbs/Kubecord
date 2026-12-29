@@ -192,10 +192,14 @@ mod imp {
             for uri in self.uris.borrow().iter().take(2) {
                 // `download`: an HTTP stream is buffered into a file the
                 // demuxer can read anywhere in, so YouTube's fragmented MP4
-                // can be seeked (fed as a plain stream, it cannot).
+                // can be seeked (fed as a plain stream, it cannot). Not on
+                // Windows: GStreamer writes to that file right after reading
+                // from it, which its C library refuses ("Error while writing
+                // to download file"), and nothing plays. Uploaded videos can
+                // be seeked without; YouTube has a web view there.
                 let decode = gst::ElementFactory::make("uridecodebin")
                     .property("uri", uri)
-                    .property("download", uri.starts_with("http"))
+                    .property("download", uri.starts_with("http") && !cfg!(windows))
                     .property("force-sw-decoders", self.on_processor.get())
                     // Only a window of it is kept (not the whole video).
                     .property("ring-buffer-max-size", 64u64 * 1024 * 1024)

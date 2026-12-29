@@ -171,7 +171,7 @@ pub struct Embed {
     pub author: Option<EmbedAuthor>,
     #[serde(default)]
     pub footer: Option<EmbedFooter>,
-    /// `rich`, `image`, `video`, `gifv`, `article`, `link`, ...
+    /// `rich`, `image`, `video`, `gifv`, `article`, `link`, `components`, ...
     #[serde(rename = "type", default)]
     pub kind: Option<String>,
     #[serde(default)]
@@ -180,6 +180,53 @@ pub struct Embed {
     pub provider: Option<EmbedProvider>,
     #[serde(default)]
     pub timestamp: Option<String>,
+    /// A `components` embed is made of these alone; see [`Embed::parts`].
+    #[serde(default)]
+    pub components: Vec<serde_json::Value>,
+}
+
+impl Embed {
+    /// The components to draw. A link's preview has no app to answer, so
+    /// what would ask one is left out. Pictures come through Discord, not
+    /// from the site itself.
+    pub fn parts(&self) -> Vec<serde_json::Value> {
+        self.components.iter().filter_map(part).collect()
+    }
+}
+
+fn part(component: &serde_json::Value) -> Option<serde_json::Value> {
+    let through_discord = |media: &mut serde_json::Value| {
+        if let Some(proxy) = media["proxy_url"].as_str().map(str::to_owned) {
+            media["url"] = proxy.into();
+        }
+    };
+    let mut part = component.clone();
+    match component["type"].as_u64()? {
+        // A button: only one that opens a page.
+        2 if component["style"].as_u64() != Some(5) => return None,
+        // Menus and text fields.
+        3..=8 => return None,
+        _ => {}
+    }
+    if let Some(inner) = component["components"].as_array() {
+        let kept: Vec<_> = inner.iter().filter_map(self::part).collect();
+        if kept.is_empty() && !inner.is_empty() {
+            return None;
+        }
+        part["components"] = kept.into();
+    }
+    if component["accessory"].is_object() {
+        part["accessory"] = self::part(&component["accessory"]).unwrap_or_default();
+    }
+    for media in ["media", "file"] {
+        if part[media].is_object() {
+            through_discord(&mut part[media]);
+        }
+    }
+    for item in part["items"].as_array_mut().into_iter().flatten() {
+        through_discord(&mut item["media"]);
+    }
+    Some(part)
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -704,5 +751,20 @@ mod tests {
             !media("https://example.com/a.webp", Some("image/webp"), EmbedMedia::FLAG_ANIMATED)
                 .is_animated_gif()
         );
+    }
+
+    #[test]
+    fn a_preview_made_of_components_keeps_what_works_without_an_app() {
+        let embed: super::Embed = serde_json::from_value(serde_json::json!({"type": "components", "url": "https://example.org",
+            "components": [{"type": 17, "accent_color": 1, "components": [
+                {"type": 10, "content": "# A title"},
+                {"type": 12, "items": [{"media": {"url": "https://example.org/a.gif", "proxy_url": "https://media.discordapp.net/a.gif"}}]},
+                {"type": 1, "components": [{"type": 2, "style": 5, "url": "https://example.org"}, {"type": 2, "style": 1, "custom_id": "x"}]},
+                {"type": 1, "components": [{"type": 3, "custom_id": "y"}]}]}]})).unwrap();
+        let parts = embed.parts();
+        let inside = parts[0]["components"].as_array().unwrap();
+        assert_eq!(inside.len(), 3, "the row with only a menu is gone");
+        assert_eq!(inside[1]["items"][0]["media"]["url"], "https://media.discordapp.net/a.gif");
+        assert_eq!(inside[2]["components"].as_array().unwrap().len(), 1, "only the link button");
     }
 }

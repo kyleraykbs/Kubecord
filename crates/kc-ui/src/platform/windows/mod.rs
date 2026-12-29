@@ -3,6 +3,7 @@
 
 mod activation;
 mod captcha;
+mod crashes;
 mod drawing;
 mod files;
 mod glass;
@@ -13,6 +14,7 @@ mod instance;
 mod picker;
 mod screens;
 mod toasts;
+mod web_capture;
 mod webview;
 
 use std::rc::Rc;
@@ -24,12 +26,16 @@ use libadwaita as adw;
 use crate::shell::AppState;
 
 pub(crate) use captcha::show_captcha;
+pub(crate) use crashes::record as record_crashes;
 pub(crate) use drawing::{choose as choose_renderer, forget as try_card_again};
 pub(crate) use files::{copied_files, copy_file, has_copied_files};
 pub(crate) use font::set_font;
 pub(crate) use glass::{set_glass, watch};
 pub(crate) use instance::another_is_running;
 pub(crate) use toasts::{Notification, notify, withdraw};
+pub(crate) use web_capture::{
+    Mouse, Page, Said, WebCapture, is_safe as capture_is_safe, went_well as capture_went_well,
+};
 pub(crate) use webview::{Events, Setup, WebWindow, installed as web_view_installed, missing as web_view_missing};
 
 /// The window as Windows knows it, once it is up.

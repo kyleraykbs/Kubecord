@@ -1163,6 +1163,7 @@ mod frame {
         /// The parent page, once built, to load again on Reload with Mods.
         page: RefCell<Option<String>>,
         subscriptions: RefCell<HashSet<String>>,
+        talk: Rc<Talk>,
         /// Gone from the instance (the gateway said so): no leave to send.
         gone: Cell<bool>,
     }
@@ -1220,6 +1221,7 @@ mod frame {
             shown,
             page: RefCell::new(None),
             subscriptions: RefCell::new(HashSet::new()),
+            talk: Rc::default(),
             gone: Cell::new(false),
         });
         FRAMES.with_borrow_mut(|frames| {
@@ -1370,6 +1372,64 @@ frame.src = {src_js};
         )
     }
 
+    /// What the Activity asked for and has no answer to yet, for the log: one
+    /// that stays black is mostly waiting for something. Names only, never
+    /// what was said: there are login codes among it.
+    #[derive(Default)]
+    pub(super) struct Talk {
+        waiting: RefCell<Vec<(String, Value, std::time::Instant)>>,
+        told: Cell<u32>,
+    }
+
+    impl Talk {
+        /// So many lines for one Activity: some ask all the time.
+        const MOST: u32 = 80;
+        const LATE: std::time::Duration = std::time::Duration::from_secs(8);
+
+        fn may_tell(&self) -> bool {
+            self.told.set(self.told.get().saturating_add(1));
+            self.told.get() <= Self::MOST
+        }
+
+        fn started(&self) {
+            self.waiting.borrow_mut().clear();
+            self.told.set(0);
+        }
+
+        fn asked(self: &Rc<Self>, cmd: &str, evt: Option<&str>, nonce: &Value) {
+            if self.may_tell() {
+                tracing::info!(cmd = %name(cmd), evt = %name(evt.unwrap_or_default()), "the activity asks");
+            }
+            self.waiting.borrow_mut().push((cmd.to_owned(), nonce.clone(), std::time::Instant::now()));
+            let (talk, nonce) = (Rc::downgrade(self), nonce.clone());
+            glib::timeout_add_local_once(Self::LATE, move || {
+                let Some(talk) = talk.upgrade() else { return };
+                if let Some((cmd, ..)) = talk.waiting.borrow().iter().find(|(_, of, _)| *of == nonce) {
+                    tracing::warn!(cmd = %name(cmd), "the activity has had no answer for 8 s");
+                }
+            });
+        }
+
+        fn answered(&self, cmd: &str, nonce: &Value, error: Option<u64>) {
+            let since = {
+                let mut waiting = self.waiting.borrow_mut();
+                waiting.iter().position(|(_, of, _)| of == nonce).map(|at| waiting.remove(at).2)
+            };
+            let after_ms = since.map_or(0, |since| since.elapsed().as_millis() as u64);
+            match error {
+                Some(code) => tracing::warn!(cmd = %name(cmd), code, after_ms, "the activity is refused"),
+                // The quick ones are as expected.
+                None if after_ms >= 100 && self.may_tell() => tracing::info!(cmd = %name(cmd), after_ms, "the activity is answered"),
+                None => {}
+            }
+        }
+    }
+
+    /// A command's name as the log may have it: it comes from a website.
+    fn name(cmd: &str) -> String {
+        cmd.chars().filter(|sign| sign.is_ascii_uppercase() || *sign == '_').take(60).collect()
+    }
+
     impl Frame {
         fn app(&self) -> Option<Rc<AppState>> {
             self.app.upgrade()
@@ -1383,6 +1443,7 @@ frame.src = {src_js};
         }
 
         fn reply(&self, cmd: &str, nonce: &Value, data: Value) {
+            self.talk.answered(cmd, nonce, None);
             self.post(
                 1,
                 json!({ "cmd": cmd, "data": data, "evt": null, "nonce": nonce }),
@@ -1390,6 +1451,7 @@ frame.src = {src_js};
         }
 
         fn error(&self, cmd: &str, nonce: &Value, code: u64, message: &str) {
+            self.talk.answered(cmd, nonce, Some(code));
             self.post(
                 1,
                 json!({ "cmd": cmd, "evt": "ERROR", "data": { "code": code, "message": message }, "nonce": nonce }),
@@ -1416,6 +1478,7 @@ frame.src = {src_js};
                 Some(1) => {
                     let cmd = payload["cmd"].as_str().unwrap_or_default().to_owned();
                     let nonce = payload["nonce"].clone();
+                    self.talk.asked(&cmd, payload["evt"].as_str(), &nonce);
                     self.command(
                         &cmd,
                         payload["args"].clone(),
@@ -1425,6 +1488,7 @@ frame.src = {src_js};
                 }
                 Some(2) => {
                     let code = payload["code"].as_u64().unwrap_or(CLOSE_NORMAL);
+                    tracing::info!(code, "the activity closes itself");
                     if code != CLOSE_NORMAL
                         && let (Some(app), Some(why)) = (self.app(), payload["message"].as_str())
                     {
@@ -1437,7 +1501,13 @@ frame.src = {src_js};
         }
 
         fn handshake(&self, payload: &Value) {
+            self.talk.started();
             let app_id = self.instance.borrow().application_id.to_string();
+            tracing::info!(
+                known_frame = payload["frame_id"].as_str() == Some(self.frame_id.as_str()),
+                known_app = payload["client_id"].as_str() == Some(app_id.as_str()),
+                "the activity says hello"
+            );
             if payload["frame_id"].as_str() != Some(self.frame_id.as_str()) {
                 self.post(
                     2,
@@ -1585,7 +1655,6 @@ frame.src = {src_js};
                     );
                 }
                 _ => {
-                    tracing::debug!(activity = %self.name, cmd, "unsupported activity command");
                     self.error(cmd, &nonce, INVALID_COMMAND, "Unsupported command");
                 }
             }

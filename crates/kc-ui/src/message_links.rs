@@ -310,13 +310,17 @@ impl AppState {
             let picture = gtk::Picture::new();
             picture.set_can_shrink(true);
             picture.set_content_fit(gtk::ContentFit::Cover);
+            let around = gtk::Overlay::new();
+            around.set_child(Some(&picture));
             let place = Fitted::new(
-                &picture,
+                &around,
                 (((f64::from(width) * scale) as i32).max(24), ((f64::from(height) * scale) as i32).max(24)),
             );
             picture.add_css_class("kc-media");
             picture.set_overflow(gtk::Overflow::Hidden);
-            self.images.set_picture(&picture, &cdn::resized(&url, 320, 240));
+            let url = cdn::resized(&url, 320, 240);
+            self.images.set_picture(&picture, &url);
+            self.images.loader_over(&around, &picture, &[&url], 20);
             frame.append(&place);
         }
 

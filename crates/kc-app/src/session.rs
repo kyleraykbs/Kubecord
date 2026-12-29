@@ -140,6 +140,8 @@ pub struct Session {
     pub friends_tab: FriendsTab,
     /// Channels whose member list has been subscribed to this session.
     pub subscribed: HashSet<Snowflake>,
+    /// The rows of them asked for by scrolling.
+    pub member_ranges: HashMap<Snowflake, Vec<[u32; 2]>>,
     /// Servers whose typing, activities and threads have been subscribed to
     /// this session (the web client does it once per server).
     pub subscribed_guilds: HashSet<Snowflake>,
@@ -206,6 +208,7 @@ impl Session {
             typing: HashMap::new(),
             friends_tab: FriendsTab::default(),
             subscribed: HashSet::new(),
+            member_ranges: HashMap::new(),
             subscribed_guilds: HashSet::new(),
             account,
         }

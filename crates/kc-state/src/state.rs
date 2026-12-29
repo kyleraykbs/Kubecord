@@ -1934,7 +1934,9 @@ impl State {
                     items_seen.push(&op["item"]);
                 }
                 "DELETE" => list.delete(index),
-                "INVALIDATE" => list.invalidate(range(0), range(1)),
+                // "INVALIDATE": rows no longer subscribed to. They stay as
+                // last known, so that the list keeps its length; scrolled
+                // back to, they are asked for again.
                 _ => {}
             }
         }
@@ -3301,6 +3303,25 @@ mod tests {
             assert_eq!(users.len(), 1);
             assert_eq!(users[0].display_name(), "friend");
         });
+    }
+
+    #[test]
+    fn people_in_a_call_are_those_in_its_channel() {
+        let store = Store::new();
+        let people = |channel| store.read(|state| state.people_in_call(Snowflake(channel)));
+        store.apply(
+            "CALL_CREATE",
+            &json!({"channel_id": "40", "ringing": ["2"],
+                    "voice_states": [{"channel_id": "40", "user_id": "1"}]}),
+        );
+        // Someone who is only being called is not in it.
+        assert_eq!(people(40), HashSet::from([Snowflake(1)]));
+        for user in ["2", "3"] {
+            store.apply("VOICE_STATE_UPDATE", &json!({"guild_id": "5", "channel_id": "12", "user_id": user}));
+        }
+        assert_eq!(people(12), HashSet::from([Snowflake(2), Snowflake(3)]));
+        store.apply("VOICE_STATE_UPDATE", &json!({"guild_id": "5", "channel_id": null, "user_id": "2"}));
+        assert_eq!(people(12), HashSet::from([Snowflake(3)]));
     }
 
     #[test]

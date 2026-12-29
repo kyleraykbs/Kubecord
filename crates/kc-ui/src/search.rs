@@ -1262,6 +1262,8 @@ type Suggestion = (String, String, String);
 struct Completion {
     popover: gtk::Popover,
     list: gtk::ListBox,
+    /// Whether the pointer is on the list.
+    pointer: gtk::EventControllerMotion,
     items: RefCell<Vec<Suggestion>>,
     /// Where the word being completed starts (a character index).
     start: Cell<usize>,
@@ -1288,10 +1290,26 @@ impl AppState {
         popover.set_has_arrow(false);
         popover.set_position(gtk::PositionType::Bottom);
         popover.set_halign(gtk::Align::Start);
-        popover.set_parent(&self.search_entry);
+        // On the box around the entry: a GtkSearchEntry claims every press
+        // that passes through it, those on a popover of its own too, and the
+        // list never saw a click.
+        let around = self.search_entry.parent().unwrap_or_else(|| self.search_entry.clone().upcast());
+        popover.set_parent(&around);
+        // Kept open for a click that never came.
+        let pointer = gtk::EventControllerMotion::new();
+        let (entry, shown) = (self.search_entry.downgrade(), popover.downgrade());
+        pointer.connect_leave(move |_| {
+            if let (Some(entry), Some(shown)) = (entry.upgrade(), shown.upgrade())
+                && !entry.state_flags().contains(gtk::StateFlags::FOCUS_WITHIN)
+            {
+                shown.popdown();
+            }
+        });
+        popover.add_controller(pointer.clone());
         let completion = Rc::new(Completion {
             popover,
             list,
+            pointer,
             items: RefCell::new(Vec::new()),
             start: Cell::new(0),
             quiet: Cell::new(false),
@@ -1360,7 +1378,11 @@ impl AppState {
         self.search_entry.add_controller(keys);
         let focus = gtk::EventControllerFocus::new();
         focus.connect_leave(|_| {
-            if let Some(completion) = COMPLETION.with_borrow(Clone::clone) {
+            // On Windows a press on the list takes the focus from the box
+            // before it reaches the list, which must still be there for it.
+            if let Some(completion) = COMPLETION.with_borrow(Clone::clone)
+                && !completion.pointer.contains_pointer()
+            {
                 completion.popover.popdown();
             }
         });
@@ -1539,6 +1561,9 @@ impl AppState {
         let after: String = chars[cursor..].iter().collect();
         let new = format!("{before}{word}{}", after.trim_start());
         completion.quiet.set(true);
+        if !self.search_entry.state_flags().contains(gtk::StateFlags::FOCUS_WITHIN) {
+            self.search_entry.grab_focus();
+        }
         self.search_entry.set_text(&new);
         completion.quiet.set(false);
         self.search_entry.set_position((before.chars().count() + word.chars().count()) as i32);

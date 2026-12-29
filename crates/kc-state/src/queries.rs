@@ -759,6 +759,15 @@ impl State {
             .collect()
     }
 
+    /// Everyone in the call in a channel, a server's or a DM's.
+    pub fn people_in_call(&self, channel_id: Snowflake) -> HashSet<Snowflake> {
+        self.voice_states
+            .values()
+            .filter(|voice| voice.channel_id == Some(channel_id))
+            .map(|voice| voice.user_id)
+            .collect()
+    }
+
     /// What a server's rail icon shows about its voice channels when the
     /// account is not in one of them, as the web client works it out: a
     /// live stage anyone may see, else the busiest thing someone is doing

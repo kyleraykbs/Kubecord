@@ -1,0 +1,18 @@
+Moving the pointer from one widget to another took :hover off everything up to
+the window and put it back on, so that all styles that depend on a parent's
+:hover were made anew: 16 ms for each such move in an account with many servers.
+
+--- a/gtk/gtkmain.c
++++ b/gtk/gtkmain.c
+@@ -1143,7 +1143,10 @@
+       check_crossing_invariants (widget, &crossing);
+       translate_coordinates (surface_x, surface_y, &x, &y, widget);
+       gtk_widget_handle_crossing (widget, &crossing, x, y);
+-      if (crossing_type == GTK_CROSSING_POINTER)
++      /* What the pointer is still in stays as it is: unset and set again, the
++       * whole window's styles that look at a parent's :hover are made anew.
++       */
++      if (crossing_type == GTK_CROSSING_POINTER && !seen_ancestor)
+         gtk_widget_unset_state_flags (widget, GTK_STATE_FLAG_PRELIGHT);
+       prev = widget;
+       widget = _gtk_widget_get_parent (widget);

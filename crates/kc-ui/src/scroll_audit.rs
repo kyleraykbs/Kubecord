@@ -17,6 +17,9 @@
 //! ([`crate::autoscroll`]) instead of the wheel, and the message being
 //! followed must be exactly as far down as the view was scrolled up.
 //!
+//! With `KUBECORD_AUDIT_TIMES` set it checks nothing and times the frames
+//! instead ([`times`]).
+//!
 //! It prints each fault and a summary, and exits 0 when the audit passed,
 //! 1 when it did not (the `scroll_audit` test runs it).
 
@@ -31,6 +34,8 @@ use kc_core::Snowflake;
 use serde_json::{Value, json};
 
 use crate::shell::AppState;
+
+mod times;
 
 /// The DM the audit scrolls.
 const CHANNEL: u64 = 77_000;
@@ -81,7 +86,9 @@ fn make_pictures(dir: &std::path::Path, count: usize) -> Vec<(String, u32, u32)>
             let (width, height) = sizes[index % sizes.len()];
             // Small files: the size shown comes from the message's width and
             // height, as from Discord; the pixels only have to be a picture.
-            let (w, h) = (width / 8, height / 8);
+            // (Discord sends them about as large as they are shown.)
+            let smaller = if times::wanted() { 3 } else { 8 };
+            let (w, h) = (width / smaller, height / smaller);
             let mut pixels = Vec::with_capacity((w * h * 4) as usize);
             for y in 0..h {
                 for x in 0..w {
@@ -137,7 +144,7 @@ fn varied(n: u64, id: u64, pictures: &[(String, u32, u32)], previous: Option<&Va
     };
     let mut value = json!({
         "id": id.to_string(), "channel_id": CHANNEL.to_string(),
-        "author": {"id": author.to_string(), "username": names[author as usize]},
+        "author": {"id": author.to_string(), "username": names[author as usize], "avatar": times::wanted().then_some("demo")},
         "content": "", "timestamp": timestamp, "type": 0,
         "attachments": [], "embeds": [], "mentions": []
     });
@@ -663,6 +670,15 @@ impl AppState {
             return;
         }
 
+        if times::wanted() {
+            for id in 1..=4 {
+                let url = kc_http::cdn::user_avatar(Snowflake::new(id), Some("demo"), 80);
+                if let Some(texture) = times::face(id) {
+                    self.images.show_at_once(&url, &texture);
+                }
+            }
+        }
+
         // The DM, its newest 60 messages, older pages on request.
         store.apply(
             "CHANNEL_CREATE",
@@ -692,12 +708,13 @@ impl AppState {
         let served = Rc::new(Cell::new(0u32));
         {
             let (pictures, served) = (pictures.clone(), served.clone());
+            let pages = if times::wanted() { times::pages() } else { PAGES };
             let began = Instant::now();
             crate::chat::set_history_source(Some(Rc::new(move |_channel, before: Snowflake, limit: u32| {
                 let page = served.get();
                 served.set(page + 1);
                 eprintln!("scroll-audit: page {} asked for at {:.1} s", page + 1, began.elapsed().as_secs_f32());
-                let count = if page + 1 >= PAGES { limit / 3 } else { limit };
+                let count = if page + 1 >= pages { limit / 3 } else { limit };
                 let mut values: Vec<Value> = Vec::new();
                 let mut previous: Option<Value> = None;
                 for k in (0..u64::from(count)).rev() {
@@ -733,7 +750,20 @@ impl AppState {
             move || app.audit_frame(&findings)
         };
         let app = self.clone();
-        glib::timeout_add_local_once(Duration::from_millis(1500), move || {
+        glib::spawn_future_local(async move {
+            glib::timeout_future(Duration::from_millis(1500)).await;
+            // On a busy PC the messages may not be there to scroll yet.
+            let at = app.messages_scroll.vadjustment();
+            for _ in 0..100 {
+                if at.upper() > at.page_size() + 1.0 {
+                    break;
+                }
+                glib::timeout_future(Duration::from_millis(100)).await;
+            }
+            if times::wanted() {
+                app.time_frames();
+                return;
+            }
             if let Some(clock) = app.window.frame_clock() {
                 if std::env::var_os("KC_TIMING").is_some() {
                     let mono = Rc::new(Cell::new(0i64));

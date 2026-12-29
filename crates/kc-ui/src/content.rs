@@ -1325,6 +1325,7 @@ impl AppState {
         }
 
         overlay.set_child(Some(&picture));
+        self.images.loader_over(&overlay, &picture, &[url], 32);
         if kind == LinkMedia::Gif {
             let tag = gtk::Label::new(Some("GIF"));
             tag.add_css_class("kc-media-tag");
@@ -1494,6 +1495,7 @@ impl AppState {
             let picture = picture.clone();
             let still = url.clone();
             let animate_url = animate_url.clone();
+            let around = overlay.downgrade();
             move || {
                 if animated {
                     // Animate from the original GIF, exactly like the picker tiles
@@ -1520,6 +1522,10 @@ impl AppState {
                 }
                 if let Some(video_url) = &gif_video {
                     app.play_gif(&picture, video_url);
+                }
+                if let Some(around) = around.upgrade() {
+                    let urls = [if animated { &animate_url } else { &still }, gif_video.as_deref().unwrap_or_default()];
+                    app.images.loader_over(&around, &picture, &urls, 32);
                 }
             }
         };
@@ -1734,6 +1740,9 @@ impl AppState {
         guild: Option<Snowflake>,
         state: &State,
     ) -> Option<gtk::Widget> {
+        if !embed.components.is_empty() {
+            return self.embed_components(embed, guild, state);
+        }
         let kind = embed.kind.as_deref().unwrap_or("rich");
         let media_of = |media: &Option<EmbedMedia>| -> Option<(String, u32, u32)> {
             let media = media.as_ref()?;
@@ -1819,8 +1828,16 @@ impl AppState {
         {
             let (width, height) = (video.width.unwrap_or(400), video.height.unwrap_or(300));
             let gif = is_gif_host(&source);
+            // Discord sends no still with it, but makes one when asked, of a
+            // file of its own.
+            let still = [&video.proxy_url, &video.url]
+                .into_iter()
+                .flatten()
+                .map(|url| url.replacen("https://cdn.discordapp.com/", &format!("{}/", cdn::MEDIA_BASE), 1))
+                .find(|url| !gif && url.starts_with(cdn::MEDIA_BASE))
+                .unwrap_or_default();
             return Some(self.media_preview(Media {
-                still: "",
+                still: &still,
                 target: &source,
                 width,
                 height,
@@ -1924,12 +1941,15 @@ impl AppState {
             );
             let picture = gtk::Picture::new();
             picture.set_can_shrink(true);
-            let place = Fitted::new(&picture, (thumb_width.max(16), thumb_height.max(16)));
+            let around = gtk::Overlay::new();
+            around.set_child(Some(&picture));
+            let place = Fitted::new(&around, (thumb_width.max(16), thumb_height.max(16)));
             place.set_valign(gtk::Align::Start);
             picture.add_css_class("kc-media");
             picture.set_overflow(gtk::Overflow::Hidden);
-            self.images
-                .set_picture(&picture, &cdn::resized(&url, 160, 160));
+            let small = cdn::resized(&url, 160, 160);
+            self.images.set_picture(&picture, &small);
+            self.images.loader_over(&around, &picture, &[&small], 20);
             row.append(&place);
         }
         card.append(&row);
@@ -2089,6 +2109,10 @@ mod link_media_tests {
         assert!(same_link(
             "https://cdn.discordapp.com/attachments/1/2/w.gif?ex=1&is=2&hm=3",
             "https://media.discordapp.net/attachments/1/2/w.gif"
+        ));
+        assert!(!same_link(
+            "https://cdn.discordapp.com/attachments/1/2/a.mp4",
+            "https://cdn.discordapp.com/attachments/1/2/a.mp4?ex=1&hm=2&\n\nwords after it"
         ));
         assert!(!same_link(
             "https://cdn.discordapp.com/attachments/1/2/w.gif",

@@ -98,6 +98,13 @@
             };
           });
 
+          # GTK with our patch, for the program alone: libadwaita and WebKit are
+          # built against the stock one, and use whichever is loaded first.
+          gtkPatched = pkgs.gtk4.overrideAttrs (old: {
+            patches = (old.patches or [ ]) ++ [ ./nix/gtk/hover-stays.patch ];
+            doCheck = false;
+          });
+
           buildInputs = with pkgs; [
             gtk4
             libadwaita
@@ -174,6 +181,7 @@
               '';
               # The launcher entry and its icon, in every size.
               postInstall = ''
+                patchelf --set-rpath "${lib.getLib gtkPatched}/lib:$(patchelf --print-rpath $out/bin/kubecord)" $out/bin/kubecord
                 install -Dm644 data/io.github.kyleraykbs.Kubecord.desktop -t $out/share/applications
                 install -Dm644 data/io.github.kyleraykbs.Kubecord.metainfo.xml -t $out/share/metainfo
                 mkdir -p $out/share/icons

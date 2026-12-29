@@ -697,6 +697,8 @@ impl AppState {
         focus.connect_enter(move |_| app.open_search_from_focus());
         self.search_entry.add_controller(focus);
         self.connect_search_completion();
+        self.connect_member_scroll();
+        self.connect_new_messages();
         let app = self.clone();
         self.search_entry.connect_stop_search(move |entry| {
             entry.set_text("");
@@ -1712,6 +1714,26 @@ impl AppState {
             let model = self.model.borrow();
             (model.active, model.accounts.accounts().to_vec())
         };
+        // Made anew only when it says something else: under the pointer it
+        // would flicker.
+        let shown = {
+            let model = self.model.borrow();
+            let default = self.capture.borrow().default_account;
+            let accounts: Vec<_> = accounts
+                .iter()
+                .map(|account| {
+                    let id = session::account_id(&account.token);
+                    let state = model.sessions.get(&id).map(|session| format!("{:?}", session.connection));
+                    (id, state, account.user_id == default)
+                })
+                .collect();
+            format!("{active:?} {accounts:?}")
+        };
+        let names: Vec<_> = accounts.iter().map(|account| self.account_name(account)).collect();
+        let shown = format!("{shown} {names:?}");
+        if self.account_menu_shown.replace(shown.clone()) == shown {
+            return;
+        }
         clear_box(&self.account_popover_box);
 
         // Your profile card (it has the Edit Profile button, where the custom
@@ -2367,6 +2389,7 @@ impl AppState {
         } = &event
         {
             self.message_notification(account, *channel_id, *message_id);
+            self.count_behind_call(account, *channel_id, *message_id);
         }
         // Every account's command lists, so switching to one is not stale.
         if let StoreEvent::CommandsChanged(guild) = &event {
@@ -2482,7 +2505,7 @@ impl AppState {
                 if std::env::var_os("KC_TIMING").is_some() {
                     eprintln!("timing: history_loaded {:.1} ms", timing.elapsed().as_secs_f64() * 1000.0);
                 }
-                if selected_channel == Some(channel_id) {
+                if selected_channel == Some(channel_id) && !self.call_over_chat(channel_id) {
                     self.ack_channel(channel_id);
                 }
             }

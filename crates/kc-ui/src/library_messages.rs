@@ -5,9 +5,14 @@
 //! C's `stderr` is a variable. It gets a stream that writes on to the real
 //! one and to the log, at once. Programs Kubecord starts keep the real one.
 //! GLib writes to no stream without a file number, so it gets a writer.
+//!
+//! On Windows the C library's stream cannot be replaced: there only what
+//! GLib's log hears is kept, which is GTK's and GStreamer's last words.
 
 use std::collections::HashMap;
-use std::ffi::{CStr, c_char, c_int, c_void};
+use std::ffi::{CStr, c_char, c_void};
+#[cfg(not(windows))]
+use std::ffi::c_int;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -21,6 +26,7 @@ const SAME: u32 = 3;
 const MOST: u32 = 200;
 const WINDOW: Duration = Duration::from_secs(60);
 
+#[cfg(not(windows))]
 #[repr(C)]
 struct Functions {
     read: *const c_void,
@@ -30,9 +36,11 @@ struct Functions {
 }
 
 unsafe extern "C" {
+    #[cfg(not(windows))]
     static mut stderr: *mut libc::FILE;
     /// GLib's (2.68); its Rust binding is only there with some features.
-    fn g_log_writer_default_would_drop(level: GLogLevelFlags, domain: *const c_char) -> libc::c_int;
+    fn g_log_writer_default_would_drop(level: GLogLevelFlags, domain: *const c_char) -> gtk::glib::ffi::gboolean;
+    #[cfg(not(windows))]
     fn fopencookie(cookie: *mut c_void, mode: *const c_char, functions: Functions) -> *mut libc::FILE;
 }
 
@@ -84,6 +92,7 @@ impl Sieve {
 
 static SIEVE: Mutex<Option<Sieve>> = Mutex::new(None);
 
+#[cfg(not(windows))]
 unsafe extern "C" fn write(_: *mut c_void, bytes: *const c_char, count: usize) -> isize {
     // SAFETY: what C's stream holds.
     pass_on(unsafe { std::slice::from_raw_parts(bytes.cast::<u8>(), count) });
@@ -103,7 +112,10 @@ unsafe extern "C" fn glib_writes(level: GLogLevelFlags, fields: *const GLogField
 }
 
 fn pass_on(printed: &[u8]) {
+    #[cfg(windows)]
+    let _ = std::io::Write::write_all(&mut std::io::stderr(), printed);
     // SAFETY: 2 is the real error output.
+    #[cfg(not(windows))]
     unsafe { libc::write(2, printed.as_ptr().cast(), printed.len()) };
     // Never waits: this can be a program about to end, or a message from
     // within the writing of another.
@@ -114,7 +126,15 @@ fn pass_on(printed: &[u8]) {
     }
 }
 
+/// Sends what GLib's log hears to ours too, from here on.
+#[cfg(windows)]
+pub(crate) fn follow() {
+    // SAFETY: called once, before anything logs.
+    unsafe { g_log_set_writer_func(Some(glib_writes), std::ptr::null_mut(), None) };
+}
+
 /// Sends what C libraries print to the log too, from here on.
+#[cfg(not(windows))]
 pub(crate) fn follow() {
     let functions = Functions { read: std::ptr::null(), write: Some(write), seek: std::ptr::null(), close: std::ptr::null() };
     // SAFETY: called before any other thread exists; the stream is never
@@ -147,6 +167,7 @@ mod tests {
         assert_eq!(sieve.take(b"(kubecord:1): Gdk-CRITICAL **: 19:23:1: no texture\n", now + WINDOW).len(), 1);
     }
 
+    #[cfg(not(windows))]
     #[test]
     fn what_libraries_print_is_followed() {
         unsafe extern "C" {

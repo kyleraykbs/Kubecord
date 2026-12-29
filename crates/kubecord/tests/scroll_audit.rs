@@ -148,3 +148,22 @@ fn what_is_closed_is_let_go_of() {
 fn a_narrow_window_fits() {
     demo("narrow", 60, &[]);
 }
+
+/// Opening a folder leaves the server list where it is.
+#[test]
+fn a_folder_opens_where_it_is() {
+    demo("rail-folder", 60, &[]);
+}
+
+/// Scrolling the member list brings everyone, a hundred at a time.
+#[test]
+fn members_come_as_their_list_is_scrolled() {
+    demo("members-scroll", 60, &[]);
+}
+
+/// Every setting on every page is found by the settings search, and shown
+/// when it is picked.
+#[test]
+fn every_setting_is_found() {
+    demo("find-setting-check", 60, &[]);
+}

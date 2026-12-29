@@ -84,6 +84,8 @@ struct Inner {
     memory: RefCell<Kept<gdk::Texture>>,
     waiting: RefCell<HashMap<String, Vec<Callback>>>,
     failed: RefCell<HashMap<String, Instant>>,
+    /// Told when a picture came or did not, by URL (see `loader_over`).
+    settled: RefCell<HashMap<String, Vec<Box<dyn FnOnce(bool)>>>>,
     /// Downloads to a file (for video playback) in flight, by URL.
     files_waiting: RefCell<HashMap<String, Vec<FileCallback>>>,
     /// File downloads not yet started, in request order (url, extension), and
@@ -119,6 +121,7 @@ impl ImageCache {
             memory: RefCell::new(Kept::new(MEMORY_BYTES)),
             waiting: RefCell::new(HashMap::new()),
             failed: RefCell::new(HashMap::new()),
+            settled: RefCell::new(HashMap::new()),
             results,
             files_waiting: RefCell::new(HashMap::new()),
             file_queue: RefCell::new(VecDeque::new()),
@@ -175,6 +178,11 @@ impl ImageCache {
     pub(crate) fn kept(&self) -> (usize, usize) {
         let memory = self.inner.memory.borrow();
         (memory.entries.len(), memory.size)
+    }
+
+    /// For demos: `url` is `texture`, without asking anyone.
+    pub(crate) fn show_at_once(&self, url: &str, texture: &gdk::Texture) {
+        self.inner.remember(url, texture);
     }
 
     /// Calls `callback` with the image at `url`, immediately when cached.
@@ -327,6 +335,61 @@ impl ImageCache {
         });
     }
 
+    /// Shows a loader over `picture`, in the middle of `overlay`, until it
+    /// shows something or none of `urls`, which it was just asked to load,
+    /// can be had. It takes no room of its own.
+    pub(crate) fn loader_over(&self, overlay: &gtk::Overlay, picture: &gtk::Picture, urls: &[&str], size: i32) {
+        /// A file that came is still to be read; one that cannot be read
+        /// says nothing.
+        const READ_WITHIN: std::time::Duration = std::time::Duration::from_secs(5);
+        if picture.paintable().is_some() {
+            return;
+        }
+        let pictures: Vec<&str> = urls.iter().copied().filter(|url| self.inner.waiting.borrow().contains_key(*url)).collect();
+        let files: Vec<&str> = urls.iter().copied().filter(|url| self.inner.files_waiting.borrow().contains_key(*url)).collect();
+        let left = Rc::new(Cell::new(pictures.len() + files.len()));
+        if left.get() == 0 {
+            return;
+        }
+        let loader = crate::widgets::loader(size);
+        loader.set_can_target(false);
+        overlay.add_overlay(&loader);
+        let gone = {
+            let (overlay, loader) = (overlay.downgrade(), loader.downgrade());
+            move || {
+                if let (Some(overlay), Some(loader)) = (overlay.upgrade(), loader.upgrade())
+                    && loader.parent().is_some()
+                {
+                    overlay.remove_overlay(&loader);
+                }
+            }
+        };
+        let shown = gone.clone();
+        picture.connect_paintable_notify(move |_| shown());
+        let any = Rc::new(Cell::new(false));
+        let settled = move |came: bool| {
+            left.set(left.get() - 1);
+            any.set(any.get() || came);
+            if left.get() > 0 {
+                return;
+            }
+            if any.get() {
+                glib::timeout_add_local_once(READ_WITHIN, gone.clone());
+            } else {
+                gone();
+            }
+        };
+        for url in pictures {
+            self.inner.settled.borrow_mut().entry(url.to_owned()).or_default().push(Box::new(settled.clone()));
+        }
+        for url in files {
+            if let Some(waiting) = self.inner.files_waiting.borrow_mut().get_mut(url) {
+                let settled = settled.clone();
+                waiting.push(Box::new(move |path| settled(path.is_some())));
+            }
+        }
+    }
+
     /// Fills `image` (icon-sized, e.g. an inline emoji) once available.
     pub fn set_image(&self, image: &gtk::Image, url: &str) {
         let weak = image.downgrade();
@@ -342,6 +405,8 @@ impl Inner {
     /// Hands a loaded image to everyone waiting for it.
     fn deliver(&self, url: String, texture: Option<gdk::Texture>) {
         let callbacks = self.waiting.borrow_mut().remove(&url).unwrap_or_default();
+        let settled = self.settled.borrow_mut().remove(&url).unwrap_or_default();
+        let came = texture.is_some();
         match texture {
             Some(texture) => {
                 let started = Instant::now();
@@ -360,6 +425,9 @@ impl Inner {
             None => {
                 self.failed.borrow_mut().insert(url, Instant::now());
             }
+        }
+        for tell in settled {
+            tell(came);
         }
     }
 

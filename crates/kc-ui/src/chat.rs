@@ -106,13 +106,54 @@ pub(crate) struct ChatView {
     flash: Option<(Snowflake, std::time::Instant)>,
 }
 
-/// How long one frame may spend building rows of older messages: a fifth of
-/// the frame (`interval_us`, 60 Hz when unknown), between 1 and 4 ms. Styling
-/// and laying the rows out takes a few times as long again, in the same
-/// frame, and the scroll under way must not miss it.
-fn slice_budget(interval_us: i64) -> std::time::Duration {
-    let interval = if interval_us > 0 { interval_us } else { 16_667 };
-    std::time::Duration::from_micros((interval / 5).clamp(1_000, 4_000) as u64)
+/// What rows cost a frame in all, for each part of it spent building them:
+/// styling and laying them out comes on top, in the same frame, and depends
+/// on the messages and the computer. So it is measured ([`Self::learn`]).
+#[derive(Clone, Copy, Debug)]
+struct RowCost(f64);
+
+impl RowCost {
+    const NEW: Self = Self(6.0);
+
+    /// How long a frame (`interval_us`, 60 Hz when unknown) may spend
+    /// building rows, so that all they cost stays within a third of it. The
+    /// scroll under way must not miss the frame.
+    fn budget(self, interval_us: i64) -> std::time::Duration {
+        let interval = if interval_us > 0 { interval_us } else { 16_667 } as f64;
+        std::time::Duration::from_micros((interval / 3.0 / self.0).clamp(200.0, 2_000.0) as u64)
+    }
+
+    /// Rows that took `built` to build cost `whole` once laid out. Dearer
+    /// than thought counts at once, cheaper little by little.
+    fn learn(self, built: std::time::Duration, whole: std::time::Duration) -> Self {
+        if built.as_micros() < 20 {
+            return self;
+        }
+        let seen = (whole.as_secs_f64() / built.as_secs_f64()).clamp(1.5, 15.0);
+        Self(if seen > self.0 { (self.0 + seen) / 2.0 } else { self.0 * 0.85 + seen * 0.15 })
+    }
+}
+
+thread_local! {
+    static ROW_COST: std::cell::Cell<RowCost> = const { std::cell::Cell::new(RowCost::NEW) };
+}
+
+/// Learns what the rows built from `started`, in `built`, cost this frame.
+fn learn_row_cost(clock: &gtk::gdk::FrameClock, started: std::time::Instant, built: std::time::Duration) {
+    let handler = Rc::new(std::cell::Cell::new(None::<glib::SignalHandlerId>));
+    let own = handler.clone();
+    // After GTK's own layout, which was connected first.
+    let id = clock.connect_layout(move |clock| {
+        let Some(id) = own.take() else { return };
+        clock.disconnect(id);
+        let whole = started.elapsed();
+        let cost = ROW_COST.get().learn(built, whole);
+        ROW_COST.set(cost);
+        if std::env::var_os("KC_TIMING").is_some() {
+            eprintln!("timing: rows {:.2} ms built, {:.2} ms in all; now {:.1}", built.as_secs_f64() * 1000.0, whole.as_secs_f64() * 1000.0, cost.0);
+        }
+    });
+    handler.set(Some(id));
 }
 
 /// Whether a row more, after `count` that took `took`, would go over
@@ -139,10 +180,11 @@ const NEAR_TOP_ROWS: usize = 12;
 const FLASH_HOLD: std::time::Duration = std::time::Duration::from_millis(1200);
 const FLASH_FADE: std::time::Duration = std::time::Duration::from_millis(2000);
 
-/// Highlights a message jumped to, where it is in its course since
+/// Highlights a message jumped to (or a setting searched for), where it is in its course since
 /// `started`: full for a moment, then fading out. A row rebuilt mid-way picks
 /// it up where it was.
-fn show_flash(body: &gtk::Box, started: std::time::Instant) {
+pub(crate) fn show_flash(body: &impl IsA<gtk::Widget>, started: std::time::Instant) {
+    let body = body.as_ref();
     let elapsed = started.elapsed();
     body.remove_css_class("kc-flash");
     body.remove_css_class("kc-flash-out");
@@ -150,7 +192,7 @@ fn show_flash(body: &gtk::Box, started: std::time::Instant) {
         return;
     }
     let target = body.downgrade();
-    let clear_after = |body: &gtk::Box, left: std::time::Duration| {
+    let clear_after = |body: &gtk::Widget, left: std::time::Duration| {
         let target = body.downgrade();
         glib::timeout_add_local_once(left, move || {
             if let Some(body) = target.upgrade()
@@ -382,11 +424,15 @@ impl AppState {
                 });
                 let settle = settle.clone();
                 let laid_out = phase.clone();
+                let timing = std::env::var_os("KC_TIMING").is_some();
                 clock.connect_layout(move |_| {
                     if let Some(since) = laid_out.get()
                         && since.elapsed() >= NOTED
                     {
                         crate::stalls::mark("update, style and layout", Some(since.elapsed()));
+                    }
+                    if timing && let Some(since) = laid_out.get() && since.elapsed().as_millis() >= 2 {
+                        eprintln!("timing: layout {:.1} ms", since.elapsed().as_secs_f64() * 1000.0);
                     }
                     laid_out.set(Some(std::time::Instant::now()));
                     settle();
@@ -622,6 +668,7 @@ impl AppState {
     /// Shows the selected channel, or the right placeholder. Rebuilds the
     /// list only when the channel changed.
     pub(crate) fn render_messages(self: &Rc<Self>) {
+        self.check_call_window();
         let Some((dm_mode, selected)) =
             self.with_session(|session| (session.dm_mode, session.selected_channel))
         else {
@@ -783,6 +830,7 @@ impl AppState {
         self.set_history_loading(loading);
         self.scroll_to_bottom();
         self.update_present();
+        self.sync_new_bar();
         if unbuilt {
             self.build_older(channel_id, INITIAL_ROWS.saturating_sub(built), false);
         }
@@ -910,14 +958,15 @@ impl AppState {
         previous: Option<&Message>,
         state: &State,
     ) -> RowEntry {
-        let headed = !previous.is_some_and(|previous| continues(previous, message));
+        let new = self.new_messages.line_above(message, previous);
+        let headed = new || !previous.is_some_and(|previous| continues(previous, message));
         // A message still being sent has no time yet (day 0): it is today's,
         // not the start of a nameless day.
         let day = day_key(&message.timestamp);
         let divider = previous
             .map(|previous| day_key(&previous.timestamp))
             .is_some_and(|before| before != 0 && day != 0 && before != day);
-        let (row, body) = self.message_row(message, headed, divider, state);
+        let (row, body) = self.message_row(message, headed, (divider, new), state);
         self.mark_share_row(&body, message.id);
         // Rebuilt while highlighted after a jump: keep the highlight.
         if let Some((id, started)) = self.chat.borrow().flash
@@ -958,6 +1007,18 @@ impl AppState {
         // A message older than everything shown belongs to scroll-back.
         if position == 0 && !self.chat.borrow().rows.is_empty() {
             return;
+        }
+
+        // Answered: all before it was read. Else, unseen, it is new.
+        let own = store.read(|state| {
+            let messages = state.messages.get(&channel_id)?.messages();
+            let at = messages.binary_search_by_key(&message_id, |message| message.id).ok()?;
+            Some(Some(messages[at].author.id) == state.my_id())
+        });
+        match own {
+            Some(true) => self.forget_unread(),
+            Some(false) if !(self.window.is_active() && self.chat.borrow().at_bottom) => self.note_unread(channel_id),
+            _ => {}
         }
 
         let entry = store.read(|state| {
@@ -1223,6 +1284,7 @@ impl AppState {
         // from the store; drop the matching rows first (they are below the
         // viewport, so this frees memory without moving the view).
         self.trim_to_store(channel_id);
+        self.sync_new_bar();
         self.build_older(channel_id, PAGE as usize, true);
     }
 
@@ -1259,9 +1321,12 @@ impl AppState {
             if app.chat.borrow().list_epoch != epoch {
                 return glib::ControlFlow::Break;
             }
-            let budget = slice_budget(clock.refresh_info(clock.frame_time()).0);
+            let budget = ROW_COST.get().budget(clock.refresh_info(clock.frame_time()).0);
             let timing = std::time::Instant::now();
             let built = app.build_older_slice(channel_id, left.get(), budget, first.replace(false));
+            if built > 0 {
+                learn_row_cost(clock, timing, timing.elapsed());
+            }
             crate::stalls::mark(format!("{built} older rows"), Some(timing.elapsed()));
             if std::env::var_os("KC_TIMING").is_some() {
                 eprintln!("timing: slice of {built} rows {:.1} ms", timing.elapsed().as_secs_f64() * 1000.0);
@@ -1594,7 +1659,7 @@ impl AppState {
         self: &Rc<Self>,
         message: &Message,
         headed: bool,
-        divider: bool,
+        (divider, new): (bool, bool),
         state: &State,
     ) -> (gtk::ListBoxRow, gtk::Box) {
         // First in a thread stands the message it was started from.
@@ -1617,21 +1682,9 @@ impl AppState {
         });
 
         let outer = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        if divider {
-            let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-            row.set_margin_top(12);
-            row.set_margin_start(16);
-            row.set_margin_end(16);
-            let left = gtk::Separator::new(gtk::Orientation::Horizontal);
-            left.set_hexpand(true);
-            left.set_valign(gtk::Align::Center);
-            let right = gtk::Separator::new(gtk::Orientation::Horizontal);
-            right.set_hexpand(true);
-            right.set_valign(gtk::Align::Center);
-            row.append(&left);
-            row.append(&label(&long_date(&message.timestamp), &["kc-divider"]));
-            row.append(&right);
-            outer.append(&row);
+        if divider || new {
+            let day = divider.then(|| long_date(&message.timestamp));
+            outer.append(&crate::new_messages::line(day.as_deref(), new));
         }
 
         let body = if message.is_system() {

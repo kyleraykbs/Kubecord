@@ -8,6 +8,7 @@ mod activity_mods;
 mod animation;
 mod autoscroll;
 mod call_bar;
+mod call_page;
 mod call_timer;
 pub mod app;
 mod app_forms;
@@ -45,6 +46,7 @@ mod upload_compress;
 mod connection_icons;
 mod devices;
 mod dialog_drag;
+mod new_messages;
 mod new_server;
 mod new_thread;
 mod content;
@@ -69,12 +71,13 @@ mod leaks;
 mod narrow;
 mod link_tracking;
 mod live;
-#[cfg(all(target_os = "linux", target_env = "gnu"))]
+#[cfg(any(windows, all(target_os = "linux", target_env = "gnu")))]
 mod library_messages;
 #[cfg(all(target_os = "linux", target_env = "gnu"))]
 mod stuck;
 pub mod logging;
 mod logger;
+mod long_list;
 mod login;
 mod markdown;
 mod max_width;
@@ -82,7 +85,7 @@ mod media_menu;
 mod media_overlay;
 mod media_proxy;
 mod media_stream;
-#[cfg(all(not(windows), feature = "activities"))]
+#[cfg(any(windows, feature = "activities"))]
 mod mini_player;
 mod members;
 mod heavy;
@@ -117,6 +120,8 @@ mod settings;
 mod paint_watch;
 mod share_menu;
 mod settings_panel;
+mod settings_search;
+mod settings_search_demo;
 mod share;
 mod shell;
 mod sidebar;
@@ -140,8 +145,9 @@ mod view_raw;
 mod voice;
 mod who_reacted;
 #[cfg(any(windows, feature = "activities"))]
-#[cfg_attr(windows, allow(dead_code))]
 mod site_stream;
+#[cfg(any(windows, test))]
+mod web_picture;
 mod web_video;
 mod widgets;
 mod windows;

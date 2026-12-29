@@ -112,6 +112,13 @@ pub(crate) struct AppState {
     pub call_area: gtk::ScrolledWindow,
     /// The call controls over the call.
     pub call_bar: Rc<crate::call_bar::CallBar>,
+    /// Stands in the call's place while it is in its own window.
+    pub call_away: adw::StatusPage,
+    pub call_away_back: gtk::Button,
+    /// The call page's own window, while it is there.
+    pub call_window: RefCell<Option<crate::call_page::CallWindow>>,
+    /// Calls that hide their chat, and the messages that came in behind each.
+    pub calls_over_chat: RefCell<HashMap<(AccountId, Snowflake), u32>>,
     /// Messages and the composer, under the call.
     pub chat_box: gtk::Box,
     pub message_overlay: gtk::Overlay,
@@ -127,6 +134,7 @@ pub(crate) struct AppState {
     /// are measured in it.
     pub messages_column: gtk::Box,
     pub history_spinner: adw::Spinner,
+    pub(crate) new_messages: crate::new_messages::NewMessages,
     pub chat_placeholder: gtk::Box,
     pub voice_view: gtk::Box,
     /// Participant tiles of the open voice view, for speaking updates.
@@ -232,6 +240,8 @@ pub(crate) struct AppState {
     pub sidebar_redraw_queued: Cell<bool>,
     /// A full redraw is waiting for the main loop (see `queue_render_all`).
     pub render_all_queued: Cell<bool>,
+    /// What the account menu says: see `render_account_controls`.
+    pub account_menu_shown: RefCell<String>,
     /// The part of an opened channel that waits for its first frame.
     pub render_rest_queued: Cell<bool>,
     /// A Friends page redraw is waiting (see `queue_friends`).
@@ -275,7 +285,7 @@ impl AppState {
         stack.add_named(&login.page, Some("login"));
 
         // -- server rail -------------------------------------------------
-        let guild_box = gtk::Box::new(gtk::Orientation::Vertical, 8);
+        let guild_box = crate::long_list::long_box(8);
         guild_box.set_margin_top(10);
         guild_box.set_margin_bottom(10);
         guild_box.set_valign(gtk::Align::Start);
@@ -307,7 +317,7 @@ impl AppState {
         sidebar_header.set_show_start_title_buttons(false);
         sidebar_header.set_title_widget(Some(&guild_menu));
 
-        let channel_box = gtk::Box::new(gtk::Orientation::Vertical, 1);
+        let channel_box = crate::long_list::long_box(1);
         channel_box.set_margin_top(6);
         channel_box.set_margin_bottom(8);
         channel_box.set_margin_start(8);
@@ -602,6 +612,7 @@ impl AppState {
         messages_list.set_selection_mode(gtk::SelectionMode::None);
         messages_list.add_css_class("kc-messages");
         messages_list.set_valign(gtk::Align::End);
+        crate::long_list::shorten(&messages_list);
 
         // Messages loading: floats over the middle of the chat (in the
         // list's column it pushed every message down as it came and went).
@@ -663,6 +674,8 @@ impl AppState {
         let message_overlay = gtk::Overlay::new();
         message_overlay.set_child(Some(&messages_scroll));
         message_overlay.add_overlay(&history_spinner);
+        let new_messages = crate::new_messages::NewMessages::new();
+        message_overlay.add_overlay(&new_messages.bar);
         message_overlay.add_overlay(&toolbar);
 
         let message_stack = gtk::Stack::new();
@@ -869,6 +882,7 @@ impl AppState {
         let call_split = gtk::Paned::new(gtk::Orientation::Vertical);
         let call_bar = crate::call_bar::CallBar::new(&voice_scroll);
         call_split.set_start_child(Some(&call_bar.overlay));
+        let (call_away, call_away_back) = crate::call_page::away_page();
         // Files dragged over the chat show where they will go.
         let chat_drop_hint = gtk::Box::new(gtk::Orientation::Vertical, 8);
         chat_drop_hint.add_css_class("kc-drop-hint");
@@ -913,7 +927,7 @@ impl AppState {
         members_count_label.set_margin_start(14);
         members_count_label.set_margin_bottom(2);
 
-        let members_box = gtk::Box::new(gtk::Orientation::Vertical, 1);
+        let members_box = crate::long_list::long_box(1);
         members_box.set_margin_bottom(8);
         members_box.set_margin_start(8);
         members_box.set_margin_end(8);
@@ -1066,6 +1080,10 @@ impl AppState {
             call_split,
             call_area: voice_scroll,
             call_bar,
+            call_away,
+            call_away_back,
+            call_window: RefCell::new(None),
+            calls_over_chat: RefCell::new(HashMap::new()),
             chat_box,
             message_overlay,
             toolbar,
@@ -1074,6 +1092,7 @@ impl AppState {
             messages_history,
             messages_column,
             history_spinner,
+            new_messages,
             chat_placeholder,
             voice_view,
             voice_tiles: RefCell::new(HashMap::new()),
@@ -1140,6 +1159,7 @@ impl AppState {
             voice_rows: RefCell::new(HashMap::new()),
             sidebar_redraw_queued: Cell::new(false),
             render_all_queued: Cell::new(false),
+            account_menu_shown: RefCell::default(),
             render_rest_queued: Cell::new(false),
             friends_redraw_queued: Cell::new(false),
             sidebar_shown: Cell::new(None),
