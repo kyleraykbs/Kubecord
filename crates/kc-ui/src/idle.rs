@@ -63,6 +63,11 @@ impl AppState {
         self.away_changed();
     }
 
+    /// Whether an account went idle: its subscriptions are ended then.
+    pub(crate) fn is_idle(&self) -> bool {
+        IDLED.with_borrow(|idled| !idled.is_empty())
+    }
+
     pub(crate) fn away_changed(self: &Rc<Self>) {
         let away = !crate::animation::window_focused() && self.capture.borrow().auto_idle;
         if !away {

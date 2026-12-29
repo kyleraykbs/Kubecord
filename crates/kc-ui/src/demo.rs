@@ -3025,6 +3025,7 @@ impl AppState {
                     self.open_channel(general);
                 }
             }
+            "rail-card-wait" => self.demo_rail_card_wait(&store, GUILD),
             "rail-card" | "rail-card-few" => self.demo_rail_card(&store, GUILD, LOUNGE, mode.ends_with("few")),
             // The buttons at the bottom left in each of their states.
             "tray" => {

@@ -420,6 +420,10 @@ popover.kc-rail-card > contents {
 .kc-rail-card-line > .kc-rail-card-face:not(:first-child) {
     margin-left: -6px;
 }
+/* As high with a spinner as with the number that takes its place. */
+.kc-rail-card-counts {
+    min-height: 22px;
+}
 .kc-rail-card-counts label {
     font-size: 14px;
     font-weight: 600;

@@ -170,6 +170,9 @@
               inherit cargoArtifacts;
               pname = "kubecord";
               version = "2.1.1";
+              # It must build on any computer, however slow: no test decides
+              # whether it does. They are `checks.tests`.
+              doCheck = false;
               # Arguments for the launcher wrapGAppsHook writes. (Set as an
               # attribute they are ignored; the hook's own list is added to.)
               # Go Live sound uses pw-cli, pw-dump and pw-link; the system's

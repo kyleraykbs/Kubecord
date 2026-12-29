@@ -42,6 +42,8 @@ const CHANNEL: u64 = 77_000;
 /// Pages of older messages before the start of the conversation.
 const PAGES: u32 = 6;
 /// The longest the audit runs.
+/// How long nothing may move before it counts as stuck. (Not how long all of
+/// it may take: that is up to the computer.)
 const LIMIT: Duration = Duration::from_secs(60);
 /// How far the followed message may be from where it belongs (px).
 /// GTK places the content at whole pixels: a place can read up to a pixel
@@ -1019,7 +1021,6 @@ impl AppState {
         }
 
         let findings = Rc::new(RefCell::new(Findings::default()));
-        let started = Instant::now();
         // KUBECORD_AUDIT_BUSY: something always moves and every frame takes
         // this many ms, as on a computer that paints slowly.
         if let Some(busy) = std::env::var("KUBECORD_AUDIT_BUSY").ok().and_then(|ms| ms.parse().ok()) {
@@ -1090,6 +1091,7 @@ impl AppState {
             // and then, as a person does.
             let tick = Rc::new(Cell::new(0u64));
             let app2 = app.clone();
+            let moved = Cell::new((Instant::now(), 0.0, 0.0, 0));
             glib::timeout_add_local(Duration::from_millis(45), move || {
                 let n = tick.get();
                 tick.set(n + 1);
@@ -1100,7 +1102,31 @@ impl AppState {
                     })
                     .unwrap_or(false)
                     && app.messages_scroll.vadjustment().value() <= 0.5;
-                if done || started.elapsed() > LIMIT {
+                let at = app.messages_scroll.vadjustment();
+                let (last, ..) = moved.get();
+                let now = (at.value(), at.upper(), app.messages_shown());
+                if (moved.get().1, moved.get().2, moved.get().3) != now {
+                    moved.set((Instant::now(), now.0, now.1, now.2));
+                }
+                // KUBECORD_AUDIT_LEFT: the window is left on the way.
+                if n == 60 && std::env::var_os("KUBECORD_AUDIT_LEFT").is_some() {
+                    crate::autoscroll::window_left();
+                }
+                // The window left is where this ends for a person too, who
+                // then clicks again. Nothing else may end it.
+                if middle && !done && crate::autoscroll::travelled(&app.messages_scroll).is_none() {
+                    match crate::autoscroll::why_ended() {
+                        Some(why) if why != crate::autoscroll::LEFT => findings.borrow_mut().faults.push(format!("the scrolling ended: {why}")),
+                        why => {
+                            eprintln!("scroll-audit: clicked again: {}", why.unwrap_or("it had not started"));
+                            let mut seen = findings.borrow_mut();
+                            (seen.last, seen.followed) = (None, None);
+                            drop(seen);
+                            crate::autoscroll::drive(&app.messages_scroll, -330.0);
+                        }
+                    }
+                }
+                if done || last.elapsed() > LIMIT {
                     let app = app.clone();
                     let findings = findings.clone();
                     // Let the last loads and images settle, then report.
@@ -1275,6 +1301,9 @@ impl AppState {
                     if glide.is_none()
                         && let Some((_, last_left)) = seen.last
                         && last_left.abs() > 3.0
+                        // Not a middle click's, which has no end: why it
+                        // ended is looked at where it is clicked again.
+                        && std::env::var_os("KUBECORD_AUDIT_MIDDLE").is_none()
                     {
                         let fault = format!("frame {}: the glide stopped with {last_left:.0} px to go", seen.frames);
                         seen.faults.push(fault);
@@ -1311,7 +1340,7 @@ impl AppState {
         }
         let mut problems = seen.faults.len();
         if !reached_top {
-            eprintln!("scroll-audit: FAULT did not reach the start of the conversation in {}s", LIMIT.as_secs());
+            eprintln!("scroll-audit: FAULT stuck before the start of the conversation: nothing moved for {}s", LIMIT.as_secs());
             problems += 1;
         }
         if seen.loads < PAGES / 2 {

@@ -219,16 +219,16 @@ fn start(scroll: &gtk::ScrolledWindow, x: f64, y: f64) -> bool {
     }
 
     let mut signals: Vec<(glib::Object, glib::SignalHandlerId)> = Vec::new();
-    signals.push((scroll.clone().upcast(), scroll.connect_unmap(|_| stop())));
+    signals.push((scroll.clone().upcast(), scroll.connect_unmap(|_| stop_as("the view was hidden"))));
     if let Some(window) = scroll.root().and_downcast::<gtk::Window>() {
         let id = window.connect_is_active_notify(|window| {
             if !window.is_active() {
-                stop();
+                stop_as(LEFT);
             }
         });
         signals.push((window.clone().upcast(), id));
         if window.has_property("visible-dialog") {
-            let id = window.connect_notify_local(Some("visible-dialog"), |_, _| stop());
+            let id = window.connect_notify_local(Some("visible-dialog"), |_, _| stop_as("a dialog"));
             signals.push((window.upcast(), id));
         }
     }
@@ -363,11 +363,33 @@ fn let_go() {
     }
 }
 
+/// Why the scrolling ended when the window is no longer the one in use.
+pub(crate) const LEFT: &str = "another window came to the front";
+
+thread_local! {
+    static ENDED: Cell<Option<&'static str>> = const { Cell::new(None) };
+}
+
+/// For tests: as when another window comes to the front.
+pub(crate) fn window_left() {
+    stop_as(LEFT);
+}
+
+/// For tests: why the last scrolling ended, told once.
+pub(crate) fn why_ended() -> Option<&'static str> {
+    ENDED.take()
+}
+
 /// Ends the scrolling under way, if there is any.
 pub(crate) fn stop() {
+    stop_as("it was ended");
+}
+
+fn stop_as(why: &'static str) {
     let Some(session) = SESSION.take() else {
         return;
     };
+    ENDED.set(Some(why));
     session.tick.remove();
     for (object, id) in session.signals {
         object.disconnect(id);

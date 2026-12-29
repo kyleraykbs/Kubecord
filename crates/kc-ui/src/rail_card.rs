@@ -4,8 +4,9 @@
 //! with an arrow. (GTK's own tooltips wait half a second and hang below the
 //! pointer.) It lists far more faces than Discord's six.
 //!
-//! The counts are those Discord sends anyway: all members with the server,
-//! those online with its member list, so only once it has been opened.
+//! All members Discord tells with the server. Those online come with its
+//! member list: for a server not opened yet that is asked for once the
+//! pointer has rested on it, a spinner in the number's place until it comes.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -13,6 +14,8 @@ use std::time::{Duration, Instant};
 
 use gtk::glib;
 use gtk::prelude::*;
+
+use libadwaita as adw;
 
 use kc_core::Snowflake;
 use kc_http::cdn;
@@ -25,7 +28,15 @@ const MOST: usize = 72;
 const FACES_PER_LINE: usize = 12;
 const FACE: i32 = 24;
 
+/// How long the pointer rests on a server before its online count is asked
+/// for: passing over the rail asks nothing.
+const ASKS_AFTER: Duration = Duration::from_secs(1);
+/// How long an answer is waited for.
+const GIVES_UP_AFTER: Duration = Duration::from_secs(10);
+
 thread_local! {
+    /// The server whose card waits for its online count, and where that goes.
+    static WAITS: RefCell<Option<(Snowflake, glib::WeakRef<gtk::Box>)>> = const { RefCell::new(None) };
     /// The card showing now: one at most.
     static SHOWN: RefCell<Option<gtk::Popover>> = const { RefCell::new(None) };
     /// When the rail last scrolled.
@@ -161,19 +172,42 @@ impl Told {
         for list in [&mut voice, &mut streams] {
             list.sort_by_key(|(name, _)| name.to_lowercase());
         }
-        // Every audience's list says the same of the whole server.
-        let lists = state.member_lists.get(&guild_id);
-        let most = |count: fn(&kc_state::MemberList) -> u32| {
-            lists.and_then(|lists| lists.values().map(count).max()).filter(|count| *count > 0).map(u64::from)
-        };
         Self {
             voice,
             streams,
-            online: most(|list| list.online_count),
-            members: most(|list| list.member_count).or_else(|| guild.and_then(|guild| guild.member_count)),
+            online: online_count(state, guild_id),
+            members: most(state, guild_id, |list| list.member_count).or_else(|| guild.and_then(|guild| guild.member_count)),
             muted: state.guild_muted(guild_id),
         }
     }
+}
+
+/// The highest a server's member lists tell of `count`: every audience's list
+/// says the same of the whole server.
+fn most(state: &State, guild: Snowflake, count: fn(&kc_state::MemberList) -> u32) -> Option<u64> {
+    let lists = state.member_lists.get(&guild)?;
+    lists.values().map(count).max().filter(|count| *count > 0).map(u64::from)
+}
+
+fn online_count(state: &State, guild: Snowflake) -> Option<u64> {
+    most(state, guild, |list| list.online_count)
+}
+
+/// A dot, with room behind it for its number.
+fn count_dot(class: &str) -> gtk::Box {
+    let one = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    let dot = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    dot.add_css_class("kc-count-dot");
+    dot.add_css_class(class);
+    dot.set_valign(gtk::Align::Center);
+    one.append(&dot);
+    one
+}
+
+fn count_number(count: u64, class: &str) -> gtk::Label {
+    let number = gtk::Label::new(Some(&spaced(count)));
+    number.add_css_class(class);
+    number
 }
 
 /// A number with its thousands apart.
@@ -191,7 +225,7 @@ fn spaced(number: u64) -> String {
 
 impl AppState {
     /// The card of a server.
-    pub(crate) fn guild_card(&self, guild_id: Snowflake, name: &str) -> gtk::Widget {
+    pub(crate) fn guild_card(self: &Rc<Self>, guild_id: Snowflake, name: &str) -> gtk::Widget {
         let told = self
             .with_session(|session| session.store.read(|state| Told::of(state, guild_id)))
             .unwrap_or_default();
@@ -202,22 +236,21 @@ impl AppState {
                 panel.append(&self.people_row(icon, people));
             }
         }
-        if told.online.is_some() || told.members.is_some() {
-            let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        let waits = told.online.is_none() && !self.is_idle() && self.can_load_ahead(guild_id);
+        if told.online.is_some() || told.members.is_some() || waits {
+            let row = gtk::Box::new(gtk::Orientation::Horizontal, 14);
             row.add_css_class("kc-rail-card-counts");
+            if waits {
+                let online = count_dot("kc-online");
+                online.append(&adw::Spinner::new());
+                self.wait_for_online_count(guild_id, &online);
+                row.append(&online);
+            }
             for (count, class) in [(told.online, "kc-online"), (told.members, "kc-all")] {
                 let Some(count) = count else { continue };
-                let dot = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-                dot.add_css_class("kc-count-dot");
-                dot.add_css_class(class);
-                dot.set_valign(gtk::Align::Center);
-                let number = gtk::Label::new(Some(&spaced(count)));
-                number.add_css_class(class);
-                if class == "kc-online" {
-                    number.set_margin_end(8);
-                }
-                row.append(&dot);
-                row.append(&number);
+                let one = count_dot(class);
+                one.append(&count_number(count, class));
+                row.append(&one);
             }
             panel.append(&row);
         }
@@ -228,6 +261,37 @@ impl AppState {
             panel.append(&muted);
         }
         panel.upcast()
+    }
+
+    /// Asks for a server's online count once its card has shown for a while.
+    fn wait_for_online_count(self: &Rc<Self>, guild: Snowflake, place: &gtk::Box) {
+        let place = place.downgrade();
+        WAITS.set(Some((guild, place.clone())));
+        let app = Rc::downgrade(self);
+        glib::timeout_add_local_once(ASKS_AFTER, move || {
+            let shows = |place: &glib::WeakRef<gtk::Box>| place.upgrade().is_some_and(|place| place.is_mapped());
+            let Some(app) = app.upgrade().filter(|_| shows(&place)) else { return };
+            app.load_ahead(guild);
+            glib::timeout_add_local_once(GIVES_UP_AFTER, move || {
+                // Still a spinner, no number: no answer.
+                if let Some(place) = place.upgrade().filter(|place| place.last_child().is_some_and(|last| last.is::<adw::Spinner>())) {
+                    place.set_visible(false);
+                }
+            });
+        });
+    }
+
+    /// A server's member list came: its count goes where the card waits.
+    pub(crate) fn online_count_came(&self, guild: Snowflake) {
+        let Some(place) = WAITS.with_borrow(|waits| waits.as_ref().filter(|(of, _)| *of == guild)?.1.upgrade()) else { return };
+        let online = self.with_session(|session| session.store.read(|state| online_count(state, guild))).flatten();
+        let Some(online) = online else { return };
+        WAITS.take();
+        if let Some(spinner) = place.last_child() {
+            place.remove(&spinner);
+        }
+        place.append(&count_number(online, "kc-online"));
+        place.set_visible(true);
     }
 
     /// An icon, then faces lying over each other, in lines.
@@ -272,6 +336,110 @@ fn lines(faces: &[gtk::Widget]) -> gtk::Box {
     column
 }
 
+impl AppState {
+    /// A server's icon in the rail, for the demos.
+    fn rail_button(&self, guild: u64) -> Option<gtk::Widget> {
+        let mut inside = vec![self.guild_box.clone().upcast::<gtk::Widget>()];
+        while let Some(widget) = inside.pop() {
+            if widget.widget_name() == format!("rail-{guild}") {
+                return Some(widget);
+            }
+            inside.extend(std::iter::successors(widget.first_child(), |child| child.next_sibling()));
+        }
+        None
+    }
+
+    /// Demo `rail-card-wait`: the pointer passes over a server never opened,
+    /// which must ask for nothing, then rests on it.
+    pub(crate) fn demo_rail_card_wait(self: &Rc<Self>, store: &kc_state::Store, guild: u64) {
+        let (app, store, id) = (self.clone(), store.clone(), Snowflake::new(guild));
+        glib::spawn_future_local(async move {
+            let wait = |ms| glib::timeout_future(Duration::from_millis(ms));
+            let mut faults = 0;
+            let mut check = |what: &str, good: bool| {
+                faults += u32::from(!good);
+                eprintln!("rail-card-wait: {}{what}", if good { "" } else { "FAULT " });
+            };
+            store.write(|state| {
+                state.member_lists.remove(&id);
+                // As Discord sends it with every server at the start.
+                if let Some(guild) = state.guilds.get_mut(&id) {
+                    guild.member_count = Some(38);
+                }
+            });
+            app.with_session_mut(|session| {
+                session.fetched.clear();
+                session.subscribed.clear();
+                session.subscribed_guilds.clear();
+            });
+            app.open_home();
+            wait(1500).await;
+            let asked = || app.with_session(|session| (session.fetched.len(), session.subscribed.len(), session.subscribed_guilds.len())).unwrap_or_default();
+            let before = asked();
+            let place = || WAITS.with_borrow(|waits| waits.as_ref()?.1.upgrade());
+            let spins = || place().is_some_and(|place| place.is_mapped() && place.last_child().is_some_and(|last| last.is::<adw::Spinner>()));
+            let Some(beside) = app.rail_button(guild) else {
+                check("the server is in the rail", false);
+                std::process::exit(1);
+            };
+            // On a busy computer the card may well stand for a second, and
+            // then it is right to ask: tried again.
+            let forget = || app.with_session_mut(|session| {
+                session.fetched.clear();
+                session.subscribed.clear();
+                session.subscribed_guilds.clear();
+            });
+            let mut passed = false;
+            for _ in 0..20 {
+                forget();
+                let began = Instant::now();
+                show(&beside, &app.guild_card(id, "Demo Server"));
+                wait(300).await;
+                let spun = spins();
+                hide();
+                if began.elapsed() < ASKS_AFTER.mul_f32(0.9) {
+                    check("a spinner at once", spun);
+                    wait(1200).await;
+                    check("passing over it asks nothing", asked() == before);
+                    passed = true;
+                    break;
+                }
+                wait(1200).await;
+            }
+            if !passed {
+                eprintln!("rail-card-wait: too busy a computer to pass over it in time");
+                forget();
+            }
+            show(&beside, &app.guild_card(id, "Demo Server"));
+            for _ in 0..50 {
+                wait(100).await;
+                if asked() != before {
+                    break;
+                }
+            }
+            // The picture's time.
+            wait(500).await;
+            check(&format!("then once: {:?} after {before:?}", asked()), asked() == (before.0 + 1, before.1 + 1, before.2 + 1));
+            check("the spinner stays until the answer", spins());
+            let total = place().and_then(|place| place.next_sibling()).and_then(|total| total.last_child()).and_downcast::<gtk::Label>();
+            check("all members show meanwhile", total.is_some_and(|label| label.text() == "38"));
+            check("nothing was opened", app.with_session(|session| session.selected_channel.is_none() && session.dm_mode).unwrap_or(false));
+            let waited = place();
+            store.apply(
+                "GUILD_MEMBER_LIST_UPDATE",
+                &serde_json::json!({"guild_id": guild.to_string(), "id": "everyone", "member_count": 38, "online_count": 12, "groups": [], "ops": []}),
+            );
+            app.online_count_came(id);
+            wait(300).await;
+            let text = waited.and_then(|place| place.last_child()).and_downcast::<gtk::Label>().map(|label| label.text().to_string());
+            check(&format!("the number takes its place: {text:?}"), text.as_deref() == Some("12"));
+            wait(700).await;
+            eprintln!("rail-card-wait: {}", if faults == 0 { "PASS" } else { "FAIL" });
+            std::process::exit(i32::from(faults > 0));
+        });
+    }
+}
+
 /// Demo `rail-card`: a server with 90 in voice, 3 of them streaming, and its
 /// card. `rail-card-few`: two in voice, as in most.
 impl AppState {
@@ -293,29 +461,21 @@ impl AppState {
         self.render_guilds();
         let app = self.clone();
         gtk::glib::timeout_add_local_once(std::time::Duration::from_millis(1500), move || {
-            let mut inside = vec![app.guild_box.clone().upcast::<gtk::Widget>()];
-            while let Some(widget) = inside.pop() {
-                if widget.widget_name() == format!("rail-{guild}") {
-                    let began = std::time::Instant::now();
-                    show(&widget, &app.guild_card(Snowflake::new(guild), "Demo Server"));
-                    println!("rail-card: made in {:?}", began.elapsed());
-                    // The card is a surface of its own: its own picture.
-                    if let Ok(path) = std::env::var("KUBECORD_SCREENSHOT") {
-                        gtk::glib::timeout_add_local_once(std::time::Duration::from_millis(1200), move || {
-                            let Some(card) = SHOWN.with_borrow(Clone::clone) else { return println!("FAULT: the card is gone") };
-                            let path = std::path::PathBuf::from(path).with_extension("card.png");
-                            if let Err(error) = crate::app::save_window_png(&card, &path) {
-                                println!("FAULT: {error}");
-                            }
-                        });
-                    }
-                    return;
+            if let Some(widget) = app.rail_button(guild) {
+                let began = std::time::Instant::now();
+                show(&widget, &app.guild_card(Snowflake::new(guild), "Demo Server"));
+                println!("rail-card: made in {:?}", began.elapsed());
+                // The card is a surface of its own: its own picture.
+                if let Ok(path) = std::env::var("KUBECORD_SCREENSHOT") {
+                    gtk::glib::timeout_add_local_once(std::time::Duration::from_millis(1200), move || {
+                        let Some(card) = SHOWN.with_borrow(Clone::clone) else { return println!("FAULT: the card is gone") };
+                        let path = std::path::PathBuf::from(path).with_extension("card.png");
+                        if let Err(error) = crate::app::save_window_png(&card, &path) {
+                            println!("FAULT: {error}");
+                        }
+                    });
                 }
-                let mut child = widget.first_child();
-                while let Some(one) = child {
-                    child = one.next_sibling();
-                    inside.push(one);
-                }
+                return;
             }
             println!("FAULT: the server is not in the rail");
         });

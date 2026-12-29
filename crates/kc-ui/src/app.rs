@@ -2554,6 +2554,7 @@ impl AppState {
             }
             StoreEvent::GuildMembersUpdated(_) => {}
             StoreEvent::MemberListUpdated(guild) => {
+                self.online_count_came(guild);
                 if selected_guild == Some(guild) {
                     self.queue_members();
                 }

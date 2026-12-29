@@ -2377,7 +2377,17 @@ From one run's log of 2026-12-25/26 (it filled its 20 MB in a day, 124,812 of it
   `MemberList::unfolded`, which knows every heading's place from the counts, and
   `unfolded_ranges` asks for what shows, past what is folded. With none folded
   nothing is asked for differently. Demo `member-sections`.
-- Online counts of servers not opened: the web client has them from
-  `GET /guilds/{id}/profile` (`online_count`), but in the captures it asks only
-  when a server's profile or settings open. Whether it asks as the pointer
-  rests on a server is not captured.
+- Online counts of servers not opened: stock Discord shows none. As Vencord's
+  MemberCount does, the server is loaded ahead (`load_ahead`: the messages of
+  the channel it opens at, the server's and the member list's subscription, all
+  as opening it sends them) once the pointer has rested on it for a second.
+  Stock does this only for a channel the mouse is pressed on: Kyle decided
+  for it (2026-12-29). Demo `rail-card-wait`.
+
+## Building runs no tests (2026-12-29)
+
+The package has `doCheck = false`: it must build on any computer, however
+slow, and one test that counts on time would stop it (Kyle). The tests are
+`nix flake check` (`checks.tests`), and run before every push. A test must not
+fail on a slow computer either: one that needs something to happen within a
+time tries again, or measures how long it really took.

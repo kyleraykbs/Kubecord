@@ -197,6 +197,21 @@ const ROWS_MOST: usize = 8;
 const ROW_HEIGHT: i32 = 27;
 const ROWS_BUDGET: std::time::Duration = std::time::Duration::from_millis(3);
 
+/// The channel a server opens at: the last one looked at, or else the first
+/// text channel the account can read.
+fn first_channel(session: &crate::session::Session, guild: Snowflake) -> Option<Channel> {
+    let remembered = session.last_channel.get(&guild).copied();
+    session.store.read(|state| {
+        remembered.and_then(|id| state.channels.get(&id).cloned()).filter(|channel| channel.kind.is_listed()).or_else(|| {
+            state
+                .channel_list(guild, &[])
+                .into_iter()
+                .flat_map(|section| section.channels)
+                .find(|channel| matches!(channel.kind, ChannelType::GuildText | ChannelType::GuildAnnouncement))
+        })
+    })
+}
+
 impl AppState {
     /// Redraws the sidebar shortly after, coalescing however many events
     /// asked. A short delay (rather than the next idle) collapses the bursts
@@ -1605,25 +1620,7 @@ impl AppState {
             session.dm_mode = false;
             session.selected_guild = Some(guild_id);
             session.selected_channel = None;
-            let remembered = session.last_channel.get(&guild_id).copied();
-            session.store.read(|state| {
-                remembered
-                    .and_then(|id| state.channels.get(&id).cloned())
-                    .filter(|channel| channel.kind.is_listed())
-                    .or_else(|| {
-                        // Otherwise the first text channel the account can read.
-                        state
-                            .channel_list(guild_id, &[])
-                            .into_iter()
-                            .flat_map(|section| section.channels)
-                            .find(|channel| {
-                                matches!(
-                                    channel.kind,
-                                    ChannelType::GuildText | ChannelType::GuildAnnouncement
-                                )
-                            })
-                    })
-            })
+            first_channel(session, guild_id)
         });
         crate::stalls::mark("picking a channel", Some(picking.elapsed()));
         match target.flatten() {
@@ -1663,6 +1660,39 @@ impl AppState {
             }
         });
         row.add_controller(press);
+    }
+
+    /// Whether a server's member list can be asked for before it is opened.
+    pub(crate) fn can_load_ahead(&self, guild: Snowflake) -> bool {
+        self.with_session(|session| first_channel(session, guild).is_some()).unwrap_or(false)
+    }
+
+    /// Loads a server as opening it would, without opening it: the messages
+    /// of the channel it opens at, and who is online. What was asked for is
+    /// not asked for again when it is opened. The web client does this
+    /// (`CHANNEL_PRELOAD`) for a channel the mouse is pressed on, and
+    /// Vencord's MemberCount for a server the pointer is on.
+    pub(crate) fn load_ahead(self: &Rc<Self>, guild: Snowflake) {
+        let Some((account, _, _)) = self.active() else { return };
+        let asks = self
+            .with_session_mut(|session| {
+                let channel = first_channel(session, guild)?;
+                let fetch = channel.kind.holds_messages() && session.fetched.insert(channel.id);
+                Some((channel.id, fetch, session.subscribed_guilds.insert(guild), session.subscribed.insert(channel.id)))
+            })
+            .flatten();
+        let Some((channel, fetch, subscribe_guild, subscribe_members)) = asks else { return };
+        if fetch {
+            self.fetch_first_page(channel);
+        }
+        if let Some(gateway) = crate::session::gateway(account) {
+            if subscribe_guild {
+                gateway.subscribe_guild(guild);
+            }
+            if subscribe_members {
+                gateway.subscribe_member_list(guild, channel);
+            }
+        }
     }
 
     /// Asks for the newest messages of a channel not opened before.

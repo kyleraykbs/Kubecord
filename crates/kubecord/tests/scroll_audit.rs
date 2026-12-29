@@ -155,6 +155,13 @@ fn a_folder_opens_where_it_is() {
     demo("rail-folder", 60, &[]);
 }
 
+/// Who is online in a server never opened is asked for once the pointer
+/// rests on it, and not as it passes.
+#[test]
+fn an_online_count_is_asked_for_after_a_rest() {
+    demo("rail-card-wait", 60, &[]);
+}
+
 /// Sections of the member list fold, and who is under them is asked for.
 #[test]
 fn sections_of_the_member_list_fold() {
