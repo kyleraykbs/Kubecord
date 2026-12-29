@@ -10,19 +10,26 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use windows::Win32::Foundation::HMODULE;
 use windows::Win32::System::Diagnostics::Debug::{
-    CONTEXT, EXCEPTION_POINTERS, RtlCaptureContext, RtlLookupFunctionEntry, RtlVirtualUnwind, SetUnhandledExceptionFilter,
+    AddVectoredExceptionHandler, CONTEXT, EXCEPTION_POINTERS, RtlCaptureContext, RtlLookupFunctionEntry, RtlVirtualUnwind, SetUnhandledExceptionFilter,
     UNW_FLAG_NHANDLER,
 };
 use windows::Win32::System::LibraryLoader::{
     GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, GetModuleFileNameW, GetModuleHandleExW,
 };
-use windows::Win32::System::Threading::GetCurrentThreadId;
+use windows::Win32::System::Threading::{GetCurrentThreadId, SetThreadStackGuarantee};
 use windows::core::PCWSTR;
 
 /// Calls looked back on.
 const DEPTH: usize = 40;
 
 const SIGABRT: i32 = 22;
+
+/// Ends of the program that may never reach the filter for unhandled faults:
+/// there is no stack left for it, or Windows ends the program itself.
+const NEVER_HANDLED: [u32; 2] = [0xC000_00FD /* stack overflow */, 0xC000_0374 /* damaged heap */];
+
+/// Stack kept for telling of its overflow, in bytes.
+const KEPT_STACK: u32 = 128 * 1024;
 
 unsafe extern "C" {
     fn signal(number: i32, handler: extern "C" fn(i32)) -> *const c_void;
@@ -38,6 +45,11 @@ pub(crate) fn record() {
     // SAFETY: both functions stay for as long as the program does.
     unsafe {
         SetUnhandledExceptionFilter(Some(fault));
+        AddVectoredExceptionHandler(1, Some(early));
+        let mut kept = KEPT_STACK;
+        if SetThreadStackGuarantee(&mut kept).is_err() {
+            tracing::warn!("no stack is kept for telling of a crash");
+        }
         signal(SIGABRT, gives_up);
     }
 }
@@ -50,6 +62,16 @@ fn say(line: &str) {
 fn first() -> bool {
     static TOLD: AtomicBool = AtomicBool::new(false);
     !TOLD.swap(true, Ordering::SeqCst)
+}
+
+/// Sees every fault before anything else does; most are dealt with later.
+unsafe extern "system" fn early(told: *mut EXCEPTION_POINTERS) -> i32 {
+    // SAFETY: Windows hands it over, valid during the call.
+    if NEVER_HANDLED.contains(&unsafe { (*(*told).ExceptionRecord).ExceptionCode.0 as u32 }) {
+        // SAFETY: as above.
+        unsafe { fault(told) };
+    }
+    0
 }
 
 unsafe extern "system" fn fault(told: *const EXCEPTION_POINTERS) -> i32 {

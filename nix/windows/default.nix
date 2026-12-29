@@ -204,6 +204,7 @@ let
       ./gtk/room-between-frames.patch
       ./gtk/native-frame.patch
       ./gtk/title-without-a-bar.patch
+      ./gtk/title-and-pointer.patch
       ./gtk/time-the-swap.patch
       ../gtk/hover-stays.patch
     ];

@@ -1,0 +1,84 @@
+As the pointer enters or leaves a window's frame, Windows draws its own title
+bar buttons, by itself and not through WM_NCPAINT: a blink of the old title
+bar whenever the mouse left the window and came back. As for a new title
+(title-without-a-bar.patch), the window is not visible to it meanwhile.
+
+--- a/gdk/win32/gdkevents-win32.c
++++ b/gdk/win32/gdkevents-win32.c
+@@ -238,6 +238,35 @@
+   return TRUE;
+ }
+ 
++/* DefWindowProc () for what makes Windows draw its title bar by itself, over
++ * what is ours. Not that of a window which is not visible.
++ */
++static LRESULT
++def_window_proc_without_title_bar (HWND   hwnd,
++                                   UINT   message,
++                                   WPARAM wparam,
++                                   LPARAM lparam)
++{
++  LONG_PTR style = GetWindowLongPtrW (hwnd, GWL_STYLE);
++  LRESULT result;
++
++  if (style & WS_VISIBLE)
++    SetWindowLongPtrW (hwnd, GWL_STYLE, style & ~WS_VISIBLE);
++  result = DefWindowProcW (hwnd, message, wparam, lparam);
++  if ((style & WS_VISIBLE) && IsWindow (hwnd))
++    SetWindowLongPtrW (hwnd, GWL_STYLE, GetWindowLongPtrW (hwnd, GWL_STYLE) | WS_VISIBLE);
++
++  return result;
++}
++
++static gboolean
++has_native_frame (HWND hwnd)
++{
++  GdkSurface *surface = gdk_win32_display_handle_table_lookup_ (gdk_display_get_default (), hwnd);
++
++  return surface != NULL && GDK_WIN32_SURFACE (surface)->native_frame;
++}
++
+ static LRESULT
+ inner_hwnd_procedure (HWND   hwnd,
+ 			UINT   message,
+@@ -261,9 +290,11 @@
+       translate_maximize_button (&msg))
+     {
+       gdk_event_translate (&msg, &ret_val);
+-      /* Windows' own part: showing the layouts */
++      /* Windows' own part: showing the layouts. It also draws its buttons as
++       * the pointer comes and goes.
++       */
+       return message == WM_NCMOUSEMOVE || message == WM_NCMOUSELEAVE
+-             ? DefWindowProcW (hwnd, message, wparam, lparam) : 0;
++             ? def_window_proc_without_title_bar (hwnd, message, wparam, lparam) : 0;
+     }
+ 
+   if (gdk_event_translate (&msg, &ret_val))
+@@ -280,6 +311,9 @@
+     {
+       /* Otherwise call DefWindowProcW(). */
+       GDK_NOTE (EVENTS, g_print (" DefWindowProcW"));
++      if ((message == WM_NCMOUSEMOVE || message == WM_NCMOUSEHOVER || message == WM_NCMOUSELEAVE) &&
++          has_native_frame (hwnd))
++        return def_window_proc_without_title_bar (hwnd, message, wparam, lparam);
+       return DefWindowProcW (hwnd, message, wparam, lparam);
+     }
+ }
+@@ -2832,15 +2866,7 @@
+       /* Windows draws the title bar itself for these, over what is ours.
+        * Not that of a window which is not visible.
+        */
+-      {
+-        LONG_PTR style = GetWindowLongPtrW (msg->hwnd, GWL_STYLE);
+-
+-        if (style & WS_VISIBLE)
+-          SetWindowLongPtrW (msg->hwnd, GWL_STYLE, style & ~WS_VISIBLE);
+-        *ret_valp = DefWindowProcW (msg->hwnd, msg->message, msg->wParam, msg->lParam);
+-        if (style & WS_VISIBLE)
+-          SetWindowLongPtrW (msg->hwnd, GWL_STYLE, GetWindowLongPtrW (msg->hwnd, GWL_STYLE) | WS_VISIBLE);
+-      }
++      *ret_valp = def_window_proc_without_title_bar (msg->hwnd, msg->message, msg->wParam, msg->lParam);
+       return_val = TRUE;
+       break;
+ 

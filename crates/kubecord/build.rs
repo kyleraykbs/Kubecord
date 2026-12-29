@@ -37,4 +37,6 @@ fn main() {
         "windres could not make the program's icon"
     );
     println!("cargo:rustc-link-arg-bins={}", object.display());
+    // Windows gives the main thread 1 MB of stack, Linux 8.
+    println!("cargo:rustc-link-arg-bins=-Wl,--stack,8388608");
 }

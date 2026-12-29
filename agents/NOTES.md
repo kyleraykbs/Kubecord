@@ -2160,6 +2160,11 @@ From one run's log of 2026-12-25/26 (it filled its 20 MB in a day, 124,812 of it
   the very build names the function: keep the released `kubecord.exe`.
   GLib's messages go there too. `std::process::abort` cannot be caught; a
   panic is told of before it. Demos: `crash`, `abort`, `library-error`.
+  Stack overflow and a damaged heap are told of from a vectored handler,
+  with stack kept for it (`says-overflow`; Wine cannot deliver a real one).
+  The main thread has 8 MB of stack (`build.rs`), not Windows' 1 MB; the
+  demos' screens use about 0.4. An abort of Windows' own kind (fail fast)
+  leaves no line: only the exit code names it, 0xC0000409.
   A log without "Kubecord closes" at its end was cut short. Windows' own
   reports are switched off on some computers: finding none says nothing.
 - For a new title Windows draws its title bar over GTK's by itself
@@ -2244,3 +2249,5 @@ From one run's log of 2026-12-25/26 (it filled its 20 MB in a day, 124,812 of it
 - The controls over a call covered the names and the members button of the
   tiles under them: `CallBar::make_way` lifts the bottom row of a tile that
   something is over. Demos `KUBECORD_VIDEO_DEMO=hidden-bar|grid-bar`.
+- Windows draws its own title bar buttons as the pointer comes to or leaves
+  its frame, the maximize button included (`title-and-pointer.patch`).

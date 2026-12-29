@@ -2890,6 +2890,19 @@ impl AppState {
                     self.open_channel(general);
                 }
             }
+            // `new-jump`: the bar's button goes to the first of many.
+            "new-jump" => {
+                let ids: Vec<u64> = (0..25).map(|at| id_at(50 - at, 100 + at)).collect();
+                for (at, id) in ids.iter().enumerate() {
+                    store.apply("MESSAGE_CREATE", &message(*id, 2 + at as u64 % 2, &format!("New one, number {}.", at + 1)));
+                }
+                store.write(|state| state.mark_read(Snowflake::new(GENERAL), Snowflake::new(ids[0] - 1)));
+                if let Some(general) = channel(GENERAL) {
+                    self.open_channel(general);
+                }
+                let app = self.clone();
+                glib::timeout_add_local_once(Duration::from_millis(2500), move || app.new_messages.click_jump());
+            }
             // `new-left`: what was new in a channel is not once it was left,
             // for one with nothing new, and come back to. Prints FAULT.
             "new-left" => {
@@ -2980,6 +2993,27 @@ impl AppState {
                 glib::timeout_add_local_once(std::time::Duration::from_secs(2), || {
                     // SAFETY: none; it is meant to fail.
                     unsafe { std::ptr::write_volatile(std::hint::black_box(8) as *mut u32, 1) };
+                });
+            }
+            // What `stack-overflow` ends in, said rather than done: Wine has
+            // no stack left to tell a program of the real one.
+            #[cfg(windows)]
+            "says-overflow" => {
+                glib::timeout_add_local_once(std::time::Duration::from_secs(2), || {
+                    // SAFETY: none; it is meant to end the program.
+                    unsafe {
+                        windows::Win32::System::Diagnostics::Debug::RaiseException(0xC000_00FD, 1, None);
+                    }
+                });
+            }
+            "stack-overflow" => {
+                #[allow(unconditional_recursion)]
+                fn deeper(from: &[u8; 512]) -> u8 {
+                    let more = std::hint::black_box([from[0].wrapping_add(1); 512]);
+                    deeper(&more).wrapping_add(more[1])
+                }
+                glib::timeout_add_local_once(std::time::Duration::from_secs(2), || {
+                    std::hint::black_box(deeper(&[0; 512]));
                 });
             }
             "abort" => {

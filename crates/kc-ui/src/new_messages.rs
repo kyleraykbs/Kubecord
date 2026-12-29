@@ -79,6 +79,7 @@ impl Fresh {
 pub(crate) struct NewMessages {
     pub bar: gtk::Box,
     text: gtk::Button,
+    jump: gtk::Button,
     read: gtk::Button,
     fresh: Cell<Option<Fresh>>,
 }
@@ -97,15 +98,27 @@ impl NewMessages {
         words.set_xalign(0.0);
         words.set_ellipsize(gtk::pango::EllipsizeMode::End);
         text.set_child(Some(&words));
-        let read = gtk::Button::new();
-        read.add_css_class("flat");
-        let inside = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-        inside.append(&label("Mark As Read", &[]));
-        inside.append(&gtk::Image::from_icon_name("object-select-symbolic"));
-        read.set_child(Some(&inside));
+        let action = |name: &str, icon: &str| {
+            let button = gtk::Button::new();
+            button.add_css_class("flat");
+            let inside = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+            inside.append(&label(name, &[]));
+            inside.append(&gtk::Image::from_icon_name(icon));
+            button.set_child(Some(&inside));
+            button
+        };
+        let jump = action("Jump to First", "go-up-symbolic");
+        jump.set_tooltip_text(Some("Go to the first new message"));
+        let read = action("Mark As Read", "object-select-symbolic");
         bar.append(&text);
+        bar.append(&jump);
         bar.append(&read);
-        Self { bar, text, read, fresh: Cell::new(None) }
+        Self { bar, text, jump, read, fresh: Cell::new(None) }
+    }
+
+    /// As a click on the button does (for the demo that checks it).
+    pub(crate) fn click_jump(&self) {
+        self.jump.emit_clicked();
     }
 
     /// Whether the red line goes above `message`.
@@ -142,23 +155,14 @@ pub(crate) fn line(day: Option<&str>, new: bool) -> gtk::Box {
 
 impl AppState {
     pub(crate) fn connect_new_messages(self: &Rc<Self>) {
-        let app = Rc::downgrade(self);
-        self.new_messages.text.connect_clicked(move |_| {
-            let Some(app) = app.upgrade() else { return };
-            let Some(fresh) = app.new_messages.fresh.get() else { return };
-            let first = app.active().and_then(|(_, _, store)| {
-                store.read(|state| {
-                    let messages = state.messages.get(&fresh.channel)?.messages();
-                    let start = messages.partition_point(|message| message.id <= fresh.after);
-                    // Where reading stopped, when that is further back.
-                    if start == 0 && fresh.after.0 != 0 { Some(fresh.after) } else { Some(messages.get(start)?.id) }
-                })
+        for button in [&self.new_messages.text, &self.new_messages.jump] {
+            let app = Rc::downgrade(self);
+            button.connect_clicked(move |_| {
+                if let Some(app) = app.upgrade() {
+                    app.go_to_first_new();
+                }
             });
-            app.new_messages.bar.set_visible(false);
-            if let Some(first) = first {
-                app.jump_or_fetch(fresh.channel, first);
-            }
-        });
+        }
         let app = Rc::downgrade(self);
         self.new_messages.read.connect_clicked(move |_| {
             if let Some(app) = app.upgrade() {
@@ -168,6 +172,23 @@ impl AppState {
                 app.forget_unread();
             }
         });
+    }
+
+    /// Goes to where what is new in the open channel starts.
+    fn go_to_first_new(self: &Rc<Self>) {
+        let Some(fresh) = self.new_messages.fresh.get() else { return };
+        let first = self.active().and_then(|(_, _, store)| {
+            store.read(|state| {
+                let messages = state.messages.get(&fresh.channel)?.messages();
+                let start = messages.partition_point(|message| message.id <= fresh.after);
+                // Where reading stopped, when that is further back.
+                if start == 0 && fresh.after.0 != 0 { Some(fresh.after) } else { Some(messages.get(start)?.id) }
+            })
+        });
+        self.new_messages.bar.set_visible(false);
+        if let Some(first) = first {
+            self.jump_or_fetch(fresh.channel, first);
+        }
     }
 
     /// Notes what is unread in `channel`, which is about to be read, or whose
