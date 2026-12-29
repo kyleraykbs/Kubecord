@@ -744,40 +744,52 @@ impl AppState {
                 let people = |status: &str| own.rows.iter().filter(|(row, _)| matches!(row, MemberRow::Member { status: own, .. } if own == status)).count();
                 (people("online"), people("offline"))
             };
-            app.render_members();
-            for _ in 0..50 {
-                wait(100).await;
-                if heading("online").is_some() && app.members_shown.borrow().waiting.is_empty() {
-                    break;
+            // Until every row is made and it is as said: on a busy computer
+            // that takes a while. Only never is a fault.
+            let settled = async |wanted: (usize, usize)| {
+                for _ in 0..600 {
+                    wait(100).await;
+                    let made = app.members_shown.borrow().waiting.is_empty();
+                    if made && heading("online").is_some() && heading("offline").is_some() == (wanted.0 != 99) && counts() == wanted {
+                        break;
+                    }
                 }
-            }
+            };
+            app.render_members();
+            settled((99, 0)).await;
             check(&format!("{:?} at first", counts()), counts() == (99, 0));
             let Some(online) = heading("online") else {
                 check("no heading", false);
                 std::process::exit(1);
             };
             online.emit_clicked();
-            wait(100).await;
+            settled((0, 0)).await;
             check(&format!("folded: {:?}, Offline's heading shows", counts()), counts() == (0, 0) && heading("offline").is_some());
-            wait(600).await;
-            let asked = app.with_session(|session| session.member_ranges.get(&channel).cloned()).flatten().unwrap_or_default();
+            let ranges = || app.with_session(|session| session.member_ranges.get(&channel).cloned()).flatten().unwrap_or_default();
+            for _ in 0..600 {
+                if ranges() == [[0, 99], [200, 299]] {
+                    break;
+                }
+                wait(100).await;
+            }
+            let asked = ranges();
             check(&format!("asked for {asked:?}"), asked == [[0, 99], [200, 299]]);
             store.apply("GUILD_MEMBER_LIST_UPDATE", &block(200));
             app.render_members();
-            wait(1500).await;
+            settled((0, 69)).await;
             // 230 is the heading: 231 to 299.
             check(&format!("told of them: {:?}", counts()), counts() == (0, 69));
             if let Some(offline) = heading("offline") {
                 offline.emit_clicked();
             }
-            wait(300).await;
+            settled((0, 0)).await;
             check(&format!("both folded: {:?}", counts()), counts() == (0, 0));
             check("no room is left", crate::widgets::room_left(&app.members_box) == 0.0);
-            for name in ["online", "offline"] {
+            for (name, wanted) in [("online", (129, 0)), ("offline", (129, 69))] {
                 if let Some(heading) = heading(name) {
                     heading.emit_clicked();
                 }
-                wait(1500).await;
+                settled(wanted).await;
             }
             check(&format!("unfolded: {:?}", counts()), counts() == (99 + 30, 69));
             eprintln!("member-sections: {}", if faults == 0 { "PASS" } else { "FAIL" });
