@@ -3692,6 +3692,10 @@ impl AppState {
                 // emoji in Discord's art (it copies as the emoji).
                 store.apply("MESSAGE_CREATE", &message(id_at(0, 50), GRACE, "Nice work on that 👍🏽 really"));
                 store.apply("MESSAGE_CREATE", &message(id_at(0, 51), GRACE, "and one more thing"));
+                // What a click does still reaches the text: a link, a
+                // spoiler, and both beside an emoji.
+                store.apply("MESSAGE_CREATE", &message(id_at(0, 52), GRACE, "https://example.invalid/plain and ||hidden||"));
+                store.apply("MESSAGE_CREATE", &message(id_at(0, 53), GRACE, "👍🏽 https://example.invalid/emoji and ||secret||"));
                 self.open_channel(general);
                 let app = self.clone();
                 if std::env::var_os("KUBECORD_NO_SELECT").is_none() {

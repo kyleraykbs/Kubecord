@@ -8,6 +8,18 @@
 //! between in full, and the last one up to the pointer. Near the top and
 //! bottom the list scrolls on. Ctrl+C copies all of it, one message per line,
 //! with the author's name where a new author starts.
+//!
+//! A message's text takes the button for itself as soon as it is pressed, and
+//! a drag that began on it then stayed in that one text. So a press on text is
+//! taken here first; one that turns out to be a click (on a link, a spoiler)
+//! is given back when the button is let go, and GTK then tells the text of it
+//! as if it had just been pressed. A label does nothing with that, so its links
+//! are followed from here ([`follow_link`]).
+//!
+//! A double click selects a word and a triple click the whole message, and
+//! dragging on from there goes across messages by the word or message. GTK's
+//! text takes those clicks for itself at once, and then selects within that
+//! one text only: they are counted and taken here before it sees them.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -29,8 +41,43 @@ struct Point {
     message: Snowflake,
 }
 
+/// What a drag selects at a time: by how often the button was clicked.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Unit {
+    #[default]
+    Letter,
+    Word,
+    Message,
+}
+
+/// The last press: when (ms), where, and which of a row of clicks it was.
+#[derive(Clone, Copy, Default)]
+struct Press {
+    time: u32,
+    x: f64,
+    y: f64,
+    count: u32,
+}
+
+impl Press {
+    /// The press after this one: another click of the same row, or a first.
+    fn next(self, time: u32, x: f64, y: f64, within: (u32, f64)) -> Self {
+        let (ms, distance) = within;
+        let again = self.count > 0
+            && time.wrapping_sub(self.time) <= ms
+            && (x - self.x).abs() <= distance
+            && (y - self.y).abs() <= distance;
+        Self { time, x, y, count: if again { self.count + 1 } else { 1 } }
+    }
+}
+
 #[derive(Default)]
 struct Selection {
+    unit: Unit,
+    /// The word or message first clicked: always part of the selection.
+    anchor: Option<(Point, Point)>,
+    /// The list scrolls on while this drag is at its edge.
+    scrolls: bool,
     /// Where the drag began (in list coordinates), and the point there.
     start: Option<(f64, f64, Point)>,
     /// There is a selection: the drag covered some text.
@@ -45,6 +92,8 @@ struct Selection {
 
 thread_local! {
     static SELECTION: RefCell<Selection> = RefCell::new(Selection::default());
+    static COLOR: RefCell<Option<gtk::Label>> = const { RefCell::new(None) };
+    static PRESS: std::cell::Cell<Press> = std::cell::Cell::new(Press::default());
 }
 
 /// The message's text widgets (labels, text views), in order: its prose
@@ -82,6 +131,68 @@ fn bases(texts: &[gtk::Widget]) -> Vec<usize> {
 /// How many characters the message's text holds.
 fn total_length(texts: &[gtk::Widget]) -> usize {
     bases(texts).last().zip(texts.last()).map_or(0, |(base, text)| base + length(text))
+}
+
+/// The word around `offset` of `text`: letters and digits, or else what is
+/// alike there (a gap, or one other character).
+fn word_at(text: &str, offset: usize) -> (usize, usize) {
+    let chars: Vec<char> = text.chars().collect();
+    if chars.is_empty() {
+        return (0, 0);
+    }
+    let word = |c: char| c.is_alphanumeric() || c == '_';
+    // Between two letters under the pointer: right behind a word is the word.
+    let mut at = offset.min(chars.len() - 1);
+    if !word(chars[at]) && offset > 0 && word(chars[offset.min(chars.len()) - 1]) {
+        at = offset.min(chars.len()) - 1;
+    }
+    // An apostrophe between letters is part of the word.
+    let alike = |index: usize| {
+        let c = chars[index];
+        if word(chars[at]) {
+            word(c) || (matches!(c, '\'' | '’') && index > 0 && index + 1 < chars.len() && word(chars[index - 1]) && word(chars[index + 1]))
+        } else {
+            chars[at].is_whitespace() && c.is_whitespace() && c != '\n'
+        }
+    };
+    let (mut from, mut to) = (at, at + 1);
+    while from > 0 && alike(from - 1) {
+        from -= 1;
+    }
+    while to < chars.len() && alike(to) {
+        to += 1;
+    }
+    (from, to)
+}
+
+/// All a text widget holds, a character for each place in it (an emoji's
+/// picture too).
+fn plain(text: &gtk::Widget) -> String {
+    if let Some(label) = text.downcast_ref::<gtk::Label>() {
+        label.text().to_string()
+    } else if let Some(view) = text.downcast_ref::<gtk::TextView>() {
+        let (start, end) = view.buffer().bounds();
+        view.buffer().slice(&start, &end, true).to_string()
+    } else {
+        String::new()
+    }
+}
+
+/// The colour of selected text, in the theme's accent. (The style manager
+/// tells of the system's, which neither the user's theme nor one of ours
+/// changes: a hidden label in that colour does.)
+fn highlight() -> gdk::RGBA {
+    let own = COLOR.with_borrow(|label| label.as_ref().map(gtk::prelude::WidgetExt::color));
+    own.unwrap_or_else(|| libadwaita::StyleManager::default().accent_color_rgba()).with_alpha(0.40)
+}
+
+/// The hidden label [`highlight`] looks at.
+pub(crate) fn color_label() -> gtk::Label {
+    let label = gtk::Label::new(None);
+    label.add_css_class("kc-selected-color");
+    label.set_visible(false);
+    COLOR.set(Some(label.clone()));
+    label
 }
 
 /// Which part of each text widget the message's characters `from..to` are.
@@ -161,9 +272,9 @@ fn select(text: &gtk::Widget, from: usize, to: usize) {
             label.queue_draw();
             return;
         }
+        let color = highlight();
         let text = label.text();
         let byte = |chars: usize| text.char_indices().nth(chars).map_or(text.len(), |(byte, _)| byte);
-        let color = libadwaita::StyleManager::default().accent_color_rgba();
         let scale = |channel: f32| (channel.clamp(0.0, 1.0) * 65535.0) as u16;
         let attributes = gtk::pango::AttrList::new();
         let mut background =
@@ -171,7 +282,7 @@ fn select(text: &gtk::Widget, from: usize, to: usize) {
         background.set_start_index(byte(from) as u32);
         background.set_end_index(byte(to) as u32);
         attributes.insert(background);
-        let mut alpha = gtk::pango::AttrInt::new_background_alpha((0.40 * 65535.0) as u16);
+        let mut alpha = gtk::pango::AttrInt::new_background_alpha(scale(color.alpha()));
         alpha.set_start_index(byte(from) as u32);
         alpha.set_end_index(byte(to) as u32);
         attributes.insert(alpha);
@@ -182,11 +293,12 @@ fn select(text: &gtk::Widget, from: usize, to: usize) {
         // unfocused), as a tag over the range.
         let buffer = view.buffer();
         let tag = buffer.tag_table().lookup(SELECTED_TAG).unwrap_or_else(|| {
-            let color = libadwaita::StyleManager::default().accent_color_rgba().with_alpha(0.40);
-            let tag = gtk::TextTag::builder().name(SELECTED_TAG).background_rgba(&color).build();
+            let tag = gtk::TextTag::new(Some(SELECTED_TAG));
             buffer.tag_table().add(&tag);
             tag
         });
+        // The theme may have changed since.
+        tag.set_background_rgba(Some(&highlight()));
         let (start, end) = buffer.bounds();
         buffer.remove_tag(&tag, &start, &end);
         if from < to {
@@ -217,6 +329,24 @@ fn clear_texts(bodies: &[gtk::Widget]) {
                 }
             }
         }
+    }
+}
+
+/// Follows the link of `label` that a click at `offset` was on, if any.
+fn follow_link(label: &gtk::Label, offset: usize) {
+    // The hand shows over a link only: beside one, the nearest letter may
+    // still be the link's.
+    if label.cursor().and_then(|cursor| cursor.name()).is_none_or(|name| name != "pointer") {
+        return;
+    }
+    // The link the label's text cursor is in is the only one it tells of. (A
+    // click on a letter's right half is after it, which may be past the link.)
+    let uri = [offset, offset.saturating_sub(1)].into_iter().find_map(|offset| {
+        label.select_region(offset as i32, offset as i32);
+        label.current_uri()
+    });
+    if let Some(uri) = uri {
+        label.emit_by_name::<bool>("activate-link", &[&uri]);
     }
 }
 
@@ -276,6 +406,46 @@ impl AppState {
         })
     }
 
+    /// From where to where the word or message at `point` goes.
+    fn unit_at(&self, point: Point, unit: Unit) -> (Point, Point) {
+        let texts = {
+            let chat = self.chat.borrow();
+            chat.rows.get(point.row).map(|entry| texts_of(entry.body.upcast_ref())).unwrap_or_default()
+        };
+        let (from, to) = match unit {
+            Unit::Letter => (point.offset, point.offset),
+            Unit::Message => (0, total_length(&texts)),
+            Unit::Word => {
+                let bases = bases(&texts);
+                let piece = bases.iter().rposition(|base| *base <= point.offset).unwrap_or(0);
+                texts.get(piece).map_or((point.offset, point.offset), |text| {
+                    let (from, to) = word_at(&plain(text), point.offset - bases[piece]);
+                    (bases[piece] + from, bases[piece] + to)
+                })
+            }
+        };
+        (Point { offset: from, ..point }, Point { offset: to, ..point })
+    }
+
+    /// The label with a message's text at a place in the message column, and
+    /// the offset in it there.
+    fn label_at(&self, x: f64, y: f64) -> Option<(gtk::Label, usize)> {
+        let label = self.messages_column.pick(x, y, gtk::PickFlags::DEFAULT)?.downcast::<gtk::Label>().ok()?;
+        if !label.has_css_class("kc-message-text") {
+            return None;
+        }
+        let at = self.messages_column.compute_point(&label, &gtk::graphene::Point::new(x as f32, y as f32))?;
+        let offset = offset_at(label.upcast_ref(), at.x().into(), at.y().into());
+        Some((label, offset))
+    }
+
+    /// Whether a message's own text is at a place in the message column.
+    fn on_text(&self, x: f64, y: f64) -> bool {
+        std::iter::successors(self.messages_column.pick(x, y, gtk::PickFlags::DEFAULT), |widget| widget.parent())
+            .take_while(|widget| !widget.is::<gtk::ListBoxRow>())
+            .any(|widget| widget.has_css_class("kc-message-text"))
+    }
+
     /// Where `point` is now, if its message is still there.
     fn placed(&self, point: Point) -> Option<Point> {
         let chat = self.chat.borrow();
@@ -322,6 +492,8 @@ impl AppState {
     pub(crate) fn clear_selection(&self) {
         let marked = SELECTION.with_borrow_mut(|selection| {
             selection.across = false;
+            selection.unit = Unit::Letter;
+            selection.anchor = None;
             selection.start = None;
             selection.end = None;
             selection.pointer = None;
@@ -395,17 +567,53 @@ impl AppState {
     pub(crate) fn connect_cross_select(self: &Rc<Self>) {
         let drag = gtk::GestureDrag::new();
         drag.set_button(gdk::BUTTON_PRIMARY);
-        // Ahead of the text's own selection, which it takes over once the
-        // pointer reaches another message.
+        // Ahead of the text's own selection.
         drag.set_propagation_phase(gtk::PropagationPhase::Capture);
         let app = Rc::downgrade(self);
-        drag.connect_drag_begin(move |_, x, y| {
+        drag.connect_drag_begin(move |gesture, x, y| {
             let Some(app) = app.upgrade() else { return };
-            app.clear_selection();
-            if app.takes_drags(x, y) {
+            let settings = app.window.settings();
+            let within = (settings.gtk_double_click_time().max(0) as u32, f64::from(settings.gtk_double_click_distance()));
+            let press = PRESS.get().next(gesture.current_event_time(), x, y, within);
+            PRESS.set(press);
+            let taken = app.takes_drags(x, y);
+            let point = app.select_point(x, y).filter(|_| !taken);
+            SELECTION.with_borrow_mut(|selection| selection.scrolls = false);
+            // Shift: the selection there is goes on to here.
+            let shift = gesture.current_event_state().contains(gdk::ModifierType::SHIFT_MASK);
+            if let Some(pointer) = app.in_view(x, y).filter(|_| {
+                shift && press.count == 1 && point.is_some() && SELECTION.with_borrow(|selection| selection.across)
+            }) {
+                gesture.set_state(gtk::EventSequenceState::Claimed);
+                app.select_to(pointer);
                 return;
             }
-            let point = app.select_point(x, y);
+            app.clear_selection();
+            if taken {
+                return;
+            }
+            // A word, then the message, and so on in turn.
+            let unit = match press.count {
+                0 | 1 => Unit::Letter,
+                count if count % 2 == 0 => Unit::Word,
+                _ => Unit::Message,
+            };
+            if let Some(point) = point.filter(|_| unit != Unit::Letter && app.on_text(x, y)) {
+                gesture.set_state(gtk::EventSequenceState::Claimed);
+                let (from, to) = app.unit_at(point, unit);
+                SELECTION.with_borrow_mut(|selection| {
+                    selection.unit = unit;
+                    selection.anchor = Some((from, to));
+                    selection.start = Some((x, y, from));
+                    selection.end = Some(to);
+                    selection.across = from != to;
+                });
+                app.show_selection(from, to);
+                return;
+            }
+            if point.is_some() && app.on_text(x, y) {
+                gesture.set_state(gtk::EventSequenceState::Claimed);
+            }
             SELECTION.with_borrow_mut(|selection| {
                 selection.start = point.map(|point| (x, y, point));
             });
@@ -424,14 +632,29 @@ impl AppState {
                 }
                 gesture.set_state(gtk::EventSequenceState::Claimed);
                 SELECTION.with_borrow_mut(|selection| selection.across = true);
+            }
+            let scrolls = SELECTION.with_borrow_mut(|selection| {
+                selection.pointer = Some(pointer);
+                std::mem::replace(&mut selection.scrolls, true)
+            });
+            if !scrolls {
                 app.scroll_while_selecting();
             }
-            SELECTION.with_borrow_mut(|selection| selection.pointer = Some(pointer));
             app.select_to(pointer);
         });
         let app = Rc::downgrade(self);
-        drag.connect_drag_end(move |_, _, _| {
+        drag.connect_drag_end(move |gesture, _, _| {
             let Some(app) = app.upgrade() else { return };
+            // Only a click: the text's own.
+            let clicked = SELECTION.with_borrow(|selection| selection.start.filter(|_| !selection.across));
+            if let Some((x, y, _)) = clicked {
+                match app.label_at(x, y) {
+                    Some((label, offset)) => follow_link(&label, offset),
+                    None => {
+                        gesture.set_state(gtk::EventSequenceState::Denied);
+                    }
+                }
+            }
             SELECTION.with_borrow_mut(|selection| selection.pointer = None);
             // As any selection: a middle click pastes it, where that is so.
             if let Some(text) = app.selected_across() {
@@ -513,9 +736,23 @@ impl AppState {
     /// Selects up to a place in the view.
     fn select_to(&self, pointer: (f64, f64)) {
         let Some(point) = self.point_in_view(pointer) else { return };
-        let Some((_, _, start)) = SELECTION.with_borrow(|selection| selection.start) else { return };
-        if SELECTION.with_borrow_mut(|selection| selection.end.replace(point)) != Some(point) {
-            self.show_selection(start, point);
+        let Some((x, y, start)) = SELECTION.with_borrow(|selection| selection.start) else { return };
+        let (unit, anchor) = SELECTION.with_borrow(|selection| (selection.unit, selection.anchor));
+        // By the word or message: the one under the pointer whole, and
+        // always the one first clicked, whichever way it goes.
+        let (from, to) = match anchor.and_then(|(first, last)| Some((self.placed(first)?, self.placed(last)?))) {
+            Some((first, last)) => {
+                let (low, high) = self.unit_at(point, unit);
+                if (point.row, point.offset) < (first.row, first.offset) { (last, low) } else { (first, if (high.row, high.offset) < (last.row, last.offset) { last } else { high }) }
+            }
+            None => (start, point),
+        };
+        let before = SELECTION.with_borrow_mut(|selection| {
+            selection.start = Some((x, y, from));
+            (start, selection.end.replace(to))
+        });
+        if before != (from, Some(to)) {
+            self.show_selection(from, to);
         }
     }
 
@@ -617,6 +854,34 @@ impl AppState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_double_click_takes_the_word_under_it() {
+        let word = |text: &str, offset| {
+            let (from, to) = word_at(text, offset);
+            text.chars().skip(from).take(to - from).collect::<String>()
+        };
+        assert_eq!(word("so I don't know", 7), "don't");
+        assert_eq!(word("fdskl", 5), "fdskl", "right behind the last letter");
+        assert_eq!(word("fdskl", 0), "fdskl");
+        assert_eq!(word("héllo_1 wörld!", 9), "wörld");
+        assert_eq!(word("héllo_1 wörld!", 3), "héllo_1");
+        assert_eq!(word("a   b", 2), "   ");
+        assert_eq!(word("one\ntwo", 3), "one");
+        assert_eq!(word("?!", 1), "!");
+        assert_eq!(word("", 0), "");
+    }
+
+    #[test]
+    fn clicks_in_a_row_are_counted() {
+        let within = (400, 5.0);
+        let first = Press::default().next(1000, 10.0, 10.0, within);
+        let second = first.next(1200, 12.0, 9.0, within);
+        assert_eq!((first.count, second.count), (1, 2));
+        assert_eq!(second.next(1500, 12.0, 9.0, within).count, 3);
+        assert_eq!(second.next(1700, 12.0, 9.0, within).count, 1, "too late");
+        assert_eq!(second.next(1300, 30.0, 9.0, within).count, 1, "elsewhere");
+    }
 
     /// A message body as the chat builds one: its text widgets marked.
     fn body(texts: &[&str]) -> (gtk::Box, Vec<gtk::Label>) {

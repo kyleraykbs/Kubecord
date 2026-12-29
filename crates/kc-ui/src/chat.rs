@@ -1312,16 +1312,7 @@ impl AppState {
             let bounds = chat.rows[index].row.compute_bounds(&self.messages_column)?;
             Some((f64::from(bounds.y()), f64::from(bounds.y() + bounds.height())))
         };
-        let (mut low, mut high) = (0, chat.rows.len());
-        while low < high {
-            let middle = (low + high) / 2;
-            match span(middle) {
-                Some((_, bottom)) if bottom <= y => low = middle + 1,
-                _ => high = middle,
-            }
-        }
-        let (top, bottom) = span(low)?;
-        (top <= y && y < bottom).then_some(low)
+        span_at(chat.rows.len(), y, span)
     }
 
     /// Puts `row` in the lists as the one at `position` of the rows shown
@@ -3642,6 +3633,44 @@ fn typing_text(names: &[String]) -> String {
         return format!("{last} is typing…");
     }
     format!("{} and {last} are typing…", rest.join(", "))
+}
+
+/// Which of `count` spans, one below the other, `y` is in: none above the
+/// first, below the last or between two.
+fn span_at(count: usize, y: f64, span: impl Fn(usize) -> Option<(f64, f64)>) -> Option<usize> {
+    let (mut low, mut high) = (0, count);
+    while low < high {
+        let middle = (low + high) / 2;
+        match span(middle) {
+            Some((_, bottom)) if bottom <= y => low = middle + 1,
+            _ => high = middle,
+        }
+    }
+    if low == count {
+        return None;
+    }
+    let (top, bottom) = span(low)?;
+    (top <= y && y < bottom).then_some(low)
+}
+
+#[cfg(test)]
+mod span_tests {
+    use super::span_at;
+
+    /// The crash: sharing messages with the pointer below the last one.
+    #[test]
+    fn below_the_last_row_is_no_row() {
+        let rows = [(10.0, 20.0), (20.0, 30.0), (35.0, 40.0)];
+        let at = |y| span_at(rows.len(), y, |index| Some(rows[index]));
+        assert_eq!(at(5.0), None);
+        assert_eq!(at(10.0), Some(0));
+        assert_eq!(at(20.0), Some(1));
+        assert_eq!(at(32.0), None);
+        assert_eq!(at(39.0), Some(2));
+        assert_eq!(at(40.0), None);
+        assert_eq!(at(900.0), None);
+        assert_eq!(span_at(0, 5.0, |_| unreachable!()), None);
+    }
 }
 
 #[cfg(test)]

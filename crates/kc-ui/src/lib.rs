@@ -7,6 +7,7 @@ mod activities;
 mod activity_mods;
 mod animation;
 mod autoscroll;
+mod bundled_icons;
 mod call_bar;
 mod call_page;
 mod call_timer;

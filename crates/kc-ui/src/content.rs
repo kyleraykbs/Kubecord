@@ -97,6 +97,8 @@ const INVITE_WIDTH: i32 = 432;
 /// in an embed's card, in the interface's pixels.
 const MEDIA_MOST: (u32, u32) = (550, 350);
 const CARD_MEDIA_MOST: (u32, u32) = (420, 300);
+/// For the picture asked for; how large it is drawn follows the text's size
+/// (`.kc-inline-emoji`).
 const INLINE_EMOJI: i32 = 22;
 const JUMBO_EMOJI: i32 = 48;
 
@@ -881,6 +883,9 @@ impl AppState {
         };
         let place = |run: &mut Vec<Piece>, image: &gtk::Image, text: String| {
             flush(run);
+            // As large as the line is high (from the style), not taller.
+            image.set_pixel_size(-1);
+            image.add_css_class("kc-inline-emoji");
             let anchor = buffer.create_child_anchor(&mut buffer.end_iter());
             images.borrow_mut().push((image.clone(), anchor.clone()));
             emoji_texts.borrow_mut().push((anchor, text));
@@ -889,7 +894,6 @@ impl AppState {
             match piece {
                 Piece::Emoji { id, name, .. } => {
                     let image = gtk::Image::new();
-                    image.set_pixel_size(INLINE_EMOJI);
                     image.set_tooltip_text(Some(&format!(":{name}:")));
                     self.images
                         .set_image(&image, &cdn::emoji(*id, false, INLINE_EMOJI as u32 * 2));

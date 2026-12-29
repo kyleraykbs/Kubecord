@@ -655,7 +655,7 @@ impl AppState {
         area.set_valign(gtk::Align::Center);
         bar.append(&area);
         let send = icon_button(
-            crate::widgets::first_icon(&["paper-plane-symbolic", "document-send-symbolic", "mail-send-symbolic"]),
+            crate::widgets::first_icon(&["paper-plane-symbolic", "kc-send-symbolic"]),
             "Send Voice Message",
         );
         send.add_css_class("circular");

@@ -2391,3 +2391,27 @@ slow, and one test that counts on time would stop it (Kyle). The tests are
 `nix flake check` (`checks.tests`), and run before every push. A test must not
 fail on a slow computer either: one that needs something to happen within a
 time tries again, or measures how long it really took.
+
+## Selecting text in the chat (2026-12-29)
+
+- `GtkLabel` and `GtkTextView` claim the button when it is *pressed*, which
+  ends a gesture above them that has not claimed it: a drag beginning on text
+  stayed in that one message, one beginning beside it did not. `chat_select`
+  claims presses on `.kc-message-text` itself, and counts double and triple
+  clicks (`Unit`).
+- A plain click is given back by denying the sequence when the button is let
+  go: GTK then emulates the press for what is below. Text views (emoji
+  messages) work with that; labels do not follow a link then, so
+  `follow_link` does. Test links and spoilers in both kinds
+  (`KUBECORD_DEMO=select-across KUBECORD_NO_SELECT=1`, with a real mouse).
+- The highlight takes the theme's accent from a hidden label
+  (`.kc-selected-color`): the style manager only knows the system's.
+
+## Icons and emoji (2026-12-29)
+
+- `bundled_icons.rs`: Adwaita's icons for every name we use, put in `hicolor`
+  so that a theme's own win. A new `…-symbolic` name needs its file in
+  `assets/icons` and a line there, or buttons show their name as text where
+  the theme lacks it. Sending is `paper-plane-symbolic` or our `kc-send`.
+- An emoji in text stands on the baseline; `.kc-inline-emoji` lets it reach
+  below, so its line is as high as any other (18 px at the usual size).

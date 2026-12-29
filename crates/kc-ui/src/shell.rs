@@ -826,7 +826,7 @@ impl AppState {
         }
 
         let send_button = icon_button(
-            first_icon(&["paper-plane-symbolic", "document-send-symbolic", "mail-send-symbolic"]),
+            first_icon(&["paper-plane-symbolic", "kc-send-symbolic"]),
             "Send Message",
         );
         send_button.add_css_class("circular");
@@ -941,6 +941,7 @@ impl AppState {
         let chat_column = gtk::Box::new(gtk::Orientation::Vertical, 0);
         chat_column.add_css_class("kc-chat-body");
         chat_column.append(&call_split);
+        chat_column.append(&crate::chat_select::color_label());
 
         // -- member list -------------------------------------------------
         let member_counts = crate::member_counts::MemberCounts::new();

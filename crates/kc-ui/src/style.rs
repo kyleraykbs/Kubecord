@@ -1554,6 +1554,13 @@ button.kc-ring-button:active {
 }
 
 /* A message is not typed in: no text cursor stays where it was clicked. */
+/* A text view puts a picture's bottom on the text's baseline, and the line
+   grew by what was taller than its letters. This one reaches under the
+   baseline as far as letters do. */
+.kc-inline-emoji {
+    -gtk-icon-size: 1.25em;
+    margin-bottom: -0.28em;
+}
 .kc-message-text {
     caret-color: transparent;
 }
@@ -1770,6 +1777,10 @@ button.kc-dm-close:focus-visible {
 .kc-dm-row > button.kc-channel:not(.kc-selected):active {
     background-color: alpha(@window_fg_color, 0.13);
 }
+/* Not shown: tells `chat_select` the theme's colour. */
+.kc-selected-color {
+    color: var(--accent-bg-color);
+}
 /* The member list: the same cards. All equally high, with a status under the
    name or without (which the room left for those to come counts on too). */
 button.kc-member {
@@ -1793,11 +1804,12 @@ button.kc-member.kc-muted {
 button.kc-member.kc-muted > box {
     opacity: 0.45;
 }
-/* How many are online and how many there are, above the member list. */
+/* How many are online and how many there are, above the member list: sunk, as
+   Friends and Message Requests are above the chats. */
 .kc-member-count {
     border-radius: 10px;
     padding: 6px 10px 8px;
-    background-color: alpha(@window_fg_color, 0.035);
+    background-color: alpha(black, 0.16);
 }
 .kc-member-count-number {
     font-weight: 700;

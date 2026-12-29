@@ -246,6 +246,12 @@ const OWN_ICONS: &[(&str, &str)] = &[
         "kc-share-symbolic",
         r##"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16"><g fill="#2e3436"><circle cx="3.500" cy="8" r="2.500"/><circle cx="12.500" cy="3.500" r="2.500"/><circle cx="12.500" cy="12.500" r="2.500"/><path d="M3.200 7.300l9-4.500.7 1.400-9 4.500z"/><path d="M3.900 7.300l9 4.500-.7 1.400-9-4.500z"/></g></svg>"##,
     ),
+    // A paper plane: Adwaita's "send" is a page with an arrow up, which reads
+    // as uploading a file.
+    (
+        "kc-send-symbolic",
+        r##"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16"><path fill="#2e3436" d="M1.500 1.500L15.500 8 1.500 14.500 3.300 9 10 8 3.300 7z"/></svg>"##,
+    ),
     // Two ticks: the rail's Read All button (Settings → Features).
     (
         "kc-read-all-symbolic",
@@ -277,7 +283,7 @@ pub fn install_own_icons() {
     if std::fs::create_dir_all(&folder).is_err() {
         return;
     }
-    for (name, svg) in OWN_ICONS {
+    for (name, svg) in OWN_ICONS.iter().chain(crate::bundled_icons::BUNDLED) {
         let path = folder.join(format!("{name}.svg"));
         if std::fs::read_to_string(&path).ok().as_deref() != Some(*svg) {
             let _ = std::fs::write(&path, svg);
