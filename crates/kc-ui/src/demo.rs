@@ -2890,6 +2890,37 @@ impl AppState {
                     self.open_channel(general);
                 }
             }
+            // `new-left`: what was new in a channel is not once it was left,
+            // for one with nothing new, and come back to. Prints FAULT.
+            "new-left" => {
+                store.apply("MESSAGE_CREATE", &message(id_at(20, 72), 3, "Something new."));
+                let dm = Snowflake::new(DM);
+                store.write(|state| {
+                    state.mark_read(Snowflake::new(GENERAL), Snowflake::new(id_at(1_000, 0)));
+                    if let Some(newest) = state.last_message_id(dm) {
+                        state.mark_read(dm, newest);
+                    }
+                });
+                let (Some(general), Some(other)) = (channel(GENERAL), channel(DM)) else { return };
+                let app = self.clone();
+                glib::spawn_future_local(async move {
+                    let check = |what: &str, right: bool| println!("{}: {what}", if right { "new-left" } else { "FAULT" });
+                    let shown = || app.has_unread_noted() && app.new_messages.bar.is_visible();
+                    app.open_channel(general.clone());
+                    glib::timeout_future(Duration::from_millis(1200)).await;
+                    check("new when opened", shown());
+                    app.open_channel(general.clone());
+                    glib::timeout_future(Duration::from_millis(300)).await;
+                    check("still, opened again without leaving", shown());
+                    app.open_channel(other);
+                    glib::timeout_future(Duration::from_millis(600)).await;
+                    check("nothing in the other", !shown());
+                    app.open_channel(general);
+                    glib::timeout_future(Duration::from_millis(600)).await;
+                    check("not new when come back to", !app.has_unread_noted() && !app.new_messages.bar.is_visible());
+                    println!("new-left: done");
+                });
+            }
             "video-link" => {
                 // A link to an uploaded video with words after it, whose
                 // still does not load (offline).

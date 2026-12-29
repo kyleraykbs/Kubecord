@@ -173,7 +173,10 @@ impl AppState {
     /// Notes what is unread in `channel`, which is about to be read, or whose
     /// messages arrive unseen. What was noted for another goes.
     pub(crate) fn note_unread(self: &Rc<Self>, channel: Snowflake) {
-        let known = self.new_messages.fresh.get().filter(|fresh| fresh.channel == channel);
+        if self.new_messages.fresh.get().is_some_and(|fresh| fresh.channel != channel) {
+            self.forget_unread();
+        }
+        let known = self.new_messages.fresh.get();
         let now = self.active().and_then(|(_, _, store)| store.read(|state| Fresh::of(state, channel)));
         if now == known || (now.is_none() && known.is_some()) {
             return;
@@ -183,6 +186,11 @@ impl AppState {
             self.redraw_first_after(old);
         }
         self.sync_new_bar();
+    }
+
+    /// Whether anything is noted as new (for the demo that checks it).
+    pub(crate) fn has_unread_noted(&self) -> bool {
+        self.new_messages.fresh.get().is_some()
     }
 
     /// Takes line and bar away.
