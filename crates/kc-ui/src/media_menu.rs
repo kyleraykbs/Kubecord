@@ -1,6 +1,7 @@
 //! The right-click menu of images, GIFs and videos: open, copy the link,
 //! copy the picture, or save the file. Also the viewer's Save button.
 
+use std::cell::RefCell;
 use std::rc::Rc;
 
 use gtk::prelude::*;
@@ -33,6 +34,48 @@ pub(crate) struct MediaLinks {
     pub link: String,
     pub file: Option<String>,
     pub kind: MediaType,
+}
+
+/// What the menu's items say and do.
+type Items = Vec<(String, Box<dyn Fn()>)>;
+
+const LINKS_KEY: &str = "kc-media-links";
+
+thread_local! {
+    /// The media the pointer was over last.
+    static LAST_OVER: RefCell<glib::WeakRef<gtk::Widget>> = RefCell::default();
+}
+
+fn links_of(widget: &gtk::Widget) -> Option<Rc<MediaLinks>> {
+    // SAFETY: always stored and read as `Rc<MediaLinks>` under this key.
+    unsafe { widget.data::<Rc<MediaLinks>>(LINKS_KEY).map(|links| links.as_ref().clone()) }
+}
+
+/// The media with a menu in `body`, from top to bottom.
+fn media_in(body: &gtk::Widget) -> Vec<gtk::Widget> {
+    let (mut found, mut pending) = (Vec::new(), vec![body.clone()]);
+    while let Some(widget) = pending.pop() {
+        if links_of(&widget).is_some() {
+            found.push(widget);
+            continue;
+        }
+        let mut child = widget.last_child();
+        while let Some(current) = child {
+            child = current.prev_sibling();
+            pending.push(current);
+        }
+    }
+    found
+}
+
+/// The media of `body` beside height `y`, or else the nearest to it.
+fn media_beside(body: &gtk::Widget, y: f64) -> Option<gtk::Widget> {
+    let away = |media: &gtk::Widget| {
+        let bounds = media.compute_bounds(body)?;
+        let (top, bottom) = (f64::from(bounds.y()), f64::from(bounds.y() + bounds.height()));
+        Some((top - y).max(y - bottom).max(0.0))
+    };
+    media_in(body).into_iter().filter_map(|media| Some((away(&media)?, media))).min_by(|a, b| a.0.total_cmp(&b.0)).map(|(_, media)| media)
 }
 
 /// A file name for a saved URL: its last path segment, query left off.
@@ -68,6 +111,8 @@ impl AppState {
         click.set_button(gtk::gdk::BUTTON_SECONDARY);
         let app = self.clone();
         let anchor = widget.clone().upcast::<gtk::Widget>().downgrade();
+        let links = Rc::new(links);
+        let kept = links.clone();
         click.connect_pressed(move |gesture, _, x, y| {
             gesture.set_state(gtk::EventSequenceState::Claimed);
             if let Some(anchor) = anchor.upgrade() {
@@ -75,6 +120,38 @@ impl AppState {
             }
         });
         widget.add_controller(click);
+        // SAFETY: see `links_of`.
+        unsafe { widget.set_data(LINKS_KEY, kept) };
+        let over = gtk::EventControllerMotion::new();
+        over.connect_enter(|over, _, _| {
+            if let Some(widget) = over.widget() {
+                LAST_OVER.with_borrow_mut(|last| *last = widget.downgrade());
+            }
+        });
+        widget.add_controller(over);
+    }
+
+    /// Gives a message's `body` the menu of the media in it on a right-click
+    /// where nothing else answers one, such as the space beside a video.
+    pub(crate) fn attach_media_menu_beside(self: &Rc<Self>, body: &impl IsA<gtk::Widget>) {
+        let click = gtk::GestureClick::new();
+        click.set_button(gtk::gdk::BUTTON_SECONDARY);
+        let app = Rc::downgrade(self);
+        click.connect_pressed(move |click, _, x, y| {
+            let (Some(app), Some(body)) = (app.upgrade(), click.widget()) else { return };
+            let Some(links) = media_beside(&body, y).as_ref().and_then(links_of) else { return };
+            click.set_state(gtk::EventSequenceState::Claimed);
+            app.show_media_menu(&body, x, y, &links).popup();
+        });
+        body.add_controller(click);
+    }
+
+    /// The items of the media in `body`, for the message's own menu: of the
+    /// one the pointer was over last, or the first.
+    pub(crate) fn media_items_in(self: &Rc<Self>, body: &gtk::Widget) -> Items {
+        let last = LAST_OVER.with_borrow(|last| last.upgrade()).filter(|last| last.is_ancestor(body));
+        let links = last.or_else(|| media_in(body).into_iter().next()).as_ref().and_then(links_of);
+        links.map_or_else(Vec::new, |links| self.media_items(&links))
     }
 
     /// The media menu at `(x, y)` of `anchor`, ready to pop up.
@@ -103,15 +180,22 @@ impl AppState {
         let menu = gtk::Box::new(gtk::Orientation::Vertical, 2);
         menu.add_css_class("kc-menu");
         menu.set_width_request(190);
-        let add = |text: &str, action: Box<dyn Fn()>| {
-            let item = crate::menu::menu_item(text, false);
+        for (text, action) in self.media_items(links) {
+            let item = crate::menu::menu_item(&text, false);
             let popover = popover.clone();
             item.connect_clicked(move |_| {
                 popover.popdown();
                 action();
             });
             menu.append(&item);
-        };
+        }
+        popover.set_child(Some(&menu));
+        popover
+    }
+
+    fn media_items(self: &Rc<Self>, links: &MediaLinks) -> Items {
+        let mut items = Items::new();
+        let mut add = |text: &str, action: Box<dyn Fn()>| items.push((text.to_owned(), action));
         let local = crate::images::local_path(&links.link).is_some();
         let (app, link) = (self.clone(), links.link.clone());
         add(
@@ -145,8 +229,7 @@ impl AppState {
                 }),
             );
         }
-        popover.set_child(Some(&menu));
-        popover
+        items
     }
 
     /// Puts the picture at `url` on the clipboard (a GIF's first frame).

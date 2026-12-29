@@ -279,8 +279,13 @@ mod imp {
                             _ => false,
                         }
                     } else {
-                        // A second picture or sound, or subtitles: discarded.
-                        link_branch(&pipeline, pad, &[], gst::ElementFactory::make("fakesink").build().ok())
+                        // A second picture or sound, or subtitles: discarded,
+                        // but at the pace of the rest. The pipeline's time is
+                        // that of its furthest sink: let go at once, the other
+                        // sound tracks of a recording had the bar at the end
+                        // while the picture went on.
+                        let nothing = gst::ElementFactory::make("fakesink").property("sync", true).build().ok();
+                        link_branch(&pipeline, pad, &[], nothing)
                     };
                     if !linked {
                         tracing::warn!(kind, "could not play a stream of this video");
@@ -648,6 +653,46 @@ mod tests {
         assert!(position.useconds() as i64 > before + 1_000_000, "{position}");
         turn("ending", &|| stream.is_ended());
         let _ = std::fs::remove_file(file);
+    }
+
+    /// A recording with more than one sound track, as OBS makes: the time
+    /// shown is that of the picture, not of a track nobody hears.
+    #[gtk::test]
+    fn the_time_shown_is_that_of_the_picture() {
+        kc_media::init().unwrap();
+        let file = std::env::temp_dir().join(format!("kc-tracks-{}.mkv", std::process::id()));
+        let made = gst::parse::launch(&format!(
+            "matroskamux name=m ! filesink location=\"{}\" \
+             videotestsrc num-buffers=240 ! video/x-raw,format=I420,width=160,height=90,framerate=30/1 ! jpegenc ! queue ! m. \
+             audiotestsrc num-buffers=345 wave=silence ! audio/x-raw,rate=44100,channels=1 ! queue ! m. \
+             audiotestsrc num-buffers=345 wave=silence ! audio/x-raw,rate=44100,channels=1 ! queue ! m. \
+             audiotestsrc num-buffers=345 wave=silence ! audio/x-raw,rate=44100,channels=1 ! queue ! m.",
+            file.display().to_string().replace('\\', "/")
+        ))
+        .unwrap();
+        made.set_state(gst::State::Playing).unwrap();
+        made.bus().unwrap().timed_pop_filtered(gst::ClockTime::from_seconds(60), &[gst::MessageType::Eos]).unwrap();
+        made.set_state(gst::State::Null).unwrap();
+
+        let stream = UriStream::new(&[glib::filename_to_uri(&file, None).unwrap().into()]).unwrap();
+        stream.play();
+        let (began, mut started) = (Instant::now(), None::<Instant>);
+        let mut ahead = 0;
+        while started.is_none_or(|at| at.elapsed() < Duration::from_secs(2)) {
+            assert!(began.elapsed() < Duration::from_secs(20), "it did not start");
+            glib::MainContext::default().iteration(false);
+            std::thread::sleep(Duration::from_millis(1));
+            if started.is_none() && stream.is_prepared() {
+                started = Some(Instant::now());
+            }
+            if let Some(at) = started {
+                ahead = ahead.max(stream.timestamp() - at.elapsed().as_micros() as i64);
+            }
+        }
+        let shown = stream.timestamp();
+        drop(stream);
+        let _ = std::fs::remove_file(file);
+        assert!(shown > 500_000 && ahead < 500_000, "after 2 s it shows {shown} µs; it was {ahead} µs ahead");
     }
 
     #[test]

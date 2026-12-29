@@ -128,6 +128,26 @@ fn shown(state: &State, filters: &Filters, message: &Message) -> bool {
     }
 }
 
+/// Makes one card, when its turn comes.
+type Card = Box<dyn FnOnce(&Rc<Inbox>) -> gtk::Widget>;
+
+fn caught_up() -> impl IsA<gtk::Widget> {
+    empty_state("mail-inbox-symbolic", "All Caught Up", "Nothing unread.")
+}
+
+/// Nothing to show: there is nothing (`done`), or not in what was fetched.
+fn no_mentions(done: bool) -> impl IsA<gtk::Widget> {
+    empty_state(
+        "mail-inbox-symbolic",
+        if done { "No Mentions" } else { "None Here Yet" },
+        if done { "Nothing mentions you with these filters." } else { "Load more to look further back." },
+    )
+}
+
+/// Its size inside, and what making cards may take of a frame.
+const SIZE: (i32, i32) = (468, 568);
+const CARDS_BUDGET: std::time::Duration = std::time::Duration::from_millis(5);
+
 /// The inbox while open.
 struct Inbox {
     /// The Unreads tab's cards.
@@ -143,6 +163,9 @@ struct Inbox {
     fetched: RefCell<Vec<Message>>,
     /// Discord has no older ones.
     done: RefCell<bool>,
+    /// Counts the times a tab was drawn: cards still to come of one before
+    /// are dropped.
+    filling: Cell<u64>,
     /// Bumped when the filters change, so a late answer is dropped.
     generation: RefCell<u64>,
 }
@@ -155,7 +178,6 @@ impl AppState {
         popover.set_position(gtk::PositionType::Bottom);
         popover.connect_closed(|popover| popover.unparent());
         let content = gtk::Box::new(gtk::Orientation::Vertical, 8);
-        content.set_size_request(460, 560);
         content.set_margin_top(4);
         content.set_margin_bottom(4);
         content.set_margin_start(4);
@@ -171,6 +193,8 @@ impl AppState {
         filter.set_tooltip_text(Some("Filter"));
         filter.add_css_class("flat");
         header.append(&filter);
+        // As high without the button, which only Mentions has.
+        header.set_height_request(34);
         content.append(&header);
 
         let stack = gtk::Stack::new();
@@ -185,7 +209,7 @@ impl AppState {
         let unreads = gtk::Box::new(gtk::Orientation::Vertical, 8);
         let unreads_scroll = gtk::ScrolledWindow::new();
         crate::smooth_scroll::attach(&unreads_scroll);
-        unreads_scroll.set_hscrollbar_policy(gtk::PolicyType::Never);
+        unreads_scroll.set_hscrollbar_policy(gtk::PolicyType::External);
         unreads_scroll.set_vexpand(true);
         unreads_scroll.set_child(Some(&unreads));
         stack.add_titled(&unreads_scroll, Some("unreads"), "Unreads");
@@ -204,16 +228,24 @@ impl AppState {
         column.append(&more);
         let scroll = gtk::ScrolledWindow::new();
         crate::smooth_scroll::attach(&scroll);
-        scroll.set_hscrollbar_policy(gtk::PolicyType::Never);
+        scroll.set_hscrollbar_policy(gtk::PolicyType::External);
         scroll.set_vexpand(true);
         scroll.set_child(Some(&column));
         mentions.append(&scroll);
         stack.add_titled(&mentions, Some("mentions"), "Mentions");
 
         content.append(&stack);
-        popover.set_child(Some(&content));
+        // As large as this whatever comes into it: when it grew with its
+        // cards its window moved, seen on Windows as a jump.
+        let room = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        room.set_size_request(SIZE.0, SIZE.1);
+        let fixed = gtk::Overlay::new();
+        fixed.set_child(Some(&room));
+        fixed.add_overlay(&content);
+        popover.set_child(Some(&fixed));
 
         let inbox = Rc::new(Inbox {
+            filling: Cell::new(0),
             unreads,
             marked_read: RefCell::default(),
             mentions_loaded: Cell::new(false),
@@ -266,6 +298,11 @@ impl AppState {
             }
         };
         stack.set_visible_child_name(start);
+        if std::env::var_os("KUBECORD_DEMO").is_some() {
+            popover.set_autohide(false);
+        }
+        // Open first, with a spinner; what is in it comes after.
+        popover.popup();
         show(start);
         {
             let app = self.clone();
@@ -276,10 +313,6 @@ impl AppState {
             });
         }
 
-        if std::env::var_os("KUBECORD_DEMO").is_some() {
-            popover.set_autohide(false);
-        }
-        popover.popup();
     }
 
     /// The tab saved this session, else the one the settings proto holds.
@@ -328,24 +361,54 @@ impl AppState {
         channels.into_iter().take(MAX_UNREAD_CHANNELS).map(|(_, id)| id).collect()
     }
 
-    /// Draws the Unreads tab.
+    /// Draws the Unreads tab: its cards come a few each frame.
     fn render_unreads(self: &Rc<Self>, inbox: &Rc<Inbox>) {
-        clear_box(&inbox.unreads);
-        let Some((_, _, store)) = self.active() else {
-            return;
-        };
-        store.read(|state| {
-            let channels = self.unread_channels(inbox, state);
+        let app = self.clone();
+        self.fill(inbox, &inbox.unreads.clone(), move |inbox| {
+            let Some((_, _, store)) = app.active() else { return Vec::new() };
+            let channels = store.read(|state| app.unread_channels(inbox, state));
             if channels.is_empty() {
-                inbox.unreads.append(&empty_state(
-                    "mail-inbox-symbolic",
-                    "All Caught Up",
-                    "Nothing unread.",
-                ));
+                inbox.unreads.append(&caught_up());
             }
-            for channel in channels {
-                inbox.unreads.append(&self.unread_card(inbox, channel, state));
-            }
+            let make = |channel: Snowflake| -> Card {
+                let (app, store) = (app.clone(), store.clone());
+                Box::new(move |inbox| store.read(|state| app.unread_card(inbox, channel, state)))
+            };
+            channels.into_iter().map(make).collect()
+        });
+    }
+
+    /// Puts a spinner into `list`, and once that is on the screen the cards
+    /// `cards` tells of in its place, a few each frame.
+    fn fill(self: &Rc<Self>, inbox: &Rc<Inbox>, list: &gtk::Box, cards: impl FnOnce(&Rc<Inbox>) -> Vec<Card> + 'static) {
+        clear_box(list);
+        let loader = crate::widgets::list_loader();
+        list.append(&loader);
+        let number = inbox.filling.get() + 1;
+        inbox.filling.set(number);
+        let (inbox, list) = (Rc::downgrade(inbox), list.clone());
+        // Another drawing took over, or it was closed.
+        let still = move || inbox.upgrade().filter(|inbox| inbox.filling.get() == number && inbox.popover.is_visible());
+        let Some(popover) = still().map(|inbox| inbox.popover.clone()) else { return };
+        crate::widgets::after_next_paint(&popover, move || {
+            gtk::glib::spawn_future_local(async move {
+                let Some(mut cards) = still().map(|inbox| cards(&inbox).into_iter()) else { return };
+                loop {
+                    {
+                        let Some(inbox) = still() else { return };
+                        let began = std::time::Instant::now();
+                        while began.elapsed() < CARDS_BUDGET {
+                            let Some(make) = cards.next() else {
+                                list.remove(&loader);
+                                return;
+                            };
+                            let card = make(&inbox);
+                            card.insert_before(&list, Some(&loader));
+                        }
+                    }
+                    crate::widgets::next_paint(&list).await;
+                }
+            });
         });
     }
 
@@ -409,12 +472,18 @@ impl AppState {
         read.add_css_class("flat");
         read.set_tooltip_text(Some("Mark as Read"));
         {
-            let (app, target) = (self.clone(), Rc::downgrade(inbox));
+            let (app, target, gone) = (self.clone(), Rc::downgrade(inbox), card.downgrade());
             read.connect_clicked(move |_| {
                 let Some(target) = target.upgrade() else { return };
                 app.ack_channel_now(channel_id);
                 target.marked_read.borrow_mut().insert(channel_id);
-                app.render_unreads(&target);
+                // Only this card goes: the others stay where they are.
+                if let Some(card) = gone.upgrade() {
+                    target.unreads.remove(&card);
+                }
+                if target.unreads.first_child().is_none() {
+                    target.unreads.append(&caught_up());
+                }
             });
         }
         top.append(&read);
@@ -429,11 +498,11 @@ impl AppState {
             let show = gtk::Button::with_label("Show Messages");
             show.add_css_class("flat");
             show.set_halign(gtk::Align::Start);
-            let (app, target) = (self.clone(), Rc::downgrade(inbox));
+            let (app, target, place) = (self.clone(), Rc::downgrade(inbox), card.downgrade());
             show.connect_clicked(move |button| {
                 let Some(target) = target.upgrade() else { return };
                 button.set_sensitive(false);
-                app.fetch_unread_messages(&target, channel_id);
+                app.fetch_unread_messages(&target, channel_id, place.clone());
             });
             body.append(&show);
         } else {
@@ -452,8 +521,8 @@ impl AppState {
     }
 
     /// Fetches a channel's first page, as opening the channel does, so its
-    /// card can show the unread messages, then redraws the tab.
-    fn fetch_unread_messages(self: &Rc<Self>, inbox: &Rc<Inbox>, channel_id: Snowflake) {
+    /// card can show the unread messages, then makes that card anew.
+    fn fetch_unread_messages(self: &Rc<Self>, inbox: &Rc<Inbox>, channel_id: Snowflake, old: gtk::glib::WeakRef<gtk::Box>) {
         let Some((_, http, store)) = self.active() else {
             return;
         };
@@ -464,9 +533,12 @@ impl AppState {
             move |app, result| match result {
                 Ok(messages) => {
                     store.load_history(channel_id, messages);
-                    if inbox.popover.is_visible() {
-                        app.render_unreads(&inbox);
-                    }
+                    let Some(old) = old.upgrade().filter(|old| old.parent().as_ref() == Some(inbox.unreads.upcast_ref())) else {
+                        return;
+                    };
+                    let card = store.read(|state| app.unread_card(&inbox, channel_id, state));
+                    card.insert_after(&inbox.unreads, Some(&old));
+                    inbox.unreads.remove(&old);
                 }
                 Err(error) => app.set_status(&format!("Could not load the messages: {error}")),
             },
@@ -695,24 +767,27 @@ impl AppState {
 
     /// Draws what was fetched that passes the filters; returns how many.
     fn render_inbox(self: &Rc<Self>, inbox: &Rc<Inbox>) -> usize {
-        clear_box(&inbox.list);
         let filters = FILTERS.with_borrow(Clone::clone);
         let Some((_, _, store)) = self.active() else {
             return 0;
         };
-        let mut count = 0;
-        store.read(|state| {
-            for message in inbox.fetched.borrow().iter().filter(|message| shown(state, &filters, message)) {
-                count += 1;
-                inbox.list.append(&self.mention_card(inbox, message, state));
-            }
+        let messages: Vec<Message> = store.read(|state| {
+            inbox.fetched.borrow().iter().filter(|message| shown(state, &filters, message)).cloned().collect()
         });
+        let count = messages.len();
         if count == 0 {
-            inbox.list.append(&empty_state(
-                "mail-inbox-symbolic",
-                if *inbox.done.borrow() { "No Mentions" } else { "None Here Yet" },
-                if *inbox.done.borrow() { "Nothing mentions you with these filters." } else { "Load more to look further back." },
-            ));
+            clear_box(&inbox.list);
+            inbox.filling.set(inbox.filling.get() + 1);
+            inbox.list.append(&no_mentions(*inbox.done.borrow()));
+        } else {
+            let app = self.clone();
+            self.fill(inbox, &inbox.list.clone(), move |_| {
+                let make = |message: Message| -> Card {
+                    let (app, store) = (app.clone(), store.clone());
+                    Box::new(move |inbox| store.read(|state| app.mention_card(inbox, &message, state)))
+                };
+                messages.into_iter().map(make).collect()
+            });
         }
         inbox.more.set_visible(!*inbox.done.borrow());
         count
@@ -749,10 +824,16 @@ impl AppState {
         let remove = gtk::Button::from_icon_name("window-close-symbolic");
         remove.add_css_class("flat");
         remove.set_tooltip_text(Some("Remove from Inbox"));
-        let (app, target) = (self.clone(), Rc::downgrade(inbox));
+        let (app, target, gone) = (self.clone(), Rc::downgrade(inbox), card.downgrade());
         remove.connect_clicked(move |_| {
             if let Some(inbox) = target.upgrade() {
                 app.remove_mention(&inbox, id);
+                if let Some(card) = gone.upgrade() {
+                    inbox.list.remove(&card);
+                }
+                if inbox.list.first_child().is_none() {
+                    inbox.list.append(&no_mentions(*inbox.done.borrow()));
+                }
             }
         });
         top.append(&remove);
@@ -772,7 +853,6 @@ impl AppState {
             return;
         };
         inbox.fetched.borrow_mut().retain(|message| message.id != message_id);
-        self.render_inbox(inbox);
         spawn_local(self, async move { http.delete_mention(message_id).await }, |app, result| {
             if let Err(error) = result {
                 app.set_status(&format!("Could not remove the mention: {error}"));

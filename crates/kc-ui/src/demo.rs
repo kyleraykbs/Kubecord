@@ -1182,6 +1182,11 @@ impl AppState {
             }
             "inbox" => {
                 FAKE_REST.set(true);
+                for index in 0..90u64 {
+                    let mut unread = message(id_at(600_000 - index * 6000, index), 2 + index % 3, &format!("Unread **{index}** with [a link](https://example.com)"));
+                    unread["channel_id"] = json!((602 + index % 18).to_string());
+                    store.apply("MESSAGE_CREATE", &unread);
+                }
                 self.open_channel(general.clone());
                 let app = self.clone();
                 glib::timeout_add_local_once(Duration::from_millis(2000), move || {

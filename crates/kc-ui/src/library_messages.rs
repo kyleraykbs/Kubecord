@@ -174,11 +174,20 @@ mod tests {
             fn fputs(text: *const c_char, stream: *mut libc::FILE) -> c_int;
         }
         follow();
-        // SAFETY: a valid text and stream.
-        unsafe { fputs(c"zzz printed\n".as_ptr(), stderr) };
-        gtk::glib::g_warning!("Tests", "zzz warned");
-        let mut sieve = SIEVE.lock().unwrap();
-        let seen: Vec<&String> = sieve.get_or_insert_default().seen.keys().filter(|line| line.contains("zzz")).collect();
-        assert_eq!(seen.len(), 2, "{seen:?}");
+        // More than once: a line said while another test's is being written
+        // is passed over.
+        for left in (0..50).rev() {
+            // SAFETY: a valid text and stream.
+            unsafe { fputs(c"zzz printed\n".as_ptr(), stderr) };
+            gtk::glib::g_warning!("Tests", "zzz warned");
+            let mut sieve = SIEVE.lock().unwrap();
+            let seen: Vec<&String> = sieve.get_or_insert_default().seen.keys().filter(|line| line.contains("zzz")).collect();
+            if seen.len() == 2 {
+                return;
+            }
+            assert!(left > 0, "{seen:?}");
+            drop(sieve);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
     }
 }

@@ -1801,6 +1801,7 @@ impl AppState {
             });
             body.add_controller(motion);
         }
+        self.attach_media_menu_beside(&body);
         outer.append(&body);
 
         let row = gtk::ListBoxRow::new();
@@ -2857,6 +2858,18 @@ impl AppState {
             inner.popdown();
         });
         menu.append(&copy);
+
+        // What a right-click on its picture or video offers.
+        let body = self.hover.borrow().anchor.as_ref().and_then(|anchor| anchor.upgrade());
+        for (text, action) in body.map_or_else(Vec::new, |body| self.media_items_in(body.upcast_ref())) {
+            let button = item(&text);
+            let inner = popover.clone();
+            button.connect_clicked(move |_| {
+                inner.popdown();
+                action();
+            });
+            menu.append(&button);
+        }
 
         // Not a message only this account sees, nor one still sending.
         if message.flags & Message::FLAG_EPHEMERAL == 0 && !message.deleted && message.send_state == kc_state::SendState::Sent {

@@ -50,6 +50,15 @@ pub(crate) fn mark_selected(list: &impl IsA<gtk::Widget>, chosen: &impl IsA<gtk:
     chosen.add_css_class("kc-selected");
 }
 
+/// Waits for [`after_next_paint`].
+pub(crate) async fn next_paint(widget: &impl IsA<gtk::Widget>) {
+    let (painted, waits) = async_channel::bounded(1);
+    after_next_paint(widget, move || {
+        let _ = painted.try_send(());
+    });
+    let _ = waits.recv().await;
+}
+
 /// Runs `work` once `widget`'s window has drawn its next frame: what a click
 /// just changed (a row shown selected) is on screen before slow work
 /// (opening a long conversation) holds the window. An idle callback alone

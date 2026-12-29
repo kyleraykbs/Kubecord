@@ -150,6 +150,13 @@ impl AppState {
                 glib::timeout_future(Duration::from_millis(250)).await;
                 layout.get().1
             };
+            // Its rows come a few each frame, later on a busy computer.
+            for _ in 0..80 {
+                if !app.guild_rows_left.get() {
+                    break;
+                }
+                settled().await;
+            }
             settled().await;
             for (what, change, most) in &changes {
                 let before = rows(&app.channel_box);

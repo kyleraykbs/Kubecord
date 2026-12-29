@@ -357,6 +357,14 @@ impl AppState {
                 app.open_and_see(&store, id, "after minimizing").await;
             }
             say("minimized and back");
+            // The Friends page has none of the buttons of the DM left for it.
+            app.open_and_see(&store, DMS.start, "before the Friends page").await;
+            let shown = app.dm_call_button.is_visible() && app.dm_add_button.is_visible();
+            app.open_home();
+            wait(300).await;
+            if !shown || app.dm_call_button.is_visible() || app.dm_add_button.is_visible() {
+                eprintln!("heavy: FAULT a DM's buttons: shown in it {shown}, on the Friends page {}", app.dm_call_button.is_visible());
+            }
             app.open_and_see(&store, *CHANNELS.start(), "before scrolling").await;
             crate::stalls::collected();
             for step in 0..60 {

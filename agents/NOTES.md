@@ -2297,3 +2297,16 @@ From one run's log of 2026-12-25/26 (it filled its 20 MB in a day, 124,812 of it
 - Windows: `paint-while-resizing.patch` paints each new size within WM_WINDOWPOSCHANGED. `no-title-bar-at-all.patch` keeps DefWindowProc from painting the old title bar for the remaining messages. `tooltip-at-once.patch`: tooltips were placed at the last one's size first.
 - The Windows log has `the window was resized` (frames a second, layout and paint), `steps of painting` (where a paint waits) and the channel in `a channel opens`.
 - A redrawn message keeps its open toolbar menu where it is (demo `menu-holds`).
+
+## Tracks nobody hears, the inbox, media menus (2026-12-28)
+
+- `MediaStream` time comes from the pipeline, which answers with its furthest
+  sink. The `fakesink` for a recording's other sound tracks (OBS makes three)
+  must have `sync=true`, or the bar is at the end while the picture runs on
+  (`the_time_shown_is_that_of_the_picture`).
+- The inbox opens empty with a spinner and has one size whatever is in it
+  (`SIZE`, an overlay): a popover that grows is moved, which Windows shows.
+  Its cards come a few each frame (`fill`).
+- Media with a right-click menu keeps its `MediaLinks` on the widget; the
+  message's body answers for it in the space beside, and its ⋮ menu lists the
+  same items.

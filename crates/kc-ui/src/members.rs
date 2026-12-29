@@ -191,6 +191,9 @@ impl AppState {
                 self.pins_button.set_visible(false);
                 self.threads_button.set_visible(false);
                 self.share_button.set_visible(false);
+                self.dm_call_button.set_visible(false);
+                self.dm_add_button.set_visible(false);
+                self.side_chat_toggle.set_visible(false);
                 self.set_window_title("Kubecord");
             }
         }

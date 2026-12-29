@@ -50,6 +50,10 @@ fn menu_icon(text: &str) -> Option<&'static str> {
         "Copy User ID" | "Copy Message ID" | "Copy Channel ID" | "Copy Server ID" | "Copy Text" | "Copy Link" => {
             &["edit-copy-symbolic"]
         }
+        "Copy Image" | "Copy GIF Frame" => &["edit-copy-symbolic"],
+        "Open in Browser" => &["web-browser-symbolic", "external-link-symbolic", "window-new-symbolic"],
+        "Open File" => &["document-open-symbolic"],
+        text if text.starts_with("Save ") => &["document-save-symbolic", "folder-download-symbolic"],
         "View Raw" => &["text-x-generic-symbolic", "document-properties-symbolic"],
         "Channel Details" => &["help-about-symbolic", "dialog-information-symbolic"],
         "Download" => &["folder-download-symbolic", "document-save-symbolic"],
