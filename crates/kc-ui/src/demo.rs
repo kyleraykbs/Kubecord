@@ -166,6 +166,9 @@
 //! - `account-join`: Settings for New Servers on; a server is joined, the
 //!   settings are "saved" (made-up answers) and the dialog says which.
 //!   `account-server-notifications`: the server's Notification Settings.
+//! - `find-setting`, `find-setting-pick`: a search in Settings typed
+//!   (`KUBECORD_FIND`), and its first result chosen. `find-setting-check` and
+//!   `-time`: see `settings_search_demo`.
 //! - `account-devices`: the Devices list (made-up sessions).
 //!   `account-device-alert`: a new kind of device logs in (notice, and the
 //!   notification printed).
@@ -2642,6 +2645,11 @@ impl AppState {
             // `scroll-audit`: see `scroll_audit`.
             "scroll-audit" => self.scroll_audit(&store),
             // `leaks`: see there.
+            // The settings search: see `settings_search_demo`.
+            mode if mode.starts_with("find-setting") => {
+                self.open_channel(general);
+                self.demo_find_setting(mode);
+            }
             "leaks" => self.demo_leaks(&store, (GENERAL, DM, ADA)),
             // `narrow`: see there.
             "new-messages" => {

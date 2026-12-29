@@ -118,6 +118,8 @@ mod settings;
 mod paint_watch;
 mod share_menu;
 mod settings_panel;
+mod settings_search;
+mod settings_search_demo;
 mod share;
 mod shell;
 mod sidebar;
