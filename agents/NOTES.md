@@ -2168,3 +2168,5 @@ From one run's log of 2026-12-25/26 (it filled its 20 MB in a day, 124,812 of it
   Wayland only with the next event; `feel_for_pointer` asks for the
   `FLUSH_EVENTS` phase. Demo `rail-hover`, with xdotool or under Wine.
 - Square window buttons on Windows; `KUBECORD_SQUARE_BUTTONS=1` elsewhere.
+- The NEW line never stands on the oldest loaded message: it went from there
+  as older ones loaded, 33 px under the reader (`scroll_audit`, slow).

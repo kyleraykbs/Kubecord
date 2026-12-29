@@ -1578,7 +1578,8 @@ impl AppState {
         });
         *self.voice_demo.borrow_mut() = Some(DemoCall {
             people,
-            watching: Some(Snowflake::new(1)),
+            // The demo's own user is 1: a stream in its own window is another's.
+            watching: Some(Snowflake::new(if mode == "popout" { 2 } else { 1 })),
         });
         self.stack.set_visible_child_name("chat");
         self.set_call_layout(CallLayout::Only);
@@ -1590,7 +1591,7 @@ impl AppState {
             .and_then(|millis| millis.parse().ok())
             .unwrap_or(40);
         self.note_ping(Some(ping));
-        let stream = (Snowflake::new(1), true);
+        let stream = (Snowflake::new(if mode == "popout" { 2 } else { 1 }), true);
         let camera = (Snowflake::new(3), false);
         match mode {
             "focus" => self.focused_video.set(Some(stream)),
@@ -1612,7 +1613,7 @@ impl AppState {
             }
             "popout" => {
                 self.refresh_voice_view();
-                self.pop_out_video((account, stream.0, true), "kyleraykbs's stream");
+                self.pop_out_video((account, stream.0, true), "Lambda Ignition's stream");
                 // Save the pop-out window of its own (it is a separate
                 // surface, so the main screenshot does not hold it) to
                 // `<screenshot>.popout.png`, to check its controls.
