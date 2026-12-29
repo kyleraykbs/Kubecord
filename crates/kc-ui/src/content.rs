@@ -1029,7 +1029,6 @@ impl AppState {
         let size = label(&format_size(attachment.size), &["caption", "dim-label"]);
         size.set_halign(gtk::Align::Start);
         size.set_xalign(0.0);
-        size.set_margin_start(8);
         text.append(&size);
         card.append(&text);
 
@@ -1050,6 +1049,17 @@ impl AppState {
             app.download_attachment(&url, &filename);
         });
         card.append(&download);
+        if attachment.is_audio() {
+            // Its player goes below, in the same card.
+            card.remove_css_class("kc-file");
+            let whole = gtk::Box::new(gtk::Orientation::Vertical, 4);
+            whole.add_css_class("kc-file");
+            whole.set_halign(gtk::Align::Start);
+            card.set_halign(gtk::Align::Fill);
+            whole.append(&card);
+            whole.append(&self.audio_player(attachment));
+            return whole.upcast();
+        }
         card.upcast()
     }
 

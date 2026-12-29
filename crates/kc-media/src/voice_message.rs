@@ -221,17 +221,31 @@ pub fn waveform(peaks: &[f32]) -> Vec<u8> {
         .collect()
 }
 
-/// A voice message playing (or paused).
+/// How long the audio file at `path` is, in seconds. Opens it without a sound
+/// or the sound card; takes a moment, so not for the interface's thread.
+pub fn length(path: &Path) -> Option<f64> {
+    let sink = gst::ElementFactory::make("fakesink").build().ok()?;
+    let player = Player::open_on(path, sink).ok()?;
+    player.playbin.state(gst::ClockTime::from_seconds(5)).0.ok()?;
+    player.duration()
+}
+
+/// A voice message or an audio file playing (or paused).
 pub struct Player {
     playbin: gst::Element,
+    volume: gst::Element,
     ended: bool,
+    /// It is to play: also while a long file is still being opened.
+    wanted: bool,
+    /// Where to go once the file is open far enough to go anywhere.
+    pending: Option<f64>,
 }
 
 impl Player {
     /// Opens `path`, paused at its start.
     pub fn open(path: &Path) -> Result<Self> {
         crate::init()?;
-        Self::open_on(path, crate::sound::output_sink()?)
+        Self::open_on(path, crate::sound::output_sink("music")?)
     }
 
     /// Opens `path` playing into `sink` (tests use a `fakesink`).
@@ -245,12 +259,20 @@ impl Player {
             .build()
             .map_err(|error| Error::Message(format!("playbin: {error}")))?;
         playbin.set_property_from_str("flags", "audio");
+        // Our own, so the computer's mixer keeps what the user set there.
+        let volume = gst::ElementFactory::make("volume")
+            .build()
+            .map_err(|error| Error::Message(format!("volume: {error}")))?;
+        playbin.set_property("audio-filter", &volume);
         playbin
             .set_state(gst::State::Paused)
             .map_err(|error| Error::Message(format!("voice message: {error}")))?;
         Ok(Self {
             playbin,
+            volume,
             ended: false,
+            wanted: false,
+            pending: None,
         })
     }
 
@@ -259,26 +281,35 @@ impl Player {
             self.seek(0.0);
             self.ended = false;
         }
+        self.wanted = true;
         let _ = self.playbin.set_state(gst::State::Playing);
     }
 
-    pub fn pause(&self) {
+    /// How loud, 0.0-1.0.
+    pub fn set_volume(&self, volume: f64) {
+        self.volume.set_property("volume", volume.clamp(0.0, 1.0));
+    }
+
+    pub fn pause(&mut self) {
+        self.wanted = false;
         let _ = self.playbin.set_state(gst::State::Paused);
     }
 
     pub fn is_playing(&self) -> bool {
-        !self.ended && self.playbin.current_state() == gst::State::Playing
+        self.wanted && !self.ended
     }
 
     /// Jumps to `fraction` (0.0-1.0) of the way through.
+    /// One still being opened goes there as soon as it can ([`Self::poll`]).
     pub fn seek(&mut self, fraction: f64) {
-        if let Some(duration) = self.playbin.query_duration::<gst::ClockTime>() {
+        self.ended = false;
+        let went = self.playbin.query_duration::<gst::ClockTime>().is_some_and(|duration| {
             let at = (duration.nseconds() as f64 * fraction.clamp(0.0, 1.0)) as u64;
-            let _ = self
-                .playbin
-                .seek_simple(gst::SeekFlags::FLUSH | gst::SeekFlags::ACCURATE, gst::ClockTime::from_nseconds(at));
-            self.ended = false;
-        }
+            self.playbin
+                .seek_simple(gst::SeekFlags::FLUSH | gst::SeekFlags::ACCURATE, gst::ClockTime::from_nseconds(at))
+                .is_ok()
+        });
+        self.pending = (!went).then_some(fraction);
     }
 
     /// Seconds played.
@@ -306,13 +337,19 @@ impl Player {
         while let Some(message) = bus.pop_filtered(&[gst::MessageType::Eos, gst::MessageType::Error]) {
             match message.view() {
                 gst::MessageView::Error(error) => {
+                    self.wanted = false;
+                    self.pending = None;
                     return Err(Error::Message(format!("voice message: {}", error.error())));
                 }
                 _ => {
                     self.ended = true;
+                    self.wanted = false;
                     let _ = self.playbin.set_state(gst::State::Paused);
                 }
             }
+        }
+        if let Some(fraction) = self.pending {
+            self.seek(fraction);
         }
         Ok(self.ended)
     }
@@ -337,6 +374,67 @@ mod tests {
         assert_eq!(reduced.len(), WAVEFORM_SAMPLES);
         assert_eq!(*reduced.last().unwrap(), 255);
         assert_eq!(reduced[0], 128);
+    }
+
+    /// Four seconds of a tone.
+    fn wav() -> Vec<u8> {
+        let samples: Vec<u8> = (0..32_000)
+            .flat_map(|i| (((f64::from(i) * 0.3).sin() * 8000.0) as i16).to_le_bytes())
+            .collect();
+        let mut wav = b"RIFF".to_vec();
+        wav.extend((36 + samples.len() as u32).to_le_bytes());
+        wav.extend(b"WAVEfmt \x10\0\0\0\x01\0\x01\0");
+        wav.extend(8000u32.to_le_bytes());
+        wav.extend(16_000u32.to_le_bytes());
+        wav.extend(b"\x02\0\x10\0data");
+        wav.extend((samples.len() as u32).to_le_bytes());
+        wav.extend(samples);
+        wav
+    }
+
+    #[test]
+    fn an_audio_file_starts_where_asked_even_before_it_is_open() {
+        let path = std::env::temp_dir().join(format!("kubecord-audio-test-{}.wav", std::process::id()));
+        std::fs::write(&path, wav()).unwrap();
+        let sink = gst::ElementFactory::make("fakesink").property("sync", true).build().unwrap();
+        let mut player = Player::open_on(&path, sink).unwrap();
+        player.set_volume(0.3);
+        assert!((3.9..4.1).contains(&length(&path).unwrap()));
+        player.seek(0.5);
+        player.play();
+        assert!(player.is_playing(), "at once, not when the file is open");
+        for _ in 0..12 {
+            std::thread::sleep(Duration::from_millis(50));
+            player.poll().unwrap();
+        }
+        assert!((3.9..4.1).contains(&player.duration().unwrap()));
+        assert!((1.9..3.5).contains(&player.position()), "{}", player.position());
+        player.pause();
+        assert!(!player.is_playing());
+        player.seek(0.99);
+        player.play();
+        std::thread::sleep(Duration::from_millis(400));
+        assert!(player.poll().unwrap(), "ended");
+        assert!(!player.is_playing());
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn what_is_no_audio_says_so() {
+        let path = std::env::temp_dir().join(format!("kubecord-noaudio-test-{}.mp3", std::process::id()));
+        std::fs::write(&path, b"this is no music at all, not even slightly").unwrap();
+        let sink = gst::ElementFactory::make("fakesink").build().unwrap();
+        assert_eq!(length(&path), None);
+        if let Ok(mut player) = Player::open_on(&path, sink) {
+            player.play();
+            let failed = (0..40).any(|_| {
+                std::thread::sleep(Duration::from_millis(50));
+                player.poll().is_err()
+            });
+            assert!(failed);
+            assert!(!player.is_playing());
+        }
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]

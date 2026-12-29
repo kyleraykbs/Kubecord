@@ -935,6 +935,12 @@ popover.kc-autoscroll.background > contents {
     background-color: alpha(@window_fg_color, 0.05);
 }
 
+/* The name starts where the size below it does. */
+.kc-file button.link {
+    padding: 0;
+    min-height: 0;
+}
+
 .kc-reaction {
     padding: 1px 6px;
     min-height: 24px;
@@ -1045,6 +1051,37 @@ popover.kc-autoscroll.background > contents {
 .kc-sticker-choice {
     padding: 4px;
     border-radius: 8px;
+}
+
+/* An audio file's player: a dark bar in its card, as Discord's. */
+.kc-audio {
+    padding: 2px 6px;
+    border-radius: 6px;
+    background-color: alpha(black, 0.3);
+    color: white;
+}
+.kc-audio > scale {
+    padding: 8px 4px;
+}
+.kc-audio > scale > trough {
+    min-height: 6px;
+    border-radius: 3px;
+    background-color: alpha(white, 0.25);
+}
+.kc-audio > scale > trough > highlight {
+    min-height: 6px;
+    border-radius: 3px;
+}
+/* The knob only under the pointer. */
+.kc-audio > scale > trough > slider {
+    min-width: 12px;
+    min-height: 12px;
+    margin: -5px;
+    opacity: 0;
+}
+.kc-audio > scale:hover > trough > slider,
+.kc-audio > scale:focus-visible > trough > slider {
+    opacity: 1;
 }
 
 .kc-voice-message {

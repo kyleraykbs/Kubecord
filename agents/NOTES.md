@@ -2261,3 +2261,8 @@ From one run's log of 2026-12-25/26 (it filled its 20 MB in a day, 124,812 of it
   READY's `apex_experiments`: rows of [murmur3 of the name, variant, …]).
 - `kc-tray`: the buttons beside the account and of the voice panel; demo
   `tray` shows their states.
+- Audio files play in their card (`voice_message.rs::audio_player`, on the
+  voice messages' `Player`); demo `audio-files` (`KUBECORD_DEMO_AUDIO`).
+  `KUBECORD_TEST_SILENT=1` plays into nothing. A recording over Discord's 20
+  minutes (or the upload limit) goes on in another part, all sent in order at
+  Send; `KUBECORD_DEMO_VOICE_PART=3` splits after about 3 s.

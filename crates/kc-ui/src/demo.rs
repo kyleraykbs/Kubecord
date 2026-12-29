@@ -1116,6 +1116,18 @@ impl AppState {
                     });
                 }
             }
+            // Audio files, one of them (KUBECORD_DEMO_AUDIO) opened halfway.
+            "audio-files" => {
+                let file = std::env::var("KUBECORD_DEMO_AUDIO").unwrap_or_default();
+                for (n, (name, url)) in [("a rather long name of a song.mp3", "https://cdn.discordapp.com/attachments/1/901/a.mp3".to_owned()), ("comm_hdr.wav", format!("file://{file}"))].into_iter().enumerate() {
+                    let mut posted = message(id_at(60_000 - n as u64 * 1000, 30), 2, "");
+                    posted["attachments"] = json!([{
+                        "id": format!("90{n}"), "filename": name, "size": 2_500_000, "url": url, "proxy_url": "", "content_type": "audio/wav"
+                    }]);
+                    store.apply("MESSAGE_CREATE", &posted);
+                }
+                self.open_channel(general.clone());
+            }
             "voice-messages" => {
                 // A voice message, and recording another (from a test tone).
                 use base64::Engine as _;

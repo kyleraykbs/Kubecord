@@ -46,7 +46,11 @@ pub(crate) fn remember_volume(volume: f64, keep: impl Fn(f64) + 'static) {
     KEEP_VOLUME.set(Some(Rc::new(keep)));
 }
 
-fn choose_volume(volume: f64) {
+pub(crate) fn chosen_volume() -> f64 {
+    VOLUME.get()
+}
+
+pub(crate) fn choose_volume(volume: f64) {
     VOLUME.set(volume);
     if let Some(keep) = KEEP_VOLUME.with_borrow(Clone::clone) {
         keep(volume);

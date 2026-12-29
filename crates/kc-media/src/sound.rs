@@ -41,7 +41,14 @@ impl Sound {
 }
 
 /// Where sounds play: the configured output, or the default one.
-pub(crate) fn output_sink() -> Result<gst::Element> {
+pub(crate) fn output_sink(role: &str) -> Result<gst::Element> {
+    // Tests listen to nothing, at the usual pace.
+    if std::env::var_os("KUBECORD_TEST_SILENT").is_some() {
+        return gst::ElementFactory::make("fakesink")
+            .property("sync", true)
+            .build()
+            .map_err(|error| Error::Message(format!("sound output: {error}")));
+    }
     let sink = match crate::devices::output_device() {
         Some(device) => gst::ElementFactory::make(crate::elements::OUTPUT)
             .property("device", device)
@@ -53,10 +60,10 @@ pub(crate) fn output_sink() -> Result<gst::Element> {
     }
     .map_err(|error| Error::Message(format!("sound output: {error}")))?;
     if sink.has_property("stream-properties") {
-        // Marks the stream as an event sound for the sound server, which
-        // may treat it differently from a call or music.
+        // Tells the sound server what it is: it may treat an event sound
+        // differently from music (and has a volume of its own for them).
         if let Ok(properties) =
-            "props,media.role=event,application.name=kubecord".parse::<gst::Structure>()
+            format!("props,media.role={role},application.name=kubecord").parse::<gst::Structure>()
         {
             sink.set_property("stream-properties", properties);
         }
@@ -69,7 +76,7 @@ pub(crate) fn output_sink() -> Result<gst::Element> {
 /// is busy, and this is called where the window is drawn. What goes wrong
 /// after that is in the log.
 pub fn play(path: &Path, volume: f64, looping: bool) -> Result<Sound> {
-    play_into(path, volume, looping, output_sink)
+    play_into(path, volume, looping, || output_sink("event"))
 }
 
 /// Plays `path` into `sink` (tests use a `fakesink`).

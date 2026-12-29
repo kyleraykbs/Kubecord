@@ -73,7 +73,12 @@ impl Attachment {
     }
 
     pub fn is_audio(&self) -> bool {
+        // Some clients upload without saying what it is.
         self.content_type_is("audio/")
+            || self.content_type.is_none()
+                && self.filename.rsplit_once('.').is_some_and(|(_, extension)| {
+                    ["mp3", "wav", "flac", "ogg", "opus", "m4a", "aac"].contains(&extension.to_lowercase().as_str())
+                })
     }
 }
 
