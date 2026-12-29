@@ -1181,7 +1181,7 @@ impl AppState {
                     });
                 }
             }
-            "inbox" => {
+            "inbox" | "inbox-clear" => {
                 FAKE_REST.set(true);
                 for index in 0..90u64 {
                     let mut unread = message(id_at(600_000 - index * 6000, index), 2 + index % 3, &format!("Unread **{index}** with [a link](https://example.com)"));
@@ -1189,6 +1189,10 @@ impl AppState {
                     store.apply("MESSAGE_CREATE", &unread);
                 }
                 self.open_channel(general.clone());
+                if mode == "inbox-clear" {
+                    self.demo_inbox_clear(&store, GUILD);
+                    return;
+                }
                 let app = self.clone();
                 glib::timeout_add_local_once(Duration::from_millis(2000), move || {
                     app.show_inbox();
@@ -3024,6 +3028,10 @@ impl AppState {
                 if let Some(general) = channel(GENERAL) {
                     self.open_channel(general);
                 }
+            }
+            "server-menu" => {
+                FAKE_REST.set(true);
+                self.demo_server_menu(&store, GUILD);
             }
             "rail-card-wait" => self.demo_rail_card_wait(&store, GUILD),
             "rail-card" | "rail-card-few" => self.demo_rail_card(&store, GUILD, LOUNGE, mode.ends_with("few")),

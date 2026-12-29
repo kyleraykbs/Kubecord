@@ -137,7 +137,7 @@ impl AppState {
                     if fake {
                         // A made-up answer holds only its own change: fold it
                         // into what the store has, as a whole one would be.
-                        let mut whole = store_settings_json(&store, guild_id);
+                        let mut whole = store_settings_json(&store, Some(guild_id));
                         if let (Some(whole), Some(change)) = (whole.as_object_mut(), answer.as_object()) {
                             whole.extend(change.clone());
                         }
@@ -289,17 +289,19 @@ impl AppState {
 
 /// The store's settings for a server, in Discord's shape (for the demo's
 /// made-up answers).
-fn store_settings_json(store: &kc_state::Store, guild_id: Snowflake) -> Value {
+pub(crate) fn store_settings_json(store: &kc_state::Store, guild_id: Option<Snowflake>) -> Value {
     store.read(|state| {
-        let settings = state.guild_settings.get(&Some(guild_id)).cloned().unwrap_or_default();
+        let settings = state.guild_settings.get(&guild_id).cloned().unwrap_or_default();
         json!({
-            "guild_id": guild_id.to_string(),
+            "guild_id": guild_id.map(|id| id.to_string()),
             "muted": settings.mute.muted,
+            "mute_config": {"end_time": settings.mute.end_time},
+            "flags": settings.flags,
             "suppress_everyone": settings.suppress_everyone,
             "suppress_roles": settings.suppress_roles,
             "mute_scheduled_events": settings.mute_scheduled_events,
             "hide_muted_channels": settings.hide_muted_channels,
-            "mobile_push": GuildSettings::mobile_push_of(state.guild_settings.get(&Some(guild_id))),
+            "mobile_push": GuildSettings::mobile_push_of(state.guild_settings.get(&guild_id)),
             "message_notifications": settings.message_notifications,
         })
     })

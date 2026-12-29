@@ -13,6 +13,7 @@ pub mod moderation;
 pub mod mosaic;
 pub mod notify;
 pub mod permissions;
+pub mod privacy;
 mod queries;
 mod serde_util;
 pub mod settings;

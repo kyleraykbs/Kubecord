@@ -11,6 +11,10 @@
 //! `guild_id`, `roles`, `everyone`); `DELETE /users/@me/mentions/{id}` takes
 //! one out. Only fetched when the tab is shown or its filters change.
 //!
+//! "Mark All as Read" reads every server and DM and clears the mentions.
+//! Discord has no way to clear them all (its own clients take them out one by
+//! one), so those up to then are left out here, on this computer only.
+//!
 //! The tab in use is kept in the settings proto (`InboxSettings`), saved a
 //! few seconds after a switch as the web client does (capture `07-search`),
 //! and the inbox opens on it.
@@ -26,6 +30,7 @@ use kc_core::Snowflake;
 use kc_state::settings_proto::InboxTab;
 use kc_state::{Message, State};
 
+use crate::mutes::Muted;
 use crate::shell::AppState;
 use crate::video_setup::spawn_local;
 use crate::widgets::{clear_box, empty_state, label, paragraph};
@@ -128,8 +133,8 @@ fn shown(state: &State, filters: &Filters, message: &Message) -> bool {
     }
 }
 
-/// Makes one card, when its turn comes.
-type Card = Box<dyn FnOnce(&Rc<Inbox>) -> Made>;
+/// Makes one card, when its turn comes. None: it is not wanted any more.
+type Card = Box<dyn FnOnce(&Rc<Inbox>) -> Option<Made>>;
 
 /// A card, and what goes into it when its turn comes: its messages, each of
 /// which may be as large as a frame allows.
@@ -149,6 +154,62 @@ fn no_mentions(done: bool) -> impl IsA<gtk::Widget> {
         if done { "No Mentions" } else { "None Here Yet" },
         if done { "Nothing mentions you with these filters." } else { "Load more to look further back." },
     )
+}
+
+/// An unread channel's card is named this and the channel's id.
+const CARD: &str = "inbox-";
+
+/// Up to where each account's mentions were cleared, in `inbox.json`.
+mod cleared {
+    use std::cell::RefCell;
+    use std::collections::HashMap;
+
+    use kc_app::session::AccountId;
+    use kc_core::Snowflake;
+    use kc_core::paths::{config_dir, ensure_dir};
+
+    const FILE: &str = "inbox.json";
+
+    #[derive(Default, serde::Serialize, serde::Deserialize)]
+    #[serde(default)]
+    struct Kept {
+        mentions_cleared: HashMap<AccountId, u64>,
+    }
+
+    thread_local! {
+        static KEPT: RefCell<Option<Kept>> = const { RefCell::new(None) };
+    }
+
+    fn with<T>(use_it: impl FnOnce(&mut Kept) -> T) -> T {
+        KEPT.with_borrow_mut(|kept| {
+            use_it(kept.get_or_insert_with(|| {
+                let text = config_dir().ok().and_then(|dir| std::fs::read_to_string(dir.join(FILE)).ok());
+                text.and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default()
+            }))
+        })
+    }
+
+    pub(super) fn get(account: AccountId) -> Option<Snowflake> {
+        with(|kept| kept.mentions_cleared.get(&account).copied().map(Snowflake))
+    }
+
+    pub(super) fn set(account: AccountId, up_to: Option<Snowflake>) {
+        let text = with(|kept| {
+            match up_to {
+                Some(up_to) => kept.mentions_cleared.insert(account, up_to.get()),
+                None => kept.mentions_cleared.remove(&account),
+            };
+            serde_json::to_string(kept)
+        });
+        let saved = text.map_err(|error| error.to_string()).and_then(|text| {
+            let dir = config_dir().map_err(|error| error.to_string())?;
+            ensure_dir(&dir).map_err(|error| error.to_string())?;
+            std::fs::write(dir.join(FILE), text).map_err(|error| error.to_string())
+        });
+        if let Err(error) = saved {
+            tracing::warn!(error, "could not keep where mentions were cleared");
+        }
+    }
 }
 
 /// Its size inside, and what making cards may take of a frame.
@@ -183,33 +244,37 @@ impl AppState {
         let popover = gtk::Popover::new();
         popover.set_parent(&self.inbox_button);
         popover.set_position(gtk::PositionType::Bottom);
-        let content = gtk::Box::new(gtk::Orientation::Vertical, 8);
-        content.set_margin_top(4);
-        content.set_margin_bottom(4);
-        content.set_margin_start(4);
-        content.set_margin_end(4);
+        // The arrow's height would be empty above it.
+        popover.set_has_arrow(false);
+        popover.add_css_class("kc-inbox");
+        let content = gtk::Box::new(gtk::Orientation::Vertical, 6);
 
-        let header = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-        let title = label("Inbox", &["heading"]);
-        title.set_xalign(0.0);
-        title.set_hexpand(true);
-        header.append(&title);
-        let filter = gtk::MenuButton::new();
-        filter.set_icon_name(crate::widgets::first_icon(&["funnel-symbolic", "filter-symbolic", "view-more-symbolic"]));
-        filter.set_tooltip_text(Some("Filter"));
-        filter.add_css_class("flat");
-        header.append(&filter);
-        // As high without the button, which only Mentions has.
-        header.set_height_request(34);
-        content.append(&header);
-
+        // One row: the tabs, and what can be done.
+        let header = gtk::Box::new(gtk::Orientation::Horizontal, 2);
         let stack = gtk::Stack::new();
         stack.set_vexpand(true);
         let switcher = gtk::StackSwitcher::new();
         switcher.set_stack(Some(&stack));
+        switcher.set_hexpand(true);
         switcher.set_halign(gtk::Align::Start);
         switcher.add_css_class("kc-inbox-tabs");
-        content.append(&switcher);
+        header.append(&switcher);
+        let read_all = gtk::Button::new();
+        let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        row.append(&gtk::Image::from_icon_name(crate::widgets::first_icon(&["kc-read-all-symbolic", "object-select-symbolic"])));
+        row.append(&gtk::Label::new(Some("Mark All as Read")));
+        read_all.set_child(Some(&row));
+        read_all.add_css_class("flat");
+        read_all.set_tooltip_text(Some("Marks every server and DM read, and clears your mentions"));
+        header.append(&read_all);
+        let filter = gtk::MenuButton::new();
+        filter.set_icon_name(crate::widgets::first_icon(&["funnel-symbolic", "filter-symbolic", "view-more-symbolic"]));
+        filter.set_tooltip_text(Some("Filter"));
+        filter.set_has_frame(false);
+        header.append(&filter);
+        // As high without the button, which only Mentions has.
+        header.set_height_request(34);
+        content.append(&header);
 
         // Unreads.
         let unreads = gtk::Box::new(gtk::Orientation::Vertical, 8);
@@ -286,6 +351,27 @@ impl AppState {
             if let Some(inbox) = target.upgrade() {
                 app.load_mentions(&inbox, false);
             }
+        });
+
+        let (app, target) = (self.clone(), Rc::downgrade(&inbox));
+        read_all.connect_clicked(move |_| {
+            let Some(inbox) = target.upgrade() else { return };
+            app.mark_everything_read();
+            if let Some((account, ..)) = app.active() {
+                let now = Snowflake::from_unix_millis(kc_state::time::unix_millis_now(), 0);
+                cleared::set(account, Some(now));
+            }
+            // Whatever was still coming into either list is dropped.
+            inbox.filling.set(inbox.filling.get() + 1);
+            *inbox.generation.borrow_mut() += 1;
+            inbox.fetched.borrow_mut().clear();
+            *inbox.done.borrow_mut() = true;
+            inbox.mentions_loaded.set(true);
+            clear_box(&inbox.unreads);
+            inbox.unreads.append(&caught_up());
+            clear_box(&inbox.list);
+            app.show_no_mentions(&inbox);
+            inbox.more.set_visible(false);
         });
 
         // The filters, in a popover of their own (Mentions only).
@@ -369,14 +455,14 @@ impl AppState {
         PENDING_TAB_SAVE.with_borrow_mut(|pending| *pending = Some(source));
     }
 
-    /// The unread channels, newest first: those the sidebar marks unread
-    /// (unread and not muted, or with a mention), minus any marked read here.
+    /// The unread channels, newest first: unread and not muted (nor their
+    /// server), or with a mention, minus any marked read here.
     fn unread_channels(&self, inbox: &Inbox, state: &State) -> Vec<Snowflake> {
         let marked = inbox.marked_read.borrow();
         let mut channels: Vec<(Snowflake, Snowflake)> = state
             .channels
             .values()
-            .filter(|channel| !marked.contains(&channel.id) && state.unread(channel.id))
+            .filter(|channel| !marked.contains(&channel.id) && state.unread_in_inbox(channel.id))
             .filter_map(|channel| Some((state.last_message_id(channel.id)?, channel.id)))
             .collect();
         channels.sort_unstable_by(|a, b| b.cmp(a));
@@ -394,7 +480,10 @@ impl AppState {
             }
             let make = |channel: Snowflake| -> Card {
                 let (app, store) = (app.clone(), store.clone());
-                Box::new(move |inbox| store.read(|state| app.unread_card(inbox, channel, state)))
+                // Its server may have been muted, or it was read, since.
+                Box::new(move |inbox| {
+                    store.read(|state| state.unread_in_inbox(channel).then(|| app.unread_card(inbox, channel, state)))
+                })
             };
             channels.into_iter().map(make).collect()
         });
@@ -430,7 +519,7 @@ impl AppState {
                                 list.remove(&loader);
                                 return;
                             };
-                            let made = make(&inbox);
+                            let Some(made) = make(&inbox) else { continue };
                             made.card.insert_before(&list, Some(&loader));
                             rest = made.rest.into_iter();
                         }
@@ -457,10 +546,11 @@ impl AppState {
         let guild = channel.and_then(|channel| channel.guild_id);
         let card = gtk::Box::new(gtk::Orientation::Vertical, 0);
         card.add_css_class("card");
+        card.set_widget_name(&format!("{CARD}{channel_id}"));
         let top = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-        top.set_margin_top(6);
+        top.set_margin_top(2);
         top.set_margin_start(10);
-        top.set_margin_end(6);
+        top.set_margin_end(2);
         let place = match (channel, guild.and_then(|guild| state.guilds.get(&guild))) {
             (Some(channel), Some(guild)) => format!("#{} · {}", state.channel_title(channel), guild.name),
             (Some(channel), None) => state.channel_title(channel),
@@ -506,6 +596,11 @@ impl AppState {
             });
         }
         top.append(&jump);
+        let owner = match guild.and_then(|guild| state.guilds.get(&guild)) {
+            Some(guild) => guild.name.clone(),
+            None => place.clone(),
+        };
+        top.append(&self.card_mute(inbox, channel_id, guild, &owner));
         let read = gtk::Button::from_icon_name("object-select-symbolic");
         read.add_css_class("flat");
         read.set_tooltip_text(Some("Mark as Read"));
@@ -528,10 +623,9 @@ impl AppState {
         card.append(&top);
 
         let body = gtk::Box::new(gtk::Orientation::Vertical, 4);
-        body.set_margin_top(4);
         body.set_margin_bottom(8);
-        body.set_margin_start(8);
-        body.set_margin_end(8);
+        body.set_margin_start(10);
+        body.set_margin_end(10);
         if unread.is_empty() {
             let show = gtk::Button::with_label("Show Messages");
             show.add_css_class("flat");
@@ -550,11 +644,15 @@ impl AppState {
                 older.set_xalign(0.0);
                 body.append(&older);
             }
+            let mut before: Option<Message> = None;
             for message in unread.into_iter().skip(skip) {
+                // As in the chat: one name and picture for a few in a row.
+                let headed = before.as_ref().is_none_or(|before| !crate::chat::continues(before, &message));
+                before = Some(message.clone());
                 let (app, body) = (self.clone(), body.clone());
                 rest.push(Box::new(move || {
                     if let Some((_, _, store)) = app.active() {
-                        store.read(|state| body.append(&app.message_body(&message, true, guild, state)));
+                        store.read(|state| body.append(&app.message_body(&message, headed, guild, state)));
                     }
                 }));
             }
@@ -792,7 +890,8 @@ impl AppState {
                 inbox.more.set_sensitive(true);
                 match result {
                     Ok(page) => {
-                        *inbox.done.borrow_mut() = page.len() < 25;
+                        let end = app.mentions_cleared().is_some_and(|cleared| page.last().is_some_and(|last| last.id <= cleared));
+                        *inbox.done.borrow_mut() = page.len() < 25 || end;
                         inbox.fetched.borrow_mut().extend(page);
                         let visible = app.render_inbox(&inbox);
                         if visible < ENOUGH && !*inbox.done.borrow() && pages_left > 1 {
@@ -815,26 +914,108 @@ impl AppState {
         let Some((_, _, store)) = self.active() else {
             return 0;
         };
+        let cleared = self.mentions_cleared();
         let messages: Vec<Message> = store.read(|state| {
-            inbox.fetched.borrow().iter().filter(|message| shown(state, &filters, message)).cloned().collect()
+            let new = |message: &&Message| cleared.is_none_or(|cleared| message.id > cleared);
+            inbox.fetched.borrow().iter().filter(new).filter(|message| shown(state, &filters, message)).cloned().collect()
         });
         let count = messages.len();
         if count == 0 {
             clear_box(&inbox.list);
             inbox.filling.set(inbox.filling.get() + 1);
-            inbox.list.append(&no_mentions(*inbox.done.borrow()));
+            self.show_no_mentions(inbox);
         } else {
             let app = self.clone();
             self.fill(inbox, &inbox.list.clone(), move |_| {
                 let make = |message: Message| -> Card {
                     let (app, store) = (app.clone(), store.clone());
-                    Box::new(move |inbox| store.read(|state| app.mention_card(inbox, &message, state)))
+                    Box::new(move |inbox| store.read(|state| Some(app.mention_card(inbox, &message, state))))
                 };
                 messages.into_iter().map(make).collect()
             });
         }
         inbox.more.set_visible(!*inbox.done.borrow());
         count
+    }
+
+    /// Up to where this account's mentions were cleared.
+    fn mentions_cleared(&self) -> Option<Snowflake> {
+        cleared::get(self.model.borrow().active?)
+    }
+
+    /// Says there are none, and brings those cleared back when asked to.
+    fn show_no_mentions(self: &Rc<Self>, inbox: &Rc<Inbox>) {
+        inbox.list.append(&no_mentions(*inbox.done.borrow()));
+        if self.mentions_cleared().is_none() {
+            return;
+        }
+        let back = gtk::Button::with_label("Show Cleared Mentions");
+        back.add_css_class("flat");
+        back.set_halign(gtk::Align::Center);
+        let (app, target) = (self.clone(), Rc::downgrade(inbox));
+        back.connect_clicked(move |_| {
+            if let (Some(inbox), Some((account, ..))) = (target.upgrade(), app.active()) {
+                cleared::set(account, None);
+                app.load_mentions(&inbox, true);
+            }
+        });
+        inbox.list.append(&back);
+    }
+
+    /// The button on a card that mutes its server, or its conversation.
+    fn card_mute(self: &Rc<Self>, inbox: &Rc<Inbox>, channel: Snowflake, guild: Option<Snowflake>, name: &str) -> gtk::MenuButton {
+        let what = guild.map_or(Muted::Channel(None, channel), Muted::Server);
+        let button = gtk::MenuButton::new();
+        button.set_icon_name(crate::widgets::first_icon(&["kc-deafened-symbolic", "audio-volume-muted-symbolic"]));
+        button.set_has_frame(false);
+        let tooltip = format!("Mute {name}");
+        button.set_tooltip_text(Some(&tooltip));
+        let (app, target) = (Rc::downgrade(self), Rc::downgrade(inbox));
+        crate::leaks::menu_when_opened(&button, move || {
+            let app = app.upgrade()?;
+            let items = gtk::Box::new(gtk::Orientation::Vertical, 2);
+            items.add_css_class("kc-menu");
+            let title = label(&tooltip, &["caption-heading", "dim-label"]);
+            title.set_xalign(0.0);
+            title.set_margin_start(10);
+            title.set_margin_bottom(4);
+            title.set_ellipsize(gtk::pango::EllipsizeMode::End);
+            title.set_max_width_chars(28);
+            items.append(&title);
+            let target = target.clone();
+            app.add_mute_times(&items, what, move |app| {
+                if let Some(inbox) = target.upgrade() {
+                    app.drop_read_cards(&inbox);
+                }
+            });
+            let popover = gtk::Popover::new();
+            popover.add_css_class("kc-popmenu");
+            popover.set_child(Some(&items));
+            Some(popover)
+        });
+        button
+    }
+
+    /// Takes the cards away whose channels are not unread any more; the
+    /// others stay where they are.
+    fn drop_read_cards(self: &Rc<Self>, inbox: &Rc<Inbox>) {
+        let Some((_, _, store)) = self.active() else { return };
+        let mut next = inbox.unreads.first_child();
+        let mut left = false;
+        while let Some(card) = next {
+            next = card.next_sibling();
+            let channel = card.widget_name().strip_prefix(CARD).and_then(|id| id.parse::<Snowflake>().ok());
+            if channel.is_some_and(|channel| !store.read(|state| state.unread_in_inbox(channel))) {
+                inbox.unreads.remove(&card);
+            } else {
+                left |= channel.is_some();
+            }
+        }
+        // Older ones there was no room for, if there are any. (The other tab
+        // draws this one when it is shown.)
+        if !left && inbox.unreads.is_mapped() {
+            self.render_unreads(inbox);
+        }
     }
 
     fn mention_card(self: &Rc<Self>, inbox: &Rc<Inbox>, message: &Message, state: &State) -> Made {
@@ -844,9 +1025,9 @@ impl AppState {
         let card = gtk::Box::new(gtk::Orientation::Vertical, 0);
         card.add_css_class("card");
         let top = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-        top.set_margin_top(6);
+        top.set_margin_top(2);
         top.set_margin_start(10);
-        top.set_margin_end(6);
+        top.set_margin_end(2);
         let place = match (state.channels.get(&message.channel_id), guild.and_then(|guild| state.guilds.get(&guild))) {
             (Some(channel), Some(guild)) => format!("#{} · {}", state.channel_title(channel), guild.name),
             (Some(channel), None) => state.channel_title(channel),
@@ -865,6 +1046,9 @@ impl AppState {
             app.jump_to_result(channel, id);
         });
         top.append(&jump);
+        if let Some(server) = guild.and_then(|guild| state.guilds.get(&guild)) {
+            top.append(&self.card_mute(inbox, message.channel_id, guild, &server.name));
+        }
         let remove = gtk::Button::from_icon_name("window-close-symbolic");
         remove.add_css_class("flat");
         remove.set_tooltip_text(Some("Remove from Inbox"));
@@ -876,7 +1060,7 @@ impl AppState {
                     inbox.list.remove(&card);
                 }
                 if inbox.list.first_child().is_none() {
-                    inbox.list.append(&no_mentions(*inbox.done.borrow()));
+                    app.show_no_mentions(&inbox);
                 }
             }
         });
@@ -884,10 +1068,9 @@ impl AppState {
         card.append(&top);
 
         let body = self.message_body(message, true, guild, state);
-        body.set_margin_top(4);
         body.set_margin_bottom(8);
-        body.set_margin_start(8);
-        body.set_margin_end(8);
+        body.set_margin_start(10);
+        body.set_margin_end(10);
         card.append(&body);
         Made { card: card.upcast(), rest: Vec::new() }
     }
@@ -901,6 +1084,73 @@ impl AppState {
             if let Err(error) = result {
                 app.set_status(&format!("Could not remove the mention: {error}"));
             }
+        });
+    }
+}
+
+/// Demo `inbox-clear` (see demo.rs): a server muted from its card, and all
+/// marked read and cleared, through the buttons.
+impl AppState {
+    pub(crate) fn demo_inbox_clear(self: &Rc<Self>, store: &kc_state::Store, guild: u64) {
+        use crate::rail::descendants;
+        let (app, store, id) = (self.clone(), store.clone(), Snowflake::new(guild));
+        glib::spawn_future_local(async move {
+            // However long a busy computer takes; only never is a fault.
+            let until = async |what: &dyn Fn() -> bool| {
+                for _ in 0..600 {
+                    if what() {
+                        return true;
+                    }
+                    glib::timeout_future(Duration::from_millis(50)).await;
+                }
+                false
+            };
+            let mut faults = 0;
+            let mut check = |what: &str, good: bool| {
+                faults += u32::from(!good);
+                eprintln!("inbox-clear: {}{what}", if good { "" } else { "FAULT " });
+            };
+            let inside = || app.inbox_button.last_child().map(|inbox| descendants(&inbox)).unwrap_or_default();
+            let cards = || inside().iter().filter(|widget| widget.is_mapped() && widget.widget_name().starts_with(CARD)).count();
+            let says = |text: &str| {
+                inside().into_iter().filter_map(|widget| widget.downcast::<gtk::Label>().ok()).find(|label| label.is_mapped() && label.text() == text)
+            };
+            let press = |text: &str| {
+                let button = says(text).and_then(|label| label.ancestor(gtk::Button::static_type())).and_downcast::<gtk::Button>();
+                if let Some(button) = &button {
+                    button.emit_clicked();
+                }
+                button.is_some()
+            };
+            app.show_inbox();
+            check("unread channels are listed", until(&|| cards() > 3).await);
+            let mute = inside().into_iter().filter_map(|widget| widget.downcast::<gtk::MenuButton>().ok());
+            let mute = mute.filter(|button| button.is_mapped()).find(|button| button.tooltip_text().is_some_and(|text| text.starts_with("Mute ")));
+            let Some(mute) = mute else {
+                check("a card has a mute button", false);
+                std::process::exit(1);
+            };
+            glib::timeout_future(Duration::from_millis(500)).await;
+            mute.popup();
+            check("it asks for how long", until(&|| says("For 1 Hour").is_some()).await);
+            check("an hour is chosen", press("For 1 Hour"));
+            check("the server is muted", until(&|| store.read(|state| state.mute_of(Some(id), None)).is_some()).await);
+            let gone = until(&|| cards() == 0).await;
+            check("its cards are gone", gone && until(&|| says("All Caught Up").is_some()).await);
+            if !gone {
+                for card in inside().iter().filter(|widget| widget.widget_name().starts_with(CARD)) {
+                    let channel = card.widget_name()[CARD.len()..].parse::<Snowflake>().unwrap_or(id);
+                    let (unread, mentions) = store.read(|state| (state.unread_in_inbox(channel), state.mention_count(channel)));
+                    eprintln!("inbox-clear: left: {channel}, unread {unread}, {mentions} mentions");
+                }
+            }
+            app.mute(Muted::Server(id), None, |_| {});
+            check("it is unmuted", until(&|| store.read(|state| !state.unread_guilds().is_empty())).await);
+            check("all is marked read", press("Mark All as Read"));
+            check("nothing is unread", until(&|| store.read(|state| state.unread_guilds().is_empty() && state.unread_dms().is_empty())).await);
+            check("the mentions are cleared", app.mentions_cleared().is_some());
+            eprintln!("inbox-clear: {}", if faults == 0 { "PASS" } else { "FAIL" });
+            std::process::exit(i32::from(faults > 0));
         });
     }
 }

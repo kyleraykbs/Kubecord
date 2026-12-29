@@ -2584,6 +2584,7 @@ impl AppState {
             }
             StoreEvent::ReadStateUpdated(_) => self.queue_sidebar(),
             StoreEvent::SettingsUpdated => {
+                self.show_privacy_changes();
                 self.queue_sidebar();
                 self.render_user_bar();
             }

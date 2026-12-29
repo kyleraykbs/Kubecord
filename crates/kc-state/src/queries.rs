@@ -537,6 +537,30 @@ impl State {
             .is_some_and(|settings| settings.mute.active(&crate::time::now_iso()))
     }
 
+    /// When the first of the mutes in force that end by themselves does.
+    pub fn next_mute_end(&self, now_ms: u64) -> Option<u64> {
+        self.guild_settings
+            .values()
+            .flat_map(|settings| {
+                std::iter::once(&settings.mute).chain(settings.channel_overrides.values().map(|own| &own.mute))
+            })
+            .filter(|mute| mute.muted)
+            .filter_map(|mute| crate::time::iso_to_unix_millis(mute.end_time.as_deref()?))
+            .filter(|end| *end > now_ms)
+            .min()
+    }
+
+    /// The mute of a server, or of a channel (`None` before it: a DM), if it
+    /// is in force.
+    pub fn mute_of(&self, guild_id: Option<Snowflake>, channel_id: Option<Snowflake>) -> Option<crate::settings::Mute> {
+        let settings = self.guild_settings.get(&guild_id)?;
+        let mute = match channel_id {
+            Some(channel) => &settings.channel_overrides.get(&channel)?.mute,
+            None => &settings.mute,
+        };
+        mute.active(&crate::time::now_iso()).then(|| mute.clone())
+    }
+
     pub fn mention_count(&self, channel_id: Snowflake) -> u32 {
         self.read_states
             .get(&channel_id)
@@ -594,6 +618,14 @@ impl State {
             return true;
         }
         !self.is_muted(channel_id) && self.has_unread(channel) && self.left_out(channel) == LeftOut::No
+    }
+
+    /// Whether the inbox lists a channel as unread: as [`Self::unread`], but
+    /// nothing of a muted server except mentions.
+    pub fn unread_in_inbox(&self, channel_id: Snowflake) -> bool {
+        let guild = self.channels.get(&channel_id).and_then(|channel| channel.guild_id);
+        self.unread(channel_id)
+            && (self.mention_count(channel_id) > 0 || !guild.is_some_and(|guild| self.guild_muted(guild)))
     }
 
     /// `(has unread, mention count)` for a guild's rail icon. A muted guild

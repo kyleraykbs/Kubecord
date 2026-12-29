@@ -15,6 +15,8 @@ use crate::settings::{CustomStatus, GuildFolder};
 const INBOX: u64 = 2;
 /// `PreloadedUserSettings.status` (`StatusSettings`).
 const STATUS: u64 = 11;
+/// `PrivacySettings`: see [`crate::privacy`].
+pub(crate) const PRIVACY: u64 = 8;
 /// `PreloadedUserSettings.guild_folders` (`GuildFolders`).
 const GUILD_FOLDERS: u64 = 14;
 
@@ -22,6 +24,8 @@ const GUILD_FOLDERS: u64 = 14;
 /// carry it (in a partial update: it did not change).
 #[derive(Debug, Default, PartialEq)]
 pub struct ProtoSettings {
+    /// Whole, as the web client sends and gets it.
+    pub privacy: Option<crate::privacy::PrivacySettings>,
     pub status: Option<String>,
     /// `Some(None)`: the custom status was cleared (or has expired).
     pub custom_status: Option<Option<CustomStatus>>,
@@ -370,7 +374,7 @@ pub fn guild_folders_to_settings_base64(folders: &[GuildFolder]) -> String {
     base64::engine::general_purpose::STANDARD.encode(settings)
 }
 
-fn put_varint(out: &mut Vec<u8>, mut value: u64) {
+pub(crate) fn put_varint(out: &mut Vec<u8>, mut value: u64) {
     loop {
         let byte = (value & 0x7f) as u8;
         value >>= 7;
@@ -382,12 +386,12 @@ fn put_varint(out: &mut Vec<u8>, mut value: u64) {
     }
 }
 
-fn put_varint_field(out: &mut Vec<u8>, number: u64, value: u64) {
+pub(crate) fn put_varint_field(out: &mut Vec<u8>, number: u64, value: u64) {
     put_varint(out, number << 3);
     put_varint(out, value);
 }
 
-fn put_bytes(out: &mut Vec<u8>, number: u64, bytes: &[u8]) {
+pub(crate) fn put_bytes(out: &mut Vec<u8>, number: u64, bytes: &[u8]) {
     put_varint(out, (number << 3) | 2);
     put_varint(out, bytes.len() as u64);
     out.extend_from_slice(bytes);
@@ -396,6 +400,67 @@ fn put_bytes(out: &mut Vec<u8>, number: u64, bytes: &[u8]) {
 fn put_fixed64(out: &mut Vec<u8>, number: u64, value: u64) {
     put_varint(out, (number << 3) | 1);
     out.extend_from_slice(&value.to_le_bytes());
+}
+
+pub(crate) fn put_tag(out: &mut Vec<u8>, number: u64, wire: u64) {
+    put_varint(out, (number << 3) | wire);
+}
+
+/// The `settings` of a `PATCH` that carries `body` alone, as field `number`.
+pub(crate) fn message_base64(number: u64, body: &[u8]) -> String {
+    let mut settings = Vec::new();
+    put_bytes(&mut settings, number, body);
+    base64::engine::general_purpose::STANDARD.encode(settings)
+}
+
+/// One field of a message as it was sent, its tag included.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Piece {
+    pub(crate) number: u64,
+    pub(crate) bytes: Vec<u8>,
+}
+
+impl Piece {
+    /// The value: without the tag, nor the length of a message or list.
+    pub(crate) fn body(&self) -> &[u8] {
+        let mut pos = 0;
+        let tag = varint(&self.bytes, &mut pos).unwrap_or(0);
+        if tag & 7 == 2 {
+            varint(&self.bytes, &mut pos);
+        }
+        self.bytes.get(pos..).unwrap_or_default()
+    }
+}
+
+/// Splits a message into its fields, each as it was sent.
+pub(crate) fn pieces(bytes: &[u8]) -> Vec<Piece> {
+    let mut pieces = Vec::new();
+    let mut pos = 0;
+    while pos < bytes.len() {
+        let start = pos;
+        let Some(tag) = varint(bytes, &mut pos) else { break };
+        let end = match tag & 7 {
+            0 => varint(bytes, &mut pos).map(|_| pos),
+            1 => pos.checked_add(8),
+            2 => varint(bytes, &mut pos).and_then(|length| pos.checked_add(usize::try_from(length).ok()?)),
+            5 => pos.checked_add(4),
+            _ => None,
+        };
+        let Some(piece) = end.and_then(|end| bytes.get(start..end)) else { break };
+        pos = start + piece.len();
+        pieces.push(Piece { number: tag >> 3, bytes: piece.to_vec() });
+    }
+    pieces
+}
+
+/// The number `bytes` begin with.
+pub(crate) fn varint_at(bytes: &[u8]) -> Option<u64> {
+    varint(bytes, &mut 0)
+}
+
+/// A `BoolValue`: an empty one is `false`.
+pub(crate) fn wrapped_flag(bytes: &[u8]) -> Option<bool> {
+    wrapped_number(bytes).map(|value| value != 0)
 }
 
 enum Field<'a> {
@@ -596,6 +661,7 @@ pub fn decode(base64: &str, partial: bool, now_ms: u64) -> Option<ProtoSettings>
                     None => Some(None),
                 };
             }
+            PRIVACY => settings.privacy = Some(crate::privacy::PrivacySettings::decode(raw)),
             GUILD_FOLDERS => settings.guild_folders = Some(guild_folders(raw)),
             INBOX => {
                 settings.inbox_tab = fields(raw).into_iter().find_map(|(number, field)| match (number, field) {
@@ -605,6 +671,10 @@ pub fn decode(base64: &str, partial: bool, now_ms: u64) -> Option<ProtoSettings>
             }
             _ => {}
         }
+    }
+    if !partial {
+        // Nothing chosen yet is not sent.
+        settings.privacy.get_or_insert_default();
     }
     if !partial && settings.custom_status.is_none() {
         settings.custom_status = Some(None);

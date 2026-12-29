@@ -63,6 +63,11 @@ fn menu_icon(text: &str) -> Option<&'static str> {
         "Unblock" => &["object-select-symbolic"],
         "Remove From Group" => &["list-remove-symbolic"],
         "Folder Settings" | "Server Settings" => &["emblem-system-symbolic"],
+        "Privacy Settings" => &["security-high-symbolic", "channel-secure-symbolic"],
+        "Edit Server Profile" => &["avatar-default-symbolic"],
+        text if text.starts_with("Copy Server") => &["edit-copy-symbolic"],
+        "Mute Conversation" => &["kc-deafened-symbolic", "audio-volume-muted-symbolic"],
+        "Unmute Conversation" => &["audio-volume-high-symbolic"],
         "Notification Settings" => &["preferences-system-notifications-symbolic", "emblem-system-symbolic"],
         "Add Friends to Group" | "Invite People" | "Invite to Speak" => &["kc-person-add-symbolic", "contact-new-symbolic"],
         "Create Channel" | "Create Category" | "Add Account…" => &["list-add-symbolic"],
@@ -118,6 +123,13 @@ pub(crate) fn menu_item(text: &str, danger: bool) -> gtk::Button {
     button
 }
 
+/// A line between two groups of a menu.
+pub(crate) fn separator() -> gtk::Separator {
+    let line = gtk::Separator::new(gtk::Orientation::Horizontal);
+    line.add_css_class("kc-menu-sep");
+    line
+}
+
 impl AppState {
     /// Parents a popover to the window and points it at `(x, y)` given in
     /// `anchor`'s coordinates. The window outlives any sidebar or list
@@ -146,7 +158,16 @@ impl AppState {
         popover.set_has_arrow(false);
         popover.set_halign(gtk::Align::Start);
         popover.set_valign(gtk::Align::Start);
-        popover.set_pointing_to(Some(&gdk::Rectangle::new(px as i32, py as i32, 1, 1)));
+        // It goes below the pointer, or above it where there is no room. A
+        // long one may have room for neither: it starts further up then.
+        // (Itself it has no size before it is shown, what is in it does.)
+        let inside = popover.first_child();
+        let tall = inside.map_or(0, |inside| inside.measure(gtk::Orientation::Vertical, -1).1);
+        let (room, mut py) = (parent.height(), py as i32);
+        if py + tall > room && tall > py {
+            py = (room - tall).max(0);
+        }
+        popover.set_pointing_to(Some(&gdk::Rectangle::new(px as i32, py, 1, 1)));
         popover.connect_closed(|popover| popover.unparent());
     }
 
@@ -357,6 +378,10 @@ impl AppState {
             && let Some(text) = self.dm_pin_label(channel)
         {
             add(text, false, Box::new(move |app| app.toggle_dm_pin(channel)), self);
+            separator();
+        }
+        if let Some(channel) = dm {
+            self.add_mute_item(&menu, crate::mutes::Muted::Channel(None, channel), "Conversation");
             separator();
         }
         let anchor_weak = anchor.downgrade();

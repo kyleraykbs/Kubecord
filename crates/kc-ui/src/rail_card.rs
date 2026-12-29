@@ -338,7 +338,7 @@ fn lines(faces: &[gtk::Widget]) -> gtk::Box {
 
 impl AppState {
     /// A server's icon in the rail, for the demos.
-    fn rail_button(&self, guild: u64) -> Option<gtk::Widget> {
+    pub(crate) fn rail_button(&self, guild: u64) -> Option<gtk::Widget> {
         let mut inside = vec![self.guild_box.clone().upcast::<gtk::Widget>()];
         while let Some(widget) = inside.pop() {
             if widget.widget_name() == format!("rail-{guild}") {

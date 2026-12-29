@@ -37,8 +37,9 @@ const METER_BLOCKS: f64 = 40.0;
 
 /// The pages, in order: name, title, icon. Each one is a tab in the list
 /// on the left.
-const PAGES: [(&str, &str, &str); 12] = [
+const PAGES: [(&str, &str, &str); 13] = [
     ("account", "My Account", "avatar-default-symbolic"),
+    ("privacy", "Privacy", "security-high-symbolic"),
     ("voice", "Voice", "audio-input-microphone-symbolic"),
     ("video", "Video", "camera-web-symbolic"),
     (
@@ -216,6 +217,7 @@ impl AppState {
             Rc::new(move |name: &str| {
                 let content = match name {
                     "account" => app.account_page(&dialog),
+                    "privacy" => app.privacy_page(),
                     "voice" => app.voice_page(&panel),
                     "video" => app.video_page(&panel, &camera_frame, &screen_frame, &camera_dropdown),
                     "chat" => app.chat_page(),

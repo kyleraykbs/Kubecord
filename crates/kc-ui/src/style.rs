@@ -289,11 +289,15 @@ button.kc-rail-button {
 }
 
 /* The inbox's tabs, as Discord draws them: words, the open one underlined. */
+popover.kc-inbox > contents {
+    padding: 6px 8px 8px;
+}
 .kc-inbox-tabs > button {
+    min-width: 0;
     background: none;
     box-shadow: none;
     border-radius: 0;
-    padding: 4px 10px;
+    padding: 4px 12px;
     color: alpha(@window_fg_color, 0.6);
 }
 .kc-inbox-tabs > button:hover {
@@ -1685,6 +1689,19 @@ label.kc-message-text {
 .kc-menu button:focus-visible {
     outline: 2px solid alpha(@accent_color, 0.8);
     outline-offset: -2px;
+}
+
+/* An item whose own menu is open beside it. */
+.kc-menu button.kc-open {
+    background-color: alpha(currentColor, 0.1);
+}
+
+.kc-menu-check,
+.kc-menu-check check {
+    margin: 0;
+    padding: 0;
+    min-height: 16px;
+    min-width: 16px;
 }
 
 /* A volume in a menu: icon, slider, value, on one line. */

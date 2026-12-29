@@ -272,76 +272,43 @@ impl AppState {
         use kc_state::settings::level;
 
         let id = channel.id;
-        let (muted, current) = self
+        let current = self
             .with_session(|session| {
                 session.store.read(|state| {
                     state
                         .guild_settings
                         .get(&Some(guild))
                         .and_then(|settings| settings.channel_overrides.get(&id))
-                        .map_or((false, level::INHERIT), |own| {
-                            (own.mute.muted, own.message_notifications)
-                        })
+                        .map_or(level::INHERIT, |own| own.message_notifications)
                 })
             })
-            .unwrap_or((false, level::INHERIT));
+            .unwrap_or(level::INHERIT);
         let line = gtk::Separator::new(gtk::Orientation::Horizontal);
         line.add_css_class("kc-menu-sep");
         menu.append(&line);
-        // `check`: `None` for a plain item, else whether it is the choice.
-        let add =
-            |text: String, check: Option<bool>, muted: bool, chosen: u8, done: &'static str| {
-                let item = menu_item(&text, false);
-                if let Some(checked) = check
-                    && let Some(label) = item.child()
-                {
-                    // A check column, so the choices line up.
-                    item.set_child(None::<&gtk::Widget>);
-                    let mark = gtk::Image::from_icon_name("object-select-symbolic");
-                    mark.set_pixel_size(12);
-                    mark.set_opacity(if checked { 1.0 } else { 0.0 });
-                    let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-                    row.append(&mark);
-                    row.append(&label);
-                    item.set_child(Some(&row));
-                }
-                let popover = popover.clone();
-                let app = self.clone();
-                // The web client sends only what changed: the mute, or the
-                // level (capture `08-profile-settings`).
-                let payload = match check {
-                    None => kc_http::client::channel_mute_payload(id, muted),
-                    Some(_) => kc_http::client::channel_level_payload(id, chosen),
-                };
-                item.connect_clicked(move |_| {
-                    popover.popdown();
-                    app.change_notification_settings(Some(guild), payload.clone(), done);
-                });
-                menu.append(&item);
-            };
         let what = if channel.kind.is_category() {
             "Category"
         } else {
             "Channel"
         };
-        if muted {
-            add(format!("Unmute {what}"), None, false, current, "Unmuted");
-        } else {
-            add(format!("Mute {what}"), None, true, current, "Muted");
-        }
+        self.add_mute_item(menu, crate::mutes::Muted::Channel(Some(guild), id), what);
         for (value, text) in [
             (level::INHERIT, "Use Server Default"),
             (level::ALL_MESSAGES, "All Messages"),
             (level::ONLY_MENTIONS, "Only @mentions"),
             (level::NO_MESSAGES, "Nothing"),
         ] {
-            add(
-                text.to_owned(),
-                Some(value == current),
-                muted,
-                value,
-                "Notification settings changed",
-            );
+            let item = menu_item(text, false);
+            crate::flyout::chosen(&item, value == current);
+            let (popover, app) = (popover.clone(), self.clone());
+            // The web client sends only what changed: the level alone
+            // (capture `08-profile-settings`).
+            item.connect_clicked(move |_| {
+                popover.popdown();
+                let payload = kc_http::client::channel_level_payload(id, value);
+                app.change_notification_settings(Some(guild), payload, "Notification settings changed");
+            });
+            menu.append(&item);
         }
     }
 

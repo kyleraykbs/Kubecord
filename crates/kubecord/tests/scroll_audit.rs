@@ -163,6 +163,19 @@ fn an_online_count_is_asked_for_after_a_rest() {
     demo("rail-card-wait", 60, &[]);
 }
 
+/// The server menu: its menus beside it, mutes with an end and without, and
+/// the privacy settings.
+#[test]
+fn servers_are_muted_and_kept_private_from_their_menu() {
+    demo("server-menu", 60, &[]);
+}
+
+/// The inbox mutes a server from its card, and marks everything read.
+#[test]
+fn the_inbox_mutes_and_clears() {
+    demo("inbox-clear", 60, &[]);
+}
+
 /// Sections of the member list fold, and who is under them is asked for.
 #[test]
 fn sections_of_the_member_list_fold() {

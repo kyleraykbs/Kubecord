@@ -130,6 +130,7 @@ impl Placing {
 
 impl AppState {
     pub(crate) fn render_guilds(self: &Rc<Self>) {
+        self.watch_mutes();
         // Sorting by use: pins to draw, and Discord's record to fetch once.
         let sorting = self.auto_sort_servers();
         let pins = if sorting { self.server_pins() } else { Default::default() };
@@ -558,38 +559,16 @@ impl AppState {
         let app = self.clone();
         button.connect_clicked(move |_| app.select_guild(id));
 
-        // Right-click: mark the whole server read.
+        // Right-click: all there is to do with the server.
         let menu = gtk::GestureClick::new();
         menu.set_button(gtk::gdk::BUTTON_SECONDARY);
         let app = self.clone();
         // The button from the gesture: held here it would hold itself.
-        menu.connect_pressed(move |gesture, _, _, _| {
+        menu.connect_pressed(move |gesture, _, x, y| {
             let Some(anchor) = gesture.widget() else { return };
-            let popover = gtk::Popover::new();
-            popover.set_parent(&anchor);
-            let mark = gtk::Button::with_label("Mark As Read");
-            mark.add_css_class("flat");
-            let app = app.clone();
-            let inner = popover.clone();
-            let app_raw = app.clone();
-            mark.connect_clicked(move |_| {
-                inner.popdown();
-                app.mark_guild_read(id);
-            });
-            let items = gtk::Box::new(gtk::Orientation::Vertical, 2);
-            items.append(&mark);
-            if app_raw.view_raw_on() {
-                let raw = gtk::Button::with_label("View Raw");
-                raw.add_css_class("flat");
-                let inner = popover.clone();
-                raw.connect_clicked(move |_| {
-                    inner.popdown();
-                    app_raw.show_raw(crate::view_raw::RawTarget::Guild(id));
-                });
-                items.append(&raw);
-            }
-            popover.set_child(Some(&items));
-            popover.connect_closed(|popover| popover.unparent());
+            gesture.set_state(gtk::EventSequenceState::Claimed);
+            let popover = app.server_menu(id, true);
+            app.anchor_popover(&popover, &anchor, x, y);
             popover.popup();
         });
         button.add_controller(menu);
@@ -928,12 +907,29 @@ impl AppState {
     /// the web client's "Mark As Read" on a server or folder does
     /// ([`kc_state::State::guild_read_acks`]).
     pub(crate) fn mark_guilds_read(self: &Rc<Self>, guild_ids: &[Snowflake]) {
-        let Some((_, http, store)) = self.active() else {
+        let Some((_, _, store)) = self.active() else {
             return;
         };
         let now = Snowflake::from_unix_millis(kc_state::time::unix_millis_now(), 0);
-        let acks: Vec<(Snowflake, Snowflake)> =
-            store.read(|state| state.guild_read_acks(guild_ids, now));
+        let acks = store.read(|state| state.guild_read_acks(guild_ids, now));
+        self.send_acks(acks);
+    }
+
+    /// Marks everything read: every server, muted ones too, and every DM.
+    pub(crate) fn mark_everything_read(self: &Rc<Self>) {
+        let Some((_, _, store)) = self.active() else { return };
+        let now = Snowflake::from_unix_millis(kc_state::time::unix_millis_now(), 0);
+        let acks = store.read(|state| {
+            let mut acks = state.guild_read_acks(&state.unread_guilds(), now);
+            let dms = state.unread_dms();
+            acks.extend(dms.iter().filter_map(|(channel, _)| Some((channel.id, state.last_message_id(channel.id)?))));
+            acks
+        });
+        self.send_acks(acks);
+    }
+
+    fn send_acks(self: &Rc<Self>, acks: Vec<(Snowflake, Snowflake)>) {
+        let Some((_, http, store)) = self.active() else { return };
         if acks.is_empty() {
             return;
         }
@@ -1048,7 +1044,7 @@ impl AppState {
     }
 }
 
-fn descendants(root: &gtk::Widget) -> Vec<gtk::Widget> {
+pub(crate) fn descendants(root: &gtk::Widget) -> Vec<gtk::Widget> {
     let mut found = Vec::new();
     let mut child = root.first_child();
     while let Some(widget) = child {

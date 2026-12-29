@@ -631,6 +631,7 @@ impl AppState {
             });
             menu.append(&item);
         }
+        self.add_mute_item(menu, crate::mutes::Muted::Channel(None, channel_id), "Conversation");
         let items: [(&str, bool, crate::menu::MenuAction); 3] = [
             (
                 "Add Friends to Group",

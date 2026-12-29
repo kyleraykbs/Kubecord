@@ -110,7 +110,8 @@ All from captures unless marked. "Context" is the decoded
 | Scroll back | `?before={id}&limit=20`. |
 | Jump to a message | `?limit=30&around={id}`. |
 | Mark a server read | `POST /read-states/ack-bulk`. |
-| Mentions inbox | `GET /users/@me/mentions?limit=25&roles=true&everyone=true`, when the Mentions tab is shown; removing one `DELETE /users/@me/mentions/{id}`. |
+| Mentions inbox | `GET /users/@me/mentions?limit=25&roles=true&everyone=true`, when the Mentions tab is shown; removing one `DELETE /users/@me/mentions/{id}`. Clearing them all is Kubecord's own and sends nothing: Discord has no request for it. |
+| Mark All as Read in the inbox | `POST /read-states/ack-bulk`, as marking servers read. |
 | Switching inbox tabs | About 5 s after the switch, `PATCH /users/@me/settings-proto/1` with only the inbox settings (`EgQIARAB` for Mentions), as the web client saved it; the inbox opens on the saved tab. |
 | Unreads inbox | Built from the read states Kubecord has, so opening it sends nothing. Show Messages on a channel sends the same request as opening that channel (`?limit=10`). No capture of the web client's Unreads tab yet, so how it loads its messages isn't compared. |
 | Search | Server or DM search with the website's parameter names and order. |
@@ -146,7 +147,8 @@ All from captures unless marked. "Context" is the decoded
 | Open a one-to-one DM | The profile without a type and no mutuals, then together the note, badges and the `type=sidebar` profile. |
 | Edit your profile | Only the changed fields, to `PATCH /users/%40me/profile`; display name to `PATCH /users/@me` (`""` clears it). Server nickname: `PATCH /guilds/{id}/members/@me`. |
 | Status and custom status | `PATCH /users/@me/settings-proto/1` with the whole status block (protobuf field 11) rebuilt from the account's settings, plus the gateway presence. |
-| Mute or notification level | `PATCH /users/@me/guilds/settings` `{"guilds": {id: …}}`; a channel level change sends only `message_notifications`. |
+| Mute or notification level | `PATCH /users/@me/guilds/settings` `{"guilds": {id: …}}`; a channel level change sends only `message_notifications`. Muted for a time: `{"muted": true, "mute_config": {"selected_time_window": 3600, "end_time": "…Z"}}` (from the web client's code, no capture). |
+| Privacy settings | `PATCH /users/@me/settings-proto/1` with the whole `privacy` field (8), the fields Kubecord does not know as they came (from the web client's code, no capture). |
 | Notes | `GET`/`PUT /users/@me/notes/{id}`. |
 
 ### Friends and DMs

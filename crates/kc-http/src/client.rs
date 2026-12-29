@@ -1557,6 +1557,14 @@ impl HttpClient {
         Ok(())
     }
 
+    /// Saves the privacy settings, all of them, as the web client does:
+    /// `PATCH /users/@me/settings-proto/1` with only `privacy`.
+    pub async fn set_privacy(&self, privacy: &kc_state::privacy::PrivacySettings) -> Result<()> {
+        self.patch("/users/@me/settings-proto/1", json!({ "settings": privacy.to_settings_base64() }))
+            .await?;
+        Ok(())
+    }
+
     /// How often each server and channel was opened, on any of the
     /// account's clients: `guild_and_channel_frecency` of `GET
     /// /users/@me/settings-proto/2` (which the web client fetches at login).
@@ -3980,6 +3988,21 @@ pub fn guild_mute_payload(muted: bool) -> Value {
     }
 }
 
+/// How long the web client offers to mute for, in seconds; -1 is until it is
+/// turned back on.
+pub const MUTE_TIMES: [i64; 6] = [900, 3600, 3 * 3600, 8 * 3600, 24 * 3600, -1];
+
+/// Mutes for `seconds` from `now_ms` on (negative: until it is turned back
+/// on), as the web client's mute menu does: the window, and when it ends.
+pub fn mute_for_payload(seconds: i64, now_ms: u64) -> Value {
+    if seconds <= 0 {
+        return guild_mute_payload(true);
+    }
+    let end = now_ms + seconds.unsigned_abs() * 1000;
+    let end = format!("{}.{:03}Z", kc_state::time::millis_to_iso(end), end % 1000);
+    json!({"muted": true, "mute_config": {"selected_time_window": seconds, "end_time": end}})
+}
+
 /// A channel's notification level (0 all, 1 mentions, 2 nothing, 3 the
 /// server's): the web client sends the level alone in the channel's
 /// override (capture `08-profile-settings`).
@@ -3993,7 +4016,7 @@ pub fn channel_mute_payload(channel_id: Snowflake, muted: bool) -> Value {
     channel_override(channel_id, guild_mute_payload(muted))
 }
 
-fn channel_override(channel_id: Snowflake, entry: Value) -> Value {
+pub fn channel_override(channel_id: Snowflake, entry: Value) -> Value {
     let mut overrides = serde_json::Map::new();
     overrides.insert(channel_id.to_string(), entry);
     json!({"channel_overrides": overrides})
@@ -4181,6 +4204,11 @@ mod tests {
             json!({"muted": true, "mute_config": {"selected_time_window": -1, "end_time": null}})
         );
         assert_eq!(guild_mute_payload(false), json!({"muted": false}));
+        assert_eq!(
+            mute_for_payload(3600, 1_795_000_000_123).to_string(),
+            r#"{"muted":true,"mute_config":{"selected_time_window":3600,"end_time":"2026-11-18T12:06:40.123Z"}}"#
+        );
+        assert_eq!(mute_for_payload(-1, 5), guild_mute_payload(true));
         assert_eq!(
             channel_mute_payload(Snowflake(9), true).to_string(),
             r#"{"channel_overrides":{"9":{"muted":true,"mute_config":{"selected_time_window":-1,"end_time":null}}}}"#

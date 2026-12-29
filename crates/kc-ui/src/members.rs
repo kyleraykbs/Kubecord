@@ -988,6 +988,11 @@ impl AppState {
     /// per-server profile — nickname, bio, pronouns and avatar for a chosen
     /// server the user belongs to.
     pub(crate) fn edit_profile_dialog(self: &Rc<Self>) {
+        self.edit_profile_in(None);
+    }
+
+    /// [`Self::edit_profile_dialog`], at the profile in `server` when given.
+    pub(crate) fn edit_profile_in(self: &Rc<Self>, server: Option<Snowflake>) {
         let Some((_, http, store)) = self.active() else {
             return;
         };
@@ -1013,9 +1018,7 @@ impl AppState {
 
         // Servers the user is a member of, to choose from on the server tab.
         // The currently selected guild comes first so it is the default.
-        let selected_guild = self
-            .with_session(|session| session.selected_guild)
-            .flatten();
+        let selected_guild = server.or_else(|| self.with_session(|session| session.selected_guild).flatten());
         let mut guilds: Vec<(Snowflake, String, Option<String>)> = store.read(|state| {
             state
                 .guilds
@@ -1327,6 +1330,9 @@ impl AppState {
         }
         let server_tab = stack.add_titled(&server_page, Some("server"), "Server Profile");
         server_tab.set_icon_name(Some("system-users-symbolic"));
+        if server.is_some() {
+            stack.set_visible_child_name("server");
+        }
 
         dialog.set_child(Some(&toolbar));
         dialog.present(Some(&self.window));

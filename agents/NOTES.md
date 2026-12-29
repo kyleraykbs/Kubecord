@@ -2432,3 +2432,22 @@ time tries again, or measures how long it really took.
   scrolling would: the user asked for every one to be read.
 - `KUBECORD_DEMO=gif-words` with `KUBECORD_GIF_DIR` and `KUBECORD_GIF_FIND`
   checks it all, and tells how long the window was held up meanwhile.
+
+## Server menu, mutes, privacy, clearing the inbox (2026-12-29)
+
+- `flyout.rs`: menus beside a menu's item. They do not take the pointer (no
+  autohide): the menu they come from has it. Opening one before that menu is
+  on screen crashes Weston, so demos wait first.
+- A menu too long for the room below and above the pointer starts further up
+  (`anchor_popover`); compositors only flip it, off the screen.
+- `mutes.rs`: every mute with how long. Nothing is sent when one ends, so
+  `watch_mutes` redraws then.
+- Privacy settings are written back whole: `privacy.rs` in `kc-state` keeps
+  every field it does not know. Its lists hold the servers where a thing is
+  *not* allowed.
+- The inbox leaves out muted servers, except mentions. Clearing the mentions
+  is remembered per account in `inbox.json`, here only: Discord can only
+  delete them one by one.
+- Report Server is missing: Discord builds that form from its own server.
+- Demos `server-menu` (`KUBECORD_MENU_HOLD` stops it for a picture) and
+  `inbox-clear`.

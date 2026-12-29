@@ -430,6 +430,9 @@ pub struct State {
     /// (READY, USER_SETTINGS_PROTO_UPDATE): a status change sends it back
     /// whole, echoing what did not change.
     pub status_settings: crate::settings_proto::StatusSettings,
+    /// Who may write to you and see what you do; `None` until Discord sent
+    /// it, and not to be written back before.
+    pub privacy: Option<crate::privacy::PrivacySettings>,
     /// The inbox tab last open, as the settings proto keeps it.
     pub inbox_tab: Option<crate::settings_proto::InboxTab>,
     /// When the call in each occupied voice channel (or DM) began.
@@ -1323,6 +1326,9 @@ impl State {
         }
         if let Some(custom) = settings.custom_status {
             self.custom_status = custom;
+        }
+        if let Some(privacy) = settings.privacy {
+            self.privacy = Some(privacy);
         }
         if let Some(tab) = settings.inbox_tab {
             self.inbox_tab = Some(tab);
@@ -3941,6 +3947,9 @@ mod tests {
             store.read(|state| state.guild_unread(Snowflake(80))),
             (false, 0)
         );
+        // Nor does the inbox list its channels, though they are unread.
+        let listed = || store.read(|state| (state.unread(Snowflake(81)), state.unread_in_inbox(Snowflake(81))));
+        assert_eq!(listed(), (true, false));
         msg["id"] = json!("4000000000000000011");
         msg["mentions"] = json!([{"id": "1", "username": "me"}]);
         store.apply("MESSAGE_CREATE", &msg);
@@ -3948,6 +3957,7 @@ mod tests {
             store.read(|state| state.guild_unread(Snowflake(80))),
             (true, 1)
         );
+        assert_eq!(listed(), (true, true));
         // All servers at once say the same as each alone.
         store.read(|state| {
             let all = state.guilds_unread();
