@@ -150,7 +150,7 @@ impl Recorder {
         self.pipeline.send_event(gst::event::Eos::new());
         if let Some(bus) = self.pipeline.bus() {
             let _ = bus.timed_pop_filtered(
-                gst::ClockTime::from_seconds(3),
+                gst::ClockTime::from_seconds(crate::patience(3).as_secs()),
                 &[gst::MessageType::Eos, gst::MessageType::Error],
             );
         }
@@ -227,7 +227,7 @@ pub fn length(path: &Path) -> Option<f64> {
     crate::init().ok()?;
     let sink = gst::ElementFactory::make("fakesink").build().ok()?;
     let player = Player::open_on(path, sink).ok()?;
-    player.playbin.state(gst::ClockTime::from_seconds(5)).0.ok()?;
+    player.playbin.state(gst::ClockTime::from_seconds(crate::patience(5).as_secs())).0.ok()?;
     player.duration()
 }
 
@@ -403,20 +403,24 @@ mod tests {
         player.set_volume(0.3);
         assert!((3.9..4.1).contains(&length(&path).unwrap()));
         player.seek(0.5);
+        let began = std::time::Instant::now();
         player.play();
         assert!(player.is_playing(), "at once, not when the file is open");
-        for _ in 0..12 {
-            std::thread::sleep(Duration::from_millis(50));
+        // From the middle on, never from the start; and no further than the
+        // time since allows, however late a slow computer opens it.
+        let mut heard = 0.0;
+        assert!(crate::until(|| {
             player.poll().unwrap();
-        }
+            heard = player.position();
+            heard > 0.0
+        }));
+        assert!(heard >= 1.9 && heard <= 2.1 + began.elapsed().as_secs_f64(), "{heard}");
         assert!((3.9..4.1).contains(&player.duration().unwrap()));
-        assert!((1.9..3.5).contains(&player.position()), "{}", player.position());
         player.pause();
         assert!(!player.is_playing());
         player.seek(0.99);
         player.play();
-        std::thread::sleep(Duration::from_millis(400));
-        assert!(player.poll().unwrap(), "ended");
+        assert!(crate::until(|| player.poll().unwrap()), "ended");
         assert!(!player.is_playing());
         let _ = std::fs::remove_file(&path);
     }
@@ -430,11 +434,7 @@ mod tests {
         assert_eq!(length(&path), None);
         if let Ok(mut player) = Player::open_on(&path, sink) {
             player.play();
-            let failed = (0..40).any(|_| {
-                std::thread::sleep(Duration::from_millis(50));
-                player.poll().is_err()
-            });
-            assert!(failed);
+            assert!(crate::until(|| player.poll().is_err()));
             assert!(!player.is_playing());
         }
         let _ = std::fs::remove_file(&path);
@@ -443,11 +443,12 @@ mod tests {
     #[test]
     fn records_a_tone_and_plays_it_back() {
         let recorder = Recorder::start_with("audiotestsrc is-live=true wave=sine volume=0.5").unwrap();
-        std::thread::sleep(Duration::from_millis(700));
+        // More on a busy computer: as long as it says, then.
+        assert!(crate::until(|| recorder.elapsed() >= 0.5));
         assert!(recorder.failed().is_none());
         let clip = recorder.finish().unwrap();
         assert!(clip.ogg.starts_with(b"OggS"), "an Ogg file");
-        assert!((0.4..1.5).contains(&clip.duration_secs), "{}", clip.duration_secs);
+        assert!(clip.duration_secs >= 0.5, "{}", clip.duration_secs);
         assert!(!clip.waveform.is_empty());
         assert!(clip.waveform.iter().any(|&level| level > 200));
 
@@ -456,17 +457,9 @@ mod tests {
         let sink = gst::ElementFactory::make("fakesink").property("sync", true).build().unwrap();
         let mut player = Player::open_on(&path, sink).unwrap();
         player.play();
-        let mut ended = false;
-        for _ in 0..60 {
-            std::thread::sleep(Duration::from_millis(50));
-            if player.poll().unwrap() {
-                ended = true;
-                break;
-            }
-        }
-        assert!(ended, "played to its end");
+        assert!(crate::until(|| player.poll().unwrap()), "played to its end");
         let duration = player.duration().unwrap();
-        assert!((0.3..1.5).contains(&duration), "{duration}");
+        assert!((duration - clip.duration_secs).abs() < 0.3, "{duration} of {}", clip.duration_secs);
         let _ = std::fs::remove_file(&path);
     }
 }

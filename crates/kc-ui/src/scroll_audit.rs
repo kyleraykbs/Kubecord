@@ -674,11 +674,18 @@ impl AppState {
             let settle = |what: String| {
                 let (app, faults) = (app.clone(), &faults);
                 async move {
-                    glib::timeout_future(Duration::from_millis(900)).await;
-                    let rows: Vec<(Snowflake, gtk::ListBoxRow)> = app.chat.borrow().rows.iter().map(|entry| (entry.id, entry.row.clone())).collect();
-                    for (id, row) in rows {
-                        let mut found = Vec::new();
-                        too_high(row.upcast_ref(), &mut found);
+                    crate::steady::wait(900).await;
+                    let blank = || {
+                        let rows: Vec<(Snowflake, gtk::ListBoxRow)> = app.chat.borrow().rows.iter().map(|entry| (entry.id, entry.row.clone())).collect();
+                        rows.into_iter().map(|(id, row)| {
+                            let mut found = Vec::new();
+                            too_high(row.upcast_ref(), &mut found);
+                            (id, found)
+                        }).filter(|(_, found)| !found.is_empty()).collect::<Vec<_>>()
+                    };
+                    // A busy computer is still at it. Only never is a fault.
+                    crate::steady::until(|| blank().is_empty()).await;
+                    for (id, found) in blank() {
                         for (part, spare) in found {
                             faults.set(faults.get() + 1);
                             eprintln!("row-heights: FAULT {what}: message {id}, {part}: {spare} px too high");
@@ -698,7 +705,7 @@ impl AppState {
                 store.apply("MESSAGE_REACTION_ADD", &react("🎉", "2"));
                 settle(format!("{n} arrived, reacted to")).await;
                 store.apply("MESSAGE_UPDATE", &json!({"id": id, "channel_id": channel, "embeds": value["embeds"]}));
-                glib::timeout_future(Duration::from_millis(60)).await;
+                crate::steady::wait(60).await;
                 store.apply("MESSAGE_REACTION_ADD", &react("👍", "3"));
                 settle(format!("{n} got its previews")).await;
                 store.apply("MESSAGE_UPDATE", &json!({"id": id, "channel_id": channel, "embeds": []}));
@@ -1037,15 +1044,10 @@ impl AppState {
         };
         let app = self.clone();
         glib::spawn_future_local(async move {
-            glib::timeout_future(Duration::from_millis(1500)).await;
+            crate::steady::wait(1500).await;
             // On a busy PC the messages may not be there to scroll yet.
             let at = app.messages_scroll.vadjustment();
-            for _ in 0..100 {
-                if at.upper() > at.page_size() + 1.0 {
-                    break;
-                }
-                glib::timeout_future(Duration::from_millis(100)).await;
-            }
+            crate::steady::until(|| at.upper() > at.page_size() + 1.0).await;
             if times::wanted() {
                 app.time_frames();
                 return;

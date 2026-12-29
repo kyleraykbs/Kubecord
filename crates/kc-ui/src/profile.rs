@@ -1966,11 +1966,7 @@ mod tests {
         window.set_default_size(700, 500);
         window.set_child(Some(&content));
         window.present();
-        let until = std::time::Instant::now() + std::time::Duration::from_millis(300);
-        while std::time::Instant::now() < until {
-            while gtk::glib::MainContext::default().iteration(false) {}
-            std::thread::sleep(std::time::Duration::from_millis(4));
-        }
+        crate::steady::run(300);
         let content = content.upcast::<gtk::Widget>();
         let blank = |x: f64, y: f64| blank_at(&content, card.upcast_ref(), x, y);
         let middle = |widget: &gtk::Widget| {

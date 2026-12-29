@@ -636,8 +636,9 @@ impl AppState {
         messages_list.set_valign(gtk::Align::End);
         crate::long_list::shorten(&messages_list);
 
-        // Messages loading: floats over the middle of the chat (in the
-        // list's column it pushed every message down as it came and went).
+        // Messages loading: floats over the chat (in the list's column it
+        // pushed every message down as it came and went), at the top where
+        // older ones come in (`sync_history_spinner`).
         let history_spinner = crate::widgets::loader(40);
         history_spinner.set_can_target(false);
         history_spinner.set_visible(false);

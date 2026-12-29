@@ -224,14 +224,14 @@ mod tests {
         let sound = play_into(&file, 1.0, false, slow).unwrap();
         assert!(go_on.send(()).is_ok(), "held until the output was open");
         let begun = Instant::now();
-        while !sound.finished() && begun.elapsed() < Duration::from_secs(20) {
+        while !sound.finished() && begun.elapsed() < Duration::from_secs(300) {
             std::thread::sleep(Duration::from_millis(10));
         }
         assert!(sound.played());
         // Windows keeps a file that is still being closed.
         while let Err(error) = std::fs::remove_file(&file) {
             eprintln!("not removed yet: {error}");
-            assert!(begun.elapsed() < Duration::from_secs(25), "{error}");
+            assert!(begun.elapsed() < Duration::from_secs(310), "{error}");
             std::thread::sleep(Duration::from_millis(10));
         }
         assert!(play(&file, 1.0, false).is_err());
@@ -282,8 +282,8 @@ mod tests {
         let path = temp_file("beep.wav", &tone_wav(&[(880.0, 300)], 0.5));
         let first = play_on(&path, 0.5, false, fakesink()).unwrap();
         let second = play_on(&path, 0.5, false, fakesink()).unwrap();
-        let took = wait(&first, Duration::from_secs(30));
-        wait(&second, Duration::from_secs(30));
+        let took = wait(&first, Duration::from_secs(300));
+        wait(&second, Duration::from_secs(300));
         assert!(first.played() && second.played());
         // Played in real time, not skipped through.
         assert!(took >= Duration::from_millis(250), "{took:?}");
@@ -296,7 +296,7 @@ mod tests {
         let ring = play_on(&path, 0.5, true, fakesink()).unwrap();
         // Until it has come round once (0.5 s of sound, but a machine busy
         // building can start the pipeline late).
-        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        let deadline = std::time::Instant::now() + Duration::from_secs(300);
         std::thread::sleep(Duration::from_millis(600));
         while !ring.played() && std::time::Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(50));
@@ -304,7 +304,7 @@ mod tests {
         assert!(!ring.finished(), "a loop ended by itself");
         assert!(ring.played(), "the loop did not come round");
         ring.stop();
-        wait(&ring, Duration::from_secs(30));
+        wait(&ring, Duration::from_secs(300));
         assert!(ring.finished());
         let _ = std::fs::remove_file(path);
     }
@@ -322,12 +322,12 @@ mod tests {
         encode.set_state(gst::State::Playing).unwrap();
         let bus = encode.bus().unwrap();
         bus.timed_pop_filtered(
-            gst::ClockTime::from_seconds(5),
+            gst::ClockTime::from_seconds(120),
             &[gst::MessageType::Eos, gst::MessageType::Error],
         );
         encode.set_state(gst::State::Null).unwrap();
         let sound = play_on(&path, 1.0, false, fakesink()).unwrap();
-        wait(&sound, Duration::from_secs(30));
+        wait(&sound, Duration::from_secs(300));
         assert!(sound.played(), "the MP3 did not play");
         let _ = std::fs::remove_file(path);
     }
@@ -341,7 +341,7 @@ mod tests {
             fakesink(),
         );
         if let Ok(sound) = sound {
-            wait(&sound, Duration::from_secs(30));
+            wait(&sound, Duration::from_secs(300));
             assert!(sound.finished() && !sound.played());
         }
     }

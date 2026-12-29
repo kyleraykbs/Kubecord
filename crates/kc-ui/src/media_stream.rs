@@ -679,24 +679,20 @@ mod tests {
         made.set_state(gst::State::Null).unwrap();
 
         let stream = UriStream::new(&[glib::filename_to_uri(&file, None).unwrap().into()]).unwrap();
+        // However late a slow computer starts it, the time shown can never be
+        // past the time since it was asked to play.
+        let began = Instant::now();
         stream.play();
-        let (began, mut started) = (Instant::now(), None::<Instant>);
-        let mut ahead = 0;
-        while started.is_none_or(|at| at.elapsed() < Duration::from_secs(2)) {
-            assert!(began.elapsed() < Duration::from_secs(20), "it did not start");
+        let (mut ahead, mut shown) = (0, 0);
+        while (shown <= 500_000 || began.elapsed() < Duration::from_secs(2)) && began.elapsed() < Duration::from_secs(300) {
             glib::MainContext::default().iteration(false);
             std::thread::sleep(Duration::from_millis(1));
-            if started.is_none() && stream.is_prepared() {
-                started = Some(Instant::now());
-            }
-            if let Some(at) = started {
-                ahead = ahead.max(stream.timestamp() - at.elapsed().as_micros() as i64);
-            }
+            shown = stream.timestamp();
+            ahead = ahead.max(shown - began.elapsed().as_micros() as i64);
         }
-        let shown = stream.timestamp();
         drop(stream);
         let _ = std::fs::remove_file(file);
-        assert!(shown > 500_000 && ahead < 500_000, "after 2 s it shows {shown} µs; it was {ahead} µs ahead");
+        assert!(shown > 500_000 && ahead < 200_000, "it shows {shown} µs; it was {ahead} µs ahead");
     }
 
     #[test]

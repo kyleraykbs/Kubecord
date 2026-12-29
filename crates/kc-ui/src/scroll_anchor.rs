@@ -431,11 +431,7 @@ mod tests {
 
         /// Frames come on the frame clock: runs the loop for a while.
         fn run(&self) {
-            let until = std::time::Instant::now() + std::time::Duration::from_millis(300);
-            while std::time::Instant::now() < until {
-                while gtk::glib::MainContext::default().iteration(false) {}
-                std::thread::sleep(std::time::Duration::from_millis(4));
-            }
+            crate::steady::run(300);
         }
 
         /// Where `row`'s top is in the window's view, as drawn: from where

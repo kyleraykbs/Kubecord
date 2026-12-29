@@ -354,7 +354,7 @@ impl AppState {
     pub(crate) fn demo_rail_card_wait(self: &Rc<Self>, store: &kc_state::Store, guild: u64) {
         let (app, store, id) = (self.clone(), store.clone(), Snowflake::new(guild));
         glib::spawn_future_local(async move {
-            let wait = |ms| glib::timeout_future(Duration::from_millis(ms));
+            let wait = crate::steady::wait;
             let mut faults = 0;
             let mut check = |what: &str, good: bool| {
                 faults += u32::from(!good);
@@ -411,12 +411,7 @@ impl AppState {
                 forget();
             }
             show(&beside, &app.guild_card(id, "Demo Server"));
-            for _ in 0..50 {
-                wait(100).await;
-                if asked() != before {
-                    break;
-                }
-            }
+            crate::steady::until(|| asked() != before).await;
             // The picture's time.
             wait(500).await;
             check(&format!("then once: {:?} after {before:?}", asked()), asked() == (before.0 + 1, before.1 + 1, before.2 + 1));
@@ -430,8 +425,9 @@ impl AppState {
                 &serde_json::json!({"guild_id": guild.to_string(), "id": "everyone", "member_count": 38, "online_count": 12, "groups": [], "ops": []}),
             );
             app.online_count_came(id);
-            wait(300).await;
-            let text = waited.and_then(|place| place.last_child()).and_downcast::<gtk::Label>().map(|label| label.text().to_string());
+            let text = || waited.as_ref()?.last_child().and_downcast::<gtk::Label>().map(|label| label.text().to_string());
+            crate::steady::until(|| text().as_deref() == Some("12")).await;
+            let text = text();
             check(&format!("the number takes its place: {text:?}"), text.as_deref() == Some("12"));
             wait(700).await;
             eprintln!("rail-card-wait: {}", if faults == 0 { "PASS" } else { "FAIL" });

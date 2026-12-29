@@ -601,7 +601,7 @@ mod tests {
         std::thread::sleep(Duration::from_millis(1500));
         let began = Instant::now();
         while !enough(decoded.load(Ordering::Relaxed), count.load(Ordering::Relaxed), !front.on_card())
-            && began.elapsed() < Duration::from_secs(30)
+            && began.elapsed() < Duration::from_secs(300)
         {
             std::thread::sleep(Duration::from_millis(20));
         }

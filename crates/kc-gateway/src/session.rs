@@ -1529,7 +1529,7 @@ mod tests {
 
     /// The next thing the client sends.
     async fn hear(socket: &mut Served) -> Value {
-        let message = tokio::time::timeout(Duration::from_secs(10), socket.next()).await;
+        let message = tokio::time::timeout(Duration::from_secs(300), socket.next()).await;
         let message = message.expect("the client said nothing").unwrap().unwrap();
         serde_json::from_str(message.to_text().unwrap()).unwrap()
     }
@@ -1572,7 +1572,7 @@ mod tests {
         assert_eq!(hear(&mut socket).await["op"], 6);
         let frame = CloseFrame { code: 4004.into(), reason: "Authentication failed.".into() };
         socket.close(Some(frame)).await.unwrap();
-        tokio::time::timeout(Duration::from_secs(10), running).await.unwrap().unwrap();
+        tokio::time::timeout(Duration::from_secs(300), running).await.unwrap().unwrap();
         assert!(matches!(
             heard.recv().await,
             Some(GatewayEvent::Closed { code: Some(4004), fatal: true, .. })

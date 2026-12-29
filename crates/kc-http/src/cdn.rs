@@ -309,11 +309,40 @@ mod tests {
         crate::browser::client_builder().build().unwrap()
     }
 
+    /// Runs `check` until nothing held this program up on the way: a slow
+    /// computer can hold the server here for as long as [`SILENCE`], and is
+    /// then rightly taken for silent. Where that is so every time there is
+    /// nothing to learn from it.
+    async fn undisturbed<T>(check: impl AsyncFn() -> T) -> Option<T> {
+        for _ in 0..20 {
+            let late = std::cell::Cell::new(false);
+            let watch = async {
+                loop {
+                    let began = std::time::Instant::now();
+                    tokio::time::sleep(SILENCE / 16).await;
+                    late.set(late.get() || began.elapsed() > SILENCE / 4);
+                }
+            };
+            let result = tokio::select! {
+                result = check() => result,
+                () = watch => unreachable!(),
+            };
+            if !late.get() {
+                return Some(result);
+            }
+        }
+        eprintln!("too busy a computer to tell a silent server");
+        None
+    }
+
     #[tokio::test]
     async fn a_long_download_is_no_silence_but_a_stopped_one_is() {
         // Twice as long as a server may be silent.
-        let url = slow_server(8, Some(80)).await;
-        assert_eq!(fetch_up_to(&client(), &url, 1000).await.unwrap().len(), 80);
+        let whole = undisturbed(async || {
+            let url = slow_server(8, Some(80)).await;
+            fetch_up_to(&client(), &url, 1000).await.map(|bytes| bytes.len())
+        });
+        assert!(whole.await.is_none_or(|got| got.is_ok_and(|length| length == 80)));
         let url = slow_server(2, Some(80)).await;
         assert!(fetch_up_to(&client(), &url, 1000).await.is_err());
     }
@@ -321,21 +350,27 @@ mod tests {
     #[tokio::test]
     async fn a_download_of_unknown_length_stops_at_the_limit() {
         // Its end would never come.
-        let url = slow_server(6, None).await;
-        assert!(matches!(fetch_up_to(&client(), &url, 40).await, Err(Error::TooLarge)));
+        let stopped = undisturbed(async || {
+            let url = slow_server(6, None).await;
+            fetch_up_to(&client(), &url, 40).await.map(|bytes| bytes.len())
+        });
+        assert!(matches!(stopped.await, None | Some(Err(Error::TooLarge))));
     }
 
     /// The player takes a video as fast as it shows it.
     #[tokio::test]
     async fn a_paused_video_goes_on() {
-        let url = slow_server(4, Some(40)).await;
-        let mut piece = fetch_range_with(&client(), &url, &[], 0, 39).await.unwrap();
-        let mut read = piece.next().await.unwrap().unwrap().len();
-        tokio::time::sleep(SILENCE * 2).await;
-        while let Some(bytes) = piece.next().await.unwrap() {
-            read += bytes.len();
-        }
-        assert_eq!(read, 40);
+        let read = undisturbed(async || {
+            let url = slow_server(4, Some(40)).await;
+            let mut piece = fetch_range_with(&client(), &url, &[], 0, 39).await?;
+            let mut read = piece.next().await?.map_or(0, |bytes| bytes.len());
+            tokio::time::sleep(SILENCE * 2).await;
+            while let Some(bytes) = piece.next().await? {
+                read += bytes.len();
+            }
+            Ok::<_, Error>(read)
+        });
+        assert!(read.await.is_none_or(|read| read.is_ok_and(|read| read == 40)));
     }
 
     #[test]

@@ -870,7 +870,7 @@ mod tests {
         )
         .unwrap();
         let first = rx
-            .recv_timeout(std::time::Duration::from_secs(30))
+            .recv_timeout(std::time::Duration::from_secs(300))
             .expect("capture produced no frames");
         assert_eq!(first, FRAME_INTERLEAVED);
     }
@@ -897,7 +897,7 @@ mod tests {
         // Twenty buffers are under half a second of sound; this many frames
         // only come from the microphone that stayed.
         for heard in 0..150 {
-            rx.recv_timeout(Duration::from_secs(8))
+            rx.recv_timeout(Duration::from_secs(300))
                 .unwrap_or_else(|_| panic!("silent after {heard} frames"));
         }
         // (More if another test changed the processing settings meanwhile.)
@@ -929,7 +929,7 @@ mod tests {
 
     /// Frames and the loudest frame level seen in `window`.
     /// Frames received (and the loudest one) over `window`, or longer, up
-    /// to 8 s, until [`ENOUGH`] frames came: a machine busy building (the
+    /// to five minutes, until [`ENOUGH`] frames came: a machine busy building (the
     /// Nix build runs these tests beside everything else) processes audio
     /// slower than real time, and a fixed window failed there.
     fn collect(
@@ -937,7 +937,7 @@ mod tests {
         window: std::time::Duration,
     ) -> (usize, f32) {
         let started = std::time::Instant::now();
-        let deadline = started + window.max(std::time::Duration::from_secs(8));
+        let deadline = started + window.max(std::time::Duration::from_secs(300));
         let mut frames = 0;
         let mut loudest = crate::processing::FLOOR_DB;
         while let Some(left) = deadline.checked_duration_since(std::time::Instant::now()) {

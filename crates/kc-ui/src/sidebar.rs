@@ -1789,6 +1789,8 @@ impl AppState {
         self.render_opened();
         self.show_opened();
         if !no_messages {
+            // Where they are loaded already; else when they come.
+            self.look_ahead(channel.id);
             // Behind a call, nothing is read.
             if !self.call_over_chat(channel.id) {
                 self.ack_channel(channel.id);

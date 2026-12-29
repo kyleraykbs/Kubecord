@@ -16,10 +16,7 @@ use libadwaita::prelude::*;
 
 use crate::settings_search::SYNONYMS;
 use crate::shell::AppState;
-
-async fn wait(ms: u64) {
-    glib::timeout_future(Duration::from_millis(ms)).await;
-}
+use crate::steady::{until, wait};
 
 fn under(widget: &gtk::Widget, all: &mut Vec<gtk::Widget>) {
     all.push(widget.clone());
@@ -286,7 +283,7 @@ impl AppState {
         check(open.results().selected_row().map(|row| row.index()) == Some(1), "the arrows do not walk the results".to_owned());
         check(open.entry.focus_child().is_some(), "the arrows leave the box".to_owned());
         open.entry.emit_activate();
-        wait(300).await;
+        until(|| open.entry.focus_child().is_none()).await;
         check(open.entry.focus_child().is_none(), "Enter does not go to the setting".to_owned());
         press(&around, gtk::gdk::Key::Escape, none);
         check(open.entry.text().is_empty(), "Escape on a page does not clear the box".to_owned());
@@ -298,7 +295,7 @@ impl AppState {
         check(open.lists.visible_child_name().as_deref() == Some("pages"), "the page list is not back".to_owned());
         check(self.window.visible_dialog().is_some(), "the first Escape closes Settings".to_owned());
         open.entry.emit_stop_search();
-        wait(600).await;
+        until(|| self.window.visible_dialog().is_none()).await;
         check(self.window.visible_dialog().is_none(), "the second Escape does not close Settings".to_owned());
 
         eprintln!("find-setting-check: {}", if faults == 0 { "PASS" } else { "FAIL" });

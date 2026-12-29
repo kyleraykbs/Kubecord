@@ -181,17 +181,9 @@ impl AppState {
         let (app, store, id) = (self.clone(), store.clone(), Snowflake::new(guild));
         store.write(|state| state.privacy = Some(PrivacySettings::default()));
         glib::spawn_future_local(async move {
-            let wait = |ms| glib::timeout_future(Duration::from_millis(ms));
+            let wait = crate::steady::wait;
             // However long a busy computer takes; only never is a fault.
-            let until = async |what: &dyn Fn() -> bool| {
-                for _ in 0..600 {
-                    if what() {
-                        return true;
-                    }
-                    wait(50).await;
-                }
-                false
-            };
+            use crate::steady::until;
             let mut faults = 0;
             let mut check = |what: &str, good: bool| {
                 faults += u32::from(!good);

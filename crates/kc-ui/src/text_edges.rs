@@ -149,10 +149,8 @@ mod tests {
             for widget in [label.upcast::<gtk::Widget>(), view.upcast()] {
                 window.set_child(Some(&widget));
                 // A text view works its text out once it is on the screen.
-                let until = std::time::Instant::now() + std::time::Duration::from_millis(40);
-                while std::time::Instant::now() < until || !widget.is_mapped() {
-                    glib::MainContext::default().iteration(false);
-                }
+                crate::steady::run_until(|| widget.is_mapped());
+                crate::steady::run(40);
                 if let Some(what) = outside(&renderer, &widget) {
                     wrong.push(format!("{} at {points} pt: {what}", widget.type_()));
                 }

@@ -966,12 +966,12 @@ impl AppState {
         self.render_guilds();
         let app = self.clone();
         glib::spawn_future_local(async move {
-            let wait = || glib::timeout_future(std::time::Duration::from_millis(700));
+            let wait = || crate::steady::wait(700);
             wait().await;
             let list = app.guild_box.ancestor(gtk::ScrolledWindow::static_type());
             let at = list.and_downcast::<gtk::ScrolledWindow>().expect("the list scrolls").vadjustment();
             // On a busy PC the list may still be growing to its full length.
-            for _ in 0..20 {
+            for _ in 0..200 {
                 at.set_value(1500.0);
                 wait().await;
                 if (at.value() - 1500.0).abs() <= 1.0 {

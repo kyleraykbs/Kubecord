@@ -230,7 +230,7 @@ impl AppState {
         ];
         let app = self.clone();
         glib::spawn_future_local(async move {
-            let wait = glib::timeout_future;
+            let wait = |time: Duration| crate::steady::wait(time.as_millis() as u64);
             wait(Duration::from_millis(2500)).await;
             let mut faults = 0;
             let (times, part) = asked();
@@ -252,8 +252,14 @@ impl AppState {
                 }
                 drop(before);
                 wait(GONE_WITHIN).await;
-                let left: HashSet<gtk::Widget> =
-                    seen.iter().filter_map(glib::WeakRef::upgrade).filter(|widget| widget.root().is_none()).collect();
+                let left = || -> HashSet<gtk::Widget> {
+                    seen.iter().filter_map(glib::WeakRef::upgrade).filter(|widget| widget.root().is_none()).collect()
+                };
+                // One may be kept for the next time.
+                let too_many = |left: usize| left * 2 > seen.len() / times * 3;
+                // A busy computer lets go of them later. Only never is a fault.
+                crate::steady::until(|| !too_many(left().len())).await;
+                let left = left();
                 // The outermost of them tell where they belong.
                 let mut outer: BTreeMap<String, usize> = BTreeMap::new();
                 for widget in left.iter().filter(|widget| widget.parent().is_none()) {
@@ -262,8 +268,7 @@ impl AppState {
                     *outer.entry(format!("{}.{}{within}", widget.type_(), classes.join("."))).or_default() += 1;
                 }
                 let grew = crate::memory::heap_used().zip(heap).map_or(0, |(after, before)| after as i64 - before as i64);
-                // One may be kept for the next time.
-                let bad = left.len() * 2 > seen.len() / times * 3;
+                let bad = too_many(left.len());
                 faults += u32::from(bad);
                 eprintln!(
                     "leaks: {}{what}: {} of {} widgets left after {times} times, {} KB more each time {outer:?}",

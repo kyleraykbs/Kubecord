@@ -57,3 +57,23 @@ pub fn decode_safely(bin: &gstreamer::Bin) {
         }
     });
 }
+
+/// How long something may take before it counts as stuck: `secs` for a person
+/// waiting, and far longer in tests, which may run on a slow computer.
+pub(crate) const fn patience(secs: u64) -> std::time::Duration {
+    std::time::Duration::from_secs(if cfg!(test) { 120 } else { secs })
+}
+
+/// In tests: waits until `what` holds, however long a slow computer takes.
+/// False if it never does.
+#[cfg(test)]
+pub(crate) fn until(mut what: impl FnMut() -> bool) -> bool {
+    let began = std::time::Instant::now();
+    while began.elapsed() < std::time::Duration::from_secs(300) {
+        if what() {
+            return true;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    what()
+}

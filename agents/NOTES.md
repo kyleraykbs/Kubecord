@@ -2457,3 +2457,20 @@ time tries again, or measures how long it really took.
 - Report Server is missing: Discord builds that form from its own server.
 - Demos `server-menu` (`KUBECORD_MENU_HOLD` stops it for a picture) and
   `inbox-clear`.
+
+## Tests on a slow computer, fast captions, the spinner's place (2026-12-29)
+
+- No test goes by the clock alone. In `kc-ui` wait with `steady` (`wait`,
+  `until`, `at_rest`; `run`, `run_until` in unit tests): turns of the main loop,
+  each with an answer from the display, instead of time. In `kc-media` use
+  `crate::until`, and `crate::patience` for a limit a person would feel. What
+  must happen is waited for; only never is a fault. Never count frames a second
+  or compare how long two things took: look at the frames' own times (`Apart`).
+- To try them slowly: `systemd-run --user --scope -p CPUQuota=5% <test binary>`.
+- `gif_captions`: fast mode (`gif_captions_fast`, off by default) reads as many
+  at once as there are cores. Tesseract runs as `SCHED_IDLE`. Each GIF is
+  `take`n from when its file is asked for until it is read, so that none is
+  read twice. Settings › Chat › GIF Search has the same switches and clears the
+  captions (your own words and searches stay).
+- `history_spinner` is at the top over messages (below the "new" bar), in the
+  middle only of an empty chat (`sync_history_spinner`).

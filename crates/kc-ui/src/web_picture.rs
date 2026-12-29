@@ -444,7 +444,7 @@ mod tests {
     fn wait(until: impl Fn() -> bool) -> bool {
         let ticking = glib::timeout_add_local(Duration::from_millis(5), || glib::ControlFlow::Continue);
         let began = Instant::now();
-        while !until() && began.elapsed() < Duration::from_secs(5) {
+        while !until() && began.elapsed() < Duration::from_secs(120) {
             glib::MainContext::default().iteration(true);
         }
         ticking.remove();
@@ -465,6 +465,10 @@ mod tests {
         for number in 1..=60 {
             playing.make(number);
             run_for(Duration::from_millis(4));
+            // A slow computer may skip some, but not all of them.
+            if number % 10 == 0 {
+                assert!(wait(|| playing.shown() == Some(number)), "{number}: {:?}", playing.shown());
+            }
         }
         assert!(wait(|| playing.shown() == Some(60)), "{:?}", playing.shown());
         let read = playing.read.lock().unwrap().clone();
@@ -481,12 +485,13 @@ mod tests {
         let playing = Playing::new();
         // As under the still, or in a chat scrolled away: not drawn.
         playing.picture.set_opacity(0.0);
-        run_for(Duration::from_millis(100));
+        crate::steady::run(100);
         let began = Instant::now();
         for number in 1..=100 {
             playing.make(number);
             run_for(Duration::from_millis(10));
         }
+        wait(|| !playing.read.lock().unwrap().is_empty());
         let most = 3 + (began.elapsed().as_millis() / STALE.as_millis()) as usize;
         let read = playing.read.lock().unwrap().len();
         assert!((1..=most).contains(&read), "{read}, at most {most}");
@@ -524,7 +529,7 @@ mod tests {
         let playing = Playing::new();
         playing.broken.store(true, Ordering::Relaxed);
         playing.make(1);
-        run_for(Duration::from_millis(50));
+        wait(|| playing.thread.as_ref().is_some_and(|thread| thread.is_finished()));
         assert_eq!(playing.end(), Err("broken"));
         // Pictures that still come after the widget has gone.
         let mut playing = Playing::new();

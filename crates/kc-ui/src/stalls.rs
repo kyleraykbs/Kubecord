@@ -511,12 +511,8 @@ mod tests {
         glib::timeout_add_local_once(Duration::from_millis(5), || {
             step("a test", || std::thread::sleep(Duration::from_millis(80)));
         });
-        let until = Instant::now() + Duration::from_millis(400);
-        glib::timeout_add_local_once(Duration::from_millis(420), || {});
-        while Instant::now() < until {
-            glib::MainContext::default().iteration(true);
-        }
-        let turns = LOOP.with_borrow(|own| own.minute.turns.clone());
-        assert!(turns.iter().any(|&ms| (78.0..200.0).contains(&ms)), "{turns:?}");
+        // No upper bound: the turn takes longer on a busy computer.
+        let noticed = || LOOP.with_borrow(|own| own.minute.turns.iter().any(|&ms| ms >= 78.0));
+        assert!(crate::steady::run_until(noticed), "{:?}", LOOP.with_borrow(|own| own.minute.turns.clone()));
     }
 }

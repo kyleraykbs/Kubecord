@@ -726,7 +726,7 @@ impl AppState {
         store.apply("GUILD_MEMBER_LIST_UPDATE", &block(0));
         let (app, store, channel) = (self.clone(), store.clone(), Snowflake::new(channel));
         glib::spawn_future_local(async move {
-            let wait = |ms| glib::timeout_future(std::time::Duration::from_millis(ms));
+            let wait = crate::steady::wait;
             let mut faults = 0;
             let mut check = |what: &str, good: bool| {
                 faults += u32::from(!good);
@@ -816,7 +816,7 @@ impl AppState {
         store.apply("GUILD_MEMBER_LIST_UPDATE", &block(0));
         let (app, store, channel) = (self.clone(), store.clone(), Snowflake::new(channel));
         glib::spawn_future_local(async move {
-            let wait = |ms| glib::timeout_future(std::time::Duration::from_millis(ms));
+            let wait = crate::steady::wait;
             app.render_members();
             wait(1500).await;
             let at = app.members_scroll().expect("the list scrolls").vadjustment();
@@ -827,12 +827,7 @@ impl AppState {
                 eprintln!("members-scroll: {}{what}", if good { "" } else { "FAULT " });
             };
             // A busy machine makes the rows slowly.
-            for _ in 0..50 {
-                if app.members_shown.borrow().waiting.is_empty() {
-                    break;
-                }
-                wait(100).await;
-            }
+            crate::steady::until(|| known(&app) == 100 && app.members_shown.borrow().waiting.is_empty()).await;
             check(&format!("{} rows at first", known(&app)), known(&app) == 100);
             // A flick past the hundred known goes on over the room for more.
             let scroll = app.members_scroll().expect("the list scrolls");
@@ -840,11 +835,15 @@ impl AppState {
             let far = whole + 600.0 - at.page_size();
             crate::fling_audit::flick(&scroll, far * 4.0);
             wait(3000).await;
+            crate::steady::at_rest(|| at.value()).await;
             check(&format!("a flick went {:.0} of {far:.0}, {whole:.0} known", at.value()), (at.value() - far).abs() < 30.0);
             at.set_value(0.0);
             wait(400).await;
             let mut given = vec![0];
-            for _ in 0..12 {
+            for turn in 0..1200 {
+                if turn >= 12 && known(&app) as u64 == ONLINE + 1 {
+                    break;
+                }
                 at.set_value(at.upper() - at.page_size());
                 let stood = at.value();
                 wait(300).await;

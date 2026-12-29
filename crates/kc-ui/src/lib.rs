@@ -32,6 +32,7 @@ mod soundboard;
 mod soundboard_effect;
 mod stage;
 mod stickers;
+mod steady;
 mod mosaic;
 mod wobble;
 mod motion;

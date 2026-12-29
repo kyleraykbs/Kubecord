@@ -106,7 +106,7 @@ All from captures unless marked. "Context" is the decoded
 
 | Action | Requests |
 | --- | --- |
-| Open a channel | `GET /channels/{id}/messages?limit=10`; the channel is marked read (`POST …/messages/{id}/ack` `{"token": null, "last_viewed": N}`). **Differs:** the web client waits 3 s and cancels if you leave first; Kubecord acks at once on opening, then at most every 3 s while messages keep arriving. Mark As Read (channels, DMs, groups) acks at once. |
+| Open a channel | `GET /channels/{id}/messages?limit=10`; the channel is marked read (`POST …/messages/{id}/ack` `{"token": null, "last_viewed": N}`). **Differs:** the web client waits 3 s and cancels if you leave first; Kubecord acks at once on opening, then at most every 3 s while messages keep arriving. Mark As Read (channels, DMs, groups) acks at once. **Differs (Kyle's wish):** open for a second and not scrolled, the page above is asked for too, once, by the request a scroll up makes (`?before={oldest}&limit=…`), where less than three screens are loaded. |
 | Scroll back | `?before={id}&limit=20`. |
 | Jump to a message | `?limit=30&around={id}`. |
 | Mark a server read | `POST /read-states/ack-bulk`. |

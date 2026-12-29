@@ -74,6 +74,9 @@ pub(crate) struct ChatView {
     building_older: bool,
     /// The view was scrolled up near the top while they were built.
     older_wanted: bool,
+    /// A page was loaded ahead of any scrolling ([`AppState::look_ahead`]):
+    /// one is enough until there is some.
+    ahead: bool,
     /// Messages of the open channel are on their way (the spinner).
     history_loading: bool,
     /// Bumped whenever the list is rebuilt: a build of older rows under
@@ -377,6 +380,12 @@ impl AppState {
                 app.queue_load_older();
             }
         });
+        let app = Rc::downgrade(self);
+        self.new_messages.bar.connect_visible_notify(move |_| {
+            if let Some(app) = app.upgrade() {
+                app.sync_history_spinner();
+            }
+        });
         let app = self.clone();
         adjustment.connect_value_changed(move |_| {
             app.queue_players_update();
@@ -483,7 +492,14 @@ impl AppState {
             app.update_present();
             // Older messages are asked for well before the top comes into
             // view, so a quick scroll up rarely has to wait at the top.
-            if adjustment.value() < prefetch_distance(adjustment.page_size()) {
+            let unscrolled = {
+                let mut chat = app.chat.borrow_mut();
+                // Moved only to keep what is shown where it is.
+                let kept = at_bottom || chat.keeper.borrow().holding();
+                chat.ahead &= kept;
+                chat.ahead
+            };
+            if !unscrolled && adjustment.value() < prefetch_distance(adjustment.page_size()) {
                 app.queue_load_older();
             }
             if distance < 400.0 {
@@ -560,6 +576,7 @@ impl AppState {
             if up
                 && let Some(app) = app.upgrade()
             {
+                app.chat.borrow_mut().ahead = false;
                 let adjustment = app.messages_scroll.vadjustment();
                 if adjustment.value() < prefetch_distance(adjustment.page_size()) {
                     let building = app.chat.borrow().building_older;
@@ -805,6 +822,7 @@ impl AppState {
             chat.channel = Some(channel_id);
             chat.building_older = false;
             chat.older_wanted = false;
+            chat.ahead = false;
             chat.list_epoch += 1;
             chat.keeper.borrow_mut().clear();
             chat.at_bottom = true;
@@ -1440,6 +1458,7 @@ impl AppState {
             self.chat.borrow_mut().channel = None;
             self.render_messages();
             self.take_pending_jump(channel_id);
+            self.look_ahead(channel_id);
             return;
         }
         // Scrolling far back may have unloaded the distant (newest) messages
@@ -1448,6 +1467,29 @@ impl AppState {
         self.trim_to_store(channel_id);
         self.sync_new_bar();
         self.build_older(channel_id, PAGE as usize, true);
+    }
+
+    /// A second after a chat was opened, and once only, loads the page above
+    /// it: the first is about as high as the window (as many as the web client
+    /// asks for), so that the first scroll up always had to wait. Channels
+    /// only clicked through ask for nothing more.
+    pub(crate) fn look_ahead(self: &Rc<Self>, channel_id: Snowflake) {
+        let app = Rc::downgrade(self);
+        glib::timeout_add_local_once(std::time::Duration::from_secs(1), move || {
+            let Some(app) = app.upgrade() else { return };
+            let adjustment = app.messages_scroll.vadjustment();
+            {
+                let mut chat = app.chat.borrow_mut();
+                let still = chat.channel == Some(channel_id) && !chat.rows.is_empty() && !chat.ahead;
+                if !still || !chat.at_bottom || adjustment.value() >= prefetch_distance(adjustment.page_size()) {
+                    return;
+                }
+                chat.ahead = true;
+                // Rows of the first page still being built: after those.
+                chat.older_wanted = chat.building_older;
+            }
+            app.queue_load_older();
+        });
     }
 
     /// Builds the rows of up to `most` of the messages the store has from
@@ -1519,7 +1561,8 @@ impl AppState {
             // for nothing more).
             let adjustment = app.messages_scroll.vadjustment();
             let wanted = std::mem::take(&mut app.chat.borrow_mut().older_wanted);
-            if (wanted || (go_on && any.get())) && adjustment.value() < prefetch_distance(adjustment.page_size()) {
+            let unscrolled = app.chat.borrow().ahead;
+            if (wanted || (go_on && any.get() && !unscrolled)) && adjustment.value() < prefetch_distance(adjustment.page_size()) {
                 app.queue_load_older();
             }
             glib::ControlFlow::Break
@@ -1643,23 +1686,31 @@ impl AppState {
         self.sync_history_spinner();
     }
 
-    /// Shows the loading spinner while older messages load and the view is
-    /// within a screen of the top (loading starts sooner, out of sight).
+    /// Shows the loading spinner while older messages load and the view is at
+    /// the top, with nothing more to see (loading starts sooner, unseen).
     pub(crate) fn sync_history_spinner(&self) {
         let adjustment = self.messages_scroll.vadjustment();
-        let near_top = adjustment.value() < adjustment.page_size();
+        let at_top = adjustment.value() < 60.0 && !self.chat.borrow().ahead;
         let (loading, over_messages) = {
             let chat = self.chat.borrow();
             (chat.history_loading, !chat.rows.is_empty())
         };
         // An empty chat may have no size yet, to be near the top of.
-        let show = loading && (near_top || !over_messages);
-        // On a disc of its own where messages are behind it.
-        if over_messages {
+        let show = loading && (at_top || !over_messages);
+        // Older messages come in at the top, so it is there, below the bar of
+        // what is new, on a disc of its own as messages are behind it. In the
+        // middle only where there is nothing else to see.
+        let (place, room) = if over_messages {
             self.history_spinner.add_css_class("kc-loader-over");
+            let bar = &self.new_messages.bar;
+            let bar = if bar.is_visible() { bar.measure(gtk::Orientation::Vertical, -1).1 } else { 0 };
+            (gtk::Align::Start, bar + 12)
         } else {
             self.history_spinner.remove_css_class("kc-loader-over");
-        }
+            (gtk::Align::Center, 0)
+        };
+        self.history_spinner.set_valign(place);
+        self.history_spinner.set_margin_top(room);
         if self.history_spinner.is_visible() != show {
             self.history_spinner.set_visible(show);
         }

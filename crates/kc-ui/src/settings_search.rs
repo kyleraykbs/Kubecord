@@ -18,7 +18,8 @@ use libadwaita as adw;
 use libadwaita::prelude::*;
 
 /// Everyday words, and what the settings call the same thing.
-pub(crate) const SYNONYMS: [(&str, &[&str]); 45] = [
+pub(crate) const SYNONYMS: [(&str, &[&str]); 46] = [
+    ("ocr", &["captions"]),
     ("mic", &["microphone"]),
     ("microphone", &["mic"]),
     ("headphones", &["speaker"]),

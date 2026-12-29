@@ -1636,7 +1636,7 @@ mod tests {
                 |_| Ok(()),
             )
             .unwrap();
-            let first = rx.recv_timeout(Duration::from_secs(5));
+            let first = rx.recv_timeout(Duration::from_secs(300));
             drop(source);
             assert!(
                 first.is_ok(),
@@ -1673,16 +1673,17 @@ mod tests {
             )
             .unwrap();
             source.set_keyframe_gap(gap);
-            std::thread::sleep(Duration::from_millis(3600));
+            let began = Instant::now();
+            let wanted = if gap.is_zero() { 1 } else { 4 };
+            crate::until(|| keyframes.load(Ordering::Relaxed) >= wanted);
+            // And no more than that come.
+            std::thread::sleep(Duration::from_millis(3600).saturating_sub(began.elapsed()));
             drop(source);
-            keyframes.load(Ordering::Relaxed)
+            (keyframes.load(Ordering::Relaxed), began.elapsed().as_secs() as usize)
         };
-        assert_eq!(count(Duration::ZERO), 1);
-        let with_gap = count(Duration::from_secs(1));
-        assert!(
-            (3..=5).contains(&with_gap),
-            "expected about four, got {with_gap}"
-        );
+        assert_eq!(count(Duration::ZERO).0, 1);
+        let (with_gap, seconds) = count(Duration::from_secs(1));
+        assert!((4..=seconds + 2).contains(&with_gap), "expected one a second, got {with_gap} in {seconds} s");
     }
 
     /// What a screen picture arrives as and what is encoded, colour range
@@ -1703,7 +1704,7 @@ mod tests {
                 .unwrap();
         // Known once pictures flow, which takes a while on a busy computer.
         let mut formats = capture_formats(&source.pipeline);
-        for _ in 0..100 {
+        for _ in 0..3000 {
             if formats.0 != "unknown" && formats.1 != "unknown" {
                 break;
             }
@@ -1746,6 +1747,33 @@ mod tests {
         assert_eq!(framerate_level(0.25, Framerate), 0.5);
     }
 
+    /// How far apart in ms the frames of a running capture are meant to be
+    /// shown: their own times, which are the same however slowly a busy
+    /// computer makes them (and leaves some out, hence the least).
+    struct Apart(Arc<Mutex<Vec<u64>>>);
+
+    impl Apart {
+        fn of(source: &VideoSource) -> Self {
+            let times = Arc::new(Mutex::new(Vec::new()));
+            let seen = times.clone();
+            let pad = source.pipeline.by_name("sink").unwrap().static_pad("sink").unwrap();
+            pad.add_probe(gst::PadProbeType::BUFFER, move |_, info| {
+                if let Some(at) = info.buffer().and_then(|buffer| buffer.pts()) {
+                    seen.lock().unwrap().push(at.mseconds());
+                }
+                gst::PadProbeReturn::Ok
+            });
+            Self(times)
+        }
+
+        /// Of the next thirty frames.
+        fn next(&self) -> u64 {
+            self.0.lock().unwrap().clear();
+            assert!(crate::until(|| self.0.lock().unwrap().len() > 30), "the frames stopped");
+            self.0.lock().unwrap().windows(2).map(|pair| pair[1].saturating_sub(pair[0])).min().unwrap()
+        }
+    }
+
     /// The framerate of a running capture drops and comes back as the
     /// network reports go, and frames keep coming throughout.
     #[test]
@@ -1780,35 +1808,25 @@ mod tests {
         )
         .unwrap();
         source.adapt(&settings, None);
-        let count = |seconds: u64| {
-            std::thread::sleep(Duration::from_millis(600));
-            frames.lock().unwrap().clear();
-            std::thread::sleep(Duration::from_secs(seconds));
-            let frames = frames.lock().unwrap();
-            (
-                frames.len() as u64 / seconds,
-                frames.last().copied().unwrap_or(0),
-            )
-        };
-        let (full, full_ms) = count(2);
+        let apart = Apart::of(&source);
+        let said = |ms: u32| crate::until(|| frames.lock().unwrap().last() == Some(&ms));
+        let (full_said, full) = (said(33), apart.next());
         // Heavy loss: the first report takes it two steps down, to 20. More
         // reports change nothing yet: changes are spaced out, since each
         // one costs a keyframe.
         for _ in 0..30 {
             source.network_report(Report { sent: 1000, lost: 100, ..Report::default() });
         }
-        let (low, low_ms) = count(2);
+        let (low_said, low) = (said(50), apart.next());
         drop(source);
         assert!(
-            (27..=32).contains(&full),
-            "expected about 30 fps, got {full} (hardware: {hardware})"
+            full_said && (31..=36).contains(&full),
+            "expected 30 fps, got a frame every {full} ms (hardware: {hardware})"
         );
-        assert_eq!(full_ms, 33);
         assert!(
-            (18..=22).contains(&low),
-            "expected about 20 fps, got {low} (hardware: {hardware})"
+            low_said && (46..=54).contains(&low),
+            "expected 20 fps, got a frame every {low} ms (hardware: {hardware})"
         );
-        assert_eq!(low_ms, 50);
     }
 
     /// Size, framerate and bitrate change while the capture runs, and the
@@ -1841,8 +1859,8 @@ mod tests {
             )
             .unwrap();
             source.adapt(&settings, None);
-            std::thread::sleep(Duration::from_millis(1500));
-            assert!(!frames.lock().unwrap().is_empty());
+            let apart = Apart::of(&source);
+            assert!(crate::until(|| frames.lock().unwrap().len() > 10));
             source.retune(&VideoSettings {
                 width: 854,
                 height: 480,
@@ -1850,28 +1868,27 @@ mod tests {
                 bitrate_kbps: 1000,
                 ..settings
             });
-            std::thread::sleep(Duration::from_millis(1000));
+            let size = || {
+                let caps = source.pipeline.by_name("sink")?.static_pad("sink")?.current_caps()?;
+                let encoded = caps.structure(0)?;
+                Some((encoded.get::<i32>("width").ok()?, encoded.get::<i32>("height").ok()?))
+            };
+            crate::until(|| size() == Some((854, 480)));
+            let size = size();
+            // Past those made at the old framerate.
+            apart.next();
             frames.lock().unwrap().clear();
             source.force_keyframe();
-            std::thread::sleep(Duration::from_secs(2));
+            let apart = apart.next();
             let failure = source.failed();
-            let caps = source
-                .pipeline
-                .by_name("sink")
-                .and_then(|sink| sink.static_pad("sink"))
-                .and_then(|pad| pad.current_caps())
-                .unwrap();
-            let encoded = caps.structure(0).unwrap();
-            let size = (encoded.get::<i32>("width").unwrap(), encoded.get::<i32>("height").unwrap());
             drop(source);
             let frames = frames.lock().unwrap();
             assert!(failure.is_none(), "{failure:?} (hardware: {hardware})");
             assert!(
-                (26..=34).contains(&frames.len()),
-                "{} frames in 2 s at 15 fps (hardware: {hardware})",
-                frames.len()
+                (62..=71).contains(&apart),
+                "expected 15 fps, got a frame every {apart} ms (hardware: {hardware})"
             );
-            assert_eq!(size, (854, 480), "hardware: {hardware}");
+            assert_eq!(size, Some((854, 480)), "hardware: {hardware}");
             assert!(frames.iter().any(|frame| is_keyframe(frame)));
         }
     }
@@ -1924,7 +1941,7 @@ mod tests {
             let wanted = frames.lock().unwrap().len() + more;
             let began = Instant::now();
             std::thread::sleep(Duration::from_secs(secs));
-            while frames.lock().unwrap().len() < wanted && began.elapsed() < Duration::from_secs(30) {
+            while frames.lock().unwrap().len() < wanted && began.elapsed() < Duration::from_secs(300) {
                 std::thread::sleep(Duration::from_millis(20));
             }
             frames.lock().unwrap().clone()
@@ -2126,7 +2143,7 @@ mod tests {
                 .unwrap();
         assert_eq!(source.quiet_for(), None);
         // Starting takes longer on a busy computer.
-        let until = Instant::now() + Duration::from_secs(60);
+        let until = Instant::now() + Duration::from_secs(300);
         let wait = |quiet: &dyn Fn(Duration) -> bool| {
             while !source.quiet_for().is_some_and(quiet) {
                 assert!(Instant::now() < until, "{:?}", source.quiet_for());
@@ -2173,7 +2190,7 @@ mod tests {
                 std::thread::sleep(Duration::from_millis(20));
                 let now = *sent.lock().unwrap();
                 let passed = (now.0 - from.0, now.1 - from.1);
-                if (began.elapsed() >= least && passed.1 >= frames) || began.elapsed() > Duration::from_secs(30) {
+                if (began.elapsed() >= least && passed.1 >= frames) || began.elapsed() > Duration::from_secs(300) {
                     return passed;
                 }
             }

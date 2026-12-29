@@ -1102,15 +1102,7 @@ impl AppState {
         let (app, store, id) = (self.clone(), store.clone(), Snowflake::new(guild));
         glib::spawn_future_local(async move {
             // However long a busy computer takes; only never is a fault.
-            let until = async |what: &dyn Fn() -> bool| {
-                for _ in 0..600 {
-                    if what() {
-                        return true;
-                    }
-                    glib::timeout_future(Duration::from_millis(50)).await;
-                }
-                false
-            };
+            use crate::steady::until;
             let mut faults = 0;
             let mut check = |what: &str, good: bool| {
                 faults += u32::from(!good);

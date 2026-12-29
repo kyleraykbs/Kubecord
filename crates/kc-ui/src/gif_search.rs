@@ -321,6 +321,25 @@ pub(crate) fn set_caption(gif: &Gif, caption: String) {
     change(gif, |known| known.caption = Some(caption));
 }
 
+/// How many GIFs were looked at for writing.
+pub(crate) fn captions_read() -> usize {
+    with(|known| known.values().filter(|known| known.caption.is_some()).count())
+}
+
+/// Forgets the writing read in every GIF, and nothing else.
+pub(crate) fn clear_captions() {
+    with(forget_captions);
+    TEXTS.take();
+    save_now();
+}
+
+fn forget_captions(known: &mut HashMap<String, Known>) {
+    known.retain(|_, known| {
+        known.caption = None;
+        *known != Known::default()
+    });
+}
+
 /// `gif` was starred or sent out of a search for `query`.
 pub(crate) fn found_by(gif: &Gif, query: &str) {
     let query = query.trim().to_lowercase();
@@ -388,6 +407,15 @@ mod tests {
         assert_eq!(link_words("https://cdn.discordapp.com/attachments/1/2/image0.gif?ex=6b02&hm=cafe"), Vec::<String>::new());
         assert_eq!(link_words("https://cdn.discordapp.com/attachments/1/2/creakingwumpus.gif?ex=1"), ["creakingwumpus"]);
         assert_eq!(link_words("https://tenor.com"), Vec::<String>::new());
+    }
+
+    #[test]
+    fn clearing_captions_keeps_your_own_words() {
+        let read = Known { caption: Some("it works".to_owned()), ..Known::default() };
+        let named = Known { words: "happy".to_owned(), sent: 2, ..read.clone() };
+        let mut known = HashMap::from([("a".to_owned(), read), ("b".to_owned(), named.clone())]);
+        forget_captions(&mut known);
+        assert_eq!(known, HashMap::from([("b".to_owned(), Known { caption: None, ..named })]));
     }
 
     #[test]

@@ -491,7 +491,7 @@ mod tests {
             .unwrap();
         pipeline.set_state(gst::State::Playing).unwrap();
         let mut samples: Vec<i16> = Vec::new();
-        while let Some(sample) = sink.try_pull_sample(gst::ClockTime::from_seconds(5)) {
+        while let Some(sample) = sink.try_pull_sample(gst::ClockTime::from_seconds(120)) {
             let buffer = sample.buffer().unwrap();
             let map = buffer.map_readable().unwrap();
             samples.extend(map.as_slice().as_chunks::<2>().0.iter().map(|b| i16::from_le_bytes(*b)));
@@ -534,7 +534,7 @@ mod tests {
         }
         source.end_of_stream().unwrap();
         let mut samples: Vec<i16> = Vec::new();
-        while let Some(sample) = sink.try_pull_sample(gst::ClockTime::from_seconds(5)) {
+        while let Some(sample) = sink.try_pull_sample(gst::ClockTime::from_seconds(120)) {
             let map = sample.buffer().unwrap().map_readable().unwrap();
             samples.extend(map.as_slice().as_chunks::<2>().0.iter().map(|b| i16::from_le_bytes(*b)));
         }
@@ -628,7 +628,7 @@ mod tests {
             .unwrap();
         pipeline.set_state(gst::State::Playing).unwrap();
         let mut samples: Vec<i16> = Vec::new();
-        while let Some(sample) = sink.try_pull_sample(gst::ClockTime::from_seconds(5)) {
+        while let Some(sample) = sink.try_pull_sample(gst::ClockTime::from_seconds(120)) {
             let buffer = sample.buffer().unwrap();
             let map = buffer.map_readable().unwrap();
             samples.extend(map.as_slice().as_chunks::<2>().0.iter().map(|b| i16::from_le_bytes(*b)));

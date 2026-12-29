@@ -207,13 +207,7 @@ mod tests {
         let window = gtk::Window::new();
         window.set_child(Some(&stack));
         window.present();
-        let run = || {
-            let until = std::time::Instant::now() + std::time::Duration::from_millis(150);
-            while std::time::Instant::now() < until {
-                while glib::MainContext::default().iteration(false) {}
-                std::thread::sleep(std::time::Duration::from_millis(4));
-            }
-        };
+        let run = || crate::steady::run(150);
         run();
         stack.add_above(&oldest);
         run();

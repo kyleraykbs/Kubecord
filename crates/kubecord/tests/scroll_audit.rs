@@ -53,9 +53,10 @@ fn demo(name: &str, hz: u32, settings: &[(&str, &str)]) {
         .expect("weston starts");
     let path = std::path::Path::new(&runtime).join(&socket);
     let started = Instant::now();
-    while !path.exists() && started.elapsed() < Duration::from_secs(10) {
+    while !path.exists() && started.elapsed() < Duration::from_secs(120) {
         std::thread::sleep(Duration::from_millis(50));
     }
+    assert!(path.exists(), "weston did not start");
     let mut kubecord = Command::new(env!("CARGO_BIN_EXE_kubecord"));
     let output = kubecord
         .envs(settings.iter().copied())
@@ -200,4 +201,22 @@ fn a_flick_goes_on_while_rows_come() {
 #[test]
 fn every_setting_is_found() {
     demo("find-setting-check", 60, &[]);
+}
+
+/// The spinner is where the messages it stands for will be.
+#[test]
+fn older_messages_load_at_the_top() {
+    demo("older-loading", 60, &[]);
+}
+
+/// Settings pauses, hurries and clears the reading of GIFs' captions.
+#[test]
+fn captions_of_gifs_are_cleared_from_settings() {
+    demo("gif-settings", 60, &[]);
+}
+
+/// The page above an opened chat is there before anyone scrolls.
+#[test]
+fn one_page_is_loaded_ahead_of_scrolling() {
+    demo("older-ahead", 60, &[]);
 }

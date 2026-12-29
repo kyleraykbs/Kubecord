@@ -518,13 +518,7 @@ mod tests {
         assert_eq!(last, FASTEST);
     }
 
-    fn run(ms: u64) {
-        let until = std::time::Instant::now() + std::time::Duration::from_millis(ms);
-        while std::time::Instant::now() < until {
-            while glib::MainContext::default().iteration(false) {}
-            std::thread::sleep(std::time::Duration::from_millis(4));
-        }
-    }
+    use crate::steady::{run, run_until};
 
     /// A window with a long list, scrolled some way down.
     fn bench() -> Option<(gtk::Window, gtk::ScrolledWindow, gtk::Box)> {
@@ -576,18 +570,19 @@ mod tests {
         assert!(!going_up(&scroll));
         pointer_at(-1000.0);
         assert!(going_up(&scroll));
-        run(200);
+        run_until(|| value() < 1900.0);
         let up = value();
         assert!(up < 1900.0, "did not go up: {up}");
         pointer_at(5000.0);
-        run(200);
+        run_until(|| value() > up + 100.0);
         assert!(value() > up + 100.0, "did not go down: {} from {up}", value());
         stop();
         over(&window, &scroll);
 
         // To the very top and no further, then the view goes away.
         assert!(drive(&scroll, -2000.0));
-        run(1500);
+        run_until(|| value() == 0.0);
+        run(150);
         assert_eq!(value(), 0.0);
         window.set_child(None::<&gtk::Widget>);
         assert!(travelled(&scroll).is_none(), "outlived its view");
@@ -631,12 +626,7 @@ mod tests {
         run(300);
         assert!(drive(&scroll, 200.0));
         // Its first frame can take a while on a busy machine.
-        for _ in 0..30 {
-            run(100);
-            if travelled(&scroll).is_some_and(|by| by > 0.0) {
-                break;
-            }
-        }
+        run_until(|| travelled(&scroll).is_some_and(|by| by > 0.0));
         assert!(travelled(&scroll).is_some_and(|by| by > 0.0));
         let dialog = adw::Dialog::new();
         dialog.set_child(Some(&gtk::Label::new(Some("Opened by itself"))));

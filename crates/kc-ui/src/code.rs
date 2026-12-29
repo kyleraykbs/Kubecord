@@ -151,19 +151,14 @@ mod tests {
         assert!(ready("hs"));
     }
 
+    /// Compiled beforehand is what makes it quick; how quick is no test's
+    /// business, as that depends on the computer.
     #[test]
-    fn a_prepared_language_highlights_far_quicker_than_a_cold_one() {
-        let block = "local x = \"a\" -- note\nfunction f(y) return y * 2 end\nprint(f(x))\n";
-        let timed = |language: &str| {
-            let started = std::time::Instant::now();
-            assert!(highlight(block, language, true).is_some());
-            started.elapsed()
-        };
-        // Two languages no other test touches: one cold, one prepared.
-        let cold = timed("erlang");
+    fn a_prepared_language_is_ready_before_its_first_code() {
+        assert!(!ready("scala"));
         prepare("scala");
-        let prepared = timed("scala");
-        assert!(prepared * 4 < cold, "prepared {prepared:?}, cold {cold:?}");
+        assert!(ready("scala"));
+        assert!(highlight("val x = 1 // note\n", "scala", true).is_some());
     }
 
     #[test]

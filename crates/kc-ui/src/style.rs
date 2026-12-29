@@ -1586,6 +1586,10 @@ button.kc-ring-button:active {
 .kc-gif-pause:hover {
     background-color: alpha(@window_fg_color, 0.18);
 }
+.kc-gif-pause:checked {
+    background-color: @accent_bg_color;
+    color: @accent_fg_color;
+}
 /* A text view puts a picture's bottom on the text's baseline, and the line
    grew by what was taller than its letters. This one reaches under the
    baseline as far as letters do. */

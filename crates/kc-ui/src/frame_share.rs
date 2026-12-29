@@ -118,8 +118,8 @@ mod tests {
     #[test]
     fn loaders_share_one_frame() {
         // Long frames, so that none ends during the test.
-        FRAME.set(Some(Frame { began: Instant::now(), interval: Duration::from_secs(10), spent: Duration::ZERO }));
-        let share = Duration::from_millis(3500);
+        FRAME.set(Some(Frame { began: Instant::now(), interval: Duration::from_secs(10_000), spent: Duration::ZERO }));
+        let share = Duration::from_secs(3500);
         assert!(turn(AT_60).may_take <= share);
         spend(share - 2 * MS);
         assert!(turn(AT_60).may_take <= 2 * MS, "only what is left");

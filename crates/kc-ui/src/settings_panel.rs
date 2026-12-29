@@ -1118,6 +1118,7 @@ impl AppState {
         });
         gifs.add(&unfocused);
         page.append(&gifs);
+        page.append(&self.gif_search_group());
 
         let emoji = adw::PreferencesGroup::new();
         emoji.set_title("Emoji");
@@ -1144,6 +1145,62 @@ impl AppState {
 
         page.append(&self.spelling_group());
         page
+    }
+
+    /// Reading the writing in favourite GIFs, so that a search finds them.
+    fn gif_search_group(self: &Rc<Self>) -> adw::PreferencesGroup {
+        let group = adw::PreferencesGroup::new();
+        group.set_title("GIF Search");
+        let read = adw::SwitchRow::new();
+        read.set_title("Read Captions in Favorite GIFs");
+        mark_declared(&read, "gif_captions_paused");
+        read.set_subtitle(
+            "So that searching your favorites finds what a GIF says. Each is read once, on this computer, while the GIF menu is open. Off is the same as Pause there.",
+        );
+        read.set_subtitle_lines(0);
+        read.set_active(!self.capture.borrow().gif_captions_paused);
+        let app = self.clone();
+        read.connect_active_notify(move |row| app.pause_gif_captions(!row.is_active()));
+        group.add(&read);
+
+        let fast = adw::SwitchRow::new();
+        fast.set_title("Read Captions Faster");
+        mark_declared(&fast, "gif_captions_fast");
+        fast.set_subtitle("Many at once, on all of your processor, until all are read. Your computer may slow down meanwhile.");
+        fast.set_subtitle_lines(0);
+        fast.set_active(self.capture.borrow().gif_captions_fast);
+        let app = self.clone();
+        fast.connect_active_notify(move |row| app.hurry_gif_captions(row.is_active()));
+        group.add(&fast);
+
+        let kept = adw::ActionRow::new();
+        kept.set_title("Captions Read");
+        kept.set_subtitle_lines(0);
+        let clear = gtk::Button::with_label("Clear Captions");
+        clear.set_valign(gtk::Align::Center);
+        let show = {
+            let (kept, clear) = (kept.downgrade(), clear.downgrade());
+            move || {
+                let Some((kept, clear)) = kept.upgrade().zip(clear.upgrade()) else { return };
+                let read = crate::gif_search::captions_read();
+                let gifs = if read == 1 { "GIF" } else { "GIFs" };
+                kept.set_subtitle(&format!("{read} {gifs}. Once cleared, they are read again the next time the GIF menu is open. Words you gave a GIF yourself stay."));
+                clear.set_sensitive(read > 0);
+            }
+        };
+        let shown = show.clone();
+        kept.connect_map(move |_| shown());
+        let app = Rc::downgrade(self);
+        clear.connect_clicked(move |_| {
+            crate::gif_captions::clear();
+            if let Some(app) = app.upgrade() {
+                app.gif_captions_changed();
+            }
+            show();
+        });
+        kept.add_suffix(&clear);
+        group.add(&kept);
+        group
     }
 
     /// The spell-check toggle and the manager for words added to the dictionary.

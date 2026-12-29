@@ -413,9 +413,9 @@ mod tests {
         assert_eq!(fitting(0.75, Some((700, 400)), small), 0.75);
     }
 
-    /// Waits until `done`, for two seconds at most.
+    /// Waits until `done`, however long a slow computer takes.
     fn wait(done: impl Fn() -> bool) -> bool {
-        let end = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(120);
         while !done() && std::time::Instant::now() < end {
             glib::MainContext::default().iteration(false);
             std::thread::sleep(std::time::Duration::from_millis(2));

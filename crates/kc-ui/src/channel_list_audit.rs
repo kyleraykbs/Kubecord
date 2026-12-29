@@ -150,16 +150,12 @@ impl AppState {
             ];
             let settled = || async {
                 layout.set((None, Duration::ZERO));
-                glib::timeout_future(Duration::from_millis(250)).await;
+                crate::steady::wait(250).await;
+                // Its rows come a few each frame, later on a busy computer.
+                crate::steady::until(|| !app.guild_rows_left.get()).await;
+                crate::steady::wait(50).await;
                 layout.get().1
             };
-            // Its rows come a few each frame, later on a busy computer.
-            for _ in 0..80 {
-                if !app.guild_rows_left.get() {
-                    break;
-                }
-                settled().await;
-            }
             settled().await;
             for (what, change, most) in &changes {
                 let before = rows(&app.channel_box);
@@ -176,10 +172,7 @@ impl AppState {
                 let began = Instant::now();
                 app.render_channels();
                 let whole = began.elapsed();
-                let mut whole_laid_out = settled().await;
-                while app.guild_rows_left.get() && began.elapsed() < Duration::from_secs(20) {
-                    whole_laid_out = whole_laid_out.max(settled().await);
-                }
+                let whole_laid_out = settled().await;
                 let wanted = drawn(&app.channel_box);
                 let ms = |took: Duration| took.as_secs_f64() * 1000.0;
                 eprintln!(

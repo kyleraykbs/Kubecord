@@ -252,6 +252,11 @@ const OWN_ICONS: &[(&str, &str)] = &[
         "kc-send-symbolic",
         r##"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16"><path fill="#2e3436" d="M1.500 1.500L15.500 8 1.500 14.500 3.300 9 10 8 3.300 7z"/></svg>"##,
     ),
+    // Fast forward: the captions of GIFs read many at once.
+    (
+        "kc-fast-symbolic",
+        r##"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16"><g fill="#2e3436"><path d="M1.500 3L8.500 8 1.500 13z"/><path d="M8 3L15 8 8 13z"/></g></svg>"##,
+    ),
     // Two ticks: the rail's Read All button (Settings → Features).
     (
         "kc-read-all-symbolic",
@@ -802,13 +807,7 @@ mod click_feedback_tests {
         let button = gtk::Button::with_label("Ada");
         window.set_child(Some(&button));
         window.present();
-        let settle = || {
-            let until = std::time::Instant::now() + std::time::Duration::from_millis(300);
-            while std::time::Instant::now() < until {
-                while glib::MainContext::default().iteration(false) {}
-                std::thread::sleep(std::time::Duration::from_millis(4));
-            }
-        };
+        let settle = || crate::steady::run(300);
         settle();
         let clock = window.frame_clock().expect("a frame clock");
         let painted = Rc::new(Cell::new(0));
@@ -873,11 +872,9 @@ mod click_feedback_tests {
             });
             fill(&list, &shown, total);
             window.present();
-            let until = std::time::Instant::now() + std::time::Duration::from_secs(3);
-            while std::time::Instant::now() < until {
-                while glib::MainContext::default().iteration(false) {}
-                std::thread::sleep(std::time::Duration::from_millis(5));
-            }
+            crate::steady::run_until(|| list.observe_children().n_items() >= least);
+            // And no more than that come.
+            crate::steady::run(1000);
             let count = list.observe_children().n_items();
             assert!((least..=most).contains(&count), "{count} of {total} rows");
             window.destroy();

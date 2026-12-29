@@ -3,7 +3,6 @@
 //! in a list that was there whole, never back, and never past what is made.
 
 use std::rc::Rc;
-use std::time::Duration;
 
 use gtk::glib;
 use gtk::prelude::*;
@@ -58,7 +57,7 @@ impl AppState {
         let app = self.clone();
         let statuses = store.clone();
         glib::spawn_future_local(async move {
-            let wait = |ms| glib::timeout_future(Duration::from_millis(ms));
+            let wait = crate::steady::wait;
             wait(2500).await;
             let mut faults = 0;
             for (what, list) in [("DMs", app.channel_box.clone()), ("friends", app.friends_box.clone())] {
@@ -82,6 +81,7 @@ impl AppState {
                         app.render_friends();
                         wait(50).await;
                     }
+                    crate::steady::at_rest(|| at.value()).await;
                     at.disconnect(handler);
                     let wanted = reach(speed).min(at.upper() - at.page_size());
                     let good = (at.value() - wanted).abs() < 30.0 && back.get().1 < 1.0;

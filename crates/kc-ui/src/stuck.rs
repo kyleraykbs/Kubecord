@@ -7,6 +7,7 @@
 
 use std::ffi::{CStr, c_int, c_void};
 use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicUsize, Ordering};
+use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 const DEPTH: usize = 64;
@@ -16,6 +17,10 @@ const OWN: usize = 2;
 static FRAMES: [AtomicPtr<c_void>; DEPTH] = [const { AtomicPtr::new(std::ptr::null_mut()) }; DEPTH];
 static COUNT: AtomicUsize = AtomicUsize::new(0);
 static ASKED: AtomicBool = AtomicBool::new(false);
+/// Which thread is asked: a late answer of another is none.
+static WHO: AtomicUsize = AtomicUsize::new(0);
+/// There is room for one answer: one asks at a time.
+static ASKING: Mutex<()> = Mutex::new(());
 
 unsafe extern "C" {
     fn backtrace(frames: *mut *mut c_void, most: c_int) -> c_int;
@@ -26,6 +31,10 @@ fn signal() -> c_int {
 }
 
 extern "C" fn answer(_: c_int) {
+    // SAFETY: only names this thread.
+    if WHO.load(Ordering::Acquire) != unsafe { libc::pthread_self() } as usize {
+        return;
+    }
     // Once for each time asked, whoever sends the signal.
     if !ASKED.swap(false, Ordering::Acquire) {
         return;
@@ -67,7 +76,9 @@ impl Thread {
 
     /// The functions it is in now, the innermost first.
     pub(crate) fn place(self) -> Option<String> {
+        let _alone = ASKING.lock().unwrap_or_else(PoisonError::into_inner);
         COUNT.store(0, Ordering::Relaxed);
+        WHO.store(self.0 as usize, Ordering::Release);
         ASKED.store(true, Ordering::Release);
         // SAFETY: the thread lives as long as the program.
         if unsafe { libc::pthread_kill(self.0, signal()) } != 0 {
@@ -114,13 +125,21 @@ mod tests {
         let (tell, told) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             tell.send(Thread::this().0 as usize).unwrap();
-            std::thread::sleep(Duration::from_secs(5));
+            std::thread::sleep(Duration::from_secs(3600));
         });
         let thread = Thread(told.recv().unwrap() as libc::pthread_t);
-        std::thread::sleep(Duration::from_millis(50));
-        for _ in 0..3 {
-            let place = thread.place().unwrap();
-            assert!(place.contains("nanosleep"), "{place}");
+        // A busy computer takes a while to put it to sleep, and to answer.
+        let mut said = Vec::new();
+        for _ in 0..6000 {
+            let place = thread.place().unwrap_or_default();
+            if place.contains("nanosleep") {
+                said.push(place);
+            }
+            if said.len() == 3 {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
         }
+        panic!("{said:?}, last {:?}", thread.place());
     }
 }

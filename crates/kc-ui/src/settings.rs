@@ -287,6 +287,8 @@ pub struct CapturePreferences {
     pub new_server_popup: bool,
     /// The captions of favourite GIFs are not read until this is off again.
     pub gif_captions_paused: bool,
+    /// They are read many at once, on every core.
+    pub gif_captions_fast: bool,
     /// Alert when a device you have not seen logs in to the account.
     pub new_device_alerts: bool,
     /// Open pictures, videos and GIFs over the window (dimmed behind),
@@ -550,6 +552,7 @@ impl Default for CapturePreferences {
             new_server_mobile_push: false,
             new_server_popup: true,
             gif_captions_paused: false,
+            gif_captions_fast: false,
             new_device_alerts: true,
             media_in_window: true,
             mini_player: true,

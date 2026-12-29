@@ -12,7 +12,7 @@ pub const PREVIEW_WIDTH: u32 = 512;
 pub const PREVIEW_HEIGHT: u32 = 288;
 
 /// The longest a single frame may take to decode and encode.
-const TIMEOUT: gst::ClockTime = gst::ClockTime::from_seconds(5);
+const TIMEOUT: gst::ClockTime = gst::ClockTime::from_seconds(crate::patience(5).as_secs());
 
 /// Decodes one H.264 keyframe (an Annex-B access unit carrying its SPS and
 /// PPS) into a [`PREVIEW_WIDTH`]×[`PREVIEW_HEIGHT`] JPEG, letterboxed when

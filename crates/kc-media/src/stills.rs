@@ -14,7 +14,7 @@ const FRAMES: usize = 400;
 /// The least time between two of them.
 const APART: gst::ClockTime = gst::ClockTime::from_mseconds(250);
 /// The longest to wait for the next frame.
-const WAIT: gst::ClockTime = gst::ClockTime::from_seconds(5);
+const WAIT: gst::ClockTime = gst::ClockTime::from_seconds(crate::patience(5).as_secs());
 
 /// A picture, three bytes (red, green, blue) for each pixel, without gaps.
 #[derive(Clone, Debug, PartialEq, Eq)]

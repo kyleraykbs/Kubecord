@@ -37,7 +37,7 @@ mod tests {
         for n in 0..50 {
             super::write_later(path.clone(), n.to_string());
         }
-        let done = (0..200).any(|_| {
+        let done = (0..12_000).any(|_| {
             std::thread::sleep(std::time::Duration::from_millis(10));
             std::fs::read_to_string(&path).is_ok_and(|text| text == "49")
         });

@@ -1047,7 +1047,7 @@ mod tests {
                 .unwrap();
             let sound = kc_media::sound::play_on(&dir.join("discord").join(file), 0.5, false, sink).unwrap();
             let started = std::time::Instant::now();
-            while !sound.finished() && started.elapsed() < std::time::Duration::from_secs(10) {
+            while !sound.finished() && started.elapsed() < std::time::Duration::from_secs(120) {
                 std::thread::sleep(std::time::Duration::from_millis(20));
             }
             assert!(sound.played(), "{name}");

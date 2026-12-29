@@ -2318,17 +2318,23 @@ impl AppState {
         crate::gif_captions::set_paused(self.capture.borrow().gif_captions_paused);
         let app = Rc::downgrade(self);
         pause.connect_clicked(move |_| {
-            let Some(app) = app.upgrade() else { return };
-            let paused = !crate::gif_captions::paused();
-            crate::gif_captions::set_paused(paused);
-            app.update_prefs(|prefs| prefs.gif_captions_paused = paused);
-            app.read_more_gifs();
-            GIF_NONE.with_borrow(|none| {
-                if let Some(none) = none {
-                    none.set_text(no_gif_text());
-                }
-            });
+            if let Some(app) = app.upgrade() {
+                app.pause_gif_captions(!crate::gif_captions::paused());
+            }
         });
+        let fast = crate::widgets::toggle_icon_button(crate::widgets::first_icon(&["kc-fast-symbolic", "media-seek-forward-symbolic"]), "Faster");
+        fast.add_css_class("kc-gif-pause");
+        fast.set_valign(gtk::Align::Center);
+        crate::gif_captions::set_fast(self.capture.borrow().gif_captions_fast);
+        fast.set_active(crate::gif_captions::fast());
+        fast.set_tooltip_text(Some(fast_text(fast.is_active())));
+        let app = Rc::downgrade(self);
+        fast.connect_toggled(move |button| {
+            if let Some(app) = app.upgrade() {
+                app.hurry_gif_captions(button.is_active());
+            }
+        });
+        line.append(&fast);
         line.append(&pause);
         reading.append(&line);
         let progress = gtk::ProgressBar::new();
@@ -2338,7 +2344,7 @@ impl AppState {
         // Over the grid's foot: nothing moves as it comes and goes.
         reading.add_css_class("kc-gif-reading");
         reading.set_valign(gtk::Align::End);
-        GIF_READING.set(Some(GifReading { row: reading.clone(), turning, text: progress_text, pause, progress }));
+        GIF_READING.set(Some(GifReading { row: reading.clone(), turning, text: progress_text, pause, fast, progress }));
         let app = Rc::downgrade(self);
         crate::gif_captions::watch(move |gif| {
             if let Some(app) = app.upgrade() {
@@ -2690,7 +2696,7 @@ impl AppState {
     /// Has the caption of `gif` read, from the file it plays from.
     fn read_gif(self: &Rc<Self>, gif: &kc_http::Gif) {
         let media = if gif.src.is_empty() { &gif.gif_src } else { &gif.src };
-        if media.is_empty() || crate::gif_captions::paused() || !crate::gif_captions::unread(gif) {
+        if media.is_empty() || crate::gif_captions::paused() || !crate::gif_captions::unread(gif) || !crate::gif_captions::take(gif) {
             return;
         }
         let read = gif.clone();
@@ -2701,23 +2707,60 @@ impl AppState {
         });
     }
 
+    /// Stops reading captions, or goes on: from the picker or Settings.
+    pub(crate) fn pause_gif_captions(self: &Rc<Self>, paused: bool) {
+        crate::gif_captions::set_paused(paused);
+        self.update_prefs(|prefs| prefs.gif_captions_paused = paused);
+        self.gif_captions_changed();
+    }
+
+    /// Reads many captions at once, or one: from the picker or Settings.
+    pub(crate) fn hurry_gif_captions(self: &Rc<Self>, fast: bool) {
+        if crate::gif_captions::fast() == fast {
+            return;
+        }
+        crate::gif_captions::set_fast(fast);
+        self.update_prefs(|prefs| prefs.gif_captions_fast = fast);
+        let button = GIF_READING.with_borrow(|reading| reading.as_ref().map(|reading| reading.fast.clone()));
+        if let Some(button) = button {
+            button.set_active(fast);
+            button.set_tooltip_text(Some(fast_text(fast)));
+        }
+        if fast {
+            self.set_status("GIF captions are read in fast mode. There may be slowdowns until they are done.");
+        }
+        self.gif_captions_changed();
+    }
+
+    /// Whether captions are read, or which were, is not as it was.
+    pub(crate) fn gif_captions_changed(self: &Rc<Self>) {
+        self.read_more_gifs();
+        GIF_NONE.with_borrow(|none| {
+            if let Some(none) = none {
+                none.set_text(no_gif_text());
+            }
+        });
+    }
+
     /// Whether the picker shows the favourites.
     fn gif_favorites_open(&self) -> bool {
         GIF_TAB.with(std::cell::Cell::get) && self.gif_button.popover().is_some_and(|picker| picker.is_visible())
     }
 
-    /// While the favourites are open, has the next one read that was not:
-    /// those further down too, each loaded when the last is done.
+    /// While the favourites are open, has the next one read that was not (or
+    /// the next few, in a hurry): those further down too, each loaded when
+    /// another is done.
     fn read_more_gifs(self: &Rc<Self>) {
         self.show_gif_reading();
-        if !self.gif_favorites_open() || crate::gif_captions::paused() || !crate::gif_captions::idle() {
+        if !self.gif_favorites_open() || crate::gif_captions::wanted() == 0 {
             return;
         }
-        let next = crate::gif_favorites::with(|cache| {
-            cache.unwrap_or_default().iter().find(|gif| crate::gif_captions::unread(gif)).cloned()
+        let next: Vec<_> = crate::gif_favorites::with(|cache| {
+            let unread = cache.unwrap_or_default().iter().filter(|gif| crate::gif_captions::unread(gif) && !crate::gif_captions::taken(gif));
+            unread.take(crate::gif_captions::wanted()).cloned().collect()
         });
-        if let Some(gif) = next {
-            self.read_gif(&gif);
+        for gif in &next {
+            self.read_gif(gif);
         }
     }
 
@@ -2729,12 +2772,12 @@ impl AppState {
             (gifs.len(), gifs.iter().filter(|gif| crate::gif_captions::unread(gif)).count())
         });
         GIF_READING.with_borrow(|reading| {
-            if let Some(GifReading { row, turning, text, pause, progress }) = reading {
+            if let Some(GifReading { row, turning, text, pause, progress, .. }) = reading {
                 let paused = crate::gif_captions::paused();
                 row.set_visible(left > 0 && GIF_TAB.with(std::cell::Cell::get));
                 turning.set_visible(!paused);
-                let doing = if paused { "Captions paused" } else { "Reading captions" };
-                text.set_text(&format!("{doing}, {} of {total}", total - left));
+                let doing = if paused { "Paused" } else { "Captions" };
+                text.set_text(&format!("{doing}: {} of {total}", total - left));
                 let (icon, does) =
                     if paused { ("media-playback-start-symbolic", "Resume") } else { ("media-playback-pause-symbolic", "Pause") };
                 pause.set_icon_name(icon);
@@ -2971,6 +3014,17 @@ impl AppState {
             });
             return;
         }
+        // KUBECORD_GIF_FAST: hurried, by the button.
+        if std::env::var_os("KUBECORD_GIF_FAST").is_some() {
+            glib::timeout_add_local_once(Duration::from_millis(1600), || {
+                let button = GIF_READING.with_borrow(|reading| reading.as_ref().map(|reading| reading.fast.clone()));
+                if let Some(button) = button {
+                    eprintln!("gif-words: fast at first: {}", button.is_active());
+                    button.emit_clicked();
+                    eprintln!("gif-words: fast: {}", crate::gif_captions::fast());
+                }
+            });
+        }
         let started = std::time::Instant::now();
         // How long the window was held up, while reading and after: the same
         // GIFs play in both.
@@ -3007,7 +3061,7 @@ impl AppState {
         });
         glib::timeout_add_local(Duration::from_millis(200), move || {
             let known: Vec<_> = gifs.iter().map(crate::gif_search::known).collect();
-            if known.iter().any(|known| known.caption.is_none()) && started.elapsed() < Duration::from_secs(20) {
+            if known.iter().any(|known| known.caption.is_none()) && started.elapsed() < Duration::from_secs(60) {
                 return glib::ControlFlow::Continue;
             }
             eprintln!("gif-words: read in {:.1} s", started.elapsed().as_secs_f64());
@@ -3544,7 +3598,17 @@ struct GifReading {
     turning: libadwaita::Spinner,
     text: gtk::Label,
     pause: gtk::Button,
+    fast: gtk::ToggleButton,
     progress: gtk::ProgressBar,
+}
+
+/// What the button that hurries the reading says, as it is now.
+fn fast_text(fast: bool) -> &'static str {
+    if fast {
+        "Reading fast, on all of your processor. Click to read one at a time."
+    } else {
+        "Read faster: many at once, on all of your processor"
+    }
 }
 
 /// Says that no favourite answers the search, or stops saying it.
@@ -4453,13 +4517,7 @@ mod member_search_tests {
             }
             None
         }
-        let run = || {
-            let until = std::time::Instant::now() + std::time::Duration::from_millis(250);
-            while std::time::Instant::now() < until {
-                while glib::MainContext::default().iteration(false) {}
-                std::thread::sleep(std::time::Duration::from_millis(4));
-            }
-        };
+        let run = || crate::steady::run(250);
         let view = gtk::TextView::new();
         paste_what_is_not_text(&view);
         let pasted = Rc::new(std::cell::Cell::new(0));

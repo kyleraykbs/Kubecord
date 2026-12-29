@@ -2774,6 +2774,193 @@ impl AppState {
                     self.open_channel(channel);
                 }
             }
+            // `gif-settings`: the settings of GIF search, through their
+            // widgets, and what the picker makes of them. Checks itself.
+            "gif-settings" => {
+                let app = self.clone();
+                glib::spawn_future_local(async move {
+                    use crate::{gif_captions, gif_search, steady::until};
+                    use adw::prelude::*;
+                    let gif: kc_http::Gif = serde_json::from_value(json!({"url": "https://tenor.com/view/demo-gif-1"})).expect("a GIF");
+                    gif_search::set_words(&gif, "mine");
+                    gif_search::set_caption(&gif, "it works".to_owned());
+                    let mut faults = 0;
+                    let mut check = |what: &str, good: bool| {
+                        faults += u32::from(!good);
+                        eprintln!("gif-settings: {}{what}", if good { "" } else { "FAULT " });
+                    };
+                    app.show_settings_page("chat");
+                    let widgets = || app.window.visible_dialog().map(|dialog| crate::rail::descendants(dialog.upcast_ref())).unwrap_or_default();
+                    let switch = |title: &str| {
+                        widgets().into_iter().filter_map(|widget| widget.downcast::<adw::SwitchRow>().ok()).find(|row| row.title() == title)
+                    };
+                    let kept = || {
+                        let row = widgets().into_iter().filter_map(|widget| widget.downcast::<adw::ActionRow>().ok()).find(|row| row.title() == "Captions Read");
+                        row.and_then(|row| row.subtitle()).unwrap_or_default().to_string()
+                    };
+                    let clear = || {
+                        widgets()
+                            .into_iter()
+                            .filter_map(|widget| widget.downcast::<gtk::Button>().ok())
+                            .find(|button| button.label().is_some_and(|label| label == "Clear Captions"))
+                    };
+                    check("one was read", until(|| kept().starts_with("1 GIF.")).await);
+                    if let Some(clear) = clear() {
+                        clear.emit_clicked();
+                    }
+                    check("cleared, none was", until(|| kept().starts_with("0 GIFs.")).await && gif_search::unread(&gif));
+                    check("nothing is left to clear", clear().is_some_and(|clear| !clear.is_sensitive()));
+                    check("your own words stay", gif_search::known(&gif).words == "mine");
+                    let (Some(read), Some(fast)) = (switch("Read Captions in Favorite GIFs"), switch("Read Captions Faster")) else {
+                        check("both switches are there", false);
+                        std::process::exit(1);
+                    };
+                    check("read, one at a time, at first", read.is_active() && !fast.is_active() && !gif_captions::fast() && !gif_captions::paused());
+                    fast.set_active(true);
+                    check("fast", gif_captions::fast() && app.capture.borrow().gif_captions_fast);
+                    fast.set_active(false);
+                    check("and not", !gif_captions::fast() && !app.capture.borrow().gif_captions_fast);
+                    read.set_active(false);
+                    check("paused", gif_captions::paused() && app.capture.borrow().gif_captions_paused);
+                    read.set_active(true);
+                    check("and not", !gif_captions::paused() && !app.capture.borrow().gif_captions_paused);
+                    eprintln!("gif-settings: {}", if faults == 0 { "PASS" } else { "FAIL" });
+                    std::process::exit(i32::from(faults > 0));
+                });
+            }
+            // `older-ahead`: a chat opened with its first page, then left
+            // alone, then scrolled to its top by wheel. Older pages take
+            // KUBECORD_AHEAD_MS (300) to come. Says when each is asked for
+            // and when the spinner shows. Checks that one page, no more, is
+            // asked for unscrolled and shows no spinner; and that nothing in
+            // view moves as it comes.
+            "older-ahead" => {
+                let channel = Snowflake::new(8_800_002);
+                store.apply("CHANNEL_CREATE", &json!({"id": channel.to_string(), "type": 1, "recipients": [{"id": "2", "username": "ada"}]}));
+                self.with_session_mut(|session| session.fetched.insert(channel));
+                let page = move |before: u64, count: u64| -> Vec<kc_state::Message> {
+                    (before.saturating_sub(count)..before)
+                        .filter_map(|n| {
+                            serde_json::from_value(json!({"id": n.to_string(), "channel_id": channel.to_string(), "type": 0,
+                                "content": format!("Message {n} {}", "and a few words more ".repeat((n % 9) as usize)),
+                                "author": {"id": (2 + n % 2).to_string(), "username": if n % 2 == 0 { "ada" } else { "grace" }},
+                                "timestamp": "2026-12-28T12:00:00+00:00", "attachments": [], "embeds": [], "mentions": []}))
+                            .ok()
+                        })
+                        .collect()
+                };
+                let late = std::env::var("KUBECORD_AHEAD_MS").ok().and_then(|ms| ms.parse().ok()).unwrap_or(300);
+                let began = std::time::Instant::now();
+                let asked = std::rc::Rc::new(std::cell::Cell::new(0));
+                let count = asked.clone();
+                crate::chat::set_history_source(Some(std::rc::Rc::new(move |_, before: Snowflake, limit| {
+                    count.set(count.get() + 1);
+                    eprintln!("older-ahead: {:.2} s: asked for {limit} more", began.elapsed().as_secs_f64());
+                    (page(before.get(), limit.into()), late)
+                })));
+                let first = kc_app::pages::initial_page(self.window.height());
+                store.load_history(channel, page(9_000_000_000, first.into()));
+                if let Some(channel) = store.read(|state| state.channels.get(&channel).cloned()) {
+                    self.open_channel(channel);
+                }
+                eprintln!("older-ahead: {:.2} s: opened with {first}", began.elapsed().as_secs_f64());
+                let app = self.clone();
+                self.history_spinner.connect_visible_notify(move |spinner| {
+                    let at = app.messages_scroll.vadjustment();
+                    eprintln!("older-ahead: {:.2} s: spinner {} at {:.0} of {:.0}, {:.0} high", began.elapsed().as_secs_f64(),
+                        spinner.is_visible(), at.value(), at.upper(), at.page_size());
+                });
+                let app = self.clone();
+                glib::spawn_future_local(async move {
+                    let at = app.messages_scroll.vadjustment();
+                    let shown = std::rc::Rc::new(std::cell::Cell::new(false));
+                    let seen = shown.clone();
+                    app.history_spinner.connect_visible_notify(move |spinner| seen.set(seen.get() || spinner.is_visible()));
+                    let came = crate::steady::until(|| asked.get() == 1 && at.value() > at.page_size()).await;
+                    // Time for a second one, if it asked for that.
+                    crate::steady::wait(1500).await;
+                    eprintln!("older-ahead: {:.2} s: left alone, {} asked for, {:.0} above", began.elapsed().as_secs_f64(), asked.get(), at.value());
+                    let end = (at.upper() - at.page_size() - at.value()).abs() < 1.0;
+                    let good = came && asked.get() == 1 && !shown.get() && end;
+                    if !good {
+                        eprintln!("older-ahead: FAULT came {came}, spinner shown {}, still at the end {end}", shown.get());
+                    }
+                    for _ in 0..60 {
+                        crate::smooth_scroll::glide_by(&app.messages_scroll, -1.5);
+                        crate::steady::wait(45).await;
+                    }
+                    crate::steady::wait(1000).await;
+                    eprintln!("older-ahead: {:.2} s: scrolled, {} asked for, {:.0} above", began.elapsed().as_secs_f64(), asked.get(), at.value());
+                    eprintln!("older-ahead: {}", if good { "PASS" } else { "FAIL" });
+                    std::process::exit(i32::from(!good));
+                });
+            }
+            // `older-loading`: where the spinner is while a chat has nothing
+            // to show, then while older messages load above what it shows,
+            // without and with the bar of what is new. Checks itself.
+            "older-loading" => {
+                let channel = Snowflake::new(8_800_001);
+                store.apply("CHANNEL_CREATE", &json!({"id": channel.to_string(), "type": 1, "recipients": [{"id": "2", "username": "ada"}]}));
+                self.with_session_mut(|session| {
+                    session.fetched.insert(channel);
+                    session.history.entry(channel).or_default().loading = true;
+                });
+                // Older messages that never come.
+                crate::chat::set_history_source(Some(std::rc::Rc::new(|_, _, _| (Vec::new(), 86_400_000))));
+                if let Some(channel) = store.read(|state| state.channels.get(&channel).cloned()) {
+                    self.open_channel(channel);
+                }
+                let (app, store) = (self.clone(), store.clone());
+                glib::spawn_future_local(async move {
+                    let spinner = &app.history_spinner;
+                    // From the top of the chat to the spinner's, and to its middle.
+                    let place = || {
+                        let bounds = spinner.compute_bounds(&app.messages_scroll).filter(|_| spinner.is_mapped())?;
+                        Some((bounds.y(), bounds.y() + bounds.height() / 2.0))
+                    };
+                    let mut faults = 0;
+                    let mut check = |what: &str, good: bool| {
+                        faults += u32::from(!good);
+                        eprintln!("older-loading: {}{what}: {:?}", if good { "" } else { "FAULT " }, place());
+                    };
+                    let hold = std::env::var("KUBECORD_MENU_HOLD").unwrap_or_default();
+                    let middle = || place().is_some_and(|(_, middle)| (middle - app.messages_scroll.height() as f32 / 2.0).abs() < 3.0);
+                    check("in the middle of an empty chat", crate::steady::until(middle).await);
+                    if hold == "empty" {
+                        return;
+                    }
+                    let messages = (0..60u64)
+                        .filter_map(|n| {
+                            serde_json::from_value(json!({"id": (9_000_000_000 + n).to_string(), "channel_id": channel.to_string(), "type": 0,
+                                "content": format!("Message {n}"), "author": {"id": "2", "username": "ada"},
+                                "timestamp": "2026-12-28T12:00:00+00:00", "attachments": [], "embeds": [], "mentions": []}))
+                            .ok()
+                        })
+                        .collect();
+                    store.load_history(channel, messages);
+                    let at = app.messages_scroll.vadjustment();
+                    check("gone once they are there", crate::steady::until(|| !spinner.is_visible() && at.upper() > at.page_size() + 1.0).await);
+                    let top = || {
+                        at.set_value(0.0);
+                        place().is_some_and(|(top, _)| (0.0..20.0).contains(&top))
+                    };
+                    check("at the top over messages", crate::steady::until(top).await);
+                    if hold == "older" {
+                        return;
+                    }
+                    let bar = &app.new_messages.bar;
+                    bar.set_visible(true);
+                    let below = || bar.height() > 0 && place().is_some_and(|(top, _)| top >= bar.height() as f32 && top < bar.height() as f32 + 20.0);
+                    check("below the bar of what is new", crate::steady::until(below).await);
+                    if hold == "bar" {
+                        return;
+                    }
+                    bar.set_visible(false);
+                    check("at the top again without it", crate::steady::until(top).await);
+                    eprintln!("older-loading: {}", if faults == 0 { "PASS" } else { "FAIL" });
+                    std::process::exit(i32::from(faults > 0));
+                });
+            }
             // `dm-call`: in a voice channel with Ada, whose DM says so.
             "dm-call" => {
                 for person in [ME, ADA] {

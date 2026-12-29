@@ -241,18 +241,12 @@ impl AppState {
             let faults = Cell::new(0);
             // A busy machine takes its time over a frame: wait for it.
             async fn expect(faults: &Cell<u32>, what: &str, holds: impl Fn() -> bool) {
-                for _ in 0..60 {
-                    if holds() {
-                        break;
-                    }
-                    glib::timeout_future(std::time::Duration::from_millis(100)).await;
-                }
-                let holds = holds();
+                let holds = crate::steady::until(holds).await;
                 eprintln!("narrow: {}{what}", if holds { "" } else { "FAULT not so: " });
                 faults.set(faults.get() + u32::from(!holds));
             }
             let get = |id: u64| store.read(|state| state.channels.get(&kc_core::Snowflake::new(id)).cloned()).unwrap();
-            let laid_out = || glib::timeout_future(std::time::Duration::from_millis(700));
+            let laid_out = || crate::steady::wait(700);
             let measured = std::cell::RefCell::new(String::new());
             // As wide as asked, and nothing wider in it than its room.
             let fits = |width: i32| {
