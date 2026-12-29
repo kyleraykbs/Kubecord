@@ -224,6 +224,7 @@ pub fn waveform(peaks: &[f32]) -> Vec<u8> {
 /// How long the audio file at `path` is, in seconds. Opens it without a sound
 /// or the sound card; takes a moment, so not for the interface's thread.
 pub fn length(path: &Path) -> Option<f64> {
+    crate::init().ok()?;
     let sink = gst::ElementFactory::make("fakesink").build().ok()?;
     let player = Player::open_on(path, sink).ok()?;
     player.playbin.state(gst::ClockTime::from_seconds(5)).0.ok()?;
@@ -394,6 +395,7 @@ mod tests {
 
     #[test]
     fn an_audio_file_starts_where_asked_even_before_it_is_open() {
+        crate::init().unwrap();
         let path = std::env::temp_dir().join(format!("kubecord-audio-test-{}.wav", std::process::id()));
         std::fs::write(&path, wav()).unwrap();
         let sink = gst::ElementFactory::make("fakesink").property("sync", true).build().unwrap();
@@ -421,6 +423,7 @@ mod tests {
 
     #[test]
     fn what_is_no_audio_says_so() {
+        crate::init().unwrap();
         let path = std::env::temp_dir().join(format!("kubecord-noaudio-test-{}.mp3", std::process::id()));
         std::fs::write(&path, b"this is no music at all, not even slightly").unwrap();
         let sink = gst::ElementFactory::make("fakesink").build().unwrap();
