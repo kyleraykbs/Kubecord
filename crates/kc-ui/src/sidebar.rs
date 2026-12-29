@@ -1075,6 +1075,11 @@ impl AppState {
         let app = self.clone();
         let target = channel.clone();
         chat.connect_clicked(move |_| {
+            // Again, with this chat open: closes it.
+            if app.side_chat_open(target.id) {
+                app.side_chat_toggle.set_active(false);
+                return;
+            }
             app.open_channel(target.clone());
             if app.side_chat_toggle.is_active() {
                 app.render_all();
@@ -1082,8 +1087,20 @@ impl AppState {
                 app.side_chat_toggle.set_active(true);
             }
         });
+        let (app, id) = (Rc::downgrade(self), channel.id);
+        chat.connect_query_tooltip(move |_, _, _, _, tip| {
+            let open = app.upgrade().is_some_and(|app| app.side_chat_open(id));
+            tip.set_text(Some(if open { "Close Chat" } else { "Open Chat" }));
+            true
+        });
         overlay.add_overlay(&chat);
         overlay
+    }
+
+    /// Whether voice channel `id` is open with its chat beside it.
+    fn side_chat_open(&self, id: Snowflake) -> bool {
+        self.side_chat_toggle.is_active()
+            && self.with_session(|session| session.selected_channel == Some(id)).unwrap_or(false)
     }
 
     /// A channel's row; whether it is the one open is set by who places it.

@@ -91,7 +91,8 @@ check() {
 units() {
     local result
     # Wine does not say how much of the memory is the program's own.
-    (cd "$here/crates/$1" && WINEPATH=$(windows_path "$app") timeout 170 "$here/scripts/headless" \
+    (cd "$here/crates/$1" && WINEPATH=$(windows_path "$app") \
+        GST_REGISTRY_1_0=$(windows_path "$out/plugins.bin") GST_REGISTRY_UPDATE=no timeout 170 "$here/scripts/headless" \
         env -u GDK_BACKEND wine "$2" --skip the_memory_used_is_known) > "$log" 2>&1
     result=$(tr -d '\r' < "$log" | grep '^test result')
     sed 's/test result: [a-zA-Z]*\. //; s/; 0 measured.*//' <<< "$result" > "$note"
@@ -174,6 +175,15 @@ install() {
 
 prefix plain 100 wayland & prefix large 150 wayland & prefix bare 100 null &
 wait
+# The list of plugins is made as the program makes it, which stops one that
+# hangs. Read by the tests themselves, one of them held the window's thread
+# for good.
+if wanted units-kc-ui || wanted units-kc-media; then
+    (export WINEPREFIX=$out/plain
+    timeout 200 "$here/scripts/headless" env -u GDK_BACKEND wine "$app/kubecord.exe" --media-helper scan "$(windows_path "$out/plugins.bin")" > "$out/plugins.txt" 2>&1
+    wineserver -k; wineserver -w)
+    [ -s "$out/plugins.bin" ] || { echo "FAIL plugins: no list of them was made"; touch "$out/failed"; }
+fi
 # Short and light ones side by side; the ones that time frames two at a time.
 while read -r name program; do check "units-$name" plain units "$name" "$program" & done < "$tests/suites"
 wait

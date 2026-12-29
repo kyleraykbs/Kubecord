@@ -1709,23 +1709,35 @@ impl AppState {
                 });
             }
             "sidebar-chat" => {
-                // The chat button on a voice channel's sidebar row, clicked.
+                // The chat button on a voice channel's sidebar row, clicked
+                // three times: its chat opens, closes and opens again.
                 self.open_channel(general.clone());
                 let app = self.clone();
-                glib::timeout_add_local_once(Duration::from_millis(600), move || {
-                    let mut child = app.channel_box.first_child();
-                    while let Some(widget) = child {
-                        if widget.has_css_class("kc-channel-row")
-                            && widget.first_child().is_some_and(|row| row.widget_name() == format!("channel-{LOUNGE}"))
-                            && let Some(chat) = widget.last_child().and_downcast::<gtk::Button>()
-                        {
-                            eprintln!("demo: clicking the Lounge chat button");
-                            chat.emit_clicked();
-                            return;
+                glib::spawn_future_local(async move {
+                    for open in [true, false, true] {
+                        glib::timeout_future(Duration::from_millis(900)).await;
+                        // The row may have been made anew.
+                        let mut child = app.channel_box.first_child();
+                        let mut chat = None;
+                        while let Some(widget) = child {
+                            if widget.has_css_class("kc-channel-row")
+                                && widget.first_child().is_some_and(|row| row.widget_name() == format!("channel-{LOUNGE}"))
+                            {
+                                chat = widget.last_child().and_downcast::<gtk::Button>();
+                            }
+                            child = widget.next_sibling();
                         }
-                        child = widget.next_sibling();
+                        let Some(chat) = chat else {
+                            eprintln!("sidebar-chat: FAULT no chat button on the Lounge row");
+                            return;
+                        };
+                        chat.emit_clicked();
+                        glib::timeout_future(Duration::from_millis(500)).await;
+                        let right = app.side_chat.get() == open
+                            && app.chat_box.is_mapped() == open
+                            && app.with_session(|session| session.selected_channel) == Some(Some(Snowflake::new(LOUNGE)));
+                        eprintln!("sidebar-chat: {}the chat is {}", if right { "" } else { "FAULT " }, if open { "open" } else { "closed" });
                     }
-                    eprintln!("demo: no chat button on the Lounge row");
                 });
             }
             "voice-side-chat" => {

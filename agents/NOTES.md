@@ -2325,3 +2325,5 @@ From one run's log of 2026-12-25/26 (it filled its 20 MB in a day, 124,812 of it
 - Release build, quiet PC, shaders cached: 3 turns over 16 ms in the whole of `frames`, 17 ms the longest ("nothing" is the demo making its account). With a build running beside it the same version had about 60: check `/proc/loadavg` first.
 - The call bar is an `AdwWrapBox` of two groups; `connect_get_child_position` gives it its natural width or, where that does not fit, its least, which is two rows.
 - A click on the red NEW line does what Mark As Read does (`read_what_is_new`).
+- `scripts/windows-tests` makes the list of media plugins with the program's own `--media-helper scan` first. A test that lets GStreamer scan by itself reads every plugin in its own process, and one of them holds the window's thread for good under Wine.
+- The chat button on a voice channel's row closes the chat when it is open (`side_chat_open`; demo `sidebar-chat`).
