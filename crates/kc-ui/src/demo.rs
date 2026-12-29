@@ -4027,6 +4027,13 @@ impl AppState {
                     });
                 });
             }
+            "gif-words" => {
+                // The picker with the GIFs of KUBECORD_GIF_DIR as favourites:
+                // their captions are read, and found by.
+                self.open_channel(general);
+                let app = self.clone();
+                glib::timeout_add_local_once(Duration::from_millis(2500), move || app.demo_gif_words());
+            }
             "gif-many" => {
                 // Six GIF messages, more than fit: only those in view play,
                 // and scrolling up starts the ones above.

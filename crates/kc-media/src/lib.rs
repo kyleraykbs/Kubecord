@@ -24,6 +24,7 @@ pub mod share_audio;
 pub use windows::share_audio;
 pub mod sound;
 mod sources;
+pub mod stills;
 pub mod thumbnail;
 #[cfg(feature = "webrtc-apm")]
 mod apm;

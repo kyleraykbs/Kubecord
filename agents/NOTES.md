@@ -2415,3 +2415,20 @@ time tries again, or measures how long it really took.
   the theme lacks it. Sending is `paper-plane-symbolic` or our `kc-send`.
 - An emoji in text stands on the baseline; `.kc-inline-emoji` lets it reach
   below, so its line is as high as any other (18 px at the usual size).
+
+## Finding favourite GIFs (2026-12-29)
+
+- `gif_search.rs`: words of the link, your own (right-click a favourite),
+  what was searched for when it was starred or sent, and its caption; any
+  order, in part, with slips. Kept in `gif_words.json`. Comparing letters is
+  the slow part: each word met is compared once a search (1,000 favourites:
+  about 1 ms).
+- `gif_captions.rs` reads captions with Tesseract, a program of its own
+  (`KUBECORD_TESSERACT`, named by the package; beside the program on
+  Windows). `ocrs`, all in Rust, read next to nothing right. White writing is
+  picked out first: over a busy picture Tesseract makes nothing of it.
+- One at a time at the lowest priority, about 0.7 s each, once. While the
+  favourites are open those not scrolled to are loaded too, one by one, as
+  scrolling would: the user asked for every one to be read.
+- `KUBECORD_DEMO=gif-words` with `KUBECORD_GIF_DIR` and `KUBECORD_GIF_FIND`
+  checks it all, and tells how long the window was held up meanwhile.

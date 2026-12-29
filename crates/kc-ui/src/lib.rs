@@ -66,6 +66,8 @@ mod fling_audit;
 mod frame_share;
 mod friends;
 mod gif_favorites;
+mod gif_captions;
+mod gif_search;
 mod group_dm;
 mod image_viewer;
 mod interactions;

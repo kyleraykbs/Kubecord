@@ -46,6 +46,8 @@ pub(crate) fn set_star_icon(star: &gtk::Button, favorited: bool) {
 }
 
 thread_local! {
+    /// Whose they are.
+    static OWNER: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
     /// The favourites last fetched, or `None` if never fetched this run.
     static FAVORITES: std::cell::RefCell<Option<Vec<Gif>>> =
         const { std::cell::RefCell::new(None) };
@@ -61,9 +63,24 @@ pub(crate) fn set_all(gifs: Vec<Gif>) {
     FAVORITES.with_borrow_mut(|cache| *cache = Some(gifs));
 }
 
-/// Forgets the cache, so the next read re-fetches.
-pub(crate) fn clear() {
-    FAVORITES.with_borrow_mut(|cache| *cache = None);
+/// Keeps the cache for `account` alone: another's is forgotten.
+pub(crate) fn belongs_to(account: u64) {
+    if OWNER.replace(Some(account)) != Some(account) {
+        FAVORITES.with_borrow_mut(|cache| *cache = None);
+    }
+}
+
+/// Takes a list just fetched, and says whether it differs from the one kept.
+/// An empty one changes nothing: a failed fetch gives that too.
+pub(crate) fn renew(gifs: Vec<Gif>) -> bool {
+    FAVORITES.with_borrow_mut(|cache| {
+        let same = |kept: &[Gif]| kept.len() == gifs.len() && kept.iter().zip(&gifs).all(|(a, b)| a.url == b.url);
+        if gifs.is_empty() && cache.is_some() || cache.as_deref().is_some_and(same) {
+            return false;
+        }
+        *cache = Some(gifs);
+        true
+    })
 }
 
 /// Reads the cache under a closure, avoiding a clone.

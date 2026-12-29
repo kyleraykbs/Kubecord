@@ -1554,6 +1554,14 @@ button.kc-ring-button:active {
 }
 
 /* A message is not typed in: no text cursor stays where it was clicked. */
+/* How far reading the favourites' captions is, over the foot of the grid. */
+.kc-gif-reading {
+    margin: 6px;
+    padding: 8px 12px;
+    border-radius: 10px;
+    background-color: @popover_bg_color;
+    box-shadow: 0 1px 6px alpha(black, 0.4);
+}
 /* A text view puts a picture's bottom on the text's baseline, and the line
    grew by what was taller than its letters. This one reaches under the
    baseline as far as letters do. */

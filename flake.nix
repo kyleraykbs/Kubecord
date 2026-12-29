@@ -183,6 +183,9 @@
                 gappsWrapperArgs+=(
                   --prefix GST_PLUGIN_SYSTEM_PATH_1_0 : "${lib.makeSearchPath "lib/gstreamer-1.0" gstPlugins}"
                   --suffix PATH : "${lib.makeBinPath [ pkgs.pipewire pkgs.yt-dlp ]}"
+                  # Reads the captions of favourite GIFs; English alone (every
+                  # language is over a gigabyte).
+                  --set-default KUBECORD_TESSERACT "${lib.getExe' (pkgs.tesseract.override { enableLanguages = [ "eng" ]; }) "tesseract"}"
                   # GdkPixbuf needs its loaders cache to decode animated GIFs
                   # (librsvg bundles a full cache: gif, svg and the rest). Without
                   # it the GIF loader is not found and GIFs render as a still.

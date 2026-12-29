@@ -2302,6 +2302,30 @@ impl AppState {
         search.set_placeholder_text(Some("Search your favorites"));
         content.append(&search);
 
+        // How far reading the captions has come.
+        let reading = gtk::Box::new(gtk::Orientation::Vertical, 4);
+        let line = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        let turning = libadwaita::Spinner::new();
+        turning.set_size_request(16, 16);
+        line.append(&turning);
+        let progress_text = label("", &["caption", "dim-label"]);
+        line.append(&progress_text);
+        reading.append(&line);
+        let progress = gtk::ProgressBar::new();
+        reading.append(&progress);
+        reading.set_visible(false);
+        reading.set_tooltip_text(Some("So that you can search for what a GIF says. Each is read once."));
+        // Over the grid's foot: nothing moves as it comes and goes.
+        reading.add_css_class("kc-gif-reading");
+        reading.set_valign(gtk::Align::End);
+        GIF_READING.set(Some((reading.clone(), progress_text, progress)));
+        let app = Rc::downgrade(self);
+        crate::gif_captions::watch(move |gif| {
+            if let Some(app) = app.upgrade() {
+                app.gif_caption_came(gif);
+            }
+        });
+
         let flow = GifGrid::new();
         let scroll = gtk::ScrolledWindow::new();
         crate::smooth_scroll::attach(&scroll);
@@ -2315,8 +2339,18 @@ impl AppState {
         let spinner = crate::widgets::loader(36);
         spinner.set_visible(false);
         let overlay = gtk::Overlay::new();
+        // As wide with nothing in it: the picker shrank to its search field.
+        overlay.set_width_request(2 * GIF_TILE_WIDTH + 46);
         overlay.set_child(Some(&scroll));
         overlay.add_overlay(&spinner);
+        let none = gtk::Label::new(None);
+        none.add_css_class("dim-label");
+        none.set_justify(gtk::Justification::Center);
+        none.set_can_target(false);
+        none.set_visible(false);
+        overlay.add_overlay(&none);
+        GIF_NONE.set(Some(none));
+        overlay.add_overlay(&reading);
         content.append(&overlay);
         popover.set_child(Some(&content));
         GIF_SPINNER.with_borrow_mut(|slot| *slot = Some(spinner));
@@ -2359,9 +2393,15 @@ impl AppState {
             entry.set_text("");
             fav_tab.set_active(true); // open on the Favorited tab
             GIF_TAB.with(|t| t.set(true));
-            // Refetch favourites each opening (they may have changed).
-            crate::gif_favorites::clear();
+            // Those known at once, and what changed since when it comes.
+            if let Some((account, ..)) = app.active() {
+                crate::gif_favorites::belongs_to(account);
+            }
+            let known = crate::gif_favorites::is_loaded();
             app.load_gifs(String::new());
+            if known {
+                app.renew_gif_favorites();
+            }
             app.ask_gif_categories();
         });
         let app = self.clone();
@@ -2410,6 +2450,8 @@ impl AppState {
         };
         let asked = query.clone();
         GIF_QUERY.with_borrow_mut(|current| *current = query.clone());
+        show_no_gif(false);
+        self.show_gif_reading();
         let favorited = GIF_TAB.with(|t| t.get());
         // Only spin when a real network fetch runs -- filtering already-cached
         // favourites as you type is instant and should not flash a spinner.
@@ -2418,8 +2460,8 @@ impl AppState {
         }
         if favorited {
             // The favourites are fetched once per picker opening and cached, so
-            // typing filters them without re-fetching. They have no title, but
-            // a Tenor URL carries a descriptive slug, so match on that.
+            // typing filters them without re-fetching. They have no title: see
+            // `gif_search` for what they are found by.
             // The cache lives on the GTK thread; the fetch runs on a worker
             // thread, so only fetch when not yet loaded and populate the cache
             // in `done` (on the GTK thread). `None` means "already loaded,
@@ -2440,20 +2482,12 @@ impl AppState {
                     if GIF_QUERY.with_borrow(|current| *current != asked) {
                         return;
                     }
-                    let needle = asked.to_lowercase();
-                    let matches = crate::gif_favorites::with(|cache| {
-                        cache
-                            .unwrap_or_default()
-                            .iter()
-                            .filter(|gif| {
-                                needle.is_empty()
-                                    || gif.url.to_lowercase().contains(&needle)
-                                    || gif.src.to_lowercase().contains(&needle)
-                            })
-                            .cloned()
-                            .collect::<Vec<_>>()
-                    });
+                    let matches =
+                        crate::gif_favorites::with(|cache| crate::gif_search::search(&asked, cache.unwrap_or_default()));
+                    let none = matches.is_empty() && !asked.is_empty();
                     app.show_gifs(matches);
+                    app.read_more_gifs();
+                    show_no_gif(none);
                 },
             );
         } else if query.is_empty() {
@@ -2588,7 +2622,12 @@ impl AppState {
         let app = self.clone();
         let url = gif.url.clone();
         let id = gif.id.clone();
+        let picked = gif.clone();
         button.connect_clicked(move |_| {
+            if crate::gif_favorites::is_favorited(&picked.url, &picked.src) {
+                crate::gif_search::sent(&picked);
+                crate::gif_search::found_by(&picked, &GIF_QUERY.with_borrow(Clone::clone));
+            }
             // A trending or searched GIF (not a favourite) is reported as
             // picked, with what was searched, just before it is sent, as the
             // web client does (captures of 2026-12-02).
@@ -2609,7 +2648,121 @@ impl AppState {
         let overlay = gtk::Overlay::new();
         overlay.set_child(Some(&button));
         overlay.add_overlay(&self.gif_star(gif));
+        // The writing in a favourite is read from the file it plays from.
+        if crate::gif_favorites::is_favorited(&gif.url, &gif.src) {
+            self.read_gif(gif);
+        }
+        let words = gtk::GestureClick::new();
+        words.set_button(gtk::gdk::BUTTON_SECONDARY);
+        let named = gif.clone();
+        words.connect_pressed(move |gesture, _, x, y| {
+            if let Some(tile) = gesture.widget()
+                && crate::gif_favorites::is_favorited(&named.url, &named.src)
+            {
+                gesture.set_state(gtk::EventSequenceState::Claimed);
+                ask_gif_words(&tile, x, y, &named);
+            }
+        });
+        overlay.add_controller(words);
         overlay.upcast()
+    }
+
+    /// Has the caption of `gif` read, from the file it plays from.
+    fn read_gif(self: &Rc<Self>, gif: &kc_http::Gif) {
+        let media = if gif.src.is_empty() { &gif.gif_src } else { &gif.src };
+        if media.is_empty() || !crate::gif_captions::unread(gif) {
+            return;
+        }
+        let read = gif.clone();
+        let kind = if media.ends_with(".gif") { "gif" } else { "mp4" };
+        self.images.file(media, kind, move |path| match path {
+            Some(path) => crate::gif_captions::read_later(&read, &path),
+            None => crate::gif_captions::give_up(&read),
+        });
+    }
+
+    /// Whether the picker shows the favourites.
+    fn gif_favorites_open(&self) -> bool {
+        GIF_TAB.with(std::cell::Cell::get) && self.gif_button.popover().is_some_and(|picker| picker.is_visible())
+    }
+
+    /// While the favourites are open, has the next one read that was not:
+    /// those further down too, each loaded when the last is done.
+    fn read_more_gifs(self: &Rc<Self>) {
+        self.show_gif_reading();
+        if !self.gif_favorites_open() || !crate::gif_captions::idle() {
+            return;
+        }
+        let next = crate::gif_favorites::with(|cache| {
+            cache.unwrap_or_default().iter().find(|gif| crate::gif_captions::unread(gif)).cloned()
+        });
+        if let Some(gif) = next {
+            self.read_gif(&gif);
+        }
+    }
+
+    /// Shows how many favourites were read, while some are not.
+    fn show_gif_reading(&self) {
+        let (total, left) = crate::gif_favorites::with(|cache| {
+            let gifs = cache.unwrap_or_default();
+            (gifs.len(), gifs.iter().filter(|gif| crate::gif_captions::unread(gif)).count())
+        });
+        GIF_READING.with_borrow(|reading| {
+            if let Some((row, text, progress)) = reading {
+                row.set_visible(left > 0 && GIF_TAB.with(std::cell::Cell::get));
+                text.set_text(&format!("Reading captions, {} of {total}", total - left));
+                progress.set_fraction((total - left) as f64 / total.max(1) as f64);
+            }
+        });
+    }
+
+    /// The caption of `gif` was read: it joins what is shown when it answers
+    /// the search, below the others so that nothing moves.
+    fn gif_caption_came(self: &Rc<Self>, gif: &kc_http::Gif) {
+        let query = GIF_QUERY.with_borrow(Clone::clone);
+        if self.gif_favorites_open() && !query.is_empty() {
+            let answers = !crate::gif_search::search(&query, std::slice::from_ref(gif)).is_empty()
+                && crate::gif_favorites::with(|cache| crate::gif_search::search(&query, cache.unwrap_or_default()))
+                    .iter()
+                    .any(|found| found.url == gif.url);
+            let new = answers && GIF_BUFFER.with_borrow(|shown| shown.iter().all(|shown| shown.url != gif.url));
+            if new {
+                show_no_gif(false);
+                let all_shown = GIF_BUFFER.with_borrow_mut(|shown| {
+                    shown.push(gif.clone());
+                    GIF_RENDERED.with(std::cell::Cell::get) + 1 == shown.len()
+                });
+                // Further down than was scrolled to, it waits with the rest.
+                if all_shown {
+                    self.append_gif_page();
+                }
+            }
+        }
+        self.read_more_gifs();
+        // The last one read, and still nothing: said as it is now.
+        GIF_NONE.with_borrow(|none| {
+            if let Some(none) = none.as_ref().filter(|none| none.is_visible()) {
+                none.set_text(no_gif_text());
+            }
+        });
+    }
+
+    /// Asks for the favourites again, and shows them anew when they changed.
+    fn renew_gif_favorites(self: &Rc<Self>) {
+        let Some((account, http, _)) = self.active() else {
+            return;
+        };
+        self.spawn(
+            async move { http.favorite_gifs().await.unwrap_or_default() },
+            move |app, favorites| {
+                if app.active().is_some_and(|(now, ..)| now == account)
+                    && crate::gif_favorites::renew(favorites)
+                    && app.gif_favorites_open()
+                {
+                    app.load_gifs(GIF_QUERY.with_borrow(Clone::clone));
+                }
+            },
+        );
     }
 
     /// Fetches the favourite GIFs into the shared cache if not already loaded,
@@ -2619,9 +2772,10 @@ impl AppState {
         if crate::gif_favorites::is_loaded() {
             return;
         }
-        let Some((_, http, _)) = self.active() else {
+        let Some((account, http, _)) = self.active() else {
             return;
         };
+        crate::gif_favorites::belongs_to(account);
         crate::video_setup::spawn_local(
             self,
             async move { http.favorite_gifs().await.unwrap_or_default() },
@@ -2669,6 +2823,11 @@ impl AppState {
         crate::gif_favorites::set_star_icon(star, now_favorite);
         if now_favorite {
             crate::gif_favorites::insert(gif.clone());
+            // Starred out of a search: that is what you call it. (One in the
+            // chat was not searched for.)
+            if !gif.id.is_empty() && !GIF_TAB.with(std::cell::Cell::get) {
+                crate::gif_search::found_by(gif, &GIF_QUERY.with_borrow(Clone::clone));
+            }
         } else {
             crate::gif_favorites::remove(&gif.url, &gif.src);
         }
@@ -2713,6 +2872,98 @@ impl AppState {
                 }
             },
         );
+    }
+
+    /// The demo of finding favourites: waits for the captions of the files in
+    /// `KUBECORD_GIF_DIR` to be read, then looks for each of the searches in
+    /// `KUBECORD_GIF_FIND` (separated by commas) and says what answers.
+    pub(crate) fn demo_gif_words(self: &Rc<Self>) {
+        let folder = std::env::var("KUBECORD_GIF_DIR").unwrap_or_default();
+        let mut files: Vec<_> = std::fs::read_dir(folder).into_iter().flatten().flatten().map(|file| file.path()).collect();
+        files.sort();
+        let gifs: Vec<kc_http::Gif> = files
+            .iter()
+            .filter_map(|path| {
+                let url = glib::filename_to_uri(path, None).ok()?.to_string();
+                Some(kc_http::Gif {
+                    id: String::new(),
+                    url: url.clone(),
+                    src: url.clone(),
+                    gif_src: url.clone(),
+                    preview: url,
+                    width: 498,
+                    height: 280,
+                    video: path.extension().is_some_and(|kind| kind == "mp4"),
+                })
+            })
+            .collect();
+        // KUBECORD_GIF_CLICK: a real mouse opens it, and it takes clicks.
+        if std::env::var_os("KUBECORD_GIF_CLICK").is_none() {
+            if let Some(popover) = self.gif_button.popover() {
+                popover.set_autohide(false);
+            }
+            self.gif_button.popup();
+        }
+        // After the fetch the picker makes, which finds nothing here.
+        let (app, favorites) = (self.clone(), gifs.clone());
+        glib::timeout_add_local_once(Duration::from_millis(1500), move || {
+            crate::gif_favorites::set_all(favorites);
+            app.load_gifs(String::new());
+        });
+        let started = std::time::Instant::now();
+        // How long the window was held up, while reading and after: the same
+        // GIFs play in both.
+        let (last, held) = (std::cell::Cell::new(std::time::Instant::now()), std::cell::RefCell::new([Vec::new(), Vec::new()]));
+        let (favorites, after) = (gifs.clone(), std::cell::Cell::new(None::<std::time::Instant>));
+        glib::timeout_add_local_full(Duration::from_millis(2), glib::Priority::HIGH, move || {
+            let now = std::time::Instant::now();
+            let gap = now.duration_since(last.replace(now)).as_secs_f64() * 1000.0;
+            if started.elapsed() < Duration::from_secs(3) {
+                return glib::ControlFlow::Continue;
+            }
+            let reading = favorites.iter().any(crate::gif_captions::unread);
+            if !reading && after.get().is_none() {
+                after.set(Some(now));
+            }
+            held.borrow_mut()[usize::from(!reading)].push(gap);
+            if gap > 10.0 {
+                eprintln!("gif-words: held {gap:.1} ms at {:.2} s", started.elapsed().as_secs_f64());
+            }
+            if after.get().is_none_or(|since| since.elapsed() < Duration::from_secs(8)) {
+                return glib::ControlFlow::Continue;
+            }
+            for (gaps, what) in held.borrow().iter().zip(["while reading", "after"]) {
+                let over = |most: f64| gaps.iter().filter(|gap| **gap > most).count();
+                let time: f64 = gaps.iter().sum::<f64>() / 1000.0;
+                eprintln!(
+                    "gif-words: held up {what} ({time:.1} s): {:.1} times a second over 8 ms, {:.1} over 16 ms, longest {:.1} ms",
+                    over(8.0) as f64 / time,
+                    over(16.0) as f64 / time,
+                    gaps.iter().copied().fold(0.0, f64::max)
+                );
+            }
+            glib::ControlFlow::Break
+        });
+        glib::timeout_add_local(Duration::from_millis(200), move || {
+            let known: Vec<_> = gifs.iter().map(crate::gif_search::known).collect();
+            if known.iter().any(|known| known.caption.is_none()) && started.elapsed() < Duration::from_secs(20) {
+                return glib::ControlFlow::Continue;
+            }
+            eprintln!("gif-words: read in {:.1} s", started.elapsed().as_secs_f64());
+            for (gif, known) in gifs.iter().zip(&known) {
+                eprintln!("gif-words: {} says {:?}", gif.url.rsplit('/').next().unwrap_or_default(), known.caption);
+            }
+            for count in [200, 1000, 5000] {
+                let queries = ["cat", "production friday", "finaly simpley working", "zzzzzzzz"];
+                eprintln!("gif-words: {count} favourites: {:.2?} ms", crate::gif_search::time_search(count, &queries));
+            }
+            for query in std::env::var("KUBECORD_GIF_FIND").unwrap_or_default().split(',') {
+                let found = crate::gif_search::search(query, &gifs);
+                let found: Vec<_> = found.iter().map(|gif| gif.url.rsplit('/').next().unwrap_or_default()).collect();
+                eprintln!("gif-words: {query:?} finds {found:?}");
+            }
+            glib::ControlFlow::Break
+        });
     }
 
     /// Development aid: opens the GIF picker and fills it with made-up
@@ -3143,6 +3394,10 @@ thread_local! {
     /// How many tiles of `GIF_BUFFER` have been rendered so far.
     static GIF_RENDERED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// The picker's loading spinner, shown while a fetch is in flight.
+    /// Shown when no favourite answers what was typed.
+    /// How far reading the captions has come: the row, its text and bar.
+    static GIF_READING: std::cell::RefCell<Option<(gtk::Box, gtk::Label, gtk::ProgressBar)>> = const { std::cell::RefCell::new(None) };
+    static GIF_NONE: std::cell::RefCell<Option<gtk::Label>> = const { std::cell::RefCell::new(None) };
     static GIF_SPINNER: std::cell::RefCell<Option<libadwaita::Spinner>> = const { std::cell::RefCell::new(None) };
 }
 
@@ -3220,6 +3475,78 @@ impl GifGrid {
         let column = &self.heights[index];
         column.set(column.get() + height + Self::SPACING);
     }
+}
+
+/// Says that no favourite answers the search, or stops saying it.
+fn show_no_gif(show: bool) {
+    GIF_NONE.with_borrow(|none| {
+        if let Some(none) = none {
+            none.set_text(no_gif_text());
+            none.set_visible(show);
+        }
+    });
+}
+
+fn no_gif_text() -> &'static str {
+    let reading = crate::gif_favorites::with(|cache| cache.unwrap_or_default().iter().any(crate::gif_captions::unread));
+    if reading {
+        "Nothing yet. Captions are still being read:\nwhat matches shows up here."
+    } else {
+        "No favorite matches.\nRight-click one to give it words of your own."
+    }
+}
+
+/// Asks for words of your own for a favourite, at `(x, y)` of its tile.
+fn ask_gif_words(tile: &gtk::Widget, x: f64, y: f64, gif: &kc_http::Gif) {
+    // On what stays when the tiles are shown anew, inside the picker: it
+    // stays open beneath.
+    let Some(picker) = tile.ancestor(gtk::Popover::static_type()).and_downcast::<gtk::Popover>() else {
+        return;
+    };
+    let Some((content, at)) = picker.child().and_then(|content| {
+        let at = tile.compute_point(&content, &gtk::graphene::Point::new(x as f32, y as f32))?;
+        Some((content, at))
+    }) else {
+        return;
+    };
+    let popover = gtk::Popover::new();
+    let column = gtk::Box::new(gtk::Orientation::Vertical, 6);
+    for (margin, set) in [(8, gtk::Widget::set_margin_top as fn(&gtk::Widget, i32)), (8, gtk::Widget::set_margin_bottom), (8, gtk::Widget::set_margin_start), (8, gtk::Widget::set_margin_end)] {
+        set(column.upcast_ref(), margin);
+    }
+    let title = label("What would you call it?", &["heading"]);
+    title.set_xalign(0.0);
+    column.append(&title);
+    let entry = gtk::Entry::new();
+    entry.set_width_chars(26);
+    entry.set_placeholder_text(Some("Words to find it by"));
+    entry.set_text(&crate::gif_search::known(gif).words);
+    entry.set_icon_from_icon_name(gtk::EntryIconPosition::Secondary, Some("object-select-symbolic"));
+    entry.set_icon_tooltip_text(gtk::EntryIconPosition::Secondary, Some("Save"));
+    column.append(&entry);
+    popover.set_child(Some(&column));
+    popover.set_parent(&content);
+    popover.set_pointing_to(Some(&gtk::gdk::Rectangle::new(at.x() as i32, at.y() as i32, 1, 1)));
+    let down = popover.downgrade();
+    entry.connect_activate(move |_| {
+        if let Some(popover) = down.upgrade() {
+            popover.popdown();
+        }
+    });
+    let down = popover.downgrade();
+    entry.connect_icon_press(move |_, _| {
+        if let Some(popover) = down.upgrade() {
+            popover.popdown();
+        }
+    });
+    // Kept however it closes: a click beside it is no reason to lose them.
+    let gif = gif.clone();
+    popover.connect_closed(move |popover| {
+        crate::gif_search::set_words(&gif, &entry.text());
+        let popover = popover.clone();
+        glib::idle_add_local_once(move || popover.unparent());
+    });
+    popover.popup();
 }
 
 /// A slowmode duration as Discord words it: "45s", "2m 5s", "1h 30m".
