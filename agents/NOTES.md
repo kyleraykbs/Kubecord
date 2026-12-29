@@ -2251,3 +2251,8 @@ From one run's log of 2026-12-25/26 (it filled its 20 MB in a day, 124,812 of it
   something is over. Demos `KUBECORD_VIDEO_DEMO=hidden-bar|grid-bar`.
 - Windows draws its own title bar buttons as the pointer comes to or leaves
   its frame, the maximize button included (`title-and-pointer.patch`).
+- `rail_card.rs`: the card beside a hovered rail icon, a popover that takes no
+  input, at once (GTK's tooltips wait 500 ms). The web client of our captures
+  has no counts in it; ours come from the server and its member list, so the
+  online count only once the server was opened. Demos `rail-card`,
+  `rail-card-few` (the card's own picture is `<name>.card.png`).

@@ -196,7 +196,7 @@ impl AppState {
         home.add_css_class("kc-rail-button");
         home.add_css_class(if dm_mode { "suggested-action" } else { "flat" });
         home.set_icon_name(first_icon(&["user-home-symbolic", "go-home-symbolic"]));
-        home.set_tooltip_text(Some("Direct Messages"));
+        crate::rail_card::attach_name(&home, "Direct Messages");
         let app = self.clone();
         home.connect_clicked(move |_| app.open_home());
         self.guild_box.append(&rail_slot(&home, Some(Beside::Home), dm_mode, false, 0, None));
@@ -212,7 +212,7 @@ impl AppState {
             button.add_css_class("flat");
             button.add_css_class("kc-rail-read-all");
             button.set_icon_name("kc-read-all-symbolic");
-            button.set_tooltip_text(Some(if any_unread { "Mark All Servers as Read" } else { "No Unread Servers" }));
+            crate::rail_card::attach_name(&button, if any_unread { "Mark All Servers as Read" } else { "No Unread Servers" });
             button.set_sensitive(any_unread);
             let app = self.clone();
             button.connect_clicked(move |_| app.read_all_servers());
@@ -224,7 +224,7 @@ impl AppState {
             button.add_css_class("kc-rail-button");
             button.add_css_class("flat");
             button.set_child(Some(&self.images.avatar(ICON, &title, icon.as_deref())));
-            button.set_tooltip_text(Some(&title));
+            crate::rail_card::attach_name(&button, &title);
             let app = self.clone();
             let id = channel.id;
             button.connect_clicked(move |_| app.open_channel(channel.clone()));
@@ -243,7 +243,7 @@ impl AppState {
         add.add_css_class("flat");
         add.add_css_class("kc-rail-add");
         add.set_icon_name("list-add-symbolic");
-        add.set_tooltip_text(Some("Add a Server"));
+        crate::rail_card::attach_name(&add, "Add a Server");
         let app = self.clone();
         add.connect_clicked(move |_| app.add_server_dialog());
         self.guild_box.append(&rail_slot(&add, None, false, false, 0, None));
@@ -254,7 +254,7 @@ impl AppState {
         order.add_css_class("flat");
         order.add_css_class("kc-rail-order");
         order.set_icon_name("emblem-system-symbolic");
-        order.set_tooltip_text(Some("Server List Settings"));
+        crate::rail_card::attach_name(&order, "Server List Settings");
         let app = self.clone();
         order.connect_clicked(move |_| app.show_settings_page("servers"));
         self.guild_box.append(&rail_slot(&order, None, false, false, 0, None));
@@ -445,14 +445,11 @@ impl AppState {
             guild.icon.as_deref(),
         )));
         // Hovered: its name, and who is in its voice channels.
-        button.set_has_tooltip(true);
         let app = self.clone();
         let id = guild.id;
         let name = guild.name.clone();
-        button.connect_query_tooltip(move |_, _, _, _, tooltip| {
-            tooltip.set_custom(Some(&app.guild_hover(id, &name)));
-            true
-        });
+        button.set_widget_name(&format!("rail-{id}"));
+        crate::rail_card::attach(&button, &guild.name, move || app.guild_card(id, &name));
         let app = self.clone();
         button.connect_clicked(move |_| app.select_guild(id));
 
@@ -526,75 +523,6 @@ impl AppState {
         let app = self.clone();
         pin.connect_clicked(move |_| app.toggle_server_pin(item));
         slot.add_overlay(&pin);
-    }
-
-    /// The panel shown hovering a server: its name, then the faces of the
-    /// people in its voice channels (that you can see), wrapping in rows.
-    fn guild_hover(&self, guild_id: Snowflake, name: &str) -> gtk::Widget {
-        const MOST: usize = 24;
-        let panel = gtk::Box::new(gtk::Orientation::Vertical, 6);
-        panel.add_css_class("kc-guild-hover");
-        let title = gtk::Label::new(Some(name));
-        title.add_css_class("heading");
-        title.set_xalign(0.0);
-        title.set_wrap(true);
-        title.set_max_width_chars(28);
-        panel.append(&title);
-        let people: Vec<(String, String)> = self
-            .with_session(|session| {
-                session.store.read(|state| {
-                    let afk = state.guilds.get(&guild_id).and_then(|guild| guild.afk_channel_id);
-                    let mut people: Vec<(String, String)> = state
-                        .voice_states
-                        .values()
-                        .filter(|voice| voice.guild_id == Some(guild_id))
-                        .filter(|voice| !state.is_blocked(voice.user_id))
-                        .filter(|voice| {
-                            voice.channel_id.is_some_and(|channel| {
-                                Some(channel) != afk
-                                    && state.can(channel, kc_state::permissions::VIEW_CHANNEL)
-                            })
-                        })
-                        .filter_map(|voice| {
-                            let user = state.users.get(&voice.user_id)?;
-                            let avatar = state
-                                .member(guild_id, user.id)
-                                .and_then(|member| member.avatar.clone())
-                                .map(|hash| cdn::member_avatar(guild_id, user.id, &hash, 64))
-                                .unwrap_or_else(|| cdn::user_avatar(user.id, user.avatar.as_deref(), 64));
-                            Some((state.display_name(Some(guild_id), user), avatar))
-                        })
-                        .collect();
-                    people.sort_by_key(|(name, _)| name.to_lowercase());
-                    people
-                })
-            })
-            .unwrap_or_default();
-        if !people.is_empty() {
-            let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-            let speaker = gtk::Image::from_icon_name("audio-volume-high-symbolic");
-            speaker.add_css_class("dim-label");
-            speaker.set_valign(gtk::Align::Start);
-            speaker.set_margin_top(4);
-            row.append(&speaker);
-            let mut items: Vec<gtk::Widget> = people
-                .iter()
-                .take(MOST)
-                .map(|(name, avatar)| {
-                    let face = self.images.avatar(24, name, Some(avatar));
-                    face.set_tooltip_text(Some(name));
-                    face.upcast()
-                })
-                .collect();
-            if people.len() > MOST {
-                let more = gtk::Label::new(Some(&format!("+{}", people.len() - MOST)));
-                more.add_css_class("dim-label");
-                items.push(more.upcast());
-            }
-            row.append(&face_grid(&items));
-            panel.append(&row);
-        }
-        panel.upcast()
     }
 
     /// What was made anew under a resting pointer does not know of it until
@@ -676,7 +604,8 @@ impl AppState {
                 .collect::<Vec<_>>()
                 .join(", ")
         });
-        folder.set_tooltip_text(Some(&tooltip));
+        folder.set_widget_name(&format!("rail-folder-{id}"));
+        crate::rail_card::attach_name(&folder, &tooltip);
         let app = self.clone();
         folder.connect_clicked(move |_| {
             app.with_session_mut(|session| {
@@ -951,7 +880,7 @@ impl AppState {
             let mut faults = 0;
             for what in ["opened", "closed", "opened again"] {
                 let button = descendants(app.guild_box.upcast_ref()).into_iter().find(|widget| {
-                    widget.tooltip_text().is_some_and(|text| text.starts_with("Server 630, "))
+                    widget.widget_name() == "rail-folder-9"
                 });
                 let button = button.and_downcast::<gtk::Button>().expect("the folder is there");
                 let place = |list: &gtk::Box, button: &gtk::Widget| button.compute_point(list, &gtk::graphene::Point::zero()).map(|at| at.y());
@@ -998,7 +927,7 @@ impl AppState {
             let Some(app) = app.upgrade() else { return glib::ControlFlow::Break };
             let folder = descendants(app.guild_box.upcast_ref())
                 .into_iter()
-                .find(|widget| widget.tooltip_text().as_deref() == Some("Folder"));
+                .find(|widget| widget.widget_name() == "rail-folder-9");
             let Some(folder) = folder else { return glib::ControlFlow::Continue };
             let open = app.with_session(|session| session.open_folders.contains(&9)).unwrap_or(false);
             let middle = gtk::graphene::Point::new(folder.width() as f32 / 2.0, folder.height() as f32 / 2.0);
@@ -1132,66 +1061,4 @@ fn rail_slot(
         slot.add_overlay(&voice_badge(voice));
     }
     slot
-}
-
-/// Most faces in a row of the server hover.
-const FACES_PER_LINE: usize = 8;
-
-/// The faces in the server hover, wrapping after [`FACES_PER_LINE`]. A flow
-/// box is as wide as its widest allowed row, so it is allowed only as many
-/// columns as there are faces: three faces, three columns wide (with eight
-/// it left the space of five more empty on the right).
-fn face_grid(items: &[gtk::Widget]) -> gtk::FlowBox {
-    let faces = gtk::FlowBox::new();
-    faces.set_selection_mode(gtk::SelectionMode::None);
-    let columns = items.len().clamp(1, FACES_PER_LINE) as u32;
-    faces.set_max_children_per_line(columns);
-    faces.set_min_children_per_line(1);
-    faces.set_column_spacing(4);
-    faces.set_row_spacing(4);
-    faces.set_homogeneous(true);
-    faces.set_halign(gtk::Align::Start);
-    for item in items {
-        faces.insert(item, -1);
-    }
-    faces
-}
-
-#[cfg(test)]
-mod hover_tests {
-    use super::*;
-
-    fn faces(count: usize) -> Vec<gtk::Widget> {
-        (0..count)
-            .map(|_| {
-                let face = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-                face.set_size_request(24, 24);
-                face.upcast()
-            })
-            .collect()
-    }
-
-    fn width(grid: &gtk::FlowBox) -> i32 {
-        grid.measure(gtk::Orientation::Horizontal, -1).1
-    }
-
-    /// The bug: three faces left the room of eight.
-    #[gtk::test]
-    fn the_faces_take_only_their_own_width() {
-        // Without a display (a sandboxed build) GTK does not start: skip.
-        if !gtk::is_initialized() {
-            return;
-        }
-        let one = width(&face_grid(&faces(1)));
-        let three = width(&face_grid(&faces(3)));
-        let eight = width(&face_grid(&faces(8)));
-        let twenty = width(&face_grid(&faces(20)));
-        // Each face takes the same room (face, its padding, 4 px between):
-        // three faces are three of those, not eight.
-        let per_face = (eight + 4) / 8;
-        assert!(per_face >= 24, "a face {per_face} px");
-        assert!((three - (3 * per_face - 4)).abs() <= 2, "three faces {three} px wide, eight {eight}");
-        assert!((one - (per_face - 4)).abs() <= 2, "one face {one} px wide, eight {eight}");
-        assert_eq!(eight, twenty, "more than a row widened it");
-    }
 }

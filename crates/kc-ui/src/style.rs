@@ -340,8 +340,56 @@ flowbox.kc-connections > flowboxchild {
 }
 
 /* Hovering a server: its name and who is in voice. */
-.kc-guild-hover {
-    padding: 4px 2px;
+/* The card beside a hovered icon of the rail (rail_card.rs): at once. */
+popover.kc-rail-card > contents {
+    padding: 10px 12px;
+    animation: none;
+}
+.kc-rail-card-name {
+    font-size: 16px;
+    font-weight: 600;
+}
+.kc-rail-card-icon,
+.kc-rail-card-more,
+.kc-rail-card-muted,
+.kc-rail-card-counts label.kc-all {
+    color: alpha(currentColor, 0.65);
+}
+.kc-rail-card-more,
+.kc-rail-card-muted {
+    font-size: 12px;
+}
+.kc-rail-card-more {
+    margin-left: 6px;
+}
+/* Over the one before, with a gap cut out of it. */
+.kc-rail-card-face {
+    border-radius: 50%;
+    background-color: @popover_bg_color;
+    box-shadow: 0 0 0 2px @popover_bg_color;
+}
+.kc-rail-card-line > .kc-rail-card-face:not(:first-child) {
+    margin-left: -6px;
+}
+.kc-rail-card-counts label {
+    font-size: 14px;
+    font-weight: 600;
+}
+.kc-rail-card-counts label.kc-online {
+    color: #23a55a;
+}
+.kc-count-dot {
+    min-width: 12px;
+    min-height: 12px;
+    border-radius: 50%;
+}
+.kc-count-dot.kc-online {
+    background-color: #23a55a;
+}
+.kc-count-dot.kc-all {
+    min-width: 6px;
+    min-height: 6px;
+    border: 3px solid #80848e;
 }
 
 /* A closed folder, as Discord draws it: its servers' icons, two by two,

@@ -2890,6 +2890,7 @@ impl AppState {
                     self.open_channel(general);
                 }
             }
+            "rail-card" | "rail-card-few" => self.demo_rail_card(&store, GUILD, LOUNGE, mode.ends_with("few")),
             // `new-jump`: the bar's button goes to the first of many.
             "new-jump" => {
                 let ids: Vec<u64> = (0..25).map(|at| id_at(50 - at, 100 + at)).collect();

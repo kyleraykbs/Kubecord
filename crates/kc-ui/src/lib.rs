@@ -34,6 +34,7 @@ mod stickers;
 mod mosaic;
 mod wobble;
 mod motion;
+mod rail_card;
 mod rail_drag;
 mod stream_preview;
 mod window_size;
