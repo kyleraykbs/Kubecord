@@ -133,8 +133,11 @@ class ChatTest : ChatBench() {
     fun theUnreadLineIsWhereReadingStopped() {
         chat = chat(MESSAGES, """"unreadAfter": "1", """)
         open()
-        compose.waitUntilAtLeastOneExists(hasText("New"), 5000)
+        compose.waitUntilAtLeastOneExists(hasText("NEW"), 5000)
+        compose.onNodeWithText("since", substring = true).assertExists()
         picture("chat-unread")
+        compose.onNodeWithText("Mark As Read").performClick()
+        assertEquals("10", wait("readNew").getString("channel"))
     }
 
     @Test

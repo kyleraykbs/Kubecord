@@ -87,6 +87,9 @@ class ChatModel(
         scope.launch(order) { bridge.ask(what, *fields) }
     }
 
+    /** Marks the open channel read and takes the "NEW" line away. */
+    fun readNew(channel: String) = tell("readNew", "channel" to channel)
+
     /** Asks something Discord has to answer. */
     suspend inline fun <reified T> find(what: String, vararg fields: Pair<String, Any?>): Result<T> = runCatching {
         json.decodeFromString(serializer<T>(), later(what, *fields))

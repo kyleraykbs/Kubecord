@@ -34,6 +34,7 @@ import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
 import java.util.zip.CRC32
 import kotlinx.coroutines.Dispatchers
+import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 
@@ -45,7 +46,7 @@ fun StickerPicture(sticker: Sticker, modifier: Modifier, plays: Boolean = false)
         sticker.url == null -> StickerName(sticker, modifier)
         sticker.kind == "lottie" -> Lottie(sticker, sticker.url, modifier, moves)
         sticker.kind == "apng" -> MovingPng(sticker, sticker.url, modifier, moves)
-        else -> RemotePicture(sticker.url, sticker.name, modifier, ContentScale.Fit, still = !moves)
+        else -> RemotePicture(sticker.url, sticker.name, modifier, ContentScale.Fit, still = !moves, loading = 24.dp)
     }
 }
 
@@ -66,7 +67,7 @@ private fun Lottie(sticker: Sticker, url: String, modifier: Modifier, moves: Boo
     Awaited(drawing != null)
     if (drawing?.isFailure == true) return StickerName(sticker, modifier)
     val described = modifier.semantics { contentDescription = sticker.name }
-    if (text == null) return Box(described)
+    if (text == null) return Loading(described, 24.dp)
     val made = rememberLottieComposition(LottieCompositionSpec.JsonString(text), cacheKey = url)
     Awaited(made.isFailure || made.value != null)
     when {
@@ -79,14 +80,18 @@ private fun Lottie(sticker: Sticker, url: String, modifier: Modifier, moves: Boo
 @Composable
 private fun MovingPng(sticker: Sticker, url: String, modifier: Modifier, moves: Boolean) {
     var shown by remember(url) { mutableStateOf(Apng.resting.get(url)) }
+    var gone by remember(url) { mutableStateOf(false) }
     Awaited(shown != null)
     LaunchedEffect(url, moves) {
         if (!moves && shown != null) return@LaunchedEffect
-        val file = Media.bytes(url) ?: return@LaunchedEffect
+        val file = Media.bytes(url)
+        gone = file == null
+        if (file == null) return@LaunchedEffect
         val png = withContext(Dispatchers.Default) { Apng.parse(file) }
         // An ordinary PNG after all.
         if (png == null) {
             shown = Media.load(url)
+            gone = shown == null
             return@LaunchedEffect
         }
         val player = png.Player()
@@ -105,7 +110,7 @@ private fun MovingPng(sticker: Sticker, url: String, modifier: Modifier, moves: 
         }
     }
     shown?.let { Image(it, sticker.name, modifier, contentScale = ContentScale.Fit) }
-        ?: Box(modifier.semantics { contentDescription = sticker.name })
+        ?: modifier.semantics { contentDescription = sticker.name }.let { if (gone) Box(it) else Loading(it, 24.dp) }
 }
 
 /**

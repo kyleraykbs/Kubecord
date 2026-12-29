@@ -52,6 +52,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DividerDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
@@ -339,13 +340,15 @@ private fun Messages(model: AppModel, chat: Chat, sharing: Sharing?, view: (Pict
             // Nothing older is loaded: the line may belong further up.
             ?.takeIf { it !== rows.last() || chat.reachedTop }?.key
     }
-    val newAbove by remember(rows, firstNew) {
-        derivedStateOf {
-            val last = list.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
-            firstNew != null && rows.indexOfFirst { it.key == firstNew } > last
-        }
+    // How many are new, and since when; not known in full before all are loaded.
+    val news = remember(chat.unreadAfter, rows) {
+        val read = chat.unreadAfter?.toULongOrNull() ?: return@remember null
+        val new = rows.filter { (it.id.toULongOrNull() ?: 0uL) > read && !it.mine }
+        val first = new.lastOrNull() ?: return@remember null
+        if (firstNew == null) return@remember "${new.size}+ new messages"
+        val since = clock(first.millis).let { if (dayOf(first.millis) == LocalDate.now()) it else "${longDay.format(dayOf(first.millis))}, $it" }
+        "${new.size} new ${if (new.size == 1) "message" else "messages"} since $since"
     }
-    var dismissed by remember { mutableStateOf(false) }
 
     val ends = if (sharing != null) rememberShareEnds(list, rows, sharing) else null
     Box(Modifier.fillMaxSize().then(ends?.second ?: Modifier)) {
@@ -357,8 +360,7 @@ private fun Messages(model: AppModel, chat: Chat, sharing: Sharing?, view: (Pict
                 val day = dayOf(row.millis)
                 val newDay = above == null && chat.reachedTop || above != null && dayOf(above.millis) != day
                 Column(Modifier.animateItem(fadeInSpec = Motion.quick(), placementSpec = Motion.quick(), fadeOutSpec = Motion.quick())) {
-                    if (newDay) DayLine(day)
-                    if (row.key == firstNew) NewLine()
+                    if (newDay) DayLine(day, row.key == firstNew) else if (row.key == firstNew) NewLine()
                     ShareRow(sharing, row) { Message(
                         row, row.continued && !newDay && row.key != firstNew, model.talk, chat.busy, view,
                         { if (!row.deleted && (chat.canReact || it.mine)) model.react(row, it.key, !it.mine, inline = true) },
@@ -393,18 +395,31 @@ private fun Messages(model: AppModel, chat: Chat, sharing: Sharing?, view: (Pict
             ) { Icon(painterResource(R.drawable.down), if (unseen) "New Messages Below" else "Newest Messages", Modifier.padding(11.dp)) }
         }
         AnimatedVisibility(
-            newAbove && !dismissed, Modifier.align(Alignment.TopCenter).padding(10.dp),
-            scaleIn(Motion.bouncy()) + fadeIn(), scaleOut(Motion.quick()) + fadeOut(),
+            news != null, Modifier.align(Alignment.TopCenter),
+            enter = fadeIn(), exit = fadeOut(),
         ) {
-            Surface(shape = CircleShape, color = MaterialTheme.colorScheme.primary, shadowElevation = 4.dp) {
+            // As it was, while it goes.
+            val said = remember { mutableStateOf("") }
+            if (news != null) said.value = news
+            Surface(
+                Modifier.fillMaxWidth().padding(horizontal = 8.dp),
+                RoundedCornerShape(bottomStart = 10.dp, bottomEnd = 10.dp),
+                Color(0xFF5865F2), Color.White, shadowElevation = 3.dp,
+            ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("Jump to New Messages", Modifier.pressable {
-                        dismissed = true
-                        rows.firstOrNull { it.key == firstNew }?.let { model.talk.jumpTo = it.id }
-                    }.padding(start = 18.dp, top = 12.dp, bottom = 12.dp), style = MaterialTheme.typography.labelLarge)
-                    Icon(
-                        painterResource(R.drawable.close), "Dismiss",
-                        Modifier.pressable(sink = 0.85f) { dismissed = true }.padding(12.dp).size(18.dp),
+                    Text(
+                        said.value,
+                        Modifier.weight(1f).pressable(sink = 1f) {
+                            // Where reading stopped, when that is not loaded yet.
+                            val first = rows.firstOrNull { it.key == firstNew }?.id
+                            if (first != null) model.talk.jumpTo = first else chat.unreadAfter?.let { model.goTo(chat.id, it) }
+                        }.padding(start = 14.dp, top = 12.dp, bottom = 12.dp),
+                        maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelLarge,
+                    )
+                    Text(
+                        "Mark As Read",
+                        Modifier.pressable { model.talk.readNew(chat.id) }.padding(14.dp, 12.dp),
+                        style = MaterialTheme.typography.labelLarge,
                     )
                 }
             }
@@ -426,22 +441,25 @@ private fun dayOf(millis: Long): LocalDate = Instant.ofEpochMilli(millis).atZone
 private val longDay = DateTimeFormatter.ofLocalizedDate(FormatStyle.LONG)
 
 @Composable
-private fun DayLine(day: LocalDate) {
+private fun DayLine(day: LocalDate, new: Boolean = false) {
+    val red = MaterialTheme.colorScheme.error
+    val line = if (new) red else DividerDefaults.color
     val today = LocalDate.now()
     Row(
         Modifier.fillMaxWidth().padding(horizontal = SIDE, vertical = 14.dp),
         Arrangement.spacedBy(10.dp), Alignment.CenterVertically,
     ) {
-        HorizontalDivider(Modifier.weight(1f))
+        HorizontalDivider(Modifier.weight(1f), color = line)
         Text(
             when (day) {
                 today -> "Today"
                 today.minusDays(1) -> "Yesterday"
                 else -> longDay.format(day)
             },
-            style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
+            style = MaterialTheme.typography.labelMedium, color = if (new) red else MaterialTheme.colorScheme.onSurfaceVariant,
         )
-        HorizontalDivider(Modifier.weight(1f))
+        HorizontalDivider(Modifier.weight(1f), color = line)
+        if (new) NewTag()
     }
 }
 
@@ -450,9 +468,16 @@ private fun NewLine() {
     val color = MaterialTheme.colorScheme.error
     Row(Modifier.fillMaxWidth().padding(horizontal = SIDE, vertical = 6.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
         HorizontalDivider(Modifier.weight(1f), color = color)
-        Text("New", style = MaterialTheme.typography.labelMedium, color = color, fontWeight = FontWeight.Bold)
+        NewTag()
     }
 }
+
+@Composable
+private fun NewTag() = Text(
+    "NEW",
+    Modifier.background(MaterialTheme.colorScheme.error, RoundedCornerShape(4.dp)).padding(6.dp, 1.dp),
+    style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onError, fontWeight = FontWeight.Bold,
+)
 
 /** Dragging the message left answers it. */
 @Composable
@@ -657,8 +682,8 @@ private fun PictureTile(picture: Picture, modifier: Modifier, view: (Picture) ->
             Text("Spoiler", fontWeight = FontWeight.SemiBold)
         } else {
             val moves = rememberMotionAllowed()
-            if (moves && picture.moving != null) RemotePicture(picture.url, picture.moving, null, Modifier.fillMaxSize())
-            else RemotePicture(picture.url, null, Modifier.fillMaxSize(), still = !moves)
+            if (moves && picture.moving != null) RemotePicture(picture.url, picture.moving, null, Modifier.fillMaxSize(), loading = 28.dp)
+            else RemotePicture(picture.url, null, Modifier.fillMaxSize(), still = !moves, loading = 28.dp)
             if (moves) picture.clip?.let { Clip(it, Modifier.fillMaxSize()) }
             if (picture.video) Icon(
                 painterResource(R.drawable.play), null,
@@ -786,7 +811,7 @@ fun Viewer(picture: Picture, calls: CallModel, close: () -> Unit) {
         if (picture.clip != null) {
             RemotePicture(picture.url, picture.alt, shape, ContentScale.Fit)
             Box(shape, Alignment.Center) { Clip(picture.clip, Modifier.aspectRatio(picture.width.toFloat() / picture.height)) }
-        } else RemotePicture(picture.url, picture.moving ?: picture.full, picture.alt, shape, ContentScale.Fit, still = false)
+        } else RemotePicture(picture.url, picture.moving ?: picture.full, picture.alt, shape, ContentScale.Fit, still = false, loading = 40.dp)
         Row(Modifier.align(Alignment.TopEnd).statusBarsPadding().padding(4.dp)) { SaveButtons(picture.savable()) }
     }
 }

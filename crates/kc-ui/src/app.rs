@@ -697,6 +697,8 @@ impl AppState {
         focus.connect_enter(move |_| app.open_search_from_focus());
         self.search_entry.add_controller(focus);
         self.connect_search_completion();
+        self.connect_member_scroll();
+        self.connect_new_messages();
         let app = self.clone();
         self.search_entry.connect_stop_search(move |entry| {
             entry.set_text("");

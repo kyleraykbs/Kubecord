@@ -44,6 +44,8 @@ const AROUND: u8 = 30;
 pub(super) enum Request {
     /// Suggestions for the text up to the cursor.
     Complete { before: String },
+    /// "Mark As Read" on the new messages' bar.
+    ReadNew { channel: Snowflake },
     /// What was typed and not sent, in every channel.
     Drafts,
     KeepDraft {
@@ -292,6 +294,7 @@ impl Shared {
     pub(super) fn chat_request(self: &Arc<Self>, request: Request) -> Value {
         match request {
             Request::Complete { before } => return self.complete(&before),
+            Request::ReadNew { channel } => self.read_new(channel),
             Request::Drafts => return self.drafts(),
             Request::KeepDraft { account, channel, draft } => self.keep_draft(account, channel, draft),
             Request::CommandFile { option, file } => {
@@ -590,6 +593,23 @@ impl Shared {
             json!(talk.unread.filter(|(channel, _)| *channel == id).map(|(_, last)| last.to_string()));
         chat["busy"] = json!(talk.busy);
         chat
+    }
+
+    /// The channel is read, and its line of new messages goes.
+    fn read_new(&self, channel: Snowflake) {
+        let account = {
+            let mut inner = self.lock();
+            if inner.talk.unread.is_some_and(|(known, _)| known == channel) {
+                inner.talk.unread = None;
+            }
+            inner.account
+        };
+        if let Some(account) = account
+            && self.lock().session.as_ref().is_some_and(|session| session.store.read(|state| state.unread(channel)))
+        {
+            self.mark_read(account, channel);
+        }
+        self.mark(changed::MESSAGES);
     }
 
     /// The channel is being opened: where its unread messages start.

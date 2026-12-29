@@ -2392,3 +2392,15 @@ From one run's log of 2026-12-25/26 (it filled its 20 MB in a day, 124,812 of it
   only while they are on screen.
 - `ThreadsTest` sets Robolectric's clock: it starts in 1970, and Android's "an
   hour ago" goes by it.
+
+## A tester's Windows: videos that would not play, a server list that jumped (2026-12-28)
+
+- "Error while writing to download file" with the reason "No error": `downloadbuffer` (uridecodebin's `download=true`) writes to its file right after reading from the same place without a seek between, which Microsoft's C library refuses. Wine's does not, so no test here shows it. Windows streams uploaded videos without that file; `KUBECORD_DEMO=video-inline` takes a web address in `KUBECORD_DEMO_VIDEO` now (files alone never went this way).
+- The server list went to the top when a folder opened: servers in closed folders counted as tiles still to make, so the list came back in batches, short at first; and the focus of the removed button went to the first one. `KUBECORD_DEMO=rail-folder` checks it.
+
+## The same tester: search suggestions, the member list, previews made of components (2026-12-28)
+
+- Clicking a search suggestion did nothing, for two reasons. A `GtkSearchEntry` claims every press that passes through it, those on a popover of its own too: the popover now hangs on the box around it. And on Windows a press on a popover that does not take a grab moves the focus away from the box first, whose focus-leave closed the list before the click reached it. A list that closes on focus-leave must stay while the pointer is on it. Checked with real clicks (`SendInput`) under Wine: `KUBECORD_DEMO=search-complete` prints what the box says.
+- The member list asks for the rows around those that show (`kc_state::member_list::ranges`): the top hundred always, the hundred looked at, the next one near its end. There is no capture of a scrolled list in Chrome yet: compare when there is one. `INVALIDATE` keeps the rows as last known, or the list would shrink under the reader. Demo and test: `members-scroll`.
+- A link's preview can be an embed of type `components` (fixsteamcommunity.com): the components of a message, drawn without what needs an app (`Embed::parts`). Demo: `embed-parts`.
+- Freezes at the first start: his log has plugin reading (`the media plugins are read`, 9-10 s, after every update only) at that time and nothing held for a second. It now runs below normal priority. Not proven to be the cause.

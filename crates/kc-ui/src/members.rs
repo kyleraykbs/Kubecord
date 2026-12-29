@@ -6,7 +6,7 @@ use gtk::prelude::*;
 use libadwaita as adw;
 use libadwaita::prelude::*;
 
-use kc_app::members::{MemberList, MemberRow};
+use kc_app::members::{MAX_MEMBER_ROWS, MemberList, MemberRow};
 use kc_core::Snowflake;
 use kc_http::cdn;
 use kc_state::{ChannelType, StatusEmoji};
@@ -30,6 +30,7 @@ pub(crate) struct MembersShown {
     /// Counts up with each new list, so that an older one stops.
     list: u64,
     queued: bool,
+    asking: bool,
 }
 
 impl MembersShown {
@@ -440,6 +441,134 @@ impl AppState {
             own.list
         };
         self.make_waiting_members(list);
+        self.queue_member_ranges();
+    }
+
+    /// More members come as the list is scrolled.
+    pub(crate) fn connect_member_scroll(self: &Rc<Self>) {
+        if let Some(scroll) = self.members_scroll() {
+            let app = Rc::downgrade(self);
+            scroll.vadjustment().connect_value_changed(move |_| {
+                if let Some(app) = app.upgrade() {
+                    app.queue_member_ranges();
+                }
+            });
+        }
+    }
+
+    fn members_scroll(&self) -> Option<gtk::ScrolledWindow> {
+        self.members_box.ancestor(gtk::ScrolledWindow::static_type()).and_downcast()
+    }
+
+    /// Asks for the members around those that show, a moment after the list
+    /// was scrolled or changed.
+    pub(crate) fn queue_member_ranges(self: &Rc<Self>) {
+        if std::mem::replace(&mut self.members_shown.borrow_mut().asking, true) {
+            return;
+        }
+        let app = Rc::downgrade(self);
+        glib::timeout_add_local_once(std::time::Duration::from_millis(150), move || {
+            if let Some(app) = app.upgrade() {
+                app.members_shown.borrow_mut().asking = false;
+                app.ask_member_ranges();
+            }
+        });
+    }
+
+    fn ask_member_ranges(self: &Rc<Self>) {
+        let Some(scroll) = self.members_scroll() else { return };
+        if !self.show_members.get() || !scroll.is_mapped() {
+            return;
+        }
+        let Some((account, _, _)) = self.active() else { return };
+        let at = scroll.vadjustment();
+        let made = self.members_shown.borrow().rows.len();
+        // Rows are about equally high.
+        let row_at = |y: f64| ((y / at.upper().max(1.0)).clamp(0.0, 1.0) * made as f64) as usize;
+        let (first, last) = (row_at(at.value()), row_at(at.value() + at.page_size()));
+        let asked = self.with_session_mut(|session| {
+            let channel = session.selected_channel?;
+            // Not before the list is subscribed to at all.
+            if !session.subscribed.contains(&channel) {
+                return None;
+            }
+            let (guild, total) = session.store.read(|state| {
+                let guild = state.channels.get(&channel)?.guild_id?;
+                Some((guild, state.member_list_for(guild, channel)?.total()))
+            })?;
+            let ranges = kc_state::member_list::ranges(first, last, total.min(MAX_MEMBER_ROWS));
+            let before = session.member_ranges.insert(channel, ranges.clone());
+            let same = before.map_or(ranges.len() == 1, |before| before == ranges);
+            (!same).then_some((guild, channel, ranges))
+        });
+        if let Some((guild, channel, ranges)) = asked.flatten()
+            && let Some(gateway) = crate::session::gateway(account)
+        {
+            gateway.subscribe_member_ranges(guild, channel, &ranges);
+        }
+    }
+
+    /// Demo `members-scroll`: a server of 229 online whose list is scrolled
+    /// to its end. The blocks asked for on the way come as Discord sends
+    /// them; everyone must be there at the end, and the view must not jump.
+    pub(crate) fn demo_members_scroll(self: &Rc<Self>, store: &kc_state::Store, guild: u64, channel: u64) {
+        const ONLINE: u64 = 229;
+        let block = move |from: u64| {
+            let member = |n: u64| {
+                let id = (50_000_000 + n).to_string();
+                serde_json::json!({"member": {"user": {"id": id, "username": format!("person{n:03}")}, "roles": [],
+                    "presence": {"user": {"id": id}, "status": "online", "activities": []}}})
+            };
+            let header = serde_json::json!({"group": {"id": "online", "count": ONLINE}});
+            let items: Vec<_> = (from..(from + 100).min(ONLINE + 1)).map(|row| if row == 0 { header.clone() } else { member(row) }).collect();
+            serde_json::json!({"guild_id": guild.to_string(), "id": "everyone", "member_count": 930, "online_count": ONLINE,
+                "groups": [{"id": "online", "count": ONLINE}], "ops": [{"op": "SYNC", "range": [from, from + 99], "items": items}]})
+        };
+        store.apply("GUILD_MEMBER_LIST_UPDATE", &block(0));
+        let (app, store, channel) = (self.clone(), store.clone(), Snowflake::new(channel));
+        glib::spawn_future_local(async move {
+            let wait = |ms| glib::timeout_future(std::time::Duration::from_millis(ms));
+            app.render_members();
+            wait(1500).await;
+            let at = app.members_scroll().expect("the list scrolls").vadjustment();
+            let known = |app: &Rc<Self>| app.members_shown.borrow().rows.len();
+            let mut faults = 0;
+            let mut check = |what: &str, good: bool| {
+                faults += u32::from(!good);
+                eprintln!("members-scroll: {}{what}", if good { "" } else { "FAULT " });
+            };
+            // A busy machine makes the rows slowly.
+            for _ in 0..50 {
+                if app.members_shown.borrow().waiting.is_empty() {
+                    break;
+                }
+                wait(100).await;
+            }
+            check(&format!("{} rows at first", known(&app)), known(&app) == 100);
+            let mut given = vec![0];
+            for _ in 0..12 {
+                at.set_value(at.upper() - at.page_size());
+                let stood = at.value();
+                wait(300).await;
+                let asked = app.with_session(|session| session.member_ranges.get(&channel).cloned()).flatten().unwrap_or_default();
+                for [from, _] in asked {
+                    if !given.contains(&from) {
+                        given.push(from);
+                        store.apply("GUILD_MEMBER_LIST_UPDATE", &block(from.into()));
+                        // As Discord says of rows no longer subscribed to.
+                        store.apply("GUILD_MEMBER_LIST_UPDATE", &serde_json::json!({"guild_id": guild.to_string(), "id": "everyone",
+                            "member_count": 930, "online_count": ONLINE, "groups": [{"id": "online", "count": ONLINE}],
+                            "ops": [{"op": "INVALIDATE", "range": [100, 199]}]}));
+                        app.render_members();
+                    }
+                }
+                wait(300).await;
+                check(&format!("{} rows, at {} of {}", known(&app), at.value(), at.upper()), (at.value() - stood).abs() < 1.0);
+            }
+            check(&format!("{} rows at the end, blocks {given:?}", known(&app)), known(&app) as u64 == ONLINE + 1 && given == [0, 100, 200]);
+            eprintln!("members-scroll: {}", if faults == 0 { "PASS" } else { "FAIL" });
+            std::process::exit(i32::from(faults > 0));
+        });
     }
 
     /// Makes the rows still missing, a few after each frame.

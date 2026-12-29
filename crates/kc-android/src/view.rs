@@ -791,7 +791,13 @@ fn row(state: &State, guild: Option<Snowflake>, message: &Message, above: Option
     let (pictures, pictures_height) = mosaic(&shown, screen);
     let embeds = message.embeds.iter().chain(forwarded.into_iter().flat_map(|snapshot| &snapshot.embeds));
     let poll = parts::poll(message);
-    let app_parts = parts::components(message, state, guild, &names, screen);
+    let mut app_parts = parts::components(message, state, guild, &names, screen);
+    if message.flags & Message::FLAG_SUPPRESS_EMBEDS == 0 {
+        // Previews of links that are made of components.
+        for embed in message.embeds.iter().filter(|embed| !embed.components.is_empty()) {
+            app_parts.extend(parts::embed(embed, state, guild, &names, screen));
+        }
+    }
     let thinking = message.flags & Message::FLAG_LOADING != 0 && content.is_empty();
     let me = state.my_id();
     let nonce = message.nonce.as_ref().and_then(|nonce| nonce.as_str()).map(str::to_owned);
@@ -960,6 +966,9 @@ fn cover((width, height): (u32, u32), tile: kc_state::mosaic::Tile, screen: Scre
 
 /// `text`: what the message says.
 fn card(embed: &kc_state::Embed, text: &str, names: &Names, screen: Screen) -> Option<Card> {
+    if !embed.components.is_empty() {
+        return None;
+    }
     let kind = embed.kind.as_deref();
     let inner = Screen { width: screen.width - 28, ..screen };
     if let Some(picture) = lone_video(embed, inner) {

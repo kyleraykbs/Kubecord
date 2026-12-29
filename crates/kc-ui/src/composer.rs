@@ -2605,6 +2605,7 @@ impl AppState {
         let shape = gtk::Overlay::new();
         shape.set_child(Some(&sizer));
         shape.add_overlay(&picture);
+        self.images.loader_over(&shape, &picture, &[media, preview], 24);
         let button = gtk::Button::new();
         button.add_css_class("flat");
         button.set_child(Some(&shape));

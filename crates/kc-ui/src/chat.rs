@@ -783,6 +783,7 @@ impl AppState {
         self.set_history_loading(loading);
         self.scroll_to_bottom();
         self.update_present();
+        self.sync_new_bar();
         if unbuilt {
             self.build_older(channel_id, INITIAL_ROWS.saturating_sub(built), false);
         }
@@ -910,14 +911,15 @@ impl AppState {
         previous: Option<&Message>,
         state: &State,
     ) -> RowEntry {
-        let headed = !previous.is_some_and(|previous| continues(previous, message));
+        let new = self.new_messages.line_above(message, previous);
+        let headed = new || !previous.is_some_and(|previous| continues(previous, message));
         // A message still being sent has no time yet (day 0): it is today's,
         // not the start of a nameless day.
         let day = day_key(&message.timestamp);
         let divider = previous
             .map(|previous| day_key(&previous.timestamp))
             .is_some_and(|before| before != 0 && day != 0 && before != day);
-        let (row, body) = self.message_row(message, headed, divider, state);
+        let (row, body) = self.message_row(message, headed, (divider, new), state);
         self.mark_share_row(&body, message.id);
         // Rebuilt while highlighted after a jump: keep the highlight.
         if let Some((id, started)) = self.chat.borrow().flash
@@ -958,6 +960,18 @@ impl AppState {
         // A message older than everything shown belongs to scroll-back.
         if position == 0 && !self.chat.borrow().rows.is_empty() {
             return;
+        }
+
+        // Answered: all before it was read. Else, unseen, it is new.
+        let own = store.read(|state| {
+            let messages = state.messages.get(&channel_id)?.messages();
+            let at = messages.binary_search_by_key(&message_id, |message| message.id).ok()?;
+            Some(Some(messages[at].author.id) == state.my_id())
+        });
+        match own {
+            Some(true) => self.forget_unread(),
+            Some(false) if !(self.window.is_active() && self.chat.borrow().at_bottom) => self.note_unread(channel_id),
+            _ => {}
         }
 
         let entry = store.read(|state| {
@@ -1223,6 +1237,7 @@ impl AppState {
         // from the store; drop the matching rows first (they are below the
         // viewport, so this frees memory without moving the view).
         self.trim_to_store(channel_id);
+        self.sync_new_bar();
         self.build_older(channel_id, PAGE as usize, true);
     }
 
@@ -1594,7 +1609,7 @@ impl AppState {
         self: &Rc<Self>,
         message: &Message,
         headed: bool,
-        divider: bool,
+        (divider, new): (bool, bool),
         state: &State,
     ) -> (gtk::ListBoxRow, gtk::Box) {
         // First in a thread stands the message it was started from.
@@ -1617,21 +1632,9 @@ impl AppState {
         });
 
         let outer = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        if divider {
-            let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-            row.set_margin_top(12);
-            row.set_margin_start(16);
-            row.set_margin_end(16);
-            let left = gtk::Separator::new(gtk::Orientation::Horizontal);
-            left.set_hexpand(true);
-            left.set_valign(gtk::Align::Center);
-            let right = gtk::Separator::new(gtk::Orientation::Horizontal);
-            right.set_hexpand(true);
-            right.set_valign(gtk::Align::Center);
-            row.append(&left);
-            row.append(&label(&long_date(&message.timestamp), &["kc-divider"]));
-            row.append(&right);
-            outer.append(&row);
+        if divider || new {
+            let day = divider.then(|| long_date(&message.timestamp));
+            outer.append(&crate::new_messages::line(day.as_deref(), new));
         }
 
         let body = if message.is_system() {

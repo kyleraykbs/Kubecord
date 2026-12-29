@@ -538,10 +538,16 @@ impl GatewayHandle {
     /// first hundred rows. The web client sends this on its own, apart from
     /// the server's subscription, and only while the member list shows.
     pub fn subscribe_member_list(&self, guild_id: Snowflake, channel_id: Snowflake) {
+        self.subscribe_member_ranges(guild_id, channel_id, &FIRST_MEMBER_RANGE);
+    }
+
+    /// The same with these rows of it, as the list is scrolled
+    /// (`kc_state::member_list::ranges`): they replace the ones before.
+    pub fn subscribe_member_ranges(&self, guild_id: Snowflake, channel_id: Snowflake, ranges: &[[u32; 2]]) {
         self.send(json!({
             "op": GUILD_SUBSCRIPTIONS_BULK,
             "d": { "subscriptions": { guild_id.to_string(): {
-                "channels": { channel_id.to_string(): FIRST_MEMBER_RANGE },
+                "channels": { channel_id.to_string(): ranges },
             } } }
         }));
     }

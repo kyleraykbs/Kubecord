@@ -299,7 +299,7 @@ private fun PostCard(post: Post, forum: Forum, order: String, open: Boolean, mod
             val at = DateUtils.getRelativeTimeSpanString(if (order == "creation") post.created else post.millis).toString()
             Dim(listOfNotNull(said, at, "Closed".takeIf { post.closed }).joinToString("  ·  "), lines = 1)
         }
-        if (post.picture != null) RemotePicture(post.picture, "Picture", Modifier.size(72.dp).clip(RoundedCornerShape(10.dp)))
+        if (post.picture != null) RemotePicture(post.picture, "Picture", Modifier.size(72.dp).clip(RoundedCornerShape(10.dp)), loading = 20.dp)
     }
 }
 

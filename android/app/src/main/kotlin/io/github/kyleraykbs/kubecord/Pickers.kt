@@ -141,9 +141,9 @@ private fun GifTile(gif: Gif, starred: Boolean, star: (Boolean) -> Unit, send: (
         val moves = rememberMotionAllowed()
         val media = gif.src.ifEmpty { gif.gifSrc }
         val isPicture = media.substringBefore('?').let { it.endsWith(".gif") || it.endsWith(".webp") || it.endsWith(".png") }
-        if (isPicture) RemotePicture(gif.preview, media, null, Modifier.fillMaxSize(), still = !moves)
+        if (isPicture) RemotePicture(gif.preview, media, null, Modifier.fillMaxSize(), still = !moves, loading = 24.dp)
         else {
-            if (gif.preview.isNotEmpty()) RemotePicture(gif.preview, null, Modifier.fillMaxSize(), still = true)
+            if (gif.preview.isNotEmpty()) RemotePicture(gif.preview, null, Modifier.fillMaxSize(), still = true, loading = 24.dp)
             if (moves && media.isNotEmpty()) Clip(media, Modifier.fillMaxSize())
         }
         Box(

@@ -164,6 +164,12 @@ pub(super) fn components(message: &Message, state: &State, guild: Option<Snowfla
     message.components.iter().filter_map(|component| part(component, &place)).collect()
 }
 
+/// A link's preview made of components.
+pub(super) fn embed(embed: &kc_state::Embed, state: &State, guild: Option<Snowflake>, names: &Names, screen: Screen) -> Vec<Part> {
+    let place = Place { state, guild, names, screen };
+    embed.parts().iter().filter_map(|component| part(component, &place)).collect()
+}
+
 fn inside(component: &Value, place: &Place) -> Vec<Part> {
     component["components"].as_array().into_iter().flatten().filter_map(|child| part(child, place)).collect()
 }

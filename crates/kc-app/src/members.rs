@@ -5,7 +5,7 @@ use kc_http::cdn;
 use kc_state::{ChannelType, MemberListItem, State};
 
 /// Rows drawn before the list is cut off; the server sends 200 at a time.
-pub const MAX_MEMBER_ROWS: usize = 400;
+pub const MAX_MEMBER_ROWS: usize = 3000;
 
 /// A heading, or someone.
 #[derive(Clone, PartialEq)]
@@ -70,9 +70,13 @@ pub fn list(state: &State, channel: Snowflake, pixels: u32) -> Option<MemberList
         );
         return Some(MemberList { rows, counts: None });
     };
+    // Someone who moved may still be known at the old place too, in rows not
+    // subscribed to now.
+    let mut seen = std::collections::HashSet::new();
     let rows = list
         .rows()
         .take(MAX_MEMBER_ROWS)
+        .filter(|item| !matches!(item, MemberListItem::Member { user_id } if !seen.insert(*user_id)))
         .filter_map(|item| match item {
             MemberListItem::Group { id, count } => {
                 let count = list.group_counts.get(id).copied().unwrap_or(*count);

@@ -330,6 +330,9 @@ class PeopleModel(
     fun removeFromGroup(channel: String, user: String) = tell("removeFromGroup", "channel" to channel, "user" to user)
     fun closeDm(channel: String) = tell("closeDm", "channel" to channel)
     fun pinDm(channel: String) = tell("pinDm", "channel" to channel)
+    /** Rows [first] to [last] of the member list show. */
+    fun membersSeen(channel: String, first: Int, last: Int) =
+        tell("membersSeen", "channel" to channel, "first" to first, "last" to last)
     fun markRead(channel: String) = tell("markRead", "channel" to channel)
 
     fun setStatus(status: String) = tell("setStatus", "status" to status)

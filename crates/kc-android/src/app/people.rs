@@ -24,6 +24,8 @@ const SNAPSHOT_DELAY: Duration = Duration::from_secs(3);
 pub(super) enum Request {
     /// A channel's member list, on screen until `membersClosed`.
     Members { channel: Snowflake },
+    /// Its rows `first` to `last` show: those around them are asked for.
+    MembersSeen { channel: Snowflake, first: usize, last: usize },
     MembersClosed,
     /// Who an open one-to-one DM is with, and how they are; `partner` says
     /// when that changed.
@@ -185,6 +187,7 @@ impl Shared {
     pub(super) fn people_request(self: &Arc<Self>, request: Request) -> Value {
         match request {
             Request::Members { channel } => return self.members(channel),
+            Request::MembersSeen { channel, first, last } => self.members_seen(channel, first, last),
             Request::MembersClosed => self.lock().people.members = None,
             Request::Partner { channel } => return self.partner(channel),
 
@@ -420,12 +423,38 @@ impl Shared {
         to_json(session.store.read(|state| people::members(state, channel)))
     }
 
+    /// The rest of a big server's list comes as it is scrolled.
+    fn members_seen(&self, channel: Snowflake, first: usize, last: usize) {
+        let mut inner = self.lock();
+        let account = inner.account;
+        let Some(session) = &mut inner.session else { return };
+        // Not before the list is subscribed to at all.
+        if !session.subscribed.contains(&channel) {
+            return;
+        }
+        let Some((guild, total)) = session.store.read(|state| {
+            let guild = state.channels.get(&channel)?.guild_id?;
+            Some((guild, state.member_list_for(guild, channel)?.total()))
+        }) else {
+            return;
+        };
+        let total = total.min(kc_app::members::MAX_MEMBER_ROWS);
+        let ranges = kc_state::member_list::ranges(first, last, total);
+        let before = session.member_ranges.insert(channel, ranges.clone());
+        if before.map_or(ranges.len() > 1, |before| before != ranges)
+            && let Some(gateway) = account.and_then(session::gateway)
+        {
+            gateway.subscribe_member_ranges(guild, channel, &ranges);
+        }
+    }
+
     /// After a new gateway session: the list on screen is asked for again.
     pub(super) fn members_again(inner: &mut Inner) {
         let shown = inner.people.members;
         let account = inner.account;
         let Some(session) = &mut inner.session else { return };
         session.subscribed.clear();
+        session.member_ranges.clear();
         let Some(channel) = shown else { return };
         let guild = session.store.read(|state| state.channels.get(&channel)?.guild_id);
         if let (Some(guild), Some(gateway)) = (guild, account.and_then(session::gateway)) {

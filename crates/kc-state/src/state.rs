@@ -1934,7 +1934,9 @@ impl State {
                     items_seen.push(&op["item"]);
                 }
                 "DELETE" => list.delete(index),
-                "INVALIDATE" => list.invalidate(range(0), range(1)),
+                // "INVALIDATE": rows no longer subscribed to. They stay as
+                // last known, so that the list keeps its length; scrolled
+                // back to, they are asked for again.
                 _ => {}
             }
         }

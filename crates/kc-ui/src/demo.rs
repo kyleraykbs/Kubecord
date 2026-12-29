@@ -30,6 +30,8 @@
 //!   `KUBECORD_DEMO_SCALE`), applied off the main thread as the gateway
 //!   does. Turns on the performance diagnostics, so the log shows what the
 //!   main thread spent on it.
+//! - `rail-folder`: opens and closes a folder far down a long server list,
+//!   which must stay where it is; prints PASS or FAIL.
 //! - `rail`: more servers, two of them folders (one closed, one open).
 //!   `rail-sorted`: the same, sorted by use with two items pinned.
 //! - `stream-viewers`: you and Ada live, with people watching each stream
@@ -778,14 +780,15 @@ impl AppState {
                 });
             }
             "video-inline" => {
-                // A video attachment (KUBECORD_DEMO_VIDEO, a path) and a
+                // A video attachment (KUBECORD_DEMO_VIDEO, a path or a web address) and a
                 // YouTube embed; KUBECORD_VIDEO_PLAY=file|page plays one in
                 // place, KUBECORD_VIDEO_POPOUT then moves it to a window.
                 let file = std::env::var("KUBECORD_DEMO_VIDEO").unwrap_or_default();
+                let file = if file.starts_with("http") { file } else { format!("file://{file}") };
                 let mut posted = message(id_at(60_000, 30), 2, "");
                 posted["attachments"] = json!([{
                     "id": "901", "filename": "clip.mp4", "size": 300000,
-                    "url": format!("file://{file}"), "proxy_url": "",
+                    "url": file, "proxy_url": "",
                     "content_type": "video/mp4", "width": 640, "height": 360
                 }]);
                 store.apply("MESSAGE_CREATE", &posted);
@@ -817,12 +820,12 @@ impl AppState {
                         eprintln!("demo: {} video frames", frames.len());
                         if which == "window" {
                             // The separate player window.
-                            app.show_video(&format!("file://{file}"), "");
+                            app.show_video(&file, "");
                             return;
                         }
                         let (frame, source) = match which.as_str() {
                             "page" => (frames.last().cloned(), crate::video_player::InlineSource::Page(page.clone())),
-                            _ => (frames.first().cloned(), crate::video_player::InlineSource::Direct(format!("file://{file}"))),
+                            _ => (frames.first().cloned(), crate::video_player::InlineSource::Direct(file)),
                         };
                         if let Some(frame) = frame {
                             app.play_inline(&frame, Vec::new(), source, page.clone());
@@ -1567,9 +1570,10 @@ impl AppState {
                     let text = std::env::var("KUBECORD_SEARCH_TYPE").unwrap_or_else(|_| "fr".to_owned());
                     app.search_entry.set_text(&text);
                     app.search_entry.set_position(-1);
+                    app.search_entry.connect_changed(|entry| eprintln!("demo: the search box says {:?}", entry.text()));
                     glib::timeout_add_local_once(Duration::from_millis(1200), move || {
                         let Ok(path) = std::env::var("KUBECORD_SCREENSHOT") else { return };
-                        let popover = app.search_entry.last_child().and_downcast::<gtk::Popover>();
+                        let popover = app.search_entry.parent().and_then(|around| around.last_child()).and_downcast::<gtk::Popover>();
                         match popover {
                             Some(popover) if popover.is_visible() => {
                                 let path = format!("{path}.menu.png");
@@ -2640,7 +2644,43 @@ impl AppState {
             // `leaks`: see there.
             "leaks" => self.demo_leaks(&store, (GENERAL, DM, ADA)),
             // `narrow`: see there.
+            "new-messages" => {
+                // Read up to a while ago: the red line and the bar.
+                let ids = [id_at(30, 71), id_at(20, 72)];
+                store.apply("MESSAGE_CREATE", &message(ids[0], 2, "The first new one."));
+                store.apply("MESSAGE_CREATE", &message(ids[1], 3, "And another."));
+                store.write(|state| state.mark_read(Snowflake::new(GENERAL), Snowflake::new(id_at(1_000, 0))));
+                if let Some(general) = channel(GENERAL) {
+                    self.open_channel(general);
+                }
+            }
+            "embed-parts" => {
+                // A link whose preview is made of components, as sites like
+                // fixsteamcommunity.com send. KUBECORD_DEMO_PICTURE: its GIF.
+                let mut posted = message(id_at(1_000, 60), 2, "https://example.org/post/1");
+                let picture = std::env::var("KUBECORD_DEMO_PICTURE").unwrap_or_default();
+                posted["embeds"] = json!([{"type": "components", "url": "https://example.org/post/1", "components": [
+                    {"type": 17, "accent_color": 0x66c0f4, "components": [
+                        {"type": 10, "content": "### [stargate: updated](https://example.org/1)\nBy [somebody](https://example.org/2)\n\nCollection - 8 items\n\nAn up-to-date version, temporary until the first one is updated.\n\nContent Type: [Addon](https://example.org/3)"},
+                        {"type": 12, "items": [{"media": {"url": picture, "proxy_url": picture, "width": 268, "height": 268, "content_type": "image/gif"}, "description": null, "spoiler": false}]},
+                        {"type": 14, "divider": true, "spacing": 1},
+                        {"type": 1, "components": [{"type": 2, "style": 5, "label": "Open on Steam", "url": "https://example.org/4"},
+                                                   {"type": 2, "style": 1, "label": "Not shown", "custom_id": "x"}]},
+                        {"type": 10, "content": "-# FxSteam by Rocks"}
+                    ]}]}]);
+                store.apply("MESSAGE_CREATE", &posted);
+                if let Some(general) = channel(GENERAL) {
+                    self.open_channel(general);
+                }
+            }
             "narrow" => self.demo_narrow(&store, GENERAL, DM),
+            "rail-folder" => self.demo_rail_folder(&store),
+            "members-scroll" => {
+                if let Some(general) = channel(GENERAL) {
+                    self.open_channel(general);
+                }
+                self.demo_members_scroll(&store, GUILD, GENERAL);
+            }
             // `threads-…`: see there.
             mode if mode.starts_with("threads") => self.demo_threads(&store, mode, (GUILD, GENERAL, DM)),
             // `channel-list`: see `channel_list_audit`.
