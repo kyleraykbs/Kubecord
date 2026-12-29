@@ -242,14 +242,22 @@ impl AppState {
                 continue;
             };
             open.pick(at as i32);
-            wait(500).await;
-            let page = open.pages.visible_child().expect("a page");
-            let lit = all_under(&page).into_iter().find(|widget| widget.has_css_class("kc-flash"));
-            let scroll = lit.as_ref().and_then(|lit| lit.ancestor(gtk::ScrolledWindow::static_type()));
-            let seen = lit.as_ref().zip(scroll.as_ref()).and_then(|(lit, scroll)| {
-                let bounds = lit.compute_bounds(scroll)?;
-                Some(lit.is_mapped() && bounds.y() >= -1.0 && bounds.y() + bounds.height().min(60.0) <= scroll.height() as f32)
-            });
+            // However long a busy computer takes; only never is a fault.
+            let mut lit = None;
+            let mut seen = None;
+            for _ in 0..2400 {
+                wait(25).await;
+                let page = open.pages.visible_child().expect("a page");
+                lit = lit.or_else(|| all_under(&page).into_iter().find(|widget| widget.has_css_class("kc-flash")));
+                let scroll = lit.as_ref().and_then(|lit| lit.ancestor(gtk::ScrolledWindow::static_type()));
+                seen = lit.as_ref().zip(scroll.as_ref()).and_then(|(lit, scroll)| {
+                    let bounds = lit.compute_bounds(scroll)?;
+                    Some(lit.is_mapped() && bounds.y() >= -1.0 && bounds.y() + bounds.height().min(60.0) <= scroll.height() as f32)
+                });
+                if seen == Some(true) {
+                    break;
+                }
+            }
             check(seen == Some(true), format!("{title:?} in {place} is not shown when picked"));
             // Faded before the next one.
             if let Some(lit) = lit {

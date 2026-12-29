@@ -68,7 +68,12 @@ pub(crate) const SYNONYMS: [(&str, &[&str]); 45] = [
 /// A synonym counts from this many letters of it on, while it is typed.
 const SYNONYM_FROM: usize = 3;
 /// How long to wait at most for a page to be laid out and its rows to open.
-const SETTLE: Duration = Duration::from_millis(1000);
+const SETTLE: Duration = Duration::from_secs(10);
+
+thread_local! {
+    /// Counts the settings shown: one still on its way gives way to the next.
+    static SHOWN: Cell<u64> = const { Cell::new(0) };
+}
 
 // -- matching ----------------------------------------------------------------
 
@@ -373,8 +378,10 @@ fn show(widget: &gtk::Widget, page: &gtk::Widget) {
     crate::chat::show_flash(&target, Instant::now());
     let started = Instant::now();
     let (last, weak) = (Cell::new(f64::NAN), target.downgrade());
+    let number = SHOWN.get() + 1;
+    SHOWN.set(number);
     scroll.add_tick_callback(move |scroll, _| {
-        let Some(target) = weak.upgrade() else { return glib::ControlFlow::Break };
+        let Some(target) = weak.upgrade().filter(|_| SHOWN.get() == number) else { return glib::ControlFlow::Break };
         let content = scroll.child().and_downcast::<gtk::Viewport>().and_then(|viewport| viewport.child());
         let Some(bounds) = content.and_then(|content| target.compute_bounds(&content)) else {
             return glib::ControlFlow::Break;
