@@ -230,7 +230,7 @@ struct Findings {
     last: Option<(f64, f64)>,
     rows: usize,
     /// Each row's height as last painted (by the row's address).
-    heights: std::collections::HashMap<usize, i32>,
+    heights: std::collections::HashMap<kc_core::Snowflake, i32>,
     /// Rows out of view that changed height after they were first painted.
     resized_out_of_view: u32,
     /// When the last frame was painted.
@@ -1193,7 +1193,6 @@ impl AppState {
         // as the first message does when older ones go in above it; the
         // view is held through that.)
         {
-            use glib::translate::ToGlibPtr;
             let page = adjustment.page_size();
             let chat = self.chat.borrow();
             let mut changed = Vec::new();
@@ -1202,8 +1201,9 @@ impl AppState {
                 if height <= 0 || !entry.row.is_mapped() {
                     continue;
                 }
-                let stash: glib::translate::Stash<'_, *mut gtk::ffi::GtkListBoxRow, _> = entry.row.to_glib_none();
-                if let Some(before) = seen.heights.insert(stash.0 as usize, height)
+                // By message, not by the row's address: a new row may get
+                // that of one just freed.
+                if let Some(before) = seen.heights.insert(entry.id, height)
                     && before != height
                     && let Some(bounds) = entry.row.compute_bounds(&self.messages_scroll)
                 {
