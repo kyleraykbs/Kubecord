@@ -81,8 +81,16 @@ own voice coming back. Their screen should look sharp and smooth to you.
 
 - Send a picture: from a file, by pasting a screenshot, and by dragging it in.
 - Look at a GIF and play a video.
-- Send a YouTube link and click its picture. The video should open in a window and
-  start by itself, with sound. Try its full screen button, and leave it with Esc.
+- Send a YouTube link and click its picture. The video should start in the picture's
+  place in the chat, by itself, with sound. (If it opens in a window of its own
+  instead, write that down: the log says why.) Then:
+  - Scroll the chat up and down: the video should move with it and never cover the
+    bars above and below.
+  - Move the mouse over it: pause, play, jump in the bar, change the volume.
+  - Open another channel: it should go on in a corner. Go back with its first button.
+  - Press its full screen button, wait ten seconds, and leave with Esc.
+  - Press Pop Out, make that window bigger, and close it: the sound should stop.
+  - Minimize Kubecord while it plays: the sound should go on.
 - Put another window in front and have your friend write to you. A notification
   should pop up, and clicking it should bring Kubecord to the front and open that
   chat. Try it once more with Kubecord minimized.

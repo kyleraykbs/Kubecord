@@ -990,7 +990,7 @@ impl AppState {
                                 }
                             }
                             "hover" => {
-                                #[cfg(all(not(windows), feature = "activities"))]
+                                #[cfg(any(windows, feature = "activities"))]
                                 crate::web_video::demo_hover();
                             }
                             #[cfg(any(windows, feature = "activities"))]
