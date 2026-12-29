@@ -24,7 +24,7 @@ pub async fn messages(
     let asked = std::time::Instant::now();
     let page = persist(PAGE_TIMEOUT, &PAGE_WAITS, || http.messages(channel, limit, before)).await;
     let took_ms = asked.elapsed().as_millis() as u64;
-    tracing::info!(took_ms, older = before.is_some(), came = page.as_ref().map_or(0, Vec::len), ok = page.is_ok(), "messages asked for");
+    tracing::info!(%channel, took_ms, older = before.is_some(), came = page.as_ref().map_or(0, Vec::len), ok = page.is_ok(), "messages asked for");
     page
 }
 

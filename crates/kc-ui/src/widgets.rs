@@ -497,8 +497,13 @@ pub fn hex_color(color: u32) -> String {
     format!("#{:06x}", color & 0xff_ffff)
 }
 
-/// Opens a URL with the desktop's default handler.
+/// Opens a URL with the desktop's default handler. A demo opens none: tests
+/// click about in it, and the browser is the developer's own.
 pub fn open_uri(parent: Option<&gtk::Window>, uri: &str) {
+    if std::env::var_os("KUBECORD_DEMO").is_some() || std::env::var_os("KUBECORD_TEST_SILENT").is_some() {
+        eprintln!("a link was not opened in a demo");
+        return;
+    }
     gtk::UriLauncher::new(uri).launch(parent, gtk::gio::Cancellable::NONE, |_| {});
 }
 

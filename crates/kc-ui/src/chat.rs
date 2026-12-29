@@ -11,7 +11,7 @@ use kc_core::Snowflake;
 use kc_http::cdn;
 use kc_state::{Message, Reaction, SendState, State, permissions};
 
-use crate::content::{day_key, format_time, gutter_time, long_date};
+use crate::content::{clock_time, day_key, format_time, long_date};
 use crate::rich;
 use crate::shell::AppState;
 use crate::widgets::{clear_box, clear_list, empty_state, hex_color, icon_button, label, snippet};
@@ -748,6 +748,16 @@ impl AppState {
         self.chat.borrow().rows.len()
     }
 
+    /// Nothing in place of another channel's messages, until
+    /// [`Self::render_messages`] shows those of the one selected now.
+    pub(crate) fn clear_messages(&self) {
+        let selected = self.with_session(|session| session.selected_channel).flatten();
+        if selected.is_some() && self.chat.borrow().channel != selected {
+            self.content_stack.set_visible_child_name("chat");
+            self.message_stack.set_visible_child_name("blank");
+        }
+    }
+
     fn show_message_list(&self) {
         self.message_stack.set_visible_child_name("messages");
     }
@@ -1184,6 +1194,14 @@ impl AppState {
         row.set_child(content.as_ref());
         if let Some(video) = video {
             crate::web_video::enter(video, row.upcast_ref());
+        }
+        // Its toolbar stays with it.
+        {
+            let mut hover = self.hover.borrow_mut();
+            if hover.message == Some(message_id) {
+                entry.body.add_css_class("kc-hovered");
+                hover.anchor = Some(entry.body.downgrade());
+            }
         }
         self.chat.borrow_mut().rows[position].body = entry.body;
     }
@@ -2067,7 +2085,7 @@ impl AppState {
             column.append(&header);
         } else {
             // Grouped rows keep the avatar gutter; the time shows on hover.
-            let time = gtk::Label::new(Some(&gutter_time(&message.timestamp)));
+            let time = gtk::Label::new(Some(&clock_time(&message.timestamp)));
             time.set_tooltip_text(Some(&format_time(&message.timestamp)));
             time.add_css_class("kc-gutter-time");
             time.set_halign(gtk::Align::Center);
@@ -2995,15 +3013,22 @@ impl AppState {
     fn connect_toolbar(self: &Rc<Self>) {
         let app = Rc::downgrade(self);
         let toolbar = self.toolbar.clone();
+        let last = std::cell::Cell::new(None::<gtk::gdk::Rectangle>);
         self.message_overlay
             .connect_get_child_position(move |overlay, child| {
                 if child != toolbar.upcast_ref::<gtk::Widget>() {
                     return None;
                 }
                 let (width, height) = toolbar_size(&toolbar);
-                let anchor = app
-                    .upgrade()
-                    .and_then(|app| app.hover.borrow().anchor.as_ref()?.upgrade());
+                let app = app.upgrade();
+                // Its open menu hangs on it, and goes wherever it goes: both
+                // stay put, whatever happens to the message meanwhile.
+                if let Some(place) = last.get()
+                    && app.as_ref().is_some_and(|app| app.hover.borrow().menu_open)
+                {
+                    return Some(place);
+                }
+                let anchor = app.and_then(|app| app.hover.borrow().anchor.as_ref()?.upgrade());
                 let Some(bounds) = anchor.and_then(|anchor| anchor.compute_bounds(overlay)) else {
                     // The row went away (rebuilt or scrolled out): park it.
                     return Some(gtk::gdk::Rectangle::new(-width, -height, width, height));
@@ -3012,12 +3037,9 @@ impl AppState {
                 let x = (bounds.x() + bounds.width()) as i32 - width - 20;
                 let y = bounds.y() as i32 - height / 2;
                 let max_y = (overlay.height() - height).max(0);
-                Some(gtk::gdk::Rectangle::new(
-                    x.max(0),
-                    y.clamp(0, max_y),
-                    width,
-                    height,
-                ))
+                let place = gtk::gdk::Rectangle::new(x.max(0), y.clamp(0, max_y), width, height);
+                last.set(Some(place));
+                Some(place)
             });
 
         let motion = gtk::EventControllerMotion::new();
@@ -3052,6 +3074,53 @@ impl AppState {
         {
             self.hover_message(id, &anchor);
         }
+    }
+
+    /// Demo `menu-holds`: opens the menu of a message, draws that message
+    /// anew under it, and says where the menu went, frame by frame.
+    pub(crate) fn demo_menu_holds(self: &Rc<Self>, channel: Snowflake) {
+        let app = self.clone();
+        glib::spawn_future_local(async move {
+            let wait = |ms| glib::timeout_future(std::time::Duration::from_millis(ms));
+            wait(3000).await;
+            for turn in 0..5 {
+                let last = app.chat.borrow().rows.len().saturating_sub(1);
+                app.demo_hover(last);
+                wait(400).await;
+                let Some(button) = app.toolbar.last_child().and_downcast::<gtk::MenuButton>() else {
+                    return eprintln!("menu-holds: FAULT: no toolbar");
+                };
+                button.popup();
+                let Some(popover) = button.popover() else { return eprintln!("menu-holds: FAULT: no menu") };
+                let places = Rc::new(std::cell::RefCell::new(Vec::new()));
+                let (seen, watched) = (places.clone(), popover.clone());
+                let tick = app.window.add_tick_callback(move |_, _| {
+                    if let Some(popup) = watched.surface().and_downcast::<gtk::gdk::Popup>() {
+                        let place = (popup.position_x(), popup.position_y());
+                        // Not placed yet: 0, 0.
+                        if popup.is_mapped() && place != (0, 0) && seen.borrow().last() != Some(&place) {
+                            seen.borrow_mut().push(place);
+                        }
+                    }
+                    glib::ControlFlow::Continue
+                });
+                let id = app.chat.borrow().rows[last].id;
+                // Right as it opens, and while it is open.
+                wait(turn * 8).await;
+                for _ in 0..3 {
+                    app.message_updated(channel, id);
+                    app.message_overlay.queue_allocate();
+                    wait(250).await;
+                }
+                let fault = if places.borrow().len() == 1 { "ok" } else { "FAULT" };
+                eprintln!("menu-holds: {fault} {:?}", places.borrow());
+                tick.remove();
+                popover.popdown();
+                wait(400).await;
+            }
+            eprintln!("menu-holds: done");
+            app.window.close();
+        });
     }
 
     fn hover_message(self: &Rc<Self>, message_id: Snowflake, anchor: &gtk::Box) {

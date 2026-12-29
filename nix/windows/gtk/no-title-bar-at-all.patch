@@ -1,0 +1,97 @@
+More of what makes Windows draw its old title bar over ours for a moment:
+the pointer's shape (asked for at every movement; Chrome keeps that from
+Windows for the same reason), other programs coming to the front, changes of
+the theme, the colours or the settings.
+
+--- a/gdk/win32/gdkevents-win32.c
++++ b/gdk/win32/gdkevents-win32.c
+@@ -267,6 +267,77 @@
+   return surface != NULL && GDK_WIN32_SURFACE (surface)->native_frame;
+ }
+ 
++/* What else makes Windows draw its title bar, and returns at once. Not what
++ * waits for the user (WM_NCLBUTTONDOWN, WM_SYSCOMMAND): the window would not
++ * be visible all the while.
++ */
++static gboolean
++may_draw_title_bar (UINT message)
++{
++  switch (message)
++    {
++    case WM_NCMOUSEMOVE:
++    case WM_NCMOUSEHOVER:
++    case WM_NCMOUSELEAVE:
++    case WM_NCLBUTTONUP:
++    case WM_SETCURSOR:
++    case WM_ENABLE:
++    case WM_ACTIVATEAPP:
++    case WM_INITMENU:
++    case WM_STYLECHANGED:
++    case WM_SETTINGCHANGE:
++    case WM_SYSCOLORCHANGE:
++    case WM_THEMECHANGED:
++    case WM_DWMCOMPOSITIONCHANGED:
++    case WM_DWMNCRENDERINGCHANGED:
++    case WM_DWMCOLORIZATIONCOLORCHANGED:
++      return TRUE;
++    default:
++      return FALSE;
++    }
++}
++
++/* What DefWindowProc () shows for a place of the window, without what it may
++ * draw there meanwhile. This comes with every movement of the pointer.
++ */
++static gboolean
++set_frame_cursor (WORD hit)
++{
++  LPCWSTR name;
++
++  switch (hit)
++    {
++    case HTLEFT:
++    case HTRIGHT:
++      name = (LPCWSTR) IDC_SIZEWE;
++      break;
++    case HTTOP:
++    case HTBOTTOM:
++      name = (LPCWSTR) IDC_SIZENS;
++      break;
++    case HTTOPLEFT:
++    case HTBOTTOMRIGHT:
++      name = (LPCWSTR) IDC_SIZENWSE;
++      break;
++    case HTTOPRIGHT:
++    case HTBOTTOMLEFT:
++      name = (LPCWSTR) IDC_SIZENESW;
++      break;
++    case HTCLIENT:
++    case HTCAPTION:
++    case HTMINBUTTON:
++    case HTMAXBUTTON:
++    case HTCLOSE:
++      name = (LPCWSTR) IDC_ARROW;
++      break;
++    default:
++      return FALSE;
++    }
++
++  SetCursor (LoadCursorW (NULL, name));
++  return TRUE;
++}
++
+ static LRESULT
+ inner_hwnd_procedure (HWND   hwnd,
+ 			UINT   message,
+@@ -311,9 +382,8 @@
+     {
+       /* Otherwise call DefWindowProcW(). */
+       GDK_NOTE (EVENTS, g_print (" DefWindowProcW"));
+-      if ((message == WM_NCMOUSEMOVE || message == WM_NCMOUSEHOVER || message == WM_NCMOUSELEAVE) &&
+-          has_native_frame (hwnd))
+-        return def_window_proc_without_title_bar (hwnd, message, wparam, lparam);
++      if (may_draw_title_bar (message) && has_native_frame (hwnd))
++        return message == WM_SETCURSOR && set_frame_cursor (LOWORD (lparam)) ? TRUE : def_window_proc_without_title_bar (hwnd, message, wparam, lparam);
+       return DefWindowProcW (hwnd, message, wparam, lparam);
+     }
+ }

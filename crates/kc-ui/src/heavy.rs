@@ -5,6 +5,7 @@
 //! for a channel that was not painted in time or a window that came back from
 //! being minimized without one. `scripts/windows-tests` runs it under Wine.
 
+use std::cell::Cell;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -104,6 +105,53 @@ fn say(part: &str) {
 const OPENED_WITHIN: Duration = Duration::from_millis(900);
 
 impl AppState {
+    /// Demo `servers`: prints how long after a click on a server with 400
+    /// channels its list is painted, and when every channel has its row.
+    async fn time_servers(self: &Rc<Self>, store: &kc_state::Store) {
+        const BIG: u64 = 77_000_000;
+        let channels: Vec<Value> = (1..=400u64)
+            .map(|n| {
+                let part = BIG + 1 + (n - 1) / 20 * 20;
+                if BIG + n == part {
+                    json!({"id": part.to_string(), "type": 4, "name": format!("part {n}"), "position": n})
+                } else {
+                    json!({"id": (BIG + n).to_string(), "type": 0, "name": format!("channel-{n}"), "position": n,
+                           "parent_id": part.to_string()})
+                }
+            })
+            .collect();
+        store.apply(
+            "GUILD_CREATE",
+            &json!({"id": BIG.to_string(), "name": "Big", "owner_id": "1", "channels": channels, "members": [],
+                "roles": [{"id": BIG.to_string(), "name": "@everyone", "permissions": "2251799813685247", "position": 0}]}),
+        );
+        glib::timeout_future(Duration::from_millis(500)).await;
+        let Some(clock) = self.window.frame_clock() else { return };
+        for turn in 0..6 {
+            self.open_home();
+            glib::timeout_future(Duration::from_millis(500)).await;
+            let frames: Rc<std::cell::RefCell<Vec<(Duration, u32)>>> = Rc::default();
+            let (began, seen, list) = (std::time::Instant::now(), frames.clone(), self.channel_box.clone());
+            let watch = clock.connect_after_paint(move |_| {
+                seen.borrow_mut().push((began.elapsed(), list.observe_children().n_items()));
+            });
+            self.select_guild(Snowflake::new(BIG));
+            let held = began.elapsed();
+            glib::timeout_future(Duration::from_millis(900)).await;
+            clock.disconnect(watch);
+            let frames = frames.borrow();
+            let all = frames.last().map_or(0, |(_, rows)| *rows);
+            let ms = |at: Option<&(Duration, u32)>| at.map_or(0.0, |(at, _)| at.as_secs_f32() * 1000.0);
+            eprintln!(
+                "servers: {turn}: the click held {:.1} ms, painted after {:.1} ms with {} rows, all {all} after {:.1} ms",
+                held.as_secs_f32() * 1000.0,
+                ms(frames.first()),
+                frames.first().map_or(0, |(_, rows)| *rows),
+                ms(frames.iter().find(|(_, rows)| *rows == all)),
+            );
+        }
+    }
+
     /// Opens channel `id` as a click does and waits until a frame with its
     /// messages was painted, which is to say until the click did something.
     async fn open_and_see(self: &Rc<Self>, store: &kc_state::Store, id: u64, part: &str) {
@@ -183,13 +231,55 @@ impl AppState {
                 wait(450).await;
             }
             say("resizing and maximizing");
+            app.time_a_resize().await;
             eprintln!("windows: done");
             wait(2500).await;
             app.window.close();
         });
     }
 
-    pub(crate) fn demo_heavy(self: &Rc<Self>, account: crate::session::AccountId, store: &kc_state::Store) {
+    /// The window a little wider and higher every time it was painted, as
+    /// when its corner is dragged: what each of those frames takes.
+    pub(crate) async fn time_a_resize(self: &Rc<Self>) {
+        let Some(clock) = self.window.frame_clock() else { return };
+        let phases: Rc<std::cell::RefCell<Vec<[f32; 2]>>> = Rc::default();
+        let at: Rc<Cell<[Option<std::time::Instant>; 3]>> = Rc::default();
+        let mark = |place: usize| {
+            let at = at.clone();
+            move |_: &gtk::gdk::FrameClock| {
+                let mut all = at.get();
+                all[place] = Some(std::time::Instant::now());
+                at.set(all);
+            }
+        };
+        let mut handlers = vec![clock.connect_before_paint(mark(0)), clock.connect_layout(mark(1)), clock.connect_paint(mark(2))];
+        let (seen, times) = (phases.clone(), at.clone());
+        handlers.push(clock.connect_after_paint(move |_| {
+            if let [Some(began), Some(layout), Some(paint)] = times.take() {
+                let ms = |from: std::time::Instant, to: std::time::Instant| to.saturating_duration_since(from).as_secs_f32() * 1000.0;
+                seen.borrow_mut().push([ms(began, layout), ms(layout, paint)]);
+            }
+        }));
+        for step in 0..160 {
+            let step = if step < 80 { step } else { 160 - step };
+            self.window.set_default_size(900 + step * 5, 640 + step * 3);
+            glib::timeout_future(Duration::from_millis(12)).await;
+        }
+        for handler in handlers {
+            clock.disconnect(handler);
+        }
+        let phases = phases.borrow();
+        // Heard after GTK, so each is told of when it is done.
+        for (place, name) in ["layout", "paint"].into_iter().enumerate() {
+            let mut all: Vec<f32> = phases.iter().map(|phase| phase[place]).collect();
+            all.sort_by(f32::total_cmp);
+            if let (Some(middle), Some(worst)) = (all.get(all.len() / 2), all.last()) {
+                eprintln!("resize: {name} {middle:.1} ms, at most {worst:.1}, in {} frames", all.len());
+            }
+        }
+    }
+
+    pub(crate) fn demo_heavy(self: &Rc<Self>, account: crate::session::AccountId, store: &kc_state::Store, only_resize: bool) {
         crate::stalls::collected();
         self.show_members.set(true);
         self.demo_big_login(account, store.clone());
@@ -219,6 +309,26 @@ impl AppState {
                     store.load_history(Snowflake::new(channel), messages);
                 });
                 app.with_session_mut(|session| session.fetched.insert(Snowflake::new(channel)));
+            }
+            if std::env::var("KUBECORD_DEMO").as_deref() == Ok("servers") {
+                app.time_servers(&store).await;
+                app.window.close();
+                return;
+            }
+            // Demo `resize`: only that, over a busy channel and its members.
+            if only_resize {
+                store.apply("GUILD_MEMBER_LIST_UPDATE", &member_list(0));
+                app.open_and_see(&store, *CHANNELS.start(), "resize").await;
+                wait(1500).await;
+                app.time_a_resize().await;
+                app.show_members.set(false);
+                app.render_members();
+                wait(500).await;
+                eprintln!("resize: without the member list");
+                app.time_a_resize().await;
+                eprintln!("resize: done");
+                app.window.close();
+                return;
             }
             // As the gateway does: off the main thread, several a second.
             let from = store.clone();

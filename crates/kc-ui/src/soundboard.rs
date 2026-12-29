@@ -145,6 +145,10 @@ impl AppState {
         popover.connect_closed(|popover| popover.unparent());
         let content = gtk::Box::new(gtk::Orientation::Vertical, 6);
         content.set_size_request(380, -1);
+        content.set_margin_top(4);
+        content.set_margin_bottom(4);
+        content.set_margin_start(4);
+        content.set_margin_end(4);
         let search = gtk::SearchEntry::new();
         search.set_placeholder_text(Some("Find a sound"));
         content.append(&search);
@@ -155,6 +159,7 @@ impl AppState {
         hint.set_xalign(0.0);
         content.append(&hint);
         let list = gtk::Box::new(gtk::Orientation::Vertical, 8);
+        list.set_margin_top(4);
         let scroll = gtk::ScrolledWindow::new();
         crate::smooth_scroll::attach(&scroll);
         scroll.set_hscrollbar_policy(gtk::PolicyType::Never);
@@ -203,6 +208,9 @@ impl AppState {
                     grid.set_homogeneous(true);
                     grid.set_min_children_per_line(2);
                     grid.set_max_children_per_line(2);
+                    grid.add_css_class("kc-sounds");
+                    grid.set_row_spacing(6);
+                    grid.set_column_spacing(6);
                     for sound in shown {
                         grid.append(&app.sound_button(sound, channel_id, can_play));
                     }

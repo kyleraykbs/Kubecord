@@ -226,7 +226,12 @@ mod tests {
             std::thread::sleep(Duration::from_millis(10));
         }
         assert!(sound.played());
-        let _ = std::fs::remove_file(&file);
+        // Windows keeps a file that is still being closed.
+        while let Err(error) = std::fs::remove_file(&file) {
+            eprintln!("not removed yet: {error}");
+            assert!(begun.elapsed() < Duration::from_secs(25), "{error}");
+            std::thread::sleep(Duration::from_millis(10));
+        }
         assert!(play(&file, 1.0, false).is_err());
     }
 

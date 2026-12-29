@@ -1,0 +1,26 @@
+A tooltip was placed right, and then once more at the size of the tooltip
+shown before it (the first one: 1x1), until the next frame put it back. It
+hangs centered under its widget, so it jumped sideways: Windows moves a window
+at once, not with the next frame as Wayland does.
+
+--- a/gtk/gtktooltipwindow.c
++++ b/gtk/gtktooltipwindow.c
+@@ -259,14 +259,11 @@
+ gtk_tooltip_window_map (GtkWidget *widget)
+ {
+   GtkTooltipWindow *window = GTK_TOOLTIP_WINDOW (widget);
+-  GdkPopupLayout *layout;
+ 
+-  layout = create_popup_layout (window);
+-  gdk_popup_present (GDK_POPUP (window->surface),
+-                     gdk_surface_get_width (window->surface),
+-                     gdk_surface_get_height (window->surface),
+-                     layout);
+-  gdk_popup_layout_unref (layout);
++  /* Not at the surface's size: until its first layout that is the size of the
++   * tooltip shown before, or 1x1.
++   */
++  gtk_tooltip_window_relayout (window);
+ 
+   window->surface_transform_changed_cb =
+     gtk_widget_add_surface_transform_changed_callback (window->relative_to,

@@ -7,9 +7,11 @@
 //! The counts are those Discord sends anyway: all members with the server,
 //! those online with its member list, so only once it has been opened.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 
+use gtk::glib;
 use gtk::prelude::*;
 
 use kc_core::Snowflake;
@@ -26,6 +28,25 @@ const FACE: i32 = 24;
 thread_local! {
     /// The card showing now: one at most.
     static SHOWN: RefCell<Option<gtk::Popover>> = const { RefCell::new(None) };
+    /// When the rail last scrolled.
+    static SCROLLED: Cell<Option<Instant>> = const { Cell::new(None) };
+}
+
+/// The rail stands still again this long after it last scrolled.
+const RESTS: Duration = Duration::from_millis(120);
+
+/// How long until the rail stands still, if it scrolls.
+fn scrolls_for() -> Option<Duration> {
+    SCROLLED.get().and_then(|at| RESTS.checked_sub(at.elapsed())).filter(|left| !left.is_zero())
+}
+
+/// No cards while `scroll` moves: every icon passing under the pointer
+/// opened one, a window of its own each.
+pub(crate) fn rest_while_scrolling(scroll: &gtk::ScrolledWindow) {
+    scroll.vadjustment().connect_value_changed(|_| {
+        SCROLLED.set(Some(Instant::now()));
+        hide();
+    });
 }
 
 /// Takes the card away.
@@ -56,10 +77,24 @@ fn show(beside: &gtk::Widget, inside: &gtk::Widget) {
 pub(crate) fn attach(button: &gtk::Button, name: &str, make: impl Fn() -> gtk::Widget + 'static) {
     button.update_property(&[gtk::accessible::Property::Label(name)]);
     let motion = gtk::EventControllerMotion::new();
+    let make = Rc::new(make);
     motion.connect_enter(move |motion, _, _| {
-        if let Some(button) = motion.widget() {
-            show(&button, &make());
-        }
+        let Some(button) = motion.widget() else { return };
+        let Some(left) = scrolls_for() else { return show(&button, &make()) };
+        // Once it stands still, if the pointer is on this one then.
+        let (motion, make) = (motion.downgrade(), make.clone());
+        glib::timeout_add_local(left, move || {
+            let Some(motion) = motion.upgrade().filter(|motion| motion.contains_pointer()) else {
+                return glib::ControlFlow::Break;
+            };
+            if scrolls_for().is_some() {
+                return glib::ControlFlow::Continue;
+            }
+            if let Some(button) = motion.widget() {
+                show(&button, &make());
+            }
+            glib::ControlFlow::Break
+        });
     });
     motion.connect_leave(|_| hide());
     button.add_controller(motion);

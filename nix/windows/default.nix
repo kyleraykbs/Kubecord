@@ -205,9 +205,13 @@ let
       ./gtk/native-frame.patch
       ./gtk/title-without-a-bar.patch
       ./gtk/title-and-pointer.patch
+      ./gtk/no-title-bar-at-all.patch
       ./gtk/drag-let-go-once.patch
+      ./gtk/paint-while-resizing.patch
       ./gtk/time-the-swap.patch
+      ./gtk/time-the-paint.patch
       ../gtk/hover-stays.patch
+      ./gtk/tooltip-at-once.patch
     ];
     nativeBuildInputs = [
       pkgs.meson

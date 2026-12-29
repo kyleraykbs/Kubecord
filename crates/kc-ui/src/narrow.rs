@@ -1,6 +1,6 @@
 //! A window too narrow for everything at once, as a tiling window manager
-//! makes it. The servers, the channels, a chat and its buttons need 780 to
-//! 880 pixels: narrower, the window was cut off at its edge. Now the lists
+//! makes it. The servers, the channels, a chat and its buttons need 820 to
+//! 920 pixels: narrower, the window was cut off at its edge. Now the lists
 //! step aside there: either they show or what is open does, as on a phone.
 //! Opening something shows it; a button in its header (and F9) goes back.
 //! Narrower still, the member list and the search results lie over the chat
@@ -20,7 +20,7 @@ use crate::widgets::{first_icon, icon_button};
 
 /// Narrower than this, the lists step aside: where the window's smallest
 /// size was, with the search results open.
-const LISTS_BESIDE: f64 = 880.0;
+const LISTS_BESIDE: f64 = 920.0;
 /// Narrower than this, the member list lies over the chat.
 const MEMBERS_BESIDE: f64 = 640.0;
 /// The title bar over all this, at most.

@@ -244,6 +244,17 @@ pub(crate) struct AppState {
     pub account_menu_shown: RefCell<String>,
     /// The part of an opened channel that waits for its first frame.
     pub render_rest_queued: Cell<bool>,
+    /// The server's list has channels without a row yet, and whether making
+    /// more is on its way.
+    pub guild_rows_left: Cell<bool>,
+    pub guild_rows_queued: Cell<bool>,
+    /// DMs or not, and the server, that `render_opened` last showed.
+    pub server_shown: Cell<Option<(bool, Option<Snowflake>)>>,
+    /// The call above a DM's chat has something to watch, not only faces.
+    pub call_watching: Cell<bool>,
+    /// The height the call and the chat last shared, and where the line
+    /// between them was put then.
+    pub call_placed: Cell<(i32, i32)>,
     /// A Friends page redraw is waiting (see `queue_friends`).
     pub friends_redraw_queued: Cell<bool>,
     /// Which list the channel sidebar last showed: `(dm_mode, guild)`.
@@ -291,6 +302,7 @@ impl AppState {
         guild_box.set_valign(gtk::Align::Start);
         let guild_scroll = gtk::ScrolledWindow::new();
         crate::smooth_scroll::attach(&guild_scroll);
+        crate::rail_card::rest_while_scrolling(&guild_scroll);
         guild_scroll.set_policy(gtk::PolicyType::Never, gtk::PolicyType::External);
         guild_scroll.set_width_request(72);
         guild_scroll.set_child(Some(&guild_box));
@@ -485,6 +497,7 @@ impl AppState {
         account_popover_box.set_margin_start(6);
         account_popover_box.set_margin_end(6);
         account_popover_box.set_width_request(260);
+        account_popover_box.add_css_class("kc-account-menu");
         account_popover.set_child(Some(&account_popover_box));
         account_button.set_popover(Some(&account_popover));
 
@@ -506,7 +519,7 @@ impl AppState {
         user_bar.add_css_class("kc-userbar");
         let user_bar_inner = gtk::Box::new(gtk::Orientation::Horizontal, 4);
         user_bar_inner.set_margin_start(4);
-        user_bar_inner.set_margin_end(6);
+        user_bar_inner.set_margin_end(8);
         user_bar_inner.set_margin_top(4);
         user_bar_inner.set_margin_bottom(4);
         user_bar_inner.set_hexpand(true);
@@ -688,6 +701,7 @@ impl AppState {
         let message_stack = gtk::Stack::new();
         message_stack.add_named(&message_overlay, Some("messages"));
         message_stack.add_named(&placeholder_scroll, Some("placeholder"));
+        message_stack.add_named(&gtk::Box::new(gtk::Orientation::Vertical, 0), Some("blank"));
         message_stack.set_vexpand(true);
         // The placeholder page is taller than a short window allows; it must
         // not set the minimum height of the message list.
@@ -987,7 +1001,6 @@ impl AppState {
         // handle changes it.
         let capture = CapturePreferences::load();
         capture.apply_devices();
-        call_split.set_position(capture.call_height);
         let sidebar_paned = gtk::Paned::new(gtk::Orientation::Horizontal);
         sidebar_paned.set_start_child(Some(&channel_sidebar));
         sidebar_paned.set_end_child(Some(&content));
@@ -1168,6 +1181,11 @@ impl AppState {
             render_all_queued: Cell::new(false),
             account_menu_shown: RefCell::default(),
             render_rest_queued: Cell::new(false),
+            guild_rows_left: Cell::new(false),
+            guild_rows_queued: Cell::new(false),
+            server_shown: Cell::new(None),
+            call_watching: Cell::new(false),
+            call_placed: Cell::new((0, 0)),
             friends_redraw_queued: Cell::new(false),
             sidebar_shown: Cell::new(None),
             rail_fingerprint: Cell::new(None),

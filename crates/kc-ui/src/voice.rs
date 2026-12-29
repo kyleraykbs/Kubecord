@@ -359,6 +359,72 @@ impl AppState {
         .map_or(CallLayout::Hidden, |layout| self.call_room(channel_id, layout))
     }
 
+    /// Gives the call above a DM's chat its share of the height: more where
+    /// there is something to watch in it.
+    pub(crate) fn place_call(&self) {
+        let height = self.call_split.height();
+        if height <= 0 || self.call_split.orientation() != gtk::Orientation::Vertical {
+            return;
+        }
+        let share = {
+            let prefs = self.capture.borrow();
+            if self.call_watching.get() {
+                prefs.call_share_watching.unwrap_or(crate::settings::CALL_SHARE_WATCHING)
+            } else {
+                prefs.call_share_faces.unwrap_or(crate::settings::CALL_SHARE_FACES)
+            }
+        };
+        let position = ((f64::from(height) * share) as i32).max(crate::settings::CALL_HEIGHT_MIN);
+        self.call_placed.set((height, position));
+        self.call_split.set_position(position);
+    }
+
+    /// Keeps that share as the window changes its size, and remembers it when
+    /// the line between them is dragged.
+    pub(crate) fn keep_call_share(self: &Rc<Self>) {
+        let app = Rc::downgrade(self);
+        self.call_split.connect_max_position_notify(move |split| {
+            let Some(app) = app.upgrade() else { return };
+            // As high as before: what is in it wants more or less room.
+            if split.height() == app.call_placed.get().0 {
+                return;
+            }
+            let app = Rc::downgrade(&app);
+            // Out of the layout this comes from.
+            glib::idle_add_local_once(move || {
+                if let Some(app) = app.upgrade() {
+                    app.place_call();
+                }
+            });
+        });
+        let app = Rc::downgrade(self);
+        self.call_split.connect_position_notify(move |split| {
+            let Some(app) = app.upgrade() else { return };
+            if !(app.call_area.is_visible() && app.chat_box.is_visible())
+                || split.orientation() != gtk::Orientation::Vertical
+            {
+                return;
+            }
+            let (height, position) = (split.height(), split.position());
+            // Moved by us, by the window, or pushed in for want of room: not
+            // a choice.
+            let (placed_in, placed_at) = app.call_placed.get();
+            if height != placed_in || position == placed_at || (position < placed_at && position == split.max_position()) {
+                return;
+            }
+            app.call_placed.set((height, position));
+            let share = Some(f64::from(position) / f64::from(height));
+            let watching = app.call_watching.get();
+            app.update_prefs(|prefs| {
+                if watching {
+                    prefs.call_share_watching = share;
+                } else {
+                    prefs.call_share_faces = share;
+                }
+            });
+        });
+    }
+
     pub(crate) fn set_call_layout(&self, layout: CallLayout) {
         // Beside: the call on the left, the chat on the right; otherwise the
         // call sits above the chat.
@@ -369,15 +435,15 @@ impl AppState {
         };
         if self.call_split.orientation() != orientation {
             self.call_split.set_orientation(orientation);
-            let position = if orientation == gtk::Orientation::Horizontal {
+            if orientation == gtk::Orientation::Horizontal {
                 // The call takes a little more than half; the chat keeps
                 // room for its messages.
                 let width = self.call_split.width().max(self.chat_box.width() + self.call_area.width());
-                (width * 11 / 20).min(width - 340).max(crate::settings::CALL_HEIGHT_MIN)
+                self.call_split
+                    .set_position((width * 11 / 20).min(width - 340).max(crate::settings::CALL_HEIGHT_MIN));
             } else {
-                self.capture.borrow().call_height
-            };
-            self.call_split.set_position(position);
+                self.place_call();
+            }
         }
         let away = self.call_window.borrow().is_some();
         self.call_area.set_visible(away || layout != CallLayout::Hidden);
@@ -923,6 +989,10 @@ impl AppState {
                 !stream && matches!(self.tile_face(&call, person, false), Face::Avatar)
             }) && self.activity_tiles(channel.id, None, joined, None).is_empty()
         });
+
+        if conversation.is_some() && self.call_watching.replace(!faces_only) == faces_only {
+            self.place_call();
+        }
 
         match focused {
             _ if faces_only => self.voice_view.append(&self.call_faces(&call, people)),

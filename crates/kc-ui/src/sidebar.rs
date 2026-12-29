@@ -186,6 +186,34 @@ thread_local! {
         std::cell::RefCell::new(crate::motion::Newcomers::new());
 }
 
+/// How much of a server's list is made at once.
+struct Filling {
+    /// Rows made whatever they take: at first those the window shows.
+    least: usize,
+    fresh: bool,
+    /// The first row was begun then.
+    began: std::cell::OnceCell<std::time::Instant>,
+}
+
+/// Rows are at least this high.
+const ROW_HEIGHT: i32 = 27;
+/// Made each frame after that, however slow it goes: all are there soon.
+const ROWS_LEAST: usize = 16;
+/// What making more than those may take of a frame.
+const ROWS_BUDGET: std::time::Duration = std::time::Duration::from_millis(4);
+
+impl Filling {
+    fn new(fresh: bool, height: i32) -> Self {
+        let least = if fresh { (height.max(600) / ROW_HEIGHT) as usize } else { ROWS_LEAST };
+        Self { least, fresh, began: std::cell::OnceCell::new() }
+    }
+
+    fn is_enough(&self, made: usize) -> bool {
+        let began = self.began.get_or_init(std::time::Instant::now);
+        made >= self.least && (self.fresh || began.elapsed() >= ROWS_BUDGET)
+    }
+}
+
 impl AppState {
     /// Redraws the sidebar shortly after, coalescing however many events
     /// asked. A short delay (rather than the next idle) collapses the bursts
@@ -258,6 +286,7 @@ impl AppState {
 
     /// Empties the channel or DM list.
     fn clear_channels(&self) {
+        self.guild_rows_left.set(false);
         self.unfocus_row(self.channel_box.upcast_ref());
         clear_box(&self.channel_box);
         self.voice_rows.borrow_mut().clear();
@@ -572,6 +601,7 @@ impl AppState {
         let app = self.clone();
         let channel = row.channel.clone();
         button.connect_clicked(move |button| app.open_from_row(button, channel.clone()));
+        self.load_on_press(&button, &row.channel);
         // Right-click a one-to-one DM for the usual user menu.
         if let Some(recipient) = row.channel.dm_recipient().map(|user| user.id) {
             self.attach_dm_user_menu(&button, recipient, row.channel.id);
@@ -892,8 +922,20 @@ impl AppState {
         self.voice_rows.borrow_mut().clear();
         let mut rows = std::collections::HashMap::with_capacity(wanted.len());
         let mut before: Option<gtk::Widget> = None;
+        // Another server is there at once, however many channels it has:
+        // first what the window can show, the rest a few each frame.
+        let filling = Filling::new(fresh, self.window.height());
+        let mut made = 0;
+        let mut left_out = false;
         for (what, looks, wanted) in wanted {
             let known = old.remove(&what);
+            if known.is_none() && (fresh || self.guild_rows_left.get()) {
+                if filling.is_enough(made) {
+                    left_out = true;
+                    continue;
+                }
+                made += 1;
+            }
             let row = match known {
                 Some(row) if row.looks == looks => {
                     if row.item.prev_sibling() != before {
@@ -950,6 +992,22 @@ impl AppState {
             rows.insert(what, row);
         }
         self.guild_rows.replace(GuildList { guild: Some(guild_id), rows });
+        self.guild_rows_left.set(left_out);
+        if left_out {
+            // Not what it is to look like yet: the next call goes on.
+            self.channels_fingerprint.set(Some(!fingerprint));
+            if !self.guild_rows_queued.replace(true) {
+                let app = Rc::downgrade(self);
+                crate::widgets::after_next_paint(&self.channel_box, move || {
+                    if let Some(app) = app.upgrade() {
+                        app.guild_rows_queued.set(false);
+                        if app.guild_rows_left.get() {
+                            app.render_channels();
+                        }
+                    }
+                });
+            }
+        }
     }
 
     /// A category's heading, which folds and unfolds it.
@@ -1052,6 +1110,7 @@ impl AppState {
         button.set_child(Some(&content));
 
         let voice = is_voice_only(channel);
+        self.load_on_press(&button, channel);
         let app = self.clone();
         let target = channel.clone();
         button.connect_clicked(move |button| {
@@ -1480,15 +1539,51 @@ impl AppState {
     /// its messages before the window draws again).
     fn open_from_row(self: &Rc<Self>, row: &gtk::Button, channel: Channel) {
         crate::widgets::mark_selected(&self.channel_box, row);
+        // Pressed, it looked open already.
+        if crate::paint_watch::press_was_seen() {
+            return self.open_channel(channel);
+        }
         let app = self.clone();
         crate::widgets::after_next_paint(row, move || app.open_channel(channel));
     }
 
+    /// The mouse went down on a channel's row: its messages are asked for,
+    /// as the web client does (`CHANNEL_PRELOAD`), before it is let go.
+    fn load_on_press(self: &Rc<Self>, row: &gtk::Button, channel: &Channel) {
+        if channel.kind.is_voice() || !channel.kind.holds_messages() {
+            return;
+        }
+        let press = gtk::GestureClick::new();
+        press.set_button(gtk::gdk::BUTTON_PRIMARY);
+        press.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let (app, id) = (Rc::downgrade(self), channel.id);
+        press.connect_pressed(move |_, _, _, _| {
+            if let Some(app) = app.upgrade()
+                && app.with_session_mut(|session| session.fetched.insert(id)).unwrap_or(false)
+            {
+                app.fetch_first_page(id);
+            }
+        });
+        row.add_controller(press);
+    }
+
+    /// Asks for the newest messages of a channel not opened before.
+    fn fetch_first_page(self: &Rc<Self>, channel: Snowflake) {
+        let Some((account, http, store)) = self.active() else { return };
+        self.with_session_mut(|session| {
+            let history = session.history.entry(channel).or_default();
+            history.loading = true;
+            history.failed = false;
+        });
+        let limit = crate::chat::initial_page(self.window.height());
+        let _ = self.cmd_tx.try_send(Command::FetchHistory { account, http, store, channel, limit });
+    }
+
     pub(crate) fn open_channel(self: &Rc<Self>, channel: Channel) {
-        let Some((active, http, store)) = self.active() else {
+        let Some((active, http, _)) = self.active() else {
             return;
         };
-        let filled = crate::paint_watch::channel_opens(&self.window);
+        let filled = crate::paint_watch::channel_opens(&self.window, channel.id);
         crate::autoscroll::stop();
         self.withdraw_channel_notification(active, channel.id);
         // Left and come back to, it has been seen.
@@ -1550,18 +1645,7 @@ impl AppState {
             .unwrap_or((false, false, false));
 
         if fetch {
-            self.with_session_mut(|session| {
-                let history = session.history.entry(channel.id).or_default();
-                history.loading = true;
-                history.failed = false;
-            });
-            let _ = self.cmd_tx.try_send(Command::FetchHistory {
-                account: active,
-                http,
-                store,
-                channel: channel.id,
-                limit: crate::chat::initial_page(self.window.height()),
-            });
+            self.fetch_first_page(channel.id);
         }
         // After the messages are asked for, as the web client orders them.
         if let Some(guild_id) = channel.guild_id

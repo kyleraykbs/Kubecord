@@ -681,6 +681,16 @@ pub(super) fn play(app: &Rc<AppState>, place: &Place, video: &WebVideo, link: &s
     });
     holder.add_controller(hover);
     if let Some(Ours { player, stream }) = &ours {
+        // On the buttons over it the pointer has not left the video: they
+        // would go with the controls, and come back as it is on the video.
+        let on_buttons = gtk::EventControllerMotion::new();
+        let holds = player.downgrade();
+        on_buttons.connect_contains_pointer_notify(move |motion| {
+            if let Some(player) = holds.upgrade() {
+                player.hold_controls(motion.contains_pointer());
+            }
+        });
+        playing.buttons.add_controller(on_buttons);
         player.add_control(&more_menu(&which, &view, player));
         let fills = which.clone();
         player.on_full_screen(move || {

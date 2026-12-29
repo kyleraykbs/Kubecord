@@ -573,7 +573,7 @@ dispatch; contains account data).
 ## 12-hour clock by default (2026-11-19)
 
 - Times of day are `5:58 PM` unless Settings → Features → Time → "Use 24-Hour Time" (pref `use_24_hour_time`, default off, so existing settings files get 12-hour). `content::clock_of` / `clock_text` build every clock: message headers, "Yesterday at", edited tooltips, Discord `<t:…>` timestamps (t, T, f, F, s, S), and the ping graph's minute labels. AM/PM is spelled out, not taken from the locale's `%p` (empty in some locales).
-- The time beside a grouped message has only the avatar's 40 px: it drops AM/PM (`gutter_time`) and carries the full time as its tooltip; with the suffix it pushed the message text right.
+- The time beside a grouped message floats over the avatar's 40 px, AM/PM and all, and carries the full time as its tooltip.
 - Switching the setting redraws the open channel (`redraw_times`); other times update as they are next drawn. Seen with `KUBECORD_DEMO=chat` in both modes (24-hour via a sandbox settings.json); the live switch itself was not watched on screen.
 
 ## Calls that ended by themselves; voice reconnects (2026-11-19)
@@ -2090,7 +2090,7 @@ From one run's log of 2026-12-25/26 (it filled its 20 MB in a day, 124,812 of it
 - A server's channel list is changed in place, row by row
   (`KUBECORD_DEMO=channel-list` compares it with one made anew).
 - A `Message` in the store is 1.6 to 3.6 KB; 17,000 are about 45 MB.
-- Under 880 px the lists step aside (`narrow.rs`), under 640 the members lie
+- Under 920 px the lists step aside (`narrow.rs`), under 640 the members lie
   over the chat; `KUBECORD_DEMO=narrow` checks it. The dev shell has no icon
   theme with every icon, so its buttons show as text and are wider: add one to
   XDG_DATA_DIRS for a screenshot.
@@ -2282,6 +2282,18 @@ From one run's log of 2026-12-25/26 (it filled its 20 MB in a day, 124,812 of it
 - A DM's or group's call with no camera, stream or activity shows only pictures (`call_faces`, `Role::Face`); anything to watch brings the tiles back. Rung people are `Participant { ringing }`: gray, `kc-rung-pulse` round them. The "Ringing …" pill is gone.
 - Alone with nobody rung: "Ring …" (`ring_button`). A DM rings with `recipients: null`, as the web client's call does; a group opens `ring_picker.rs`: everyone (`null`), or one request a person as the user menu sends it (friends only).
 - `calling_all`: until Discord's first CALL_UPDATE everyone counts as rung only if everyone was.
-- `call_height` is not saved while the window has no room for it.
+- A call over a chat has a share of the height, half until dragged (`call_share_*`, `place_call`): one for faces, one for something to watch.
 - Square Icons: a stylesheet over the others (`theme::SQUARE_ICONS`). New round things around a picture belong in its list.
 - Windows drags: once no mouse button is down for 300 ms the drag is cancelled (`release_was_lost`); `pen_touch_input` tells whether it was a mouse. In Wine a drop outside every window still hangs, at any scale: untested on real Windows.
+
+## Answering at once (2026-12-28)
+
+- The web client asks for a channel's first page when the mouse goes *down* on its row (`CHANNEL_PRELOAD`), so we do (`load_on_press`). A pressed row looks open (`:active`), and rows have no transitions: each was a dozen whole frames on Windows.
+- Another server: its name, list and pill in the first frame, the messages in the next (`render_opened`, `server_shown`). Its list makes only the rows the window shows, then 16 or more a frame (`Filling`, `guild_rows_left`). Demo `servers` times it: 400 channels 59 → 21 ms to the first frame (debug build).
+- The rail shows no card while it scrolls (`rest_while_scrolling`): each icon passing under the pointer opened a window.
+- A `gtk::Paned` position changed by a window without room is not a choice: check `max_position` before saving. The channel list was kept at its least width that way; saved widths of 220 go back to the default.
+- Demos and `KUBECORD_TEST_SILENT` open no links (`widgets::open_uri`): test clicks had opened tabs in the developer's browser. In Wine also put a fake `xdg-open` first in PATH.
+- Video controls: `hold_controls(true)` shows them even if the pointer is not known to be there. On Windows a menu's window takes the pointer before `visible` is told, and the controls took the menu with them. The buttons over a website's video hold them too: hiding each other they flickered, with the pointer hidden.
+- Windows: `paint-while-resizing.patch` paints each new size within WM_WINDOWPOSCHANGED. `no-title-bar-at-all.patch` keeps DefWindowProc from painting the old title bar for the remaining messages. `tooltip-at-once.patch`: tooltips were placed at the last one's size first.
+- The Windows log has `the window was resized` (frames a second, layout and paint), `steps of painting` (where a paint waits) and the channel in `a channel opens`.
+- A redrawn message keeps its open toolbar menu where it is (demo `menu-holds`).

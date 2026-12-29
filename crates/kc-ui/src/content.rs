@@ -227,17 +227,6 @@ pub(crate) fn format_time(iso: &str) -> String {
     }
 }
 
-/// The time beside a grouped message, in the avatar's width: the clock
-/// without AM/PM, which the full time in its tooltip carries.
-pub(crate) fn gutter_time(iso: &str) -> String {
-    let clock = clock_time(iso);
-    clock
-        .strip_suffix(" AM")
-        .or_else(|| clock.strip_suffix(" PM"))
-        .unwrap_or(&clock)
-        .to_owned()
-}
-
 pub(crate) fn clock_time(iso: &str) -> String {
     local_time(iso)
         .map(|time| clock_of(&time, false))

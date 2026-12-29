@@ -21,11 +21,19 @@ thread_local! {
     static CLICKED: Cell<Option<Instant>> = const { Cell::new(None) };
 }
 
+/// Whether the mouse button went down long enough ago for the pressed look
+/// to be on the screen.
+pub(crate) fn press_was_seen() -> bool {
+    CLICKED.get().is_some_and(|clicked| (Duration::from_millis(40)..Duration::from_secs(2)).contains(&clicked.elapsed()))
+}
+
 /// Logs what a click on a channel waited for: until it was opened, until
 /// the window was filled, and until that was drawn. Call it first; what it
 /// returns, when the window is filled.
-pub(crate) fn channel_opens(window: &impl IsA<gtk::Widget>) -> impl FnOnce() + 'static {
+pub(crate) fn channel_opens(window: &impl IsA<gtk::Widget>, channel: kc_core::Snowflake) -> impl FnOnce() + 'static {
     let since_click = CLICKED.take().map(|clicked| clicked.elapsed());
+    // Now, too: what goes wrong in it may be the last thing told.
+    tracing::info!(%channel, "a channel opens");
     let clock = window.as_ref().frame_clock();
     let began = Instant::now();
     move || {
@@ -37,7 +45,7 @@ pub(crate) fn channel_opens(window: &impl IsA<gtk::Widget>) -> impl FnOnce() + '
             if let Some(handler) = own.take() {
                 clock.disconnect(handler);
             }
-            tracing::info!(?since_click, ?filled, drawn = ?began.elapsed(), "a channel was opened");
+            tracing::info!(%channel, ?since_click, ?filled, drawn = ?began.elapsed(), "a channel was opened");
         })));
         clock.request_phase(gtk::gdk::FrameClockPhase::PAINT);
     }

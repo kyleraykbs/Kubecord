@@ -241,6 +241,7 @@ impl AppState {
                 // No hand in the icon theme.
                 let hand = label("✋", &[]);
                 hand.set_tooltip_text(Some("Hand raised"));
+                hand.set_margin_end(6);
                 row.add_suffix(&hand);
                 if view.moderator {
                     let invite = gtk::Button::with_label("Invite to Speak");

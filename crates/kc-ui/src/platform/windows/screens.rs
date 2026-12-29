@@ -29,6 +29,7 @@ pub(super) fn watch(app: &Rc<AppState>) {
         }
         if let Some(clock) = window.frame_clock() {
             time_paints(&clock);
+            time_resizes(&clock, &surface);
         }
     });
 }
@@ -86,26 +87,114 @@ fn time_paints(clock: &gdk::FrameClock) {
                 "handing frames of all windows to the screen"
             );
         }
+        if let Some(steps) = paint_steps() {
+            tracing::info!(steps, "steps of painting, on average and at most, in ms");
+        }
         took.clear();
         since.set(Instant::now());
         every.set(Duration::from_secs(60));
     });
 }
 
-/// What our GTK counted since the last call (`time-the-swap.patch`):
-/// frames, and in microseconds all swaps together and the longest.
-fn take_swaps() -> Option<[u64; 3]> {
+/// What our GTK counted since the last call, by the exported function
+/// `name`; its first number is how many frames.
+fn counted<const N: usize>(name: windows::core::PCSTR) -> Option<[u64; N]> {
     use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
-    use windows::core::{s, w};
-    let mut counted = [0; 3];
-    // SAFETY: the function is ours and fills three numbers.
+    use windows::core::w;
+    let mut counted = [0; N];
+    // SAFETY: the function is ours and fills that many numbers.
     unsafe {
         let gtk = GetModuleHandleW(w!("libgtk-4-1.dll")).ok()?;
-        let take = GetProcAddress(gtk, s!("kubecord_take_swaps"))?;
+        let take = GetProcAddress(gtk, name)?;
         let take: unsafe extern "C" fn(*mut u64) = std::mem::transmute(take);
         take(counted.as_mut_ptr());
     }
     (counted[0] > 0).then_some(counted)
+}
+
+/// Frames, and in microseconds all swaps together and the longest
+/// (`time-the-swap.patch`).
+fn take_swaps() -> Option<[u64; 3]> {
+    counted(windows::core::s!("kubecord_take_swaps"))
+}
+
+/// Which step of painting took how long, on average and at most
+/// (`time-the-paint.patch`).
+fn paint_steps() -> Option<String> {
+    let counted: [u64; 11] = counted(windows::core::s!("kubecord_take_paint_steps"))?;
+    let steps = ["context", "wait for a frame", "begin", "draw", "hand over"];
+    let told: Vec<String> = steps
+        .iter()
+        .zip(counted[1..].chunks(2))
+        .map(|(step, took)| format!("{step} {:.1} ({:.0})", took[0] as f64 / counted[0] as f64 / 1000.0, took[1] as f64 / 1000.0))
+        .collect();
+    Some(told.join(", "))
+}
+
+/// Logs each time the window was resized for a while: how often it was
+/// drawn meanwhile, and what a frame took.
+fn time_resizes(clock: &gdk::FrameClock, surface: &gdk::Surface) {
+    /// Frames in a row with a new size: when the first began and the last
+    /// ended, and what the layouts and the painting took.
+    #[derive(Default)]
+    struct Resize {
+        began: Option<Instant>,
+        ended: Option<Instant>,
+        layouts: Vec<Duration>,
+        paints: Vec<Duration>,
+    }
+    let resize: Rc<RefCell<Resize>> = Rc::default();
+    let frame: Rc<Cell<Option<Instant>>> = Rc::default();
+    let laid_out: Rc<Cell<Option<Instant>>> = Rc::default();
+    let begun = frame.clone();
+    clock.connect_before_paint(move |_| begun.set(Some(Instant::now())));
+    let done = laid_out.clone();
+    clock.connect_layout(move |_| done.set(Some(Instant::now())));
+    let size = Cell::new((surface.width(), surface.height()));
+    let surface = surface.downgrade();
+    clock.connect_after_paint(move |_| {
+        let (Some(surface), Some(began), Some(laid_out)) = (surface.upgrade(), frame.take(), laid_out.take()) else { return };
+        let now = (surface.width(), surface.height());
+        if size.replace(now) == now {
+            return;
+        }
+        let first = {
+            let mut resize = resize.borrow_mut();
+            resize.layouts.push(laid_out.duration_since(began));
+            resize.paints.push(laid_out.elapsed());
+            resize.ended = Some(Instant::now());
+            let first = resize.began.is_none();
+            resize.began.get_or_insert(began);
+            first
+        };
+        if !first {
+            return;
+        }
+        let resize = resize.clone();
+        gtk::glib::timeout_add_local(Duration::from_millis(500), move || {
+            if resize.borrow().ended.is_some_and(|ended| ended.elapsed() < Duration::from_millis(500)) {
+                return gtk::glib::ControlFlow::Continue;
+            }
+            let Resize { began, ended, mut layouts, mut paints } = resize.take();
+            if let (Some(began), Some(ended)) = (began, ended)
+                && layouts.len() >= 5
+            {
+                let middle = |all: &mut Vec<Duration>| {
+                    all.sort_unstable();
+                    all[all.len() / 2].as_secs_f32() * 1000.0
+                };
+                let seconds = ended.duration_since(began).as_secs_f32();
+                tracing::info!(
+                    frames = layouts.len(),
+                    per_second = layouts.len() as f32 / seconds,
+                    layout_ms = middle(&mut layouts),
+                    paint_ms = middle(&mut paints),
+                    "the window was resized"
+                );
+            }
+            gtk::glib::ControlFlow::Break
+        });
+    });
 }
 
 /// The card and version OpenGL works with, if GTK can use it.

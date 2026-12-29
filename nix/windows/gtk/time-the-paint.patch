@@ -1,0 +1,88 @@
+Which step of painting takes the time, for the log: on some PCs a frame takes
+as long as the screen shows one, though the swap itself does not wait.
+
+--- a/gsk/gpu/gskgpurenderer.c
++++ b/gsk/gpu/gskgpurenderer.c
+@@ -440,6 +440,39 @@
+   return texture;
+ }
+ 
++/* What painting took since the last call, of all windows: the frames, then
++ * for each step in microseconds all together and the longest. The steps:
++ * taking the context, getting a frame (waits for the card when it is behind),
++ * beginning it, drawing, handing it over (with the swap).
++ */
++#define PAINT_STEPS 5
++
++#ifdef G_OS_WIN32
++__declspec(dllexport)
++#endif
++void kubecord_take_paint_steps (guint64 out[1 + 2 * PAINT_STEPS]);
++
++static guint64 paint_steps[1 + 2 * PAINT_STEPS];
++
++void
++kubecord_take_paint_steps (guint64 out[1 + 2 * PAINT_STEPS])
++{
++  memcpy (out, paint_steps, sizeof (paint_steps));
++  memset (paint_steps, 0, sizeof (paint_steps));
++}
++
++static void
++step_done (guint   step,
++           gint64 *since)
++{
++  gint64 now = g_get_monotonic_time ();
++  guint64 took = now - *since;
++
++  paint_steps[1 + 2 * step] += took;
++  paint_steps[2 + 2 * step] = MAX (paint_steps[2 + 2 * step], took);
++  *since = now;
++}
++
+ static void
+ gsk_gpu_renderer_render (GskRenderer          *renderer,
+                          GskRenderNode        *root,
+@@ -451,7 +484,7 @@
+   GskGpuImage *backbuffer;
+   cairo_region_t *render_region;
+   double scale;
+-  gint64 timestamp;
++  gint64 timestamp, since;
+ 
+   if (cairo_region_is_empty (region))
+     {
+@@ -459,18 +492,21 @@
+       return;
+     }
+ 
+-  timestamp = g_get_monotonic_time ();
++  timestamp = since = g_get_monotonic_time ();
+   gsk_gpu_device_maybe_gc (priv->device, timestamp);
+ 
+   gsk_gpu_renderer_make_current (self);
++  step_done (0, &since);
+ 
+   frame = gsk_gpu_renderer_get_frame (self);
++  step_done (1, &since);
+   scale = gdk_surface_get_scale (gdk_draw_context_get_surface (priv->context));
+ 
+   gsk_gpu_frame_begin (frame, priv->context, root, region);
+ 
+   backbuffer = GSK_GPU_RENDERER_GET_CLASS (self)->get_backbuffer (self);
+ 
++  step_done (2, &since);
+   render_region = cairo_region_copy (gdk_draw_context_get_render_region (priv->context));
+ 
+   if (!(priv->optimizations & GSK_GPU_OPTIMIZE_DAMAGE))
+@@ -495,7 +531,10 @@
+                         ),
+                         NULL);
+ 
++  step_done (3, &since);
+   gsk_gpu_frame_end (frame, priv->context);
++  step_done (4, &since);
++  paint_steps[0]++;
+ 
+   g_object_unref (backbuffer);
+ 

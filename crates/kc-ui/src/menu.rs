@@ -954,11 +954,7 @@ impl AppState {
         let window = self.window.clone();
         let url = url.to_owned();
         let open = Box::new(move || {
-            gtk::UriLauncher::new(&url).launch(
-                Some(&window),
-                None::<&gtk::gio::Cancellable>,
-                |_| {},
-            );
+            crate::widgets::open_uri(Some(window.upcast_ref()), &url);
         });
         self.notify(text, Some(("Open in Browser", open)), 10);
     }

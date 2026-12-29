@@ -602,7 +602,9 @@ impl Player {
         let parts = self.imp().parts();
         parts.bar.set_reveal_child(shown);
         parts.side.set_reveal_child(shown);
-        parts.picture.set_cursor_from_name(Some(if shown { "pointer" } else { "none" }));
+        // Hidden only where it rests on the running video.
+        let rests = !shown && self.imp().hovered.get() && !self.imp().hands_off.get();
+        parts.picture.set_cursor_from_name(Some(if rests { "none" } else { "pointer" }));
     }
 
     fn toggle_mute(&self) {
@@ -661,7 +663,14 @@ impl Player {
     /// Keeps the controls up while a menu of theirs is open.
     pub(crate) fn hold_controls(&self, held: bool) {
         self.imp().held.set(held);
-        if !held && !self.imp().hovered.get() {
+        if held {
+            // Whether or not the pointer is known to be here: on Windows a
+            // menu's window takes it before the menu says that it shows, and
+            // the controls, gone by then, would take the menu with them.
+            if !self.imp().hands_off.get() {
+                self.show_controls(true);
+            }
+        } else if !self.imp().hovered.get() {
             self.show_controls(false);
         } else {
             self.poke();

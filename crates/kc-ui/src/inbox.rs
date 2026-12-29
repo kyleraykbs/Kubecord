@@ -156,6 +156,10 @@ impl AppState {
         popover.connect_closed(|popover| popover.unparent());
         let content = gtk::Box::new(gtk::Orientation::Vertical, 8);
         content.set_size_request(460, 560);
+        content.set_margin_top(4);
+        content.set_margin_bottom(4);
+        content.set_margin_start(4);
+        content.set_margin_end(4);
 
         let header = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         let title = label("Inbox", &["heading"]);

@@ -245,9 +245,15 @@ button.kc-rail-button:active {
     outline-offset: 1px;
 }
 
+/* Pressed, it goes in: seen before the server is open. */
+button.kc-rail-button {
+    transition: none;
+}
+.kc-rail-button:active > * {
+    transform: translateY(1px) scale(0.95);
+}
 .kc-rail-button avatar {
     border-radius: 16px;
-    transition: border-radius 120ms ease;
 }
 
 .kc-rail-add {
@@ -493,8 +499,9 @@ popover.kc-rail-card > contents {
 .kc-folder {
     border-radius: 18px;
     background-color: alpha(@window_fg_color, 0.07);
-    /* Room under the last server, as at the top above the header. */
-    padding-bottom: 8px;
+    /* The same room around its tiles on every side: without it the header's
+       hover touched the folder's top edge. */
+    padding: 8px 0;
 }
 
 /* A server's voice badge, top right of its icon, as the web client draws
@@ -533,7 +540,12 @@ popover.kc-rail-card > contents {
     font-weight: normal;
 }
 
-.kc-channel.kc-selected {
+/* It answers at once: no fading, and pressed it looks open already. */
+button.kc-channel {
+    transition: none;
+}
+.kc-channel.kc-selected,
+button.kc-channel:active {
     background-color: alpha(@window_fg_color, 0.1);
 }
 
@@ -817,7 +829,8 @@ button.kc-link-button:hover {
 }
 
 .kc-gutter-time {
-    font-size: 0.7em;
+    font-size: 0.66em;
+    letter-spacing: -0.2px;
     opacity: 0;
 }
 
@@ -980,11 +993,27 @@ popover.kc-autoscroll.background > contents {
     border-radius: 8px;
     font-weight: normal;
     background-color: alpha(@window_fg_color, 0.06);
+    box-shadow: inset 0 0 0 1px transparent;
+    transition: transform 140ms cubic-bezier(0.3, 1.6, 0.5, 1), background-color 100ms ease, box-shadow 100ms ease;
 }
-
 .kc-reaction:checked {
     background-color: alpha(@accent_bg_color, 0.25);
     box-shadow: inset 0 0 0 1px @accent_bg_color;
+}
+/* It can be clicked: it comes up a little under the pointer, and goes in
+   when pressed. Nothing around it moves. */
+.kc-reaction:hover {
+    background-color: alpha(@window_fg_color, 0.14);
+    box-shadow: inset 0 0 0 1px alpha(@window_fg_color, 0.22);
+    transform: translateY(-1px) scale(1.06);
+}
+.kc-reaction:checked:hover {
+    background-color: alpha(@accent_bg_color, 0.4);
+    box-shadow: inset 0 0 0 1px @accent_bg_color;
+}
+.kc-reaction:active {
+    transform: scale(0.95);
+    transition-duration: 50ms;
 }
 
 /* Who Reacted: the first faces inside a reaction, overlapping. */
@@ -1057,6 +1086,10 @@ popover.kc-autoscroll.background > contents {
 .kc-sound {
     padding: 6px 10px;
     border-radius: 8px;
+}
+/* In line with the headings: the grid has gaps of its own. */
+.kc-sounds > flowboxchild {
+    padding: 0;
 }
 
 .kc-stage-header {
@@ -1534,6 +1567,10 @@ button.kc-ring-button:active {
     font-weight: 600;
 }
 
+.kc-account-menu > separator {
+    margin: 4px 0;
+}
+
 .kc-userbar {
     background-color: alpha(black, 0.12);
 }
@@ -1689,7 +1726,8 @@ button.kc-dm-close:focus-visible {
 .kc-dm-row:hover > button.kc-channel:not(.kc-selected) {
     background-color: alpha(@window_fg_color, 0.075);
 }
-.kc-dm-row > button.kc-channel.kc-selected {
+.kc-dm-row > button.kc-channel.kc-selected,
+.kc-dm-row > button.kc-channel:not(.kc-selected):active {
     background-color: alpha(@window_fg_color, 0.13);
 }
 /* Places above the chats (Friends, Message Requests): sunk rather than
@@ -1950,7 +1988,7 @@ image.kc-server-muted {
 }
 
 .kc-mutual-tabs indicatorbin > label {
-    padding: 0 3px;
+    padding: 0 6px;
 }
 
 .kc-profile-row {

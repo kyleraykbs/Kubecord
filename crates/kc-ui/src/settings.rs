@@ -295,8 +295,10 @@ pub struct CapturePreferences {
     pub mini_player: bool,
     /// The volume videos start at (0 to 1): the one last chosen.
     pub video_volume: f64,
-    /// Height of the call above a DM's chat, in pixels.
-    pub call_height: i32,
+    /// How much of a DM's height its call takes above the chat (0 to 1),
+    /// if chosen: with only faces in it, and with something to watch.
+    pub call_share_faces: Option<f64>,
+    pub call_share_watching: Option<f64>,
     /// Camera capture format: 0 automatic, 1 MJPEG, 2 raw.
     pub camera_format: u32,
     /// Show your own camera and stream in the call.
@@ -454,12 +456,18 @@ pub const THRESHOLD_MAX_DB: f32 = 0.0;
 pub const CAMERA_FORMATS: [&str; 3] = ["Automatic", "MJPEG (compressed)", "Raw (uncompressed)"];
 
 /// Default and least height of the call area above a DM's chat.
-pub const CALL_HEIGHT: i32 = 320;
+/// How much of a DM's height its call takes until that is chosen.
+pub const CALL_SHARE_FACES: f64 = 0.5;
+pub const CALL_SHARE_WATCHING: f64 = 0.5;
 pub const CALL_HEIGHT_MIN: i32 = 120;
 
 /// Default and limits of the resizable channel sidebar.
 pub const SIDEBAR_WIDTH: i32 = 340;
-pub const SIDEBAR_MIN: i32 = 220;
+/// The own name in the bar below has room beside its buttons.
+pub const SIDEBAR_MIN: i32 = 260;
+/// The least until 2.1.1, which also kept it when a small window pushed the
+/// channels in.
+const SIDEBAR_MIN_ONCE: i32 = 220;
 pub const SIDEBAR_MAX: i32 = 480;
 
 pub const SHARE_SOURCES: [&str; 3] = ["Screen or Window", "Entire Screen", "Window"];
@@ -543,7 +551,8 @@ impl Default for CapturePreferences {
             media_in_window: true,
             mini_player: true,
             video_volume: 1.0,
-            call_height: CALL_HEIGHT,
+            call_share_faces: None,
+            call_share_watching: None,
             camera_format: 0,
             self_preview: true,
             loss_keyframe_ms: 1000,
@@ -966,8 +975,13 @@ impl CapturePreferences {
         if self.share_source > 2 {
             self.share_source = 0;
         }
+        if self.sidebar_width <= SIDEBAR_MIN_ONCE {
+            self.sidebar_width = SIDEBAR_WIDTH;
+        }
         self.sidebar_width = self.sidebar_width.clamp(SIDEBAR_MIN, SIDEBAR_MAX);
-        self.call_height = self.call_height.max(CALL_HEIGHT_MIN);
+        for share in [&mut self.call_share_faces, &mut self.call_share_watching] {
+            *share = share.filter(|share| (0.05..=0.95).contains(share));
+        }
         self.sound_volumes
             .retain(|_, level| level.is_finite() && (0.0..=1.0).contains(level));
     }

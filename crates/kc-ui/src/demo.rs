@@ -2787,9 +2787,6 @@ impl AppState {
                 }
                 self.render_voice_panel();
                 self.show_speaking(Snowflake::new(ME), true);
-                // The window had no size yet.
-                let app = self.clone();
-                glib::timeout_add_local_once(Duration::from_millis(500), move || app.call_split.set_position(300));
                 if mode == "ring-picker" {
                     self.ring_dialog(channel_id);
                 }
@@ -3114,6 +3111,10 @@ impl AppState {
                 }
             }
             "narrow" => self.demo_narrow(&store, GENERAL, DM),
+            "menu-holds" => {
+                self.open_channel(general.clone());
+                self.demo_menu_holds(Snowflake::new(GENERAL));
+            }
             "rail-folder" => self.demo_rail_folder(&store),
             "rail-hover" => self.demo_rail_hover(&store),
             // Opens the account menu and leaves it open.
@@ -3182,7 +3183,8 @@ impl AppState {
             "channel-list" => self.demo_channel_list(&store),
             // `windows`, `heavy`: see `heavy`.
             "windows" => self.demo_windows(),
-            "heavy" => self.demo_heavy(account, &store),
+            "heavy" => self.demo_heavy(account, &store, false),
+            "resize" | "servers" => self.demo_heavy(account, &store, true),
             #[cfg(any(windows, feature = "activities"))]
             "activity" => self.demo_activity(account),
             // `row-heights`: no blank space left in messages (see there too).

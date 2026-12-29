@@ -951,25 +951,7 @@ impl AppState {
         });
         self.window.add_controller(outside);
 
-        // The call's height above a DM's chat is kept too, while both show.
-        let app = self.clone();
-        self.call_split.connect_position_notify(move |split| {
-            if !(app.call_area.is_visible() && app.chat_box.is_visible())
-                || split.orientation() != gtk::Orientation::Vertical
-            {
-                return;
-            }
-            // Squeezed by a window without room for it: not a choice.
-            if split.max_position() < app.capture.borrow().call_height {
-                return;
-            }
-            let height = split.position();
-            if height >= crate::settings::CALL_HEIGHT_MIN
-                && height != app.capture.borrow().call_height
-            {
-                app.update_prefs(|prefs| prefs.call_height = height);
-            }
-        });
+        self.keep_call_share();
 
         // The sidebar width is kept between launches.
         let app = self.clone();
@@ -979,9 +961,26 @@ impl AppState {
                 paned.set_position(SIDEBAR_MAX);
                 return;
             }
+            // Pushed in by a window without room for it: not a choice.
+            if paned.max_position() < app.capture.borrow().sidebar_width {
+                return;
+            }
             if width >= SIDEBAR_MIN && width != app.capture.borrow().sidebar_width {
                 app.update_prefs(|prefs| prefs.sidebar_width = width);
             }
+        });
+        // ...and as wide as chosen again once there is room.
+        let app = Rc::downgrade(self);
+        self.sidebar_paned.connect_max_position_notify(move |_| {
+            let app = app.clone();
+            // Out of the layout this comes from.
+            glib::idle_add_local_once(move || {
+                let Some(app) = app.upgrade() else { return };
+                let chosen = app.capture.borrow().sidebar_width;
+                if app.sidebar_paned.position() < chosen && app.sidebar_paned.max_position() >= chosen {
+                    app.sidebar_paned.set_position(chosen);
+                }
+            });
         });
     }
 
@@ -1624,19 +1623,30 @@ impl AppState {
     /// the rest after the frame that shows it.
     pub(crate) fn render_opened(self: &Rc<Self>) {
         let step = |name: &'static str, part: &dyn Fn()| crate::stalls::step(name, part);
+        let server = self.with_session(|session| (session.dm_mode, session.selected_guild));
+        let another_server = self.server_shown.replace(server) != server;
         step("channels", &|| self.render_channels());
         step("channel-header", &|| self.render_channel_header());
-        step("messages", &|| self.render_messages());
-        step("composer", &|| self.render_composer());
+        // Another server, or the DMs: that one is open is seen first, its
+        // messages a frame later.
+        if another_server {
+            step("guilds", &|| self.render_guilds());
+            self.clear_messages();
+        } else {
+            step("messages", &|| self.render_messages());
+            step("composer", &|| self.render_composer());
+        }
         step("typing", &|| self.render_typing());
         if self.render_rest_queued.replace(true) {
             return;
         }
         let app = Rc::downgrade(self);
-        glib::spawn_future_local(async move {
-            crate::stalls::after_a_frame().await;
+        let rest = move || {
             let Some(app) = app.upgrade() else { return };
             app.render_rest_queued.set(false);
+            // Does nothing where they are shown already.
+            step("messages", &|| app.render_messages());
+            step("composer", &|| app.render_composer());
             step("account-controls", &|| app.render_account_controls());
             step("user-bar", &|| app.render_user_bar());
             step("guilds", &|| app.render_guilds());
@@ -1644,7 +1654,15 @@ impl AppState {
             step("voice-panel", &|| app.render_voice_panel());
             step("connection", &|| app.update_connection());
             app.review_call_question();
-        });
+        };
+        if another_server {
+            crate::widgets::after_next_paint(&self.window, rest);
+        } else {
+            glib::spawn_future_local(async move {
+                crate::stalls::after_a_frame().await;
+                rest();
+            });
+        }
     }
 
     pub(crate) fn render_all(self: &Rc<Self>) {

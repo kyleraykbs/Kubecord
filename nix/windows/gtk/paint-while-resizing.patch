@@ -1,0 +1,97 @@
+While a window is resized by its border, paint each new size within the
+message that tells of it. GTK asked for a frame and ran the main loop for up
+to 8 ms, but the frame often was not due yet (see room-between-frames.patch),
+and the timer that catches up comes only when the pointer rests: the content
+trailed behind the border.
+
+--- a/gdk/gdkframeclockidle.c
++++ b/gdk/gdkframeclockidle.c
+@@ -417,6 +417,23 @@
+   return G_SOURCE_REMOVE;
+ }
+ 
++void
++_gdk_frame_clock_idle_run_now (GdkFrameClock *clock)
++{
++  GdkFrameClockIdle *self = GDK_FRAME_CLOCK_IDLE (clock);
++  GdkFrameClockIdlePrivate *priv = gdk_frame_clock_idle_get_instance_private (self);
++
++  /* Nothing to do, or frozen */
++  if (priv->source == NULL)
++    return;
++
++  g_object_ref (clock);
++  g_source_destroy (priv->source);
++  priv->made_room = TRUE;
++  gdk_frame_clock_source_cb (self);
++  g_object_unref (clock);
++}
++
+ static void
+ gdk_frame_clock_idle_request_phase (GdkFrameClock      *clock,
+                                     GdkFrameClockPhase  phase)
+--- a/gdk/gdkframeclockidleprivate.h
++++ b/gdk/gdkframeclockidleprivate.h
+@@ -45,4 +45,7 @@
+ 
+ GdkFrameClock *_gdk_frame_clock_idle_new            (void);
+ 
++/* Runs the frame that is waiting for its time, if there is one, now */
++void           _gdk_frame_clock_idle_run_now        (GdkFrameClock *clock);
++
+ G_END_DECLS
+--- a/gdk/win32/gdkevents-win32.c
++++ b/gdk/win32/gdkevents-win32.c
+@@ -50,6 +50,7 @@
+ #include "gdkdevicemanager-win32.h"
+ #include "gdkdisplayprivate.h"
+ #include "gdkeventsprivate.h"
++#include "gdkframeclockidleprivate.h"
+ #include "gdkglcontext-win32.h"
+ #include "gdkkeysyms.h"
+ #include "gdkmonitorprivate.h"
+@@ -1400,6 +1401,25 @@
+     modal_timer_proc (NULL, 0, 0, 0);
+ }
+ 
++/* The pointer made a window larger or smaller. Windows goes on once we
++ * return, so what is painted here is seen with the new frame: waiting for the
++ * frame's time or the timer, the content trailed behind the border.
++ */
++static void
++paint_during_resize (GdkSurface *surface)
++{
++  static gboolean painting = FALSE;
++  GdkFrameClock *clock = gdk_surface_get_frame_clock (surface);
++
++  if (painting || clock == NULL)
++    return;
++
++  painting = TRUE;
++  if (GDK_IS_FRAME_CLOCK_IDLE (clock))
++    _gdk_frame_clock_idle_run_now (clock);
++  painting = FALSE;
++}
++
+ static void
+ _gdk_win32_begin_modal_call (GdkSurface          *surface,
+                              GdkWin32ModalOpKind  kind)
+@@ -3226,13 +3246,11 @@
+       /* Call modal timer immediate so that we repaint faster after a resize. */
+       if (GDK_WIN32_DISPLAY (gdk_surface_get_display (surface))->display_surface_record->modal_operation_in_progress & GDK_WIN32_MODAL_OP_SIZEMOVE_MASK)
+         {
+-          if (hwndpos->flags & SWP_NOCLIENTSIZE)
+-            run_during_move ();
+-          else
+-            modal_timer_proc (msg->hwnd,
+-                              msg->message,
+-                              (UINT_PTR)surface,
+-                              msg->time);
++          if (!(hwndpos->flags & SWP_NOCLIENTSIZE))
++            paint_during_resize (surface);
++
++          /* Everything else, when it is due */
++          run_during_move ();
+         }
+ 
+       /* Claim as handled, so that WM_SIZE and WM_MOVE are avoided */
