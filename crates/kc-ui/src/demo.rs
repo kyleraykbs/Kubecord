@@ -30,6 +30,8 @@
 //!   `KUBECORD_DEMO_SCALE`), applied off the main thread as the gateway
 //!   does. Turns on the performance diagnostics, so the log shows what the
 //!   main thread spent on it.
+//! - `rail-folder`: opens and closes a folder far down a long server list,
+//!   which must stay where it is; prints PASS or FAIL.
 //! - `rail`: more servers, two of them folders (one closed, one open).
 //!   `rail-sorted`: the same, sorted by use with two items pinned.
 //! - `stream-viewers`: you and Ada live, with people watching each stream
@@ -778,14 +780,15 @@ impl AppState {
                 });
             }
             "video-inline" => {
-                // A video attachment (KUBECORD_DEMO_VIDEO, a path) and a
+                // A video attachment (KUBECORD_DEMO_VIDEO, a path or a web address) and a
                 // YouTube embed; KUBECORD_VIDEO_PLAY=file|page plays one in
                 // place, KUBECORD_VIDEO_POPOUT then moves it to a window.
                 let file = std::env::var("KUBECORD_DEMO_VIDEO").unwrap_or_default();
+                let file = if file.starts_with("http") { file } else { format!("file://{file}") };
                 let mut posted = message(id_at(60_000, 30), 2, "");
                 posted["attachments"] = json!([{
                     "id": "901", "filename": "clip.mp4", "size": 300000,
-                    "url": format!("file://{file}"), "proxy_url": "",
+                    "url": file, "proxy_url": "",
                     "content_type": "video/mp4", "width": 640, "height": 360
                 }]);
                 store.apply("MESSAGE_CREATE", &posted);
@@ -817,12 +820,12 @@ impl AppState {
                         eprintln!("demo: {} video frames", frames.len());
                         if which == "window" {
                             // The separate player window.
-                            app.show_video(&format!("file://{file}"), "");
+                            app.show_video(&file, "");
                             return;
                         }
                         let (frame, source) = match which.as_str() {
                             "page" => (frames.last().cloned(), crate::video_player::InlineSource::Page(page.clone())),
-                            _ => (frames.first().cloned(), crate::video_player::InlineSource::Direct(format!("file://{file}"))),
+                            _ => (frames.first().cloned(), crate::video_player::InlineSource::Direct(file)),
                         };
                         if let Some(frame) = frame {
                             app.play_inline(&frame, Vec::new(), source, page.clone());
@@ -2641,6 +2644,7 @@ impl AppState {
             "leaks" => self.demo_leaks(&store, (GENERAL, DM, ADA)),
             // `narrow`: see there.
             "narrow" => self.demo_narrow(&store, GENERAL, DM),
+            "rail-folder" => self.demo_rail_folder(&store),
             // `threads-…`: see there.
             mode if mode.starts_with("threads") => self.demo_threads(&store, mode, (GUILD, GENERAL, DM)),
             // `channel-list`: see `channel_list_audit`.

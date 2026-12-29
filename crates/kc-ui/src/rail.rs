@@ -177,6 +177,18 @@ impl AppState {
         }
         self.rail_fingerprint.set(Some(fingerprint));
 
+        // The list stays where it is. GTK would give the focus of a button
+        // that goes (the folder just clicked) to the first one and show that.
+        if let Some(root) = self.guild_box.root()
+            && root.focus().is_some_and(|focus| focus.is_ancestor(&self.guild_box))
+        {
+            root.set_focus(gtk::Widget::NONE);
+        }
+        let scrolled = self
+            .guild_box
+            .ancestor(gtk::ScrolledWindow::static_type())
+            .and_downcast::<gtk::ScrolledWindow>()
+            .is_some_and(|list| list.vadjustment().value() > 0.0);
         clear_box(&self.guild_box);
 
         // Home.
@@ -276,7 +288,8 @@ impl AppState {
         // as an account came in. A newer rail (its fingerprint differs)
         // stops the filling of this one.
         // Tiles already made (any later rebuild) go back all at once,
-        // which is cheap and keeps the rail from flickering shorter.
+        // which is cheap and keeps the rail from flickering shorter. So does
+        // a list that is scrolled down: shorter, it would jump to the top.
         const FIRST: usize = 16;
         const BATCH: usize = 24;
         let uncached = {
@@ -286,12 +299,14 @@ impl AppState {
                 .flatten()
                 .flat_map(|entry| match entry {
                     RailEntry::Guild(guild) => vec![guild.id],
-                    RailEntry::Folder { guilds, .. } => guilds.iter().map(|g| g.id).collect(),
+                    RailEntry::Folder { id, guilds, .. } if open_folders.contains(id) => guilds.iter().map(|g| g.id).collect(),
+                    // A closed folder makes no tiles of its servers.
+                    RailEntry::Folder { .. } => Vec::new(),
                 })
                 .filter(|id| !slots.contains_key(id))
                 .count()
         };
-        let first = if uncached > FIRST { FIRST } else { usize::MAX };
+        let first = if uncached > FIRST && !scrolled { FIRST } else { usize::MAX };
         let mut pieces = pieces.into_iter();
         for piece in pieces.by_ref().take(first) {
             self.append_rail_piece(piece, dm_mode, selected_guild, &open_folders);
@@ -881,6 +896,66 @@ impl AppState {
             }
         });
     }
+}
+
+/// Demo `rail-folder` (see demo.rs).
+impl AppState {
+    pub(crate) fn demo_rail_folder(self: &Rc<Self>, store: &kc_state::Store) {
+        // Thirty servers, a folder of thirty never opened, thirty more.
+        let ids = |from: u64| (from..from + 30).map(Snowflake::new).collect::<Vec<_>>();
+        for id in 600..690 {
+            store.apply(
+                "GUILD_CREATE",
+                &serde_json::json!({"id": id.to_string(), "name": format!("Server {id}"), "channels": [], "roles": [],
+                                    "joined_at": "2024-01-01T00:00:00+00:00"}),
+            );
+        }
+        let folder = |id, guild_ids| kc_state::GuildFolder { id, name: None, color: None, guild_ids };
+        store.write(|state| {
+            let loose = |from| ids(from).into_iter().map(|id| folder(None, vec![id]));
+            state.guild_folders = loose(600).chain([folder(Some(9), ids(630))]).chain(loose(660)).collect();
+        });
+        self.render_guilds();
+        let app = self.clone();
+        glib::spawn_future_local(async move {
+            let wait = || glib::timeout_future(std::time::Duration::from_millis(700));
+            wait().await;
+            let list = app.guild_box.ancestor(gtk::ScrolledWindow::static_type());
+            let at = list.and_downcast::<gtk::ScrolledWindow>().expect("the list scrolls").vadjustment();
+            at.set_value(1500.0);
+            wait().await;
+            let mut faults = 0;
+            for what in ["opened", "closed", "opened again"] {
+                let button = descendants(app.guild_box.upcast_ref()).into_iter().find(|widget| {
+                    widget.tooltip_text().is_some_and(|text| text.starts_with("Server 630, "))
+                });
+                let button = button.and_downcast::<gtk::Button>().expect("the folder is there");
+                let place = |list: &gtk::Box, button: &gtk::Widget| button.compute_point(list, &gtk::graphene::Point::zero()).map(|at| at.y());
+                let before = place(&app.guild_box, button.upcast_ref());
+                // As a click does.
+                button.grab_focus();
+                button.emit_clicked();
+                wait().await;
+                let value = at.value();
+                let fault = (value - 1500.0).abs() > 1.0;
+                faults += u32::from(fault);
+                eprintln!("rail-folder: {}{what}: at {value} of {}, the folder was at {before:?}", if fault { "FAULT " } else { "" }, at.upper());
+            }
+            eprintln!("rail-folder: {}", if faults == 0 { "PASS" } else { "FAIL" });
+            std::process::exit(i32::from(faults > 0));
+        });
+    }
+}
+
+fn descendants(root: &gtk::Widget) -> Vec<gtk::Widget> {
+    let mut found = Vec::new();
+    let mut child = root.first_child();
+    while let Some(widget) = child {
+        child = widget.next_sibling();
+        found.extend(descendants(&widget));
+        found.push(widget);
+    }
+    found
 }
 
 /// An entry's pin, while sorting by use.

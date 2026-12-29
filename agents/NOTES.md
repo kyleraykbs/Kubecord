@@ -2119,3 +2119,8 @@ From one run's log of 2026-12-25/26 (it filled its 20 MB in a day, 124,812 of it
   `-new`, `-chip`, `-seen`, `-friends`) shows the screens without an account;
   `threads-check` uses them against a pretend Discord and ends with 1 if
   something does not happen.
+
+## A tester's Windows: videos that would not play, a server list that jumped (2026-12-28)
+
+- "Error while writing to download file" with the reason "No error": `downloadbuffer` (uridecodebin's `download=true`) writes to its file right after reading from the same place without a seek between, which Microsoft's C library refuses. Wine's does not, so no test here shows it. Windows streams uploaded videos without that file; `KUBECORD_DEMO=video-inline` takes a web address in `KUBECORD_DEMO_VIDEO` now (files alone never went this way).
+- The server list went to the top when a folder opened: servers in closed folders counted as tiles still to make, so the list came back in batches, short at first; and the focus of the removed button went to the first one. `KUBECORD_DEMO=rail-folder` checks it.

@@ -148,3 +148,9 @@ fn what_is_closed_is_let_go_of() {
 fn a_narrow_window_fits() {
     demo("narrow", 60, &[]);
 }
+
+/// Opening a folder leaves the server list where it is.
+#[test]
+fn a_folder_opens_where_it_is() {
+    demo("rail-folder", 60, &[]);
+}
