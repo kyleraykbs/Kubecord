@@ -441,7 +441,29 @@ impl CallBar {
             }
             under = widget.parent().filter(|parent| parent != &self.overlay);
         }
-        None
+        self.tile_behind(x, y)
+    }
+
+    /// The tile at `(x, y)` that something lies over: the controls cover
+    /// half of the small ones. The smallest, as they lie over the large one.
+    fn tile_behind(&self, x: f64, y: f64) -> Option<(gtk::Widget, Snowflake, bool)> {
+        let point = gtk::graphene::Point::new(x as f32, y as f32);
+        let area = |bounds: &gtk::graphene::Rect| bounds.width() * bounds.height();
+        self.tiles
+            .borrow()
+            .iter()
+            .filter_map(|(tile, user_id, is_stream)| {
+                let tile = tile.upgrade().filter(|tile| tile.is_mapped())?;
+                let bounds = tile.compute_bounds(&self.overlay)?;
+                // Not where its row of tiles is scrolled out of sight.
+                let seen = match tile.ancestor(gtk::ScrolledWindow::static_type()) {
+                    Some(row) => row.compute_bounds(&self.overlay)?.contains_point(&point),
+                    None => true,
+                };
+                (seen && bounds.contains_point(&point)).then_some((area(&bounds), tile, *user_id, *is_stream))
+            })
+            .min_by(|one, other| one.0.total_cmp(&other.0))
+            .map(|(_, tile, user_id, is_stream)| (tile, user_id, is_stream))
     }
 
     /// The button at the bottom of the enlarged tile that brings the other

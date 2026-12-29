@@ -217,7 +217,32 @@ toolbarview.kc-pane-chat > .top-bar .collapse-spacing headerbar.kc-chat-header,
     padding: 0;
     min-width: 48px;
     min-height: 48px;
+}
+/* Square to the pointer, corners and all: a click counts only within the
+   button's own outline. What is seen of it is its face. */
+button.kc-rail-button,
+button.kc-rail-button:hover,
+button.kc-rail-button:active {
+    border-radius: 0;
+    background: none;
+    box-shadow: none;
+    outline: none;
+}
+.kc-rail-face {
     border-radius: 16px;
+}
+.kc-rail-button:hover > .kc-rail-face {
+    background-color: alpha(currentColor, 0.07);
+}
+.kc-rail-button:active > .kc-rail-face {
+    background-color: alpha(currentColor, 0.16);
+}
+.kc-rail-button.suggested-action > .kc-rail-face {
+    background-color: @accent_bg_color;
+}
+.kc-rail-button:focus-visible > .kc-rail-face {
+    outline: 2px solid alpha(@accent_color, 0.5);
+    outline-offset: 1px;
 }
 
 .kc-rail-button avatar {
@@ -230,8 +255,10 @@ toolbarview.kc-pane-chat > .top-bar .collapse-spacing headerbar.kc-chat-header,
 }
 
 .kc-rail-add:hover {
-    background: #3ba55d;
     color: #ffffff;
+}
+.kc-rail-add:hover > .kc-rail-face {
+    background-color: #3ba55d;
 }
 
 /* Drawn in this color by rail_pill.rs. */
@@ -442,7 +469,7 @@ popover.kc-rail-card > contents {
 .kc-rail-slot.kc-drop-into {
     background-color: transparent;
 }
-.kc-rail-slot.kc-drop-into .kc-rail-button {
+.kc-rail-slot.kc-drop-into .kc-rail-face {
     box-shadow: 0 0 0 3px @accent_bg_color;
 }
 
@@ -629,6 +656,12 @@ popover.kc-rail-card > contents {
 
 .kc-player-bar scale {
     min-width: 48px;
+}
+
+/* Round beside its line at 100 %, not pointed at it. */
+scale.kc-volume.marks-before.marks-after > trough > slider {
+    border-radius: 999px;
+    transform: none;
 }
 
 .kc-player-volume {

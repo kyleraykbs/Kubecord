@@ -536,6 +536,10 @@ impl Mixer {
         }
     }
 
+    fn remove(&mut self, user_id: u64) {
+        self.speakers.retain(|(user, _), _| *user != user_id);
+    }
+
     /// Streams that have had trouble since they were last reported: their
     /// key, SSRC, packet length, and what happened.
     fn troubled(&mut self) -> Vec<(u64, u32, u32, u32, ReceiveStats)> {
@@ -805,11 +809,10 @@ impl RemoteAudio {
         }
     }
 
-    /// Forgets a participant who left (all their streams).
+    /// Forgets the streams of a participant who left. The volume chosen for
+    /// them stays, for when they come back.
     pub fn remove(&self, user_id: u64) {
-        let mut mixer = self.mixer.lock();
-        mixer.speakers.retain(|(user, _), _| *user != user_id);
-        mixer.volumes.remove(&user_id);
+        self.mixer.lock().remove(user_id);
     }
 
     /// Volume of one participant, from silent to `MAX_USER_VOLUME` times
@@ -1282,6 +1285,19 @@ mod tests {
         mixer.set_volume(STREAM, 0.0);
         mixer.set_volume(VOICE, 1.0);
         assert!((0..6).any(|_| loud(&mixer.mix())));
+    }
+
+    #[test]
+    fn someone_who_leaves_and_comes_back_keeps_their_volume() {
+        let packets = tone_packets(2, false);
+        let mut mixer = Mixer::new();
+        mixer.push(1, 0, &packets[0]).unwrap();
+        mixer.set_volume(1, 0.25);
+        mixer.remove(1);
+        assert!(mixer.speakers.is_empty());
+        // Back on a stream of a new number.
+        mixer.push_from(1, 7, 0, 0, &packets[1]).unwrap();
+        assert_eq!(mixer.speakers[&(1, 7)].volume, 0.25);
     }
 
     #[test]

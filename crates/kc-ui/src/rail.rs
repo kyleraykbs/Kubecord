@@ -1034,6 +1034,20 @@ fn voice_badge(voice: RailVoice) -> gtk::Widget {
     badge.upcast()
 }
 
+/// Puts what `button` shows into a square of the button's own size, which
+/// takes the pointer for it: the picture grows when hovered and shrinks when
+/// pressed, and a click by its edge was lost as it shrank from under it.
+fn steady_face(button: &gtk::Button) {
+    let Some(shown) = button.child() else { return };
+    button.set_child(gtk::Widget::NONE);
+    let face = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    face.add_css_class("kc-rail-face");
+    shown.set_vexpand(true);
+    shown.set_can_target(false);
+    face.append(&shown);
+    button.set_child(Some(&face));
+}
+
 /// Centres a rail button and decorates it with the selection/unread pill on
 /// the left edge, the voice badge in the top corner and the mention badge in
 /// the bottom one.
@@ -1047,6 +1061,7 @@ fn rail_slot(
 ) -> gtk::Overlay {
     button.set_halign(gtk::Align::Center);
     let slot = gtk::Overlay::new();
+    steady_face(button);
     slot.set_child(Some(button));
 
     if let Some(beside) = beside {

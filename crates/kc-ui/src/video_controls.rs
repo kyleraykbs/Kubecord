@@ -24,6 +24,8 @@ use gtk::glib;
 use gtk::prelude::*;
 use gtk::subclass::prelude::*;
 
+use crate::media_stream::UriStream;
+
 /// How long the controls stay after the pointer last moved, while playing.
 const LINGER: std::time::Duration = std::time::Duration::from_millis(2000);
 
@@ -39,11 +41,71 @@ thread_local! {
 /// How far the arrow keys go.
 const KEY_SEEK: i64 = 5_000_000;
 const KEY_VOLUME: f64 = 0.05;
+/// As loud as videos and audio files can be made.
+pub(crate) const MOST_VOLUME: f64 = 1.5;
 
 /// Videos start at `volume`; `keep` is given each one chosen after.
 pub(crate) fn remember_volume(volume: f64, keep: impl Fn(f64) + 'static) {
-    VOLUME.set(volume.clamp(0.05, 1.0));
+    VOLUME.set(volume.clamp(0.05, MOST_VOLUME));
     KEEP_VOLUME.set(Some(Rc::new(keep)));
+}
+
+/// A volume bar of ours, up to [`MOST_VOLUME`]: a line at 100 %, which the
+/// pointer is held at when near it.
+pub(crate) fn volume_scale() -> gtk::Scale {
+    let volume = gtk::Scale::with_range(gtk::Orientation::Vertical, 0.0, MOST_VOLUME, 0.05);
+    volume.add_css_class("kc-volume");
+    volume.set_inverted(true);
+    volume.set_draw_value(false);
+    allow_boost(&volume, true);
+    volume.connect_change_value(|volume, how, value| {
+        let held = held_at_full(value);
+        if how != gtk::ScrollType::Jump || held == value {
+            return glib::Propagation::Proceed;
+        }
+        volume.set_value(held);
+        // The other listeners want the value as it is now.
+        volume.emit_by_name::<bool>("change-value", &[&how, &held]);
+        glib::Propagation::Stop
+    });
+    volume
+}
+
+/// Whether the bar goes past 100 %.
+fn allow_boost(volume: &gtk::Scale, allowed: bool) {
+    let most = if allowed { MOST_VOLUME } else { 1.0 };
+    volume.clear_marks();
+    if allowed {
+        // On both sides: with one, the knob is drawn as an arrow to it.
+        volume.add_mark(1.0, gtk::PositionType::Left, None);
+        volume.add_mark(1.0, gtk::PositionType::Right, None);
+    }
+    volume.set_range(0.0, most);
+    // The same distance for the same change.
+    volume.set_size_request(-1, (92.0 * most).round() as i32);
+}
+
+/// `value`, or 1 when it is about that.
+fn held_at_full(value: f64) -> f64 {
+    if (value - 1.0).abs() < 0.06 { 1.0 } else { value }
+}
+
+/// How loud `stream` plays, 1 being as it is.
+fn loudness(stream: &gtk::MediaStream) -> f64 {
+    stream.volume() * stream.downcast_ref::<UriStream>().map_or(1.0, UriStream::boost)
+}
+
+/// The most `stream` can be turned up to: a website's own player has no more
+/// than 100 %.
+fn most_volume(stream: &gtk::MediaStream) -> f64 {
+    if stream.is::<UriStream>() { MOST_VOLUME } else { 1.0 }
+}
+
+fn set_loudness(stream: &gtk::MediaStream, volume: f64) {
+    if let Some(stream) = stream.downcast_ref::<UriStream>() {
+        stream.set_boost(volume.max(1.0));
+    }
+    stream.set_volume(volume.min(1.0));
 }
 
 pub(crate) fn chosen_volume() -> f64 {
@@ -100,7 +162,7 @@ pub(crate) fn play_icon(playing: bool, ended: bool) -> (&'static str, &'static s
     }
 }
 
-/// The speaker button's icon and tooltip at `volume` (0 to 1).
+/// The speaker button's icon and tooltip at `volume` (1: as it is).
 pub(crate) fn volume_icon(volume: f64, muted: bool) -> (&'static str, &'static str) {
     if muted || volume <= 0.0 {
         ("audio-volume-muted-symbolic", "Unmute")
@@ -263,10 +325,7 @@ fn build(player: &Player) -> Parts {
     bar.set_margin_bottom(8);
 
     // Volume: up is louder.
-    let volume = gtk::Scale::with_range(gtk::Orientation::Vertical, 0.0, 1.0, 0.05);
-    volume.set_inverted(true);
-    volume.set_draw_value(false);
-    volume.set_size_request(-1, 96);
+    let volume = volume_scale();
     volume.set_tooltip_text(Some("Volume"));
     let column = gtk::Box::new(gtk::Orientation::Vertical, 0);
     column.add_css_class("osd");
@@ -352,9 +411,10 @@ fn build(player: &Player) -> Parts {
     });
     let weak = player.downgrade();
     volume.connect_change_value(move |_, _, value| {
-        let value = value.clamp(0.0, 1.0);
+        let mut value = value.clamp(0.0, MOST_VOLUME);
         if let Some(stream) = weak.upgrade().and_then(|player| player.media_stream()) {
-            stream.set_volume(value);
+            value = value.min(most_volume(&stream));
+            set_loudness(&stream, value);
             stream.set_muted(value <= 0.0);
         }
         if value > 0.0 {
@@ -435,7 +495,7 @@ impl imp::Player {
             parts.mute.set_icon_name(icon);
             parts.mute.set_tooltip_text(Some(tip));
         }
-        let shown = if stream.is_muted() { 0.0 } else { stream.volume() };
+        let shown = if stream.is_muted() { 0.0 } else { loudness(&stream) };
         if (parts.volume.value() - shown).abs() > 0.001 {
             parts.volume.set_value(shown);
         }
@@ -473,7 +533,8 @@ impl Player {
         let Some(stream) = stream else {
             return;
         };
-        stream.set_volume(VOLUME.get());
+        set_loudness(&stream, VOLUME.get());
+        allow_boost(&imp.parts().volume, most_volume(&stream) > 1.0);
         let mut handlers = Vec::new();
         for property in ["playing", "ended", "timestamp", "duration", "volume", "muted", "seekable", "prepared"] {
             let weak = self.downgrade();
@@ -548,7 +609,7 @@ impl Player {
         let Some(stream) = self.media_stream() else { return };
         if stream.is_muted() || stream.volume() <= 0.0 {
             if stream.volume() <= 0.0 {
-                stream.set_volume(VOLUME.get().max(0.5));
+                set_loudness(&stream, VOLUME.get().max(0.5));
             }
             stream.set_muted(false);
         } else {
@@ -664,8 +725,8 @@ impl Player {
             }
         };
         let volume = |by: f64| {
-            let volume = (stream.volume() + by).clamp(0.0, 1.0);
-            stream.set_volume(volume);
+            let volume = (loudness(&stream) + by).clamp(0.0, most_volume(&stream));
+            set_loudness(&stream, volume);
             stream.set_muted(volume <= 0.0);
             if volume > 0.0 {
                 choose_volume(volume);
@@ -720,6 +781,7 @@ mod tests {
 
     #[test]
     fn the_speaker_shows_how_loud_and_mutes() {
+        assert_eq!([0.5, 0.93, 0.97, 1.0, 1.05, 1.07, 1.5].map(held_at_full), [0.5, 0.93, 1.0, 1.0, 1.0, 1.07, 1.5]);
         assert_eq!(volume_icon(1.0, false), ("audio-volume-high-symbolic", "Mute"));
         assert_eq!(volume_icon(0.5, false).0, "audio-volume-medium-symbolic");
         assert_eq!(volume_icon(0.1, false).0, "audio-volume-low-symbolic");

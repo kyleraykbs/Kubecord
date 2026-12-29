@@ -79,7 +79,15 @@ struct Bar {
     scale: gtk::Scale,
     /// When the user last moved it: it stays there until the sound is, too.
     moved: Cell<Option<Instant>>,
+    /// Where it is to go, once it rests there.
+    wanted: Cell<Option<f64>>,
+    /// Where it last went.
+    went: Cell<Option<f64>>,
 }
+
+/// How long the seek bar rests before the sound goes there: each move of a
+/// drag, and of a click that is not quite still, began the sound anew.
+const REST: Duration = Duration::from_millis(60);
 
 /// One player, of a voice message or an audio file, shared by its widgets.
 struct Playback {
@@ -257,10 +265,7 @@ fn speaker_button(playback: &Rc<Playback>) -> gtk::Box {
             if open.borrow().is_some() {
                 return;
             }
-            let volume = gtk::Scale::with_range(gtk::Orientation::Vertical, 0.0, 1.0, 0.05);
-            volume.set_inverted(true);
-            volume.set_draw_value(false);
-            volume.set_size_request(-1, 96);
+            let volume = crate::video_controls::volume_scale();
             volume.update_property(&[gtk::accessible::Property::Label("Volume")]);
             volume.set_value(if playback.muted.get() { 0.0 } else { chosen_volume() });
             let (target, button) = (Rc::downgrade(&playback), speaker.downgrade());
@@ -479,7 +484,7 @@ impl AppState {
             following: Cell::new(false),
             button: button.clone(),
             area: None,
-            bar: Some(Bar { scale: scale.clone(), moved: Cell::new(None) }),
+            bar: Some(Bar { scale: scale.clone(), moved: Cell::new(None), wanted: Cell::new(None), went: Cell::new(None) }),
             app: Rc::downgrade(self),
             time,
         });
@@ -488,20 +493,40 @@ impl AppState {
         self.show_length(&playback, &extension, attachment.size, &row);
         let app = Rc::downgrade(self);
         let target = Rc::downgrade(&playback);
-        scale.connect_change_value(move |_, _, value| {
+        scale.connect_change_value(move |scale, _, value| {
             let (Some(app), Some(target)) = (app.upgrade(), target.upgrade()) else {
                 return glib::Propagation::Proceed;
             };
             let fraction = value.clamp(0.0, 1.0);
             target.played.set(fraction);
-            if let Some(bar) = &target.bar {
-                bar.moved.set(Some(Instant::now()));
+            let Some(bar) = &target.bar else { return glib::Propagation::Proceed };
+            // The same place still, but for a shaky hand.
+            let near = 1.5 / f64::from(scale.width().max(1));
+            let there = bar.moved.get().is_some_and(|at| at.elapsed() < Duration::from_secs(1))
+                && bar.wanted.get().or(bar.went.get()).is_some_and(|last| (last - fraction).abs() < near);
+            if there {
+                return glib::Propagation::Proceed;
             }
-            let loaded = target.player.borrow_mut().as_mut().map(|player| player.seek(fraction)).is_some();
-            if loaded {
-                target.show();
-            } else {
-                app.load_audio(&target, &extension, Some(fraction));
+            bar.moved.set(Some(Instant::now()));
+            let waiting = bar.wanted.replace(Some(fraction)).is_some();
+            if !waiting {
+                let extension = extension.clone();
+                glib::timeout_add_local(REST / 3, move || {
+                    let Some(bar) = &target.bar else { return glib::ControlFlow::Break };
+                    if bar.moved.get().is_some_and(|at| at.elapsed() < REST) {
+                        return glib::ControlFlow::Continue;
+                    }
+                    let Some(fraction) = bar.wanted.take() else { return glib::ControlFlow::Break };
+                    bar.went.set(Some(fraction));
+                    bar.moved.set(Some(Instant::now()));
+                    let loaded = target.player.borrow_mut().as_mut().map(|player| player.seek(fraction)).is_some();
+                    if loaded {
+                        target.show();
+                    } else {
+                        app.load_audio(&target, &extension, Some(fraction));
+                    }
+                    glib::ControlFlow::Break
+                });
             }
             glib::Propagation::Proceed
         });

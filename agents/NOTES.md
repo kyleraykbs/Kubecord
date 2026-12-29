@@ -2266,3 +2266,13 @@ From one run's log of 2026-12-25/26 (it filled its 20 MB in a day, 124,812 of it
   `KUBECORD_TEST_SILENT=1` plays into nothing. A recording over Discord's 20
   minutes (or the upload limit) goes on in another part, all sent in order at
   Send; `KUBECORD_DEMO_VOICE_PART=3` splits after about 3 s.
+
+## Holding a jump, clicks by an edge, louder than 100 % (2026-12-28)
+
+- A message jumped to is centred after layout and before painting (`settle_scroll_after_layout`), as the anchor is. In an idle it was a frame late: each older page going in above showed the message pushed away. Demo `jump-load` measures every frame.
+- Rows added after opening have 20 ms a frame until they fill the view (`FILL_BUDGET`); the small budget is for a scroll under way.
+- A widget that grows when hovered and shrinks when pressed must not be what takes the pointer: it leaves the pointer in mid-click. Rail buttons have a square face (`steady_face`), and no rounded corners of their own: GTK counts a release only within the button's rounded outline.
+- `gtk::MediaStream` keeps its volume within 1. More is `UriStream::set_boost`; websites' players stay at 100 %.
+- An audio file's seek bar seeks once it rests (60 ms). Every pixel of a drag or a shaky click was a flushing seek: the sound began anew each time.
+- The mixer keeps a person's volume when they leave a call.
+- A right-click on the call goes to the tile there by its place, also under the controls.

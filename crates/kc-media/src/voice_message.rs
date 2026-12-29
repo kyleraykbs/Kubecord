@@ -286,9 +286,9 @@ impl Player {
         let _ = self.playbin.set_state(gst::State::Playing);
     }
 
-    /// How loud, 0.0-1.0.
+    /// How loud: 1 as it was recorded, more is louder.
     pub fn set_volume(&self, volume: f64) {
-        self.volume.set_property("volume", volume.clamp(0.0, 1.0));
+        self.volume.set_property("volume", volume.clamp(0.0, 4.0));
     }
 
     pub fn pause(&mut self) {

@@ -24,6 +24,8 @@ const INITIAL_ROWS: usize = 60;
 /// large embeds, enough rows to fill the window took a fifth of a second.
 /// Laying them out takes about four times as long again.
 const OPEN_BUDGET: std::time::Duration = std::time::Duration::from_millis(8);
+/// How long each frame after that may spend on more, until they fill the view.
+const FILL_BUDGET: std::time::Duration = std::time::Duration::from_millis(20);
 /// Rows built at a time from messages already loaded; also the page for a
 /// jump to a message (the messages around it).
 const PAGE: u8 = 50;
@@ -1228,6 +1230,20 @@ impl AppState {
             let anchored = chat.keeper.borrow().anchor().is_some();
             (hold(pinned, chat.at_bottom && !self.gliding_up(), anchored), chat.keeper.clone())
         };
+        if how == crate::scroll_anchor::Hold::Pinned {
+            // Here and not a moment later: older messages going in above
+            // would show for a frame with the one jumped to pushed away.
+            let row = {
+                let chat = self.chat.borrow();
+                chat.pin.and_then(|(id, _)| chat.rows.iter().find(|entry| entry.id == id).map(|entry| entry.row.clone()))
+            };
+            if let Some(value) = row.filter(|row| row.is_mapped() && row.height() > 1).and_then(|row| self.centring(&row)) {
+                let adjustment = self.messages_scroll.vadjustment();
+                if (adjustment.value() - value).abs() > 0.5 {
+                    adjustment.set_value(value);
+                }
+            }
+        }
         let moved = settle(&keeper, &self.messages_scroll, how);
         if moved != 0.0 {
             // A glide under way goes on from the moved view.
@@ -1359,7 +1375,13 @@ impl AppState {
             if app.chat.borrow().list_epoch != epoch {
                 return glib::ControlFlow::Break;
             }
-            let budget = ROW_COST.get().budget(clock.refresh_info(clock.frame_time()).0);
+            // Nothing to scroll yet: what is missing is missing on screen.
+            let adjustment = app.messages_scroll.vadjustment();
+            let budget = if adjustment.upper() <= adjustment.page_size() + 1.0 {
+                FILL_BUDGET
+            } else {
+                ROW_COST.get().budget(clock.refresh_info(clock.frame_time()).0)
+            };
             let timing = std::time::Instant::now();
             let built = app.build_older_slice(channel_id, left.get(), budget, first.replace(false));
             if built > 0 {
@@ -1669,6 +1691,13 @@ impl AppState {
     /// Positions the message scroll so `row`'s centre aligns with the
     /// viewport's centre, clamped to the scrollable range.
     fn scroll_row_to_centre(&self, row: &gtk::ListBoxRow) {
+        if let Some(value) = self.centring(row) {
+            self.messages_scroll.vadjustment().set_value(value);
+        }
+    }
+
+    /// The scroll value that puts `row` in the middle, as laid out now.
+    fn centring(&self, row: &gtk::ListBoxRow) -> Option<f64> {
         let adjustment = self.messages_scroll.vadjustment();
         // Measured within the scrolled content (the message column inside
         // the viewport), whose top is position 0 of the adjustment. Not
@@ -1682,13 +1711,11 @@ impl AppState {
                 Some(viewport) => viewport.child(),
                 None => Some(viewport),
             });
-        let Some(bounds) = content.and_then(|content| row.compute_bounds(&content)) else {
-            return;
-        };
+        let bounds = content.and_then(|content| row.compute_bounds(&content))?;
         let page = adjustment.page_size();
         let target = f64::from(bounds.y()) + f64::from(bounds.height()) / 2.0 - page / 2.0;
         let max = (adjustment.upper() - page).max(adjustment.lower());
-        adjustment.set_value(target.clamp(adjustment.lower(), max));
+        Some(target.clamp(adjustment.lower(), max))
     }
 
     // -- rows ------------------------------------------------------------

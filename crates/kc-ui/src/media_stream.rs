@@ -38,10 +38,34 @@ impl UriStream {
         stream.imp().build(&stream)?;
         Some(stream)
     }
+
+    /// How many times louder than the stream's own volume, which GTK keeps
+    /// within 1.
+    pub fn boost(&self) -> f64 {
+        self.imp().audio.lock().unwrap().boost
+    }
+
+    pub fn set_boost(&self, boost: f64) {
+        self.imp().audio.lock().unwrap().boost = boost;
+        self.imp().hear();
+    }
 }
 
 mod imp {
     use super::*;
+
+    #[derive(Clone, Copy)]
+    pub struct Level {
+        pub muted: bool,
+        pub volume: f64,
+        pub boost: f64,
+    }
+
+    impl Default for Level {
+        fn default() -> Self {
+            Self { muted: false, volume: 0.0, boost: 1.0 }
+        }
+    }
 
     #[derive(Default)]
     pub struct UriStream {
@@ -51,8 +75,8 @@ mod imp {
         pub ticker: RefCell<Option<glib::SourceId>>,
         pub prepared: Cell<bool>,
         pub seeking: Cell<bool>,
-        /// Muted, volume: applied to the audio branch when it appears.
-        pub audio: Arc<Mutex<(bool, f64)>>,
+        /// Applied to the audio branch when it appears.
+        pub audio: Arc<Mutex<Level>>,
         pub has_audio: Arc<Mutex<bool>>,
         pub has_video: Arc<Mutex<bool>>,
         pub uris: RefCell<Vec<String>>,
@@ -73,7 +97,7 @@ mod imp {
     impl ObjectImpl for UriStream {
         fn constructed(&self) {
             self.parent_constructed();
-            *self.audio.lock().unwrap() = (false, 1.0);
+            self.audio.lock().unwrap().volume = 1.0;
         }
 
         fn dispose(&self) {
@@ -158,15 +182,24 @@ mod imp {
         }
 
         fn update_audio(&self, muted: bool, volume: f64) {
-            *self.audio.lock().unwrap() = (muted, volume);
-            if let Some(element) = self.pipeline.borrow().as_ref().and_then(|p| p.by_name(VOLUME)) {
-                element.set_property("mute", muted);
-                element.set_property("volume", volume);
+            {
+                let mut audio = self.audio.lock().unwrap();
+                (audio.muted, audio.volume) = (muted, volume);
             }
+            self.hear();
         }
     }
 
     impl UriStream {
+        /// Has the audio branch, if there is one, play as loud as `audio`.
+        pub fn hear(&self) {
+            let level = *self.audio.lock().unwrap();
+            if let Some(element) = self.pipeline.borrow().as_ref().and_then(|p| p.by_name(VOLUME)) {
+                element.set_property("mute", level.muted);
+                element.set_property("volume", level.volume * level.boost);
+            }
+        }
+
         pub fn build(&self, obj: &super::UriStream) -> Option<()> {
             kc_media::init().ok()?;
             let pipeline = gst::Pipeline::new();
@@ -223,11 +256,11 @@ mod imp {
                     let linked = if kind.starts_with("video/") && !std::mem::replace(&mut *has_video.lock().unwrap(), true) {
                         link_branch(&pipeline, pad, &["queue", "videoconvert"], Some(sink.clone()))
                     } else if kind.starts_with("audio/") && !std::mem::replace(&mut *has_audio.lock().unwrap(), true) {
-                        let (muted, volume) = *audio.lock().unwrap();
+                        let Level { muted, volume, boost } = *audio.lock().unwrap();
                         let level = gst::ElementFactory::make("volume")
                             .name(VOLUME)
                             .property("mute", muted)
-                            .property("volume", volume)
+                            .property("volume", volume * boost)
                             .build()
                             .ok();
                         let out = gst::ElementFactory::make("autoaudiosink").build().ok();

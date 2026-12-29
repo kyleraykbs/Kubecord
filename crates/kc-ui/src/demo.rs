@@ -2925,6 +2925,71 @@ impl AppState {
                 let app = self.clone();
                 glib::timeout_add_local_once(Duration::from_millis(2500), move || app.new_messages.click_jump());
             }
+            // `jump-load`: a channel of joins (short rows) fills the window
+            // at once, and a message near the top of what is loaded stays in
+            // the middle, in every frame, as older pages go in above it.
+            // Prints FAULT.
+            "jump-load" => {
+                let joined = |hours: u64| {
+                    let mut value = message(id_at(hours * 3_600_000, hours), 2 + hours % 3, "");
+                    value["type"] = json!(7);
+                    serde_json::from_value::<kc_state::Message>(value).ok()
+                };
+                store.write(|state| state.messages.remove(&general.id));
+                store.load_history(general.id, (300..350).filter_map(joined).collect());
+                crate::chat::set_history_source(Some(Rc::new(move |_, before: Snowflake, limit: u32| {
+                    let older: Vec<_> = (350..600u64).filter_map(joined).filter(|message| message.id < before).take(limit as usize).collect();
+                    (older, 250)
+                })));
+                self.open_channel(general);
+                let app = self.clone();
+                glib::spawn_future_local(async move {
+                    let check = |what: String, right: bool| println!("{}: {what}", if right { "jump-load" } else { "FAULT" });
+                    let scroll = app.messages_scroll.clone();
+                    let clock = loop {
+                        glib::timeout_future(Duration::from_millis(5)).await;
+                        if let Some(clock) = scroll.frame_clock() {
+                            break clock;
+                        }
+                    };
+                    let (frames, at) = (Rc::new(Cell::new(0u32)), scroll.vadjustment());
+                    let full = Rc::new(Cell::new(None::<u32>));
+                    let (count, filled) = (frames.clone(), full.clone());
+                    let seen = clock.connect_after_paint(move |_| {
+                        count.set(count.get() + 1);
+                        if filled.get().is_none() && at.upper() > at.page_size() + 1.0 {
+                            filled.set(Some(count.get()));
+                        }
+                    });
+                    glib::timeout_future(Duration::from_millis(1500)).await;
+                    clock.disconnect(seen);
+                    check(format!("the window was full by frame {:?}", full.get()), full.get().is_some_and(|frame| frame <= 4));
+                    let rows = app.chat.borrow().rows.len();
+                    let target = app.chat.borrow().rows[4].id;
+                    app.jump_to_message(target);
+                    glib::timeout_future(Duration::from_millis(150)).await;
+                    let off = Rc::new(std::cell::RefCell::new(Vec::<f32>::new()));
+                    let (app2, list) = (app.clone(), off.clone());
+                    let watch = clock.connect_after_paint(move |_| {
+                        let row = app2.chat.borrow().rows.iter().find(|entry| entry.id == target).map(|entry| entry.row.clone());
+                        if let Some(bounds) = row.and_then(|row| row.compute_bounds(&app2.messages_scroll)) {
+                            list.borrow_mut().push(bounds.y());
+                        }
+                    });
+                    glib::timeout_future(Duration::from_millis(2000)).await;
+                    clock.disconnect(watch);
+                    let off = off.borrow();
+                    let end = off.last().copied().unwrap_or(0.0);
+                    // It can be centred only once there is enough above it:
+                    // until then it goes down, and never back up.
+                    let back = off.windows(2).map(|two| two[0] - two[1]).fold(0.0f32, f32::max);
+                    let past = off.iter().map(|y| y - end).fold(0.0f32, f32::max);
+                    let more = app.chat.borrow().rows.len();
+                    check(format!("{rows} rows, then {more}"), more > rows);
+                    check(format!("{} frames, at most {past:.1} past its place, {back:.1} back up", off.len()), !off.is_empty() && past <= 1.5 && back <= 1.5);
+                    println!("jump-load: done");
+                });
+            }
             // `new-left`: what was new in a channel is not once it was left,
             // for one with nothing new, and come back to. Prints FAULT.
             "new-left" => {

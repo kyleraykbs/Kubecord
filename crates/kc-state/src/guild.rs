@@ -407,7 +407,8 @@ impl Presence {
             .activities
             .iter()
             .find(|activity| activity["type"] == 4)?;
-        let text = activity["state"].as_str().unwrap_or("").trim().to_owned();
+        // One line, whatever it was written with: it goes under a name.
+        let text = activity["state"].as_str().unwrap_or("").split_whitespace().collect::<Vec<_>>().join(" ");
         let emoji = activity.get("emoji").and_then(StatusEmoji::from_json);
         (emoji.is_some() || !text.is_empty()).then_some(StatusLine { emoji, text })
     }
@@ -540,6 +541,18 @@ impl StatusLine {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_custom_status_is_one_line() {
+        let presence = Presence {
+            activities: vec![serde_json::json!({"type": 4, "state": "turn customers into fanatics\nproducts into obsessions\r\n\n and more "})],
+            guild_id: None,
+            user_id: Snowflake(1),
+            status: Some("online".to_owned()),
+            client_status: Default::default(),
+        };
+        assert_eq!(presence.custom_status().as_deref(), Some("turn customers into fanatics products into obsessions and more"));
+    }
+
     #[test]
     fn custom_status_emoji_is_read_whether_unicode_or_a_server_emoji() {
         let presence = |activities: serde_json::Value| Presence {

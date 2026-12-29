@@ -252,10 +252,10 @@ popover.kc-popmenu > contents {{ animation: kc-menu-in {menu} {ease}; }}
     if motion.buttons {
         // Down at once, back on the spring.
         css.push_str(&format!(
-            "button > image, button > label, button > box, button > avatar, .kc-rail-button > * {{
+            "button > image, button > label, button > box, button > avatar, .kc-rail-face > * {{
     transition: transform {back} {spring};
 }}
-button:active > image, button:active > avatar, .kc-rail-button:active > * {{
+button:active > image, button:active > avatar, .kc-rail-button:active > .kc-rail-face > * {{
     transform: scale(0.84);
     transition: transform {down} ease-out;
 }}
@@ -263,7 +263,7 @@ button:active > label, button:active > box {{
     transform: scale(0.965);
     transition: transform {down} ease-out;
 }}
-button.image-button:hover:not(:active) > image, .kc-rail-button:hover:not(:active) > * {{
+button.image-button:hover:not(:active) > image, .kc-rail-button:hover:not(:active) > .kc-rail-face > * {{
     transform: scale(1.1);
 }}
 .kc-dm-row > button > box > :first-child, .kc-cards > row.activatable > box > .prefixes > * {{
@@ -271,6 +271,9 @@ button.image-button:hover:not(:active) > image, .kc-rail-button:hover:not(:activ
 }}
 .kc-dm-row:hover > button > box > :first-child, .kc-cards > row.activatable:hover > box > .prefixes > * {{
     transform: scale(1.07);
+}}
+.kc-rail-button:active > .kc-rail-face {{
+    transform: none;
 }}
 windowcontrols > button > image, windowcontrols > button:hover > image, windowcontrols > button:active > image {{
     transform: none;
