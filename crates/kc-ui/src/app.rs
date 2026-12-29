@@ -1714,6 +1714,26 @@ impl AppState {
             let model = self.model.borrow();
             (model.active, model.accounts.accounts().to_vec())
         };
+        // Made anew only when it says something else: under the pointer it
+        // would flicker.
+        let shown = {
+            let model = self.model.borrow();
+            let default = self.capture.borrow().default_account;
+            let accounts: Vec<_> = accounts
+                .iter()
+                .map(|account| {
+                    let id = session::account_id(&account.token);
+                    let state = model.sessions.get(&id).map(|session| format!("{:?}", session.connection));
+                    (id, state, account.user_id == default)
+                })
+                .collect();
+            format!("{active:?} {accounts:?}")
+        };
+        let names: Vec<_> = accounts.iter().map(|account| self.account_name(account)).collect();
+        let shown = format!("{shown} {names:?}");
+        if self.account_menu_shown.replace(shown.clone()) == shown {
+            return;
+        }
         clear_box(&self.account_popover_box);
 
         // Your profile card (it has the Edit Profile button, where the custom

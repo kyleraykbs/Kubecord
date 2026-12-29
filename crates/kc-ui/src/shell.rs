@@ -233,6 +233,8 @@ pub(crate) struct AppState {
     pub sidebar_redraw_queued: Cell<bool>,
     /// A full redraw is waiting for the main loop (see `queue_render_all`).
     pub render_all_queued: Cell<bool>,
+    /// What the account menu says: see `render_account_controls`.
+    pub account_menu_shown: RefCell<String>,
     /// The part of an opened channel that waits for its first frame.
     pub render_rest_queued: Cell<bool>,
     /// A Friends page redraw is waiting (see `queue_friends`).
@@ -1144,6 +1146,7 @@ impl AppState {
             voice_rows: RefCell::new(HashMap::new()),
             sidebar_redraw_queued: Cell::new(false),
             render_all_queued: Cell::new(false),
+            account_menu_shown: RefCell::default(),
             render_rest_queued: Cell::new(false),
             friends_redraw_queued: Cell::new(false),
             sidebar_shown: Cell::new(None),

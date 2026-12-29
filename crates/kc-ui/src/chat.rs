@@ -139,10 +139,11 @@ const NEAR_TOP_ROWS: usize = 12;
 const FLASH_HOLD: std::time::Duration = std::time::Duration::from_millis(1200);
 const FLASH_FADE: std::time::Duration = std::time::Duration::from_millis(2000);
 
-/// Highlights a message jumped to, where it is in its course since
+/// Highlights a message jumped to (or a setting searched for), where it is in its course since
 /// `started`: full for a moment, then fading out. A row rebuilt mid-way picks
 /// it up where it was.
-fn show_flash(body: &gtk::Box, started: std::time::Instant) {
+pub(crate) fn show_flash(body: &impl IsA<gtk::Widget>, started: std::time::Instant) {
+    let body = body.as_ref();
     let elapsed = started.elapsed();
     body.remove_css_class("kc-flash");
     body.remove_css_class("kc-flash-out");
@@ -150,7 +151,7 @@ fn show_flash(body: &gtk::Box, started: std::time::Instant) {
         return;
     }
     let target = body.downgrade();
-    let clear_after = |body: &gtk::Box, left: std::time::Duration| {
+    let clear_after = |body: &gtk::Widget, left: std::time::Duration| {
         let target = body.downgrade();
         glib::timeout_add_local_once(left, move || {
             if let Some(body) = target.upgrade()

@@ -232,6 +232,32 @@ fn gifs_of_each_kind_name_what_to_play() {
 }
 
 #[test]
+fn a_linked_upload_has_a_still_and_keeps_the_words_under_it() {
+    let session = session();
+    let link = "https://cdn.discordapp.com/attachments/1/2/clip.mp4?ex=1&hm=2";
+    let shown = json!({"type": "video", "url": link, "video": {"url": link, "proxy_url": link, "width": 2560, "height": 720}});
+    say(&session, 1_000, 2, json!({"content": format!("{link}\n\nlook at this"), "embeds": [shown]}));
+    let rows = chat(&session);
+    let row = &rows["messages"][0];
+    let still = row["cards"][0]["picture"]["url"].as_str().unwrap();
+    assert!(still.starts_with("https://media.discordapp.net/attachments/1/2/clip.mp4?ex=1"), "{still}");
+    assert_eq!(row["cards"][0]["picture"]["play"], link);
+    assert!(row["text"].to_string().contains("look at this"));
+}
+
+#[test]
+fn a_preview_made_of_components_is_drawn_from_them() {
+    let session = session();
+    say(&session, 1_000, 2, json!({"content": "https://example.com/item", "embeds": [{"type": "components",
+        "url": "https://example.com/item", "components": [{"type": 17, "components": [
+            {"type": 10, "content": "## A thing"}, {"type": 10, "content": "What it is for"}]}]}]}));
+    let row = &chat(&session)["messages"][0];
+    let drawn = row.to_string();
+    assert!(drawn.contains("A thing") && drawn.contains("What it is for"), "{drawn}");
+    assert_eq!(row["cards"], json!([]), "no empty card beside it");
+}
+
+#[test]
 fn own_messages_can_be_edited_and_reactions_say_what_to_send() {
     let session = session();
     session.store.apply("READY", &json!({"user": {"id": "2", "username": "ann"}, "guilds": [], "private_channels": [

@@ -160,3 +160,10 @@ fn a_folder_opens_where_it_is() {
 fn members_come_as_their_list_is_scrolled() {
     demo("members-scroll", 60, &[]);
 }
+
+/// Every setting on every page is found by the settings search, and shown
+/// when it is picked.
+#[test]
+fn every_setting_is_found() {
+    demo("find-setting-check", 60, &[]);
+}

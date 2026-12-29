@@ -21,8 +21,12 @@ pub fn is_gif_host(url: &str) -> bool {
 /// Whether two links name the same thing, ignoring the query string (Discord
 /// signs attachment links with `?ex=..&is=..&hm=..`, drops that from an
 /// embed's `url`, and may re-sign it) and which of Discord's two media hosts
-/// serves it.
+/// serves it. Text with a link in it is not that link: what follows the link
+/// would pass for its query string.
 pub fn same_link(a: &str, b: &str) -> bool {
+    if [a, b].iter().any(|link| link.contains(char::is_whitespace)) {
+        return false;
+    }
     let bare = |url: &str| {
         url.split(['?', '#']).next().unwrap_or(url).replacen(
             "//media.discordapp.net/",
@@ -107,6 +111,10 @@ mod tests {
         assert!(same_link(
             "https://cdn.discordapp.com/attachments/1/2/w.gif?ex=1&is=2&hm=3",
             "https://media.discordapp.net/attachments/1/2/w.gif"
+        ));
+        assert!(!same_link(
+            "https://cdn.discordapp.com/attachments/1/2/a.mp4",
+            "https://cdn.discordapp.com/attachments/1/2/a.mp4?ex=1&hm=2&\n\nwords after it"
         ));
         assert!(!same_link(
             "https://cdn.discordapp.com/attachments/1/2/w.gif",

@@ -2168,7 +2168,7 @@ not yet in a real one.
 - Without yt-dlp (every Windows PC) a click on a YouTube preview only opened the browser. Now `web_video.rs` shows the site's embedded player in a page of ours, after the click; yt-dlp and then the browser come after it, when there is no web view or the site refuses (YouTube's errors 101, 150, 153). Only known players are loaded: `video.url` comes from whatever page was linked.
 - The page says it is `https://discord.com/`, as Discord's own is; the site gets that as the referrer. The session is in memory only and shared with nothing.
 - Linux (`web_video_webkit.rs`): in the thumbnail's place. A row drawn anew (a reaction) hands the video on (`leave`/`enter` in `rebuild_row`). It stops when its row leaves the window's tree: another channel, or trimmed. WebKit starts nothing with sound unless the view's `WebsitePolicies` say `Allow`; the setting about gestures is not enough. For full screen WebKit fills the screen with whatever window the view is in, so it moves to one of its own first, and back.
-- Windows (`web_video_webview2.rs`): a window. WebView2 is a window over what GTK draws: in the chat it would trail behind scrolling and cover dialogs. **Playing there has not been seen**: it compiles, and under Wine without WebView2 the browser fallback shows. To check on a PC: it starts by itself with sound, full screen and back, Open in Browser, links in the player.
+- Windows, until 2026-12-28 and now only where the chat cannot show it (`web_video_webview2.rs`): a window. WebView2 is a window over what GTK draws: in the chat it would trail behind scrolling and cover dialogs. **Playing there has not been seen**: it compiles, and under Wine without WebView2 the browser fallback shows. To check on a PC: it starts by itself with sound, full screen and back, Open in Browser, links in the player.
 - `KUBECORD_DEMO=web-video` with `KUBECORD_WEB_VIDEOS` and `KUBECORD_WEB_STEPS` (see demo.rs). Give it its own `XDG_RUNTIME_DIR`: a private session bus starts portals that would mount in the real one. Give it a stub browser in `mimeapps.list` too.
 - Vimeo 76979871 stayed black in WebKitGTK, 1084537 played; not looked into.
 
@@ -2404,3 +2404,55 @@ From one run's log of 2026-12-25/26 (it filled its 20 MB in a day, 124,812 of it
 - The member list asks for the rows around those that show (`kc_state::member_list::ranges`): the top hundred always, the hundred looked at, the next one near its end. There is no capture of a scrolled list in Chrome yet: compare when there is one. `INVALIDATE` keeps the rows as last known, or the list would shrink under the reader. Demo and test: `members-scroll`.
 - A link's preview can be an embed of type `components` (fixsteamcommunity.com): the components of a message, drawn without what needs an app (`Embed::parts`). Demo: `embed-parts`.
 - Freezes at the first start: his log has plugin reading (`the media plugins are read`, 9-10 s, after every update only) at that time and nothing held for a second. It now runs below normal priority. Not proven to be the cause.
+
+## Searching the settings (2026-12-28)
+
+- `settings_search.rs`: a box over the page list (Ctrl+F, or just typing on the list). What it finds is read off the pages' own widgets: titled rows, labels with a mnemonic widget (`field_label`), buttons outside groups. A new row is found by itself; a row with a child of its own needs `set_title` (not shown). Everyday words are in `SYNONYMS`, only for settings that exist (there are no keybinds to find).
+- **Building a settings page must send and start nothing**: the first use of the box builds all of them unseen, one per idle turn. The account picture is therefore fetched when it is mapped, the cameras are asked for when Video is selected, and the sensitivity meter rests while unmapped. Checked with `strace`: a search connects to nothing but PulseAudio (the device list).
+- Rows are read again at the start of each search, so hidden ones (Border Fix on Windows, an account's own) are left out as they are then.
+- An option of a feature that is off cannot be opened without switching it on: the feature's row is shown instead.
+- Demos: `find-setting`, `find-setting-pick` (`KUBECORD_FIND`, `KUBECORD_FIND_FROM`), `find-setting-time`; `find-setting-check` is also a test (`every_setting_is_found`): every row of every page, every synonym, one pick per place, and the keys.
+
+## Loading rings, new messages, and what a tester found on Windows (2026-12-28)
+
+- `images.rs::loader_over` puts a ring over a picture until it is in, only
+  after a moment. Not over the full-size viewer: the preview shows there.
+- `new_messages.rs`: the red "NEW" line (on the date's line when both fall
+  together) and the bar with "Mark As Read". Where they start is noted before
+  the channel is acked, and forgotten with an own message.
+- A stream in a window of its own has the stream's menu (`anchor_popover`:
+  a popover must belong to the window that was clicked).
+- `links::same_link` compares without the query string, so text after a link
+  passed for part of it: "link, blank line, words" lost its words. Text with
+  a space in it is no link.
+- Discord sends no still with a linked upload (`video` embed with only a
+  video), but the media host makes one: `format=webp` on
+  `media.discordapp.net`.
+- `crashes.rs` (Windows) writes faults and aborts into the log, as library
+  and offset. `llvm-symbolizer --obj=kubecord.exe 0x140000000+offset` with
+  the very build names the function: keep the released `kubecord.exe`.
+  GLib's messages go there too. `std::process::abort` cannot be caught; a
+  panic is told of before it. Demos: `crash`, `abort`, `library-error`.
+  A log without "Kubecord closes" at its end was cut short. Windows' own
+  reports are switched off on some computers: finding none says nothing.
+- For a new title Windows draws its title bar over GTK's by itself
+  (`title-without-a-bar.patch`). GTK passes on even the same title again.
+- GTK looks what is under a resting pointer after a layout, but outside
+  Wayland only with the next event; `feel_for_pointer` asks for the
+  `FLUSH_EVENTS` phase. Demo `rail-hover`, with xdotool or under Wine.
+- Square window buttons on Windows; `KUBECORD_SQUARE_BUTTONS=1` elsewhere.
+- The NEW line never stands on the oldest loaded message: it went from there
+  as older ones loaded, 33 px under the reader (`scroll_audit`, slow).
+
+## YouTube in the chat on Windows (2026-12-28)
+
+- `web_video_chat.rs` has everything about a website's video in the chat (controls, corner, pop out, full screen) for both systems. What differs is its `View`: `web_video_webkit.rs` is WebKitGTK's widget, `web_video_picture.rs` a picture of a WebView2 that is in no window.
+- `platform/windows/web_capture.rs`: `ICoreWebView2CompositionController` draws into a `ContainerVisual` in no window; `GraphicsCaptureItem::CreateFromVisual` and a free-threaded frame pool take its pictures. The flutter-webview-windows plugin does the same, down to the message-only parent window, which is why it was taken to work. Two threads of its own per video: one with COM, a dispatcher queue, the compositor, the view and a message loop, one that copies. GTK's thread only sends orders and never waits for either.
+- `web_picture.rs` is the seam, on every system in the tests: a `Source` of pictures, `copy` between threads, the `WebPicture` widget. The newest picture is held on the graphics card and brought into memory only after GTK drew the one before (or every 500 ms), so a chat scrolled away or a minimized window costs little. Asked for at 2560x1440 at most, since GTK uploads on the window's thread.
+- Through memory on purpose: GTK draws with OpenGL, perhaps on the other of two cards. Sharing textures is only worth it if a log shows a large `copy_ms`.
+- Chromium is told not to look at whether its window is covered and not to give the video a layer of the screen's own (`ARGUMENTS`). Views with other arguments need another folder than `videos`, or they do not start: `videos-in-chat`.
+- `CreateDispatcherQueueController` is looked up, not linked: a Windows without it would not start Kubecord.
+- Falls back to the window, for the rest of the run, when a step fails, WebView2 takes over 12 s or its first picture over 5 s; once, when a running video gives no picture for 5 s. After two early ends of the program while showing one, windows for a week (`chat-video.txt` in the cache folder, as `drawing.txt`).
+- The log: `the web view for the chat is there`, `takes the web view's pictures card=`, `the first picture of the video in the chat` (after_ms, size, copy_ms), after 10 s `pictures of the video in the chat` (fps, shown_fps, copy_ms, longest_copy_ms, one_colour_only); or `cannot be shown in the chat` with step, code (HRESULT) and error.
+- `KUBECORD_WEB_PICTURES=made-up` plays coloured bars as the video, `none` gives no pictures, `try` goes the usual way without WebView2, all with `KUBECORD_DEMO=web-video`. For Wine: its Windows Graphics Capture says it is not supported. There give Wine a stub browser first (`HKCU\\Software\\Wine\\WineBrowser` `Browsers`), or the fallback opens the desktop's own. `unshare -rn` keeps a demo off the network: demos read Discord's app page otherwise.
+- **Not seen on a real PC**: anything of WebView2, the compositor and the capture. Open questions: whether frames come from a visual in no window on every Windows, colours with HDR on, Chromium slowing down, clicks on adverts and Twitch's controls, how smooth 60 fps is in full screen.

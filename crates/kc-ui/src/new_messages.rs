@@ -18,6 +18,9 @@ use crate::content::{clock_time, day_key, long_date};
 use crate::shell::AppState;
 use crate::widgets::label;
 
+/// With fewer messages than this a channel has no older ones.
+const A_PAGE: usize = 10;
+
 /// The unread part of a channel.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Fresh {
@@ -47,15 +50,17 @@ impl Fresh {
         self.channel == message.channel_id
             && self.after < message.id
             && message.id <= self.until
-            // Nothing before it: the rest may only not be loaded yet.
-            && previous.map_or(self.after.0 == 0, |previous| previous.id <= self.after)
+            // Nothing before it: the rest may only not be loaded yet, and
+            // the line would go from there, under the reader's eyes, as it is.
+            && previous.is_some_and(|previous| previous.id <= self.after)
     }
 
     /// The bar's text, from what is loaded of the channel.
     fn told(&self, messages: &[Message], me: Option<Snowflake>, now: &str) -> Option<String> {
         let fresh: Vec<&Message> = messages.iter().filter(|message| self.holds(message, me)).collect();
         let first = fresh.first()?;
-        let more = self.after.0 != 0 && messages.first().is_some_and(|oldest| oldest.id > self.after);
+        // Never read: all of a short conversation, or a part of a long one.
+        let more = messages.first().is_some_and(|oldest| oldest.id > self.after) && (self.after.0 != 0 || messages.len() >= A_PAGE);
         let since = if day_key(&first.timestamp) == day_key(now) {
             clock_time(&first.timestamp)
         } else {
@@ -236,6 +241,8 @@ mod tests {
             .collect();
         assert_eq!(lines, [30]);
         assert!(!FRESH.starts_at(&all[2], None), "what is before it is not loaded yet");
+        let never_read = Fresh { after: Snowflake::new(0), ..FRESH };
+        assert!(!never_read.starts_at(&all[2], None), "it would jump away as older ones load");
     }
 
     #[test]
@@ -246,5 +253,9 @@ mod tests {
         assert!(FRESH.told(&all[..2], ME, now).unwrap().starts_with("1 new message since "));
         assert_eq!(FRESH.told(&all[1..], ME, now).unwrap(), "2+ new messages");
         assert_eq!(FRESH.told(&all[..1], ME, now), None);
+        let never_read = Fresh { after: Snowflake::new(0), ..FRESH };
+        assert!(never_read.told(&all[..2], ME, now).unwrap().starts_with("2 new messages since "));
+        let long: Vec<Message> = (10..30).map(|id| message(id, 2)).collect();
+        assert_eq!(never_read.told(&long, ME, now).unwrap(), "20+ new messages");
     }
 }

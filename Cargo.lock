@@ -2423,6 +2423,7 @@ dependencies = [
  "webview2-com",
  "windows",
  "windows-core",
+ "windows-numerics",
  "woff2-patched",
 ]
 

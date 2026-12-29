@@ -97,7 +97,132 @@ pub(crate) struct WebWindow(HWND);
 const CLASS: PCWSTR = w!("KubecordWeb");
 /// The pages speak to WebKit; this passes it on to WebView2. Not to the
 /// frames inside: those are other people's.
-const BRIDGE: &str = "if (window === window.top) window.webkit = { messageHandlers: { kubecord: { postMessage: (message) => window.chrome.webview.postMessage(message) } } };";
+pub(super) const BRIDGE: &str = "if (window === window.top) window.webkit = { messageHandlers: { kubecord: { postMessage: (message) => window.chrome.webview.postMessage(message) } } };";
+
+/// Sound and video start without a click in the page.
+pub(super) const AUTOPLAY: &str = "--autoplay-policy=no-user-gesture-required";
+
+/// Starts the web view's browser with `folder` in the cache as its own.
+/// Views with other `arguments` need another folder.
+pub(super) fn make_environment(
+    folder: &str,
+    arguments: &str,
+    made: impl FnOnce(Result<ICoreWebView2Environment>) + 'static,
+) -> Result<()> {
+    let folder = kc_core::paths::cache_dir()
+        .map(|dir| dir.join(folder).to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let options = (!arguments.is_empty()).then(|| {
+        let options = CoreWebView2EnvironmentOptions::default();
+        // SAFETY: nothing else has the options yet.
+        unsafe { options.set_additional_browser_arguments(arguments.to_owned()) };
+        ICoreWebView2EnvironmentOptions::from(options)
+    });
+    let made = CreateCoreWebView2EnvironmentCompletedHandler::create(Box::new(move |result, environment| {
+        made(result.and_then(|()| environment.ok_or_else(failed)));
+        Ok(())
+    }));
+    // SAFETY: the handler keeps itself alive until it has run.
+    unsafe { CreateCoreWebView2EnvironmentWithOptions(PCWSTR::null(), &HSTRING::from(folder), options.as_ref(), &made) }
+}
+
+/// What every view of ours has: the browser Kubecord says it is, nothing of
+/// Edge's own over the page.
+pub(super) fn set_up(view: &ICoreWebView2, inspector: bool) -> Result<()> {
+    // SAFETY: COM on the thread the view belongs to.
+    unsafe {
+        let settings = view.Settings()?;
+        settings.SetAreDevToolsEnabled(inspector)?;
+        settings.SetAreDefaultContextMenusEnabled(inspector)?;
+        settings.SetIsStatusBarEnabled(false)?;
+        // The same browser Kubecord tells Discord it is.
+        settings
+            .cast::<ICoreWebView2Settings2>()?
+            .SetUserAgent(&HSTRING::from(kc_core::super_properties::user_agent()))
+    }
+}
+
+/// Answers what `view` asks of the addresses `asked` with a page of ours.
+pub(super) fn answer(
+    view: &ICoreWebView2,
+    environment: &ICoreWebView2Environment,
+    asked: &str,
+    page: impl Fn() -> Option<Rc<str>> + 'static,
+) -> Result<()> {
+    let environment = environment.clone();
+    // SAFETY: COM on the thread the view belongs to; what is written to
+    // lives through each call.
+    unsafe {
+        view.AddWebResourceRequestedFilter(&HSTRING::from(asked), COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL)?;
+        view.add_WebResourceRequested(
+            &WebResourceRequestedEventHandler::create(Box::new(move |_, request| {
+                let (Some(request), Some(page)) = (request, page()) else { return Ok(()) };
+                let answer = environment.CreateWebResourceResponse(
+                    SHCreateMemStream(Some(page.as_bytes())).as_ref(),
+                    200,
+                    w!("OK"),
+                    w!("Content-Type: text/html; charset=utf-8"),
+                )?;
+                request.SetResponse(&answer)
+            })),
+            &mut 0,
+        )
+    }
+}
+
+/// `heard` gets what the page posts to `kubecord`.
+pub(super) fn listen(view: &ICoreWebView2, heard: impl Fn(&str) + 'static) -> Result<()> {
+    let handler = WebMessageReceivedEventHandler::create(Box::new(move |_, message| {
+        let Some(message) = message else { return Ok(()) };
+        let mut text = PWSTR::null();
+        // SAFETY: as in `answer`.
+        unsafe { message.TryGetWebMessageAsString(&mut text)? };
+        heard(&CoTaskMemPWSTR::from(text).to_string());
+        Ok(())
+    }));
+    // SAFETY: as in `answer`.
+    unsafe { view.add_WebMessageReceived(&handler, &mut 0) }
+}
+
+/// No windows of the page's own, as in the Linux version: `link` gets the
+/// address it wanted in one.
+pub(super) fn keep_links(view: &ICoreWebView2, link: impl Fn(&str) + 'static) -> Result<()> {
+    let handler = NewWindowRequestedEventHandler::create(Box::new(move |_, request| {
+        let Some(request) = request else { return Ok(()) };
+        let mut address = PWSTR::null();
+        // SAFETY: as in `answer`.
+        unsafe {
+            request.SetHandled(true)?;
+            request.Uri(&mut address)?;
+        }
+        link(&CoTaskMemPWSTR::from(address).to_string());
+        Ok(())
+    }));
+    // SAFETY: as in `answer`.
+    unsafe { view.add_NewWindowRequested(&handler, &mut 0) }
+}
+
+/// `full` hears when something in the page wants the whole screen, and when
+/// not any more.
+pub(super) fn watch_full_screen(view: &ICoreWebView2, full: impl Fn(bool) + 'static) -> Result<()> {
+    let handler = ContainsFullScreenElementChangedEventHandler::create(Box::new(move |view, _| {
+        let Some(view) = view else { return Ok(()) };
+        let mut whole = Default::default();
+        // SAFETY: as in `answer`.
+        unsafe { view.ContainsFullScreenElement(&mut whole)? };
+        full(whole.as_bool());
+        Ok(())
+    }));
+    // SAFETY: as in `answer`.
+    unsafe { view.add_ContainsFullScreenElementChanged(&handler, &mut 0) }
+}
+
+/// Runs `script` in the page.
+pub(super) fn run(view: &ICoreWebView2, script: &str) {
+    let done = ExecuteScriptCompletedHandler::create(Box::new(|_, _| Ok(())));
+    // SAFETY: COM on the thread the view belongs to.
+    let _ = unsafe { view.ExecuteScript(&HSTRING::from(script), &done) };
+}
 
 impl WebWindow {
     /// Opens a window; [`Self::load`] gives it its page. Without WebView2
@@ -140,15 +265,7 @@ impl WebWindow {
             }
             window
         };
-        let folder = kc_core::paths::cache_dir()
-            .map(|dir| dir.join(setup.folder).to_string_lossy().into_owned())
-            .unwrap_or_default();
-        let options = setup.autoplay.then(|| {
-            let options = CoreWebView2EnvironmentOptions::default();
-            // SAFETY: nothing else has the options yet.
-            unsafe { options.set_additional_browser_arguments("--autoplay-policy=no-user-gesture-required".to_owned()) };
-            ICoreWebView2EnvironmentOptions::from(options)
-        });
+        let (folder, arguments) = (setup.folder, if setup.autoplay { AUTOPLAY } else { "" });
         let open = Box::new(Open {
             setup,
             events,
@@ -164,14 +281,10 @@ impl WebWindow {
             SetWindowLongPtrW(window, GWLP_USERDATA, Box::into_raw(open) as isize);
             let _ = ShowWindow(window, SW_SHOW);
         }
-        let made = CreateCoreWebView2EnvironmentCompletedHandler::create(Box::new(move |result, environment| {
-            or_close(window, result.and_then(|()| fill(window, environment.ok_or_else(failed)?)));
-            Ok(())
-        }));
-        // SAFETY: the handler keeps itself alive until it has run.
-        or_close(window, unsafe {
-            CreateCoreWebView2EnvironmentWithOptions(PCWSTR::null(), &HSTRING::from(folder), options.as_ref(), &made)
+        let made = make_environment(folder, arguments, move |result| {
+            or_close(window, result.and_then(|environment| fill(window, environment)));
         });
+        or_close(window, made);
         Ok(Self(window))
     }
 
@@ -192,13 +305,7 @@ impl WebWindow {
     /// Runs `script` in the page; lost if there is no view yet.
     pub(crate) fn run(&self, script: &str) {
         if let Some(view) = self.state().and_then(Open::view) {
-            // SAFETY: COM on the thread the view belongs to.
-            let _ = unsafe {
-                view.ExecuteScript(
-                    &HSTRING::from(script),
-                    &ExecuteScriptCompletedHandler::create(Box::new(|_, _| Ok(()))),
-                )
-            };
+            run(&view, script);
         }
     }
 
@@ -281,7 +388,7 @@ pub(crate) fn missing(app: &Rc<crate::shell::AppState>, what: &str) -> bool {
     true
 }
 
-fn failed() -> windows::core::Error {
+pub(super) fn failed() -> windows::core::Error {
     E_FAIL.into()
 }
 
@@ -351,73 +458,25 @@ fn ready(window: HWND, environment: &ICoreWebView2Environment, controller: ICore
         GetClientRect(window, &mut area)?;
         controller.SetBounds(area)?;
         let view = controller.CoreWebView2()?;
-        let settings = view.Settings()?;
-        settings.SetAreDevToolsEnabled(open.setup.inspector)?;
-        settings.SetAreDefaultContextMenusEnabled(open.setup.inspector)?;
-        settings.SetIsStatusBarEnabled(false)?;
-        // The same browser Kubecord tells Discord it is.
-        settings
-            .cast::<ICoreWebView2Settings2>()?
-            .SetUserAgent(&HSTRING::from(kc_core::super_properties::user_agent()))?;
-        let mut token = 0;
-        view.AddWebResourceRequestedFilter(
-            &HSTRING::from(open.setup.answered),
-            COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
-        )?;
-        let environment = environment.clone();
-        view.add_WebResourceRequested(
-            &WebResourceRequestedEventHandler::create(Box::new(move |_, request| {
-                let (Some(request), Some(open)) = (request, open_of(window)) else {
-                    return Ok(());
-                };
-                let page = open.page.borrow().clone();
-                let answer = environment.CreateWebResourceResponse(
-                    SHCreateMemStream(Some(page.as_bytes())).as_ref(),
-                    200,
-                    w!("OK"),
-                    w!("Content-Type: text/html; charset=utf-8"),
-                )?;
-                request.SetResponse(&answer)
-            })),
-            &mut token,
-        )?;
-        view.add_WebMessageReceived(
-            &WebMessageReceivedEventHandler::create(Box::new(move |_, message| {
-                let (Some(message), Some(open)) = (message, open_of(window)) else {
-                    return Ok(());
-                };
-                let mut text = PWSTR::null();
-                message.TryGetWebMessageAsString(&mut text)?;
-                (open.events.message)(&CoTaskMemPWSTR::from(text).to_string());
-                Ok(())
-            })),
-            &mut token,
-        )?;
-        // No windows of the page's own, as in the Linux version.
-        view.add_NewWindowRequested(
-            &NewWindowRequestedEventHandler::create(Box::new(move |_, request| {
-                let Some(request) = request else { return Ok(()) };
-                request.SetHandled(true)?;
-                if let Some(link) = open_of(window).and_then(|open| open.events.link.as_ref()) {
-                    let mut address = PWSTR::null();
-                    request.Uri(&mut address)?;
-                    link(&CoTaskMemPWSTR::from(address).to_string());
-                }
-                Ok(())
-            })),
-            &mut token,
-        )?;
-        view.add_ContainsFullScreenElementChanged(
-            &ContainsFullScreenElementChangedEventHandler::create(Box::new(move |view, _| {
-                let mut full = Default::default();
-                if let (Some(view), Some(open)) = (view, open_of(window)) {
-                    view.ContainsFullScreenElement(&mut full)?;
-                    open.fill_screen(window, full.as_bool());
-                }
-                Ok(())
-            })),
-            &mut token,
-        )?;
+        set_up(&view, open.setup.inspector)?;
+        answer(&view, environment, open.setup.answered, move || {
+            open_of(window).map(|open| open.page.borrow().clone())
+        })?;
+        listen(&view, move |text| {
+            if let Some(open) = open_of(window) {
+                (open.events.message)(text);
+            }
+        })?;
+        keep_links(&view, move |address| {
+            if let Some(link) = open_of(window).and_then(|open| open.events.link.as_ref()) {
+                link(address);
+            }
+        })?;
+        watch_full_screen(&view, move |full| {
+            if let Some(open) = open_of(window) {
+                open.fill_screen(window, full);
+            }
+        })?;
         *open.controller.borrow_mut() = Some(controller);
         open.add_scripts(window, &view);
         if open.waiting.take() {

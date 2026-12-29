@@ -166,6 +166,9 @@
 //! - `account-join`: Settings for New Servers on; a server is joined, the
 //!   settings are "saved" (made-up answers) and the dialog says which.
 //!   `account-server-notifications`: the server's Notification Settings.
+//! - `find-setting`, `find-setting-pick`: a search in Settings typed
+//!   (`KUBECORD_FIND`), and its first result chosen. `find-setting-check` and
+//!   `-time`: see `settings_search_demo`.
 //! - `account-devices`: the Devices list (made-up sessions).
 //!   `account-device-alert`: a new kind of device logs in (notice, and the
 //!   notification printed).
@@ -990,7 +993,7 @@ impl AppState {
                                 }
                             }
                             "hover" => {
-                                #[cfg(all(not(windows), feature = "activities"))]
+                                #[cfg(any(windows, feature = "activities"))]
                                 crate::web_video::demo_hover();
                             }
                             #[cfg(any(windows, feature = "activities"))]
@@ -2642,6 +2645,11 @@ impl AppState {
             // `scroll-audit`: see `scroll_audit`.
             "scroll-audit" => self.scroll_audit(&store),
             // `leaks`: see there.
+            // The settings search: see `settings_search_demo`.
+            mode if mode.starts_with("find-setting") => {
+                self.open_channel(general);
+                self.demo_find_setting(mode);
+            }
             "leaks" => self.demo_leaks(&store, (GENERAL, DM, ADA)),
             // `narrow`: see there.
             "new-messages" => {
@@ -2650,6 +2658,18 @@ impl AppState {
                 store.apply("MESSAGE_CREATE", &message(ids[0], 2, "The first new one."));
                 store.apply("MESSAGE_CREATE", &message(ids[1], 3, "And another."));
                 store.write(|state| state.mark_read(Snowflake::new(GENERAL), Snowflake::new(id_at(1_000, 0))));
+                if let Some(general) = channel(GENERAL) {
+                    self.open_channel(general);
+                }
+            }
+            "video-link" => {
+                // A link to an uploaded video with words after it, whose
+                // still does not load (offline).
+                let link = "https://cdn.discordapp.com/attachments/1/2/clip.mp4?ex=1&is=2&hm=3&";
+                let mut posted = message(id_at(1_000, 61), 2, &format!("{link}\n\nwords after the link"));
+                posted["embeds"] = json!([{"type": "video", "url": link, "video": {"url": link, "width": 1920, "height": 1080,
+                    "proxy_url": "https://media.discordapp.net/attachments/1/2/clip.mp4?ex=1&is=2&hm=3&"}}]);
+                store.apply("MESSAGE_CREATE", &posted);
                 if let Some(general) = channel(GENERAL) {
                     self.open_channel(general);
                 }
@@ -2675,6 +2695,40 @@ impl AppState {
             }
             "narrow" => self.demo_narrow(&store, GENERAL, DM),
             "rail-folder" => self.demo_rail_folder(&store),
+            "rail-hover" => self.demo_rail_hover(&store),
+            // Opens the account menu and leaves it open.
+            "account-menu" => {
+                let popover = self.account_popover.clone();
+                self.render_account_controls();
+                let app = Rc::downgrade(self);
+                glib::spawn_future_local(async move {
+                    glib::timeout_future(std::time::Duration::from_secs(4)).await;
+                    popover.popup();
+                    glib::timeout_future(std::time::Duration::from_secs(1)).await;
+                    let row = |app: &Rc<Self>| app.account_popover_box.first_child();
+                    let Some(app) = app.upgrade() else { return };
+                    let before = row(&app);
+                    app.render_account_controls();
+                    eprintln!("demo: account-menu: {} high, {} when it says the same", popover.height(),
+                        if before.is_some() && before == row(&app) { "kept" } else { "FAULT: made anew" });
+                    if let Ok(path) = std::env::var("KUBECORD_SCREENSHOT") {
+                        let _ = crate::app::save_window_png(&popover, std::path::Path::new(&format!("{path}.menu.png")));
+                    }
+                });
+            }
+            // Three ways to go down, for what the log says then.
+            "crash" => {
+                glib::timeout_add_local_once(std::time::Duration::from_secs(2), || {
+                    // SAFETY: none; it is meant to fail.
+                    unsafe { std::ptr::write_volatile(std::hint::black_box(8) as *mut u32, 1) };
+                });
+            }
+            "abort" => {
+                glib::timeout_add_local_once(std::time::Duration::from_secs(2), || std::process::abort());
+            }
+            "library-error" => {
+                glib::timeout_add_local_once(std::time::Duration::from_secs(2), || glib::g_error!("Demo", "a library gives up"));
+            }
             "members-scroll" => {
                 if let Some(general) = channel(GENERAL) {
                     self.open_channel(general);

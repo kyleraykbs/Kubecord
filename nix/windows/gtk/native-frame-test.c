@@ -331,6 +331,15 @@ main (void)
   now = outer ();
   CHECK (now.left == before.left && abs ((int) (now.right - before.right) - 90) <= 4 * scale, "%s, was %s", text (now), text (before));
 
+  /* A new title takes the window out of sight only for Windows' own drawing */
+  {
+    char named[32] = "";
+    gtk_window_set_title (GTK_WINDOW (window), "Another");
+    GetWindowTextA (hwnd, named, sizeof named);
+    CHECK (strcmp (named, "Another") == 0, "%s", named);
+    CHECK (IsWindowVisible (hwnd));
+  }
+
   /* Windows knows where the maximize button is, and GTK gets the click */
   maximize = find_class (window, "maximize");
   point = place_of (maximize);

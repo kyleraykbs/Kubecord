@@ -278,6 +278,7 @@ impl AppState {
             }
             pieces.push(Some(entry));
         }
+        self.feel_for_pointer();
         // The first screenful now, the rest a batch at a time between
         // frames: hundreds of servers built at once held the window still
         // as an account came in. A newer rail (its fingerprint differs)
@@ -589,6 +590,23 @@ impl AppState {
             panel.append(&row);
         }
         panel.upcast()
+    }
+
+    /// What was made anew under a resting pointer does not know of it until
+    /// it moves. GTK means to look again once the window is laid out, but
+    /// without Wayland's frame signals waits for the next event to do it.
+    fn feel_for_pointer(&self) {
+        let window = self.window.downgrade();
+        glib::spawn_future_local(async move {
+            crate::stalls::after_a_frame().await;
+            if let Some(window) = window.upgrade() {
+                window.queue_allocate();
+            }
+            crate::stalls::after_a_frame().await;
+            if let Some(clock) = window.upgrade().and_then(|window| window.frame_clock()) {
+                clock.request_phase(gtk::gdk::FrameClockPhase::FLUSH_EVENTS);
+            }
+        });
     }
 
     /// A folder's button: open, its glyph in the folder's colour; closed, up
@@ -938,6 +956,49 @@ impl AppState {
             }
             eprintln!("rail-folder: {}", if faults == 0 { "PASS" } else { "FAIL" });
             std::process::exit(i32::from(faults > 0));
+        });
+    }
+}
+
+/// Demo `rail-hover`: a folder to click for real (xdotool, or a program under
+/// Wine). Says where it is, and whenever its looks change whether it shows
+/// the pointer over it.
+impl AppState {
+    pub(crate) fn demo_rail_hover(self: &Rc<Self>, store: &kc_state::Store) {
+        for id in 600..606 {
+            store.apply(
+                "GUILD_CREATE",
+                &serde_json::json!({"id": id.to_string(), "name": format!("Server {id}"), "channels": [], "roles": [],
+                                    "joined_at": "2024-01-01T00:00:00+00:00"}),
+            );
+        }
+        store.write(|state| {
+            state.guild_folders = vec![kc_state::GuildFolder {
+                id: Some(9),
+                name: Some("Folder".to_owned()),
+                color: None,
+                guild_ids: (600..606).map(Snowflake::new).collect(),
+            }];
+        });
+        self.render_guilds();
+        let app = Rc::downgrade(self);
+        let mut said = String::new();
+        glib::timeout_add_local(std::time::Duration::from_millis(50), move || {
+            let Some(app) = app.upgrade() else { return glib::ControlFlow::Break };
+            let folder = descendants(app.guild_box.upcast_ref())
+                .into_iter()
+                .find(|widget| widget.tooltip_text().as_deref() == Some("Folder"));
+            let Some(folder) = folder else { return glib::ControlFlow::Continue };
+            let open = app.with_session(|session| session.open_folders.contains(&9)).unwrap_or(false);
+            let middle = gtk::graphene::Point::new(folder.width() as f32 / 2.0, folder.height() as f32 / 2.0);
+            let at = folder.compute_point(&app.window, &middle).unwrap_or(middle);
+            let hovered = folder.state_flags().contains(gtk::StateFlags::PRELIGHT);
+            let now = format!("at {:.0},{:.0}, open {open}, hovered {hovered}", at.x(), at.y());
+            if now != said {
+                eprintln!("demo: rail-hover: {now}");
+                said = now;
+            }
+            glib::ControlFlow::Continue
         });
     }
 }

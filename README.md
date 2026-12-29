@@ -363,7 +363,8 @@ The smaller differences are listed in
   the chat, with a pop-out button for a window of their own and full screen.
   YouTube videos have the same controls there, with speed and captions, and
   go on in a corner of the window when you open another chat. Twitch links
-  play in the site's own player (on Windows, as YouTube's do, in a window).
+  play in the site's own player. (On Windows they open in a window where the
+  chat cannot show them.)
   Other websites' videos play in the chat when
   [yt-dlp](https://github.com/yt-dlp/yt-dlp) is installed (the Nix package
   brings it).

@@ -1,8 +1,9 @@
 //! Videos of websites (YouTube, Twitch) in the site's own embedded
 //! player, as Discord's client shows them: a small page of ours around the
 //! player's frame, loaded only once play is clicked. What shows the page is
-//! the system's web view: WebKitGTK in the thumbnail's place in the chat
-//! (`web_video_webkit.rs`), WebView2 in a window (`web_video_webview2.rs`).
+//! the system's web view in the thumbnail's place in the chat
+//! (`web_video_chat.rs`). Where Windows cannot do that, a window with
+//! WebView2 (`web_video_webview2.rs`).
 //!
 //! The site gets the address of the video and `https://discord.com/` as the
 //! page it is on (YouTube plays nothing without one: its error 153), and
@@ -20,14 +21,20 @@ use crate::site_stream::Report;
 use crate::video_player::InlineSource;
 use crate::widgets::open_uri;
 
+#[cfg(any(windows, feature = "activities"))]
+#[path = "web_video_chat.rs"]
+mod chat;
 #[cfg(all(not(windows), feature = "activities"))]
 #[path = "web_video_webkit.rs"]
-mod shown;
+mod view;
+#[cfg(windows)]
+#[path = "web_video_picture.rs"]
+mod view;
 #[cfg(windows)]
 #[path = "web_video_webview2.rs"]
-mod shown;
+mod window;
 #[cfg(not(any(windows, feature = "activities")))]
-mod shown {
+mod chat {
     //! No web view in this build.
     use super::*;
 
@@ -42,11 +49,16 @@ mod shown {
     pub(crate) fn enter(_: Leaving, _: &gtk::Widget) {}
 }
 
-pub(crate) use shown::{enter, leave, stop};
 #[cfg(any(windows, feature = "activities"))]
-pub(crate) use shown::demo_run;
-#[cfg(all(not(windows), feature = "activities"))]
-pub(crate) use shown::demo_hover;
+pub(crate) use chat::{demo_hover, demo_run};
+pub(crate) use chat::{enter, leave};
+
+/// Stops the video that plays, wherever it is.
+pub(crate) fn stop() {
+    chat::stop();
+    #[cfg(windows)]
+    window::stop();
+}
 
 /// The page the players are told they are on.
 #[cfg(any(windows, feature = "activities"))]
@@ -62,7 +74,7 @@ pub(crate) struct WebVideo {
     /// The site it is on, as `https://host`.
     origin: String,
     /// Made for phones: a tall picture.
-    #[cfg_attr(not(windows), allow(dead_code))]
+    #[cfg_attr(not(any(windows, feature = "activities")), allow(dead_code))]
     tall: bool,
 }
 
@@ -196,7 +208,7 @@ impl WebVideo {
     }
 
     /// Whether the site's player can be shown bare, with our controls.
-    #[cfg(all(not(windows), feature = "activities"))]
+    #[cfg(any(windows, feature = "activities"))]
     fn takes_controls(&self) -> bool {
         self.origin == YOUTUBE
     }
@@ -304,7 +316,7 @@ pub(crate) struct Place {
 }
 
 impl Place {
-    #[cfg(all(not(windows), feature = "activities"))]
+    #[cfg(any(windows, feature = "activities"))]
     fn set_playing(&self, playing: bool) {
         if let Some(frame) = self.frame.upgrade() {
             if playing {
@@ -323,8 +335,30 @@ impl AppState {
     /// Plays a website's video; another one playing stops. Without a web
     /// view it goes on to yt-dlp, and from there to the browser.
     pub(crate) fn play_web_video(self: &Rc<Self>, place: Place, video: &WebVideo, link: String) {
-        if !shown::play(self, &place, video, &link) {
-            self.play_without_web_view(&place, link);
+        #[cfg(windows)]
+        let in_chat = view::works() && {
+            window::stop();
+            chat::play(self, &place, video, &link)
+        };
+        #[cfg(not(windows))]
+        let in_chat = chat::play(self, &place, video, &link);
+        if !in_chat {
+            self.play_beside_chat(&place, video, &link, None);
+        }
+    }
+
+    /// Where the chat cannot show it: in a window with the site's player,
+    /// from second `from`, or without one.
+    fn play_beside_chat(self: &Rc<Self>, place: &Place, video: &WebVideo, link: &str, from: Option<u64>) {
+        #[cfg(windows)]
+        let shown = window::play(self, place, video, link, from);
+        #[cfg(not(windows))]
+        let shown = {
+            let _ = (video, from);
+            false
+        };
+        if !shown {
+            self.play_without_web_view(place, link.to_owned());
         }
     }
 
@@ -415,7 +449,7 @@ mod tests {
         assert_eq!(WebVideo::of("https://example.org/", Some("https://player.twitch.tv/?a=\"x"), ""), None);
     }
 
-    #[cfg(all(not(windows), feature = "activities"))]
+    #[cfg(any(windows, feature = "activities"))]
     #[test]
     fn youtube_is_shown_bare_from_where_it_was() {
         let video = WebVideo::of("https://youtu.be/aqz-KE-bpKQ?t=90", None, "").unwrap();

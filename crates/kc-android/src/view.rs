@@ -1085,13 +1085,18 @@ fn lone_video(embed: &kc_state::Embed, screen: Screen) -> Option<Picture> {
     let (width, height) = fit((video.width.unwrap_or(400), video.height.unwrap_or(300)), screen);
     let tile = kc_state::mosaic::Tile { x: 0, y: 0, width, height };
     let (across, down) = cover((video.width.unwrap_or(400), video.height.unwrap_or(300)), tile, screen);
-    let poster = video.proxy_url.as_deref().filter(|url| url.starts_with(cdn::MEDIA_BASE));
+    // Discord sends no still with a linked upload, but makes one when asked.
+    let poster = [&video.proxy_url, &video.url]
+        .into_iter()
+        .flatten()
+        .map(|url| url.replacen("https://cdn.discordapp.com/", &format!("{}/", cdn::MEDIA_BASE), 1))
+        .find(|url| url.starts_with(cdn::MEDIA_BASE));
     Some(Picture {
         x: 0,
         y: 0,
         width,
         height,
-        url: poster.map(|url| cdn::video_poster(url, across, down)).unwrap_or_default(),
+        url: poster.map(|url| cdn::video_poster(&url, across, down)).unwrap_or_default(),
         full: source.clone(),
         video: !gif,
         play: (!gif).then(|| source.clone()),

@@ -162,16 +162,24 @@ pub(crate) fn copy_to_desktop() -> std::io::Result<PathBuf> {
 
 /// Writes a line that a library printed, at once and without what only the
 /// owner should see. Never waits for another thread's line.
-#[cfg(all(target_os = "linux", target_env = "gnu"))]
+#[cfg(any(windows, all(target_os = "linux", target_env = "gnu")))]
 pub(crate) fn write_foreign(line: &str) {
     if !FILE_ENABLED.load(Ordering::Relaxed) {
         return;
     }
-    let mut line = [b"  library: ", &cleaned(line.as_bytes())[..]].concat();
-    line.push(b'\n');
+    write_at_once(&[b"  library: ", &cleaned(line.as_bytes())[..], b"\n"].concat());
+}
+
+/// Writes to the log without waiting for another thread's line for long:
+/// that thread may be the one that failed.
+#[cfg(any(windows, all(target_os = "linux", target_env = "gnu")))]
+pub(crate) fn write_at_once(line: &[u8]) {
+    if !FILE_ENABLED.load(Ordering::Relaxed) {
+        return;
+    }
     for _ in 0..20 {
         if let Ok(mut file) = FILE.try_lock() {
-            append(&mut file, &line);
+            append(&mut file, line);
             return;
         }
         std::thread::sleep(std::time::Duration::from_millis(1));
@@ -276,8 +284,10 @@ pub fn init() {
         *file = open_file();
     }
 
-    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    #[cfg(any(windows, all(target_os = "linux", target_env = "gnu")))]
     crate::library_messages::follow();
+    #[cfg(windows)]
+    crate::platform::record_crashes();
     let usual = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |panic| {
         tracing::error!(place = panic.location().map(ToString::to_string), "a part of the program failed: {}", panic.payload_as_str().unwrap_or("no reason given"));

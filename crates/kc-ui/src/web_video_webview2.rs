@@ -1,8 +1,7 @@
-//! A website's video on Windows: WebView2 in a window of its own.
-//!
-//! Not in the chat: WebView2 is a window that lies over what GTK draws. It
-//! would trail behind the chat while it scrolls, stick out over the bars
-//! above and below it, and cover dialogs and notices.
+//! A website's video on Windows where the chat cannot show it (see
+//! `web_video_picture.rs`): WebView2 in a window of its own. Laid over the
+//! chat, that window would trail behind it while it scrolls, stick out over
+//! the bars above and below, and cover dialogs and notices.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -34,22 +33,13 @@ fn window_of(number: u64) -> Option<WebWindow> {
 }
 
 /// Closes the video that plays.
-pub(crate) fn stop() {
+pub(super) fn stop() {
     if let Some(playing) = PLAYING.take() {
         playing.window.close();
     }
 }
 
-/// Nothing plays in the messages themselves.
-pub(crate) struct Leaving;
-
-pub(crate) fn leave(_: &gtk::Widget) -> Option<Leaving> {
-    None
-}
-
-pub(crate) fn enter(_: Leaving, _: &gtk::Widget) {}
-
-pub(super) fn play(app: &Rc<AppState>, place: &Place, video: &WebVideo, link: &str) -> bool {
+pub(super) fn play(app: &Rc<AppState>, place: &Place, video: &WebVideo, link: &str, from: Option<u64>) -> bool {
     if !web_view_installed() {
         return false;
     }
@@ -127,20 +117,12 @@ pub(super) fn play(app: &Rc<AppState>, place: &Place, video: &WebVideo, link: &s
     match WebWindow::open(setup, events) {
         Ok(window) => {
             PLAYING.set(Some(Playing { number, link: link.to_owned(), window }));
-            window.load(video.page(false, None));
+            window.load(video.page(false, from));
             true
         }
         Err(error) => {
             tracing::warn!(%error, "could not show the video");
             false
         }
-    }
-}
-
-/// Development aid: runs `script` in the page around the player.
-pub(crate) fn demo_run(script: &str) {
-    match PLAYING.with_borrow(|playing| playing.as_ref().map(|at| at.window)) {
-        Some(window) => window.run(script),
-        None => eprintln!("demo: no website video plays"),
     }
 }

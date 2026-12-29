@@ -15,6 +15,7 @@ use kc_media::audio::MicTest;
 use kc_media::portal::{CameraAccess, ShareSources};
 
 use crate::settings::{CapturePreferences, SHARE_SOURCES};
+use crate::settings_search::SettingsSearch;
 use crate::shell::AppState;
 use crate::theme;
 use crate::video_setup::{
@@ -262,6 +263,8 @@ impl AppState {
         for (name, _, _) in PAGES {
             pages.add_named(&gtk::Box::new(gtk::Orientation::Vertical, 0), Some(name));
         }
+        // Also for the search, which reads what is on them: building one must
+        // send nothing and start nothing.
         let ensure_page: Rc<dyn Fn(&str)> = {
             let pages = pages.clone();
             Rc::new(move |name: &str| {
@@ -325,9 +328,28 @@ impl AppState {
         });
 
         let split = adw::NavigationSplitView::new();
+        let search = {
+            let (split, list) = (split.downgrade(), categories.downgrade());
+            SettingsSearch::new(
+                &categories,
+                &pages,
+                PAGES.iter().map(|(name, title, _)| (*name, *title)).collect(),
+                ensure_page.clone(),
+                move |page| {
+                    let at = page.and_then(|page| PAGES.iter().position(|(name, _, _)| *name == page));
+                    if let (Some(at), Some(list)) = (at, list.upgrade()) {
+                        list.select_row(list.row_at_index(at as i32).as_ref());
+                    }
+                    if let Some(split) = split.upgrade() {
+                        split.set_show_content(page.is_some());
+                    }
+                },
+            )
+        };
         let sidebar_view = adw::ToolbarView::new();
         sidebar_view.add_top_bar(&adw::HeaderBar::new());
-        sidebar_view.set_content(Some(&categories));
+        sidebar_view.add_top_bar(search.entry());
+        sidebar_view.set_content(Some(search.lists()));
         let sidebar_page = adw::NavigationPage::new(&sidebar_view, "Settings");
         split.set_sidebar(Some(&sidebar_page));
         split.set_content(Some(&content_page));
@@ -357,6 +379,13 @@ impl AppState {
                 app.load_cameras(&opened, &dropdown);
             }
         });
+        // In a narrow window, also for the page it is on already.
+        let target_split = split.downgrade();
+        categories.connect_row_activated(move |_, _| {
+            if let Some(split) = target_split.upgrade() {
+                split.set_show_content(true);
+            }
+        });
         let page = page_alias(page);
         let initial = PAGES
             .iter()
@@ -383,6 +412,38 @@ impl AppState {
         SETTINGS_TOASTS.with_borrow_mut(|slot| *slot = Some(toasts.downgrade()));
         dialog.set_child(Some(&toasts));
         refresh_declared_marks(&self.capture.borrow());
+
+        // Ctrl+F searches from anywhere in here. Escape clears a search
+        // before it closes the settings, once nothing inside wants it.
+        let find = gtk::EventControllerKey::new();
+        find.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let target = Rc::downgrade(&search);
+        find.connect_key_pressed(move |_, key, _, modifiers| {
+            use gtk::gdk::{Key, ModifierType};
+            let ctrl = modifiers.contains(ModifierType::CONTROL_MASK);
+            match target.upgrade().filter(|_| ctrl && matches!(key, Key::f | Key::F)) {
+                Some(search) => {
+                    search.focus();
+                    glib::Propagation::Stop
+                }
+                None => glib::Propagation::Proceed,
+            }
+        });
+        toasts.add_controller(find);
+        let escape = gtk::EventControllerKey::new();
+        let (target, shown) = (Rc::downgrade(&search), split.downgrade());
+        escape.connect_key_pressed(move |_, key, _, _| {
+            // In a narrow window the search is behind the page.
+            let seen = shown.upgrade().is_some_and(|split| !split.is_collapsed() || !split.shows_content());
+            if key == gtk::gdk::Key::Escape && seen && target.upgrade().is_some_and(|search| search.clear()) {
+                return glib::Propagation::Stop;
+            }
+            glib::Propagation::Proceed
+        });
+        toasts.add_controller(escape);
+        // The dialog holds the search until it closes.
+        let search = RefCell::new(Some(search));
+        dialog.connect_closed(move |_| drop(search.take()));
 
         let running = panel.clone();
         dialog.connect_closed(move |_| running.stop_all());
@@ -2092,10 +2153,16 @@ impl AppState {
 
         let name = user.display_name().to_owned();
         let avatar = adw::Avatar::new(80, Some(&name), true);
-        self.images.set_avatar(
-            &avatar,
-            &cdn::user_avatar(user.id, user.avatar.as_deref(), 128),
-        );
+        // Fetched once it is seen: the search builds this page unseen.
+        let picture = cdn::user_avatar(user.id, user.avatar.as_deref(), 128);
+        let app = Rc::downgrade(self);
+        avatar.connect_map(move |avatar| {
+            if let Some(app) = app.upgrade()
+                && avatar.custom_image().is_none()
+            {
+                app.images.set_avatar(avatar, &picture);
+            }
+        });
         let display = gtk::Label::new(Some(&name));
         display.set_xalign(0.0);
         display.add_css_class("title-2");
@@ -2219,14 +2286,14 @@ impl AppState {
         grid.set_column_homogeneous(true);
         grid.set_column_spacing(20);
         grid.set_row_spacing(6);
-        grid.attach(&field_label("Microphone"), 0, 0, 1, 1);
-        grid.attach(&field_label("Speaker"), 1, 0, 1, 1);
+        grid.attach(&field_label("Microphone", &input_dd), 0, 0, 1, 1);
+        grid.attach(&field_label("Speaker", &output_dd), 1, 0, 1, 1);
         grid.attach(&input_dd, 0, 1, 1, 1);
         grid.attach(&output_dd, 1, 1, 1, 1);
-        let volume_heading = field_label("Microphone Volume");
+        let volume_heading = field_label("Microphone Volume", &input_volume);
         volume_heading.set_margin_top(12);
         grid.attach(&volume_heading, 0, 2, 1, 1);
-        let volume_heading = field_label("Speaker Volume");
+        let volume_heading = field_label("Speaker Volume", &output_volume);
         volume_heading.set_margin_top(12);
         grid.attach(&volume_heading, 1, 2, 1, 1);
         grid.attach(&input_volume, 0, 3, 1, 1);
@@ -2383,6 +2450,8 @@ impl AppState {
         column.append(&hint);
         let row = adw::PreferencesRow::new();
         row.set_activatable(false);
+        // Not shown with a child of its own: for the settings search.
+        row.set_title("Sensitivity Threshold");
         row.set_child(Some(&column));
         group.add(&row);
 
@@ -2427,6 +2496,9 @@ impl AppState {
             let (Some(_panel), Some(meter)) = (alive.upgrade(), meter.upgrade()) else {
                 return glib::ControlFlow::Break;
             };
+            if !meter.is_mapped() {
+                return glib::ControlFlow::Continue;
+            }
             let level = demo_level().or_else(kc_media::processing::input_level);
             hint.set_visible(level.is_none());
             let mut now = shown.get();
@@ -2707,12 +2779,12 @@ impl AppState {
         share_dd.set_selected(current.share_source.min(2));
         let camera_column = gtk::Box::new(gtk::Orientation::Vertical, 8);
         camera_column.append(camera_frame);
-        camera_column.append(&field_label("Camera"));
+        camera_column.append(&field_label("Camera", camera_dropdown));
         camera_column.append(camera_dropdown);
         mark_declared(camera_dropdown, "camera");
         let screen_column = gtk::Box::new(gtk::Orientation::Vertical, 8);
         screen_column.append(screen_frame);
-        screen_column.append(&field_label("Screen Share"));
+        screen_column.append(&field_label("Screen Share", &share_dd));
         screen_column.append(&share_dd);
         mark_declared(&share_dd, "share_source");
         let previews = gtk::Box::new(gtk::Orientation::Horizontal, 20);
@@ -3367,8 +3439,10 @@ fn condense(widget: &gtk::Widget) {
     }
 }
 
-fn field_label(text: &str) -> gtk::Label {
+/// The name of `control`, over it. The settings search finds it by this.
+fn field_label(text: &str, control: &impl IsA<gtk::Widget>) -> gtk::Label {
     let label = gtk::Label::new(Some(text));
+    label.set_mnemonic_widget(Some(control));
     label.set_xalign(0.0);
     label.add_css_class("heading");
     label
