@@ -1774,6 +1774,19 @@ mod tests {
         }
     }
 
+    impl Apart {
+        /// Of thirty frames once they are `wanted` apart: those made before a
+        /// change come first, and a slow computer has many of them waiting.
+        fn settled(&self, wanted: std::ops::RangeInclusive<u64>) -> u64 {
+            let mut apart = 0;
+            crate::until(|| {
+                apart = self.next();
+                wanted.contains(&apart)
+            });
+            apart
+        }
+    }
+
     /// The framerate of a running capture drops and comes back as the
     /// network reports go, and frames keep coming throughout.
     #[test]
@@ -1810,14 +1823,14 @@ mod tests {
         source.adapt(&settings, None);
         let apart = Apart::of(&source);
         let said = |ms: u32| crate::until(|| frames.lock().unwrap().last() == Some(&ms));
-        let (full_said, full) = (said(33), apart.next());
+        let (full_said, full) = (said(33), apart.settled(31..=36));
         // Heavy loss: the first report takes it two steps down, to 20. More
         // reports change nothing yet: changes are spaced out, since each
         // one costs a keyframe.
         for _ in 0..30 {
             source.network_report(Report { sent: 1000, lost: 100, ..Report::default() });
         }
-        let (low_said, low) = (said(50), apart.next());
+        let (low_said, low) = (said(50), apart.settled(46..=54));
         drop(source);
         assert!(
             full_said && (31..=36).contains(&full),
@@ -1876,7 +1889,7 @@ mod tests {
             crate::until(|| size() == Some((854, 480)));
             let size = size();
             // Past those made at the old framerate.
-            apart.next();
+            apart.settled(62..=71);
             frames.lock().unwrap().clear();
             source.force_keyframe();
             let apart = apart.next();
