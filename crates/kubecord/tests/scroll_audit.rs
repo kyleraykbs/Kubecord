@@ -155,6 +155,12 @@ fn a_folder_opens_where_it_is() {
     demo("rail-folder", 60, &[]);
 }
 
+/// Sections of the member list fold, and who is under them is asked for.
+#[test]
+fn sections_of_the_member_list_fold() {
+    demo("member-sections", 60, &[]);
+}
+
 /// Scrolling the member list brings everyone, a hundred at a time.
 #[test]
 fn members_come_as_their_list_is_scrolled() {

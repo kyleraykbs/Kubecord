@@ -217,7 +217,7 @@ pub(crate) struct AppState {
     pub friends_box: gtk::Box,
     pub members_box: gtk::Box,
     pub members_shown: RefCell<crate::members::MembersShown>,
-    pub members_count_label: gtk::Label,
+    pub(crate) member_counts: crate::member_counts::MemberCounts,
 
     pub model: RefCell<Model>,
     pub cmd_tx: async_channel::Sender<Command>,
@@ -943,13 +943,7 @@ impl AppState {
         chat_column.append(&call_split);
 
         // -- member list -------------------------------------------------
-        let members_count_label = gtk::Label::new(None);
-        members_count_label.set_xalign(0.0);
-        members_count_label.add_css_class("caption");
-        members_count_label.add_css_class("dim-label");
-        members_count_label.set_margin_top(10);
-        members_count_label.set_margin_start(14);
-        members_count_label.set_margin_bottom(2);
+        let member_counts = crate::member_counts::MemberCounts::new();
 
         let members_box = crate::long_list::long_box(3);
         members_box.set_margin_bottom(8);
@@ -964,7 +958,7 @@ impl AppState {
 
         let members_panel = gtk::Box::new(gtk::Orientation::Vertical, 0);
         members_panel.add_css_class("kc-pane-members");
-        members_panel.append(&members_count_label);
+        members_panel.append(&member_counts.tiles);
         members_panel.append(&members_scroll);
 
         let split = adw::OverlaySplitView::new();
@@ -1162,7 +1156,7 @@ impl AppState {
             friends_box,
             members_box,
             members_shown: RefCell::default(),
-            members_count_label,
+            member_counts,
             model: RefCell::new(Model {
                 accounts,
                 sessions: HashMap::new(),

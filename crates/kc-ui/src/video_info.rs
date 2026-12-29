@@ -59,7 +59,7 @@ impl VideoInfo {
 const MEASURING: &str = "Measuring…";
 
 /// A number with thousands separated, as `12,345`.
-fn grouped(value: u64) -> String {
+pub(crate) fn grouped(value: u64) -> String {
     let digits = value.to_string();
     let mut out = String::new();
     for (index, digit) in digits.chars().enumerate() {

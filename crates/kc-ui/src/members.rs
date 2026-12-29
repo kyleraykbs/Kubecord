@@ -22,6 +22,8 @@ const MAX_MEMBER_ROWS: usize = 3000;
 #[derive(Clone, PartialEq)]
 enum MemberRow {
     Header(String),
+    /// A heading that folds the members under it.
+    Section { guild: Snowflake, group: String, text: String, folded: bool },
     Member {
         id: Snowflake,
         name: String,
@@ -44,6 +46,9 @@ pub(crate) struct MembersShown {
     rows: Vec<(MemberRow, gtk::Widget)>,
     /// The last still to come first.
     waiting: Vec<MemberRow>,
+    /// With sections folded: where each of the rows, those waiting too, is in
+    /// the whole list. Empty with none folded.
+    places: Vec<usize>,
     /// Counts up with each new list, so that an older one stops.
     list: u64,
     queued: bool,
@@ -66,7 +71,7 @@ impl MembersShown {
             .map(|row| {
                 let index = match row {
                     MemberRow::Member { id, .. } => *by_id.get(id)?,
-                    MemberRow::Header(_) => old.iter().position(|old| old.as_ref().is_some_and(|(old, _)| old == row))?,
+                    MemberRow::Header(_) | MemberRow::Section { .. } => old.iter().position(|old| old.as_ref().is_some_and(|(old, _)| old == row))?,
                 };
                 old[index].take_if(|(old, _)| old == row).map(|(_, widget)| widget)
             })
@@ -403,6 +408,7 @@ impl AppState {
         let mut shown = self.members_shown.borrow_mut();
         shown.rows.clear();
         shown.waiting.clear();
+        shown.places.clear();
         shown.list += 1;
         drop(shown);
         // Hundreds let go of at once held a frame.
@@ -437,7 +443,7 @@ impl AppState {
                         .collect();
                     ids.extend(state.my_id());
                     rows.extend(ids.into_iter().filter_map(|id| member(id, None)));
-                    return Some((rows, None));
+                    return Some((rows, None, Vec::new()));
                 }
                 let guild_id = channel.guild_id?;
                 let Some(list) = state.member_list_for(guild_id, channel.id) else {
@@ -450,18 +456,24 @@ impl AppState {
                             .take(MAX_MEMBER_ROWS)
                             .filter_map(|user| member(user.id, Some(guild_id))),
                     );
-                    return Some((rows, None));
+                    return Some((rows, None, Vec::new()));
+                };
+                let folded = crate::member_sections::folded(guild_id);
+                let mut places = Vec::new();
+                let items: Vec<(usize, MemberListItem)> = if folded.is_empty() {
+                    list.rows().take(MAX_MEMBER_ROWS).cloned().enumerate().collect()
+                } else {
+                    list.unfolded(&folded).filter_map(|(place, row)| Some((place, row?))).take(MAX_MEMBER_ROWS).collect()
                 };
                 // Someone who moved may still be known at the old place too,
                 // in rows not subscribed to now.
                 let mut seen = std::collections::HashSet::new();
-                let rows = list
-                    .rows()
-                    .take(MAX_MEMBER_ROWS)
-                    .filter(|item| !matches!(item, MemberListItem::Member { user_id } if !seen.insert(*user_id)))
-                    .filter_map(|item| match item {
+                let rows = items
+                    .into_iter()
+                    .filter(|(_, item)| !matches!(item, MemberListItem::Member { user_id } if !seen.insert(*user_id)))
+                    .filter_map(|(place, item)| Some((place, match item {
                         MemberListItem::Group { id, count } => {
-                            let count = list.group_counts.get(id).copied().unwrap_or(*count);
+                            let count = list.group_counts.get(&id).copied().unwrap_or(count);
                             let name = match id.as_str() {
                                 "online" => "Online".to_owned(),
                                 "offline" => "Offline".to_owned(),
@@ -471,19 +483,27 @@ impl AppState {
                                     .and_then(|role| state.role(guild_id, role))
                                     .map_or_else(|| "Members".to_owned(), |role| role.name.clone()),
                             };
-                            Some(MemberRow::Header(format!(
-                                "{} — {count}",
-                                name.to_uppercase()
-                            )))
+                            MemberRow::Section {
+                                guild: guild_id,
+                                text: format!("{} — {count}", name.to_uppercase()),
+                                folded: folded.contains(&id),
+                                group: id,
+                            }
                         }
-                        MemberListItem::Member { user_id } => member(*user_id, Some(guild_id)),
+                        MemberListItem::Member { user_id } => member(user_id, Some(guild_id))?,
+                    })))
+                    .map(|(place, row)| {
+                        if !folded.is_empty() {
+                            places.push(place);
+                        }
+                        row
                     })
                     .collect();
-                Some((rows, Some((list.member_count, list.online_count))))
+                Some((rows, Some((list.member_count, list.online_count)), places))
             })
         });
 
-        let Some((rows, counts)) = data.flatten() else {
+        let Some((rows, counts, places)) = data.flatten() else {
             self.clear_members();
             self.members_toggle.set_visible(false);
             self.show_member_side(false);
@@ -501,11 +521,9 @@ impl AppState {
 
         match counts {
             Some((members, online)) => {
-                self.members_count_label
-                    .set_label(&format!("{members} members · {online} online"));
-                self.members_count_label.set_visible(true);
+                self.member_counts.show(online.into(), members.into());
             }
-            None => self.members_count_label.set_visible(false),
+            None => self.member_counts.tiles.set_visible(false),
         }
 
         let group = self
@@ -538,9 +556,10 @@ impl AppState {
 
         // What stays as it is keeps its row, in its place where it can.
         let (mut kept, gone) = self.members_shown.borrow_mut().keep(&rows);
-        for widget in gone {
-            self.members_box.remove(&widget);
+        for widget in &gone {
+            self.members_box.remove(widget);
         }
+        crate::widgets::drop_later(gone);
         // Those from the first that has to wait on wait too.
         let make = kept
             .iter()
@@ -575,6 +594,7 @@ impl AppState {
             let mut own = self.members_shown.borrow_mut();
             own.rows = shown;
             own.waiting = rows.rev().collect();
+            own.places = places;
             own.list += 1;
             own.list
         };
@@ -592,7 +612,10 @@ impl AppState {
                 let channel = session.selected_channel?;
                 session.store.read(|state| {
                     let guild = state.channels.get(&channel)?.guild_id?;
-                    Some(state.member_list_for(guild, channel)?.total().min(MAX_MEMBER_ROWS))
+                    let list = state.member_list_for(guild, channel)?;
+                    let folded = crate::member_sections::folded(guild);
+                    let total = if folded.is_empty() { list.total() } else { list.unfolded_total(&folded) };
+                    Some(total.min(MAX_MEMBER_ROWS))
                 })
             })
             .flatten()
@@ -647,17 +670,26 @@ impl AppState {
         // Rows are about equally high.
         let row_at = |y: f64| ((y / (at.upper() - crate::widgets::room_left(&self.members_box)).max(1.0)).clamp(0.0, 1.0) * made as f64) as usize;
         let (first, last) = (row_at(at.value()), row_at(at.value() + at.page_size()));
+        // Of the whole list, with some of it folded away.
+        let place = {
+            let own = self.members_shown.borrow();
+            own.places.get(first).or(own.places.last()).copied()
+        };
         let asked = self.with_session_mut(|session| {
             let channel = session.selected_channel?;
             // Not before the list is subscribed to at all.
             if !session.subscribed.contains(&channel) {
                 return None;
             }
-            let (guild, total) = session.store.read(|state| {
+            let (guild, ranges) = session.store.read(|state| {
                 let guild = state.channels.get(&channel)?.guild_id?;
-                Some((guild, state.member_list_for(guild, channel)?.total()))
+                let list = state.member_list_for(guild, channel)?;
+                let ranges = match place {
+                    Some(place) => list.unfolded_ranges(&crate::member_sections::folded(guild), place, last - first + 1),
+                    None => kc_state::member_list::ranges(first, last, list.total().min(MAX_MEMBER_ROWS)),
+                };
+                Some((guild, ranges))
             })?;
-            let ranges = kc_state::member_list::ranges(first, last, total.min(MAX_MEMBER_ROWS));
             let before = session.member_ranges.insert(channel, ranges.clone());
             let same = before.map_or(ranges.len() == 1, |before| before == ranges);
             (!same).then_some((guild, channel, ranges))
@@ -667,6 +699,90 @@ impl AppState {
         {
             gateway.subscribe_member_ranges(guild, channel, &ranges);
         }
+    }
+
+    /// Demo `member-sections`: 229 online and 300 offline, of whom Discord
+    /// told a hundred. Folding Online must show Offline at once and ask for
+    /// who is in it; unfolding brings everyone back.
+    pub(crate) fn demo_member_sections(self: &Rc<Self>, store: &kc_state::Store, guild: u64, channel: u64) {
+        const ONLINE: u64 = 229;
+        const OFFLINE: u64 = 300;
+        let block = move |from: u64| {
+            let groups = serde_json::json!([{"id": "online", "count": ONLINE}, {"id": "offline", "count": OFFLINE}]);
+            let row = |row: u64| match row {
+                0 => serde_json::json!({"group": groups[0]}),
+                row if row == ONLINE + 1 => serde_json::json!({"group": groups[1]}),
+                row => {
+                    let id = (50_000_000 + row).to_string();
+                    let status = if row <= ONLINE { "online" } else { "offline" };
+                    serde_json::json!({"member": {"user": {"id": id, "username": format!("person{row:03}")}, "roles": [],
+                        "presence": {"user": {"id": id}, "status": status, "activities": []}}})
+                }
+            };
+            let items: Vec<_> = (from..(from + 100).min(ONLINE + OFFLINE + 2)).map(row).collect();
+            serde_json::json!({"guild_id": guild.to_string(), "id": "everyone", "member_count": 529, "online_count": ONLINE,
+                "groups": groups, "ops": [{"op": "SYNC", "range": [from, from + 99], "items": items}]})
+        };
+        store.apply("GUILD_MEMBER_LIST_UPDATE", &block(0));
+        let (app, store, channel) = (self.clone(), store.clone(), Snowflake::new(channel));
+        glib::spawn_future_local(async move {
+            let wait = |ms| glib::timeout_future(std::time::Duration::from_millis(ms));
+            let mut faults = 0;
+            let mut check = |what: &str, good: bool| {
+                faults += u32::from(!good);
+                eprintln!("member-sections: {}{what}", if good { "" } else { "FAULT " });
+            };
+            let heading = |name: &str| {
+                let own = app.members_shown.borrow();
+                own.rows.iter().find_map(|(row, widget)| match row {
+                    MemberRow::Section { group, .. } if group == name => widget.clone().downcast::<gtk::Button>().ok(),
+                    _ => None,
+                })
+            };
+            let counts = || {
+                let own = app.members_shown.borrow();
+                let people = |status: &str| own.rows.iter().filter(|(row, _)| matches!(row, MemberRow::Member { status: own, .. } if own == status)).count();
+                (people("online"), people("offline"))
+            };
+            app.render_members();
+            for _ in 0..50 {
+                wait(100).await;
+                if heading("online").is_some() && app.members_shown.borrow().waiting.is_empty() {
+                    break;
+                }
+            }
+            check(&format!("{:?} at first", counts()), counts() == (99, 0));
+            let Some(online) = heading("online") else {
+                check("no heading", false);
+                std::process::exit(1);
+            };
+            online.emit_clicked();
+            wait(100).await;
+            check(&format!("folded: {:?}, Offline's heading shows", counts()), counts() == (0, 0) && heading("offline").is_some());
+            wait(600).await;
+            let asked = app.with_session(|session| session.member_ranges.get(&channel).cloned()).flatten().unwrap_or_default();
+            check(&format!("asked for {asked:?}"), asked == [[0, 99], [200, 299]]);
+            store.apply("GUILD_MEMBER_LIST_UPDATE", &block(200));
+            app.render_members();
+            wait(1500).await;
+            // 230 is the heading: 231 to 299.
+            check(&format!("told of them: {:?}", counts()), counts() == (0, 69));
+            if let Some(offline) = heading("offline") {
+                offline.emit_clicked();
+            }
+            wait(300).await;
+            check(&format!("both folded: {:?}", counts()), counts() == (0, 0));
+            check("no room is left", crate::widgets::room_left(&app.members_box) == 0.0);
+            for name in ["online", "offline"] {
+                if let Some(heading) = heading(name) {
+                    heading.emit_clicked();
+                }
+                wait(1500).await;
+            }
+            check(&format!("unfolded: {:?}", counts()), counts() == (99 + 30, 69));
+            eprintln!("member-sections: {}", if faults == 0 { "PASS" } else { "FAIL" });
+            std::process::exit(i32::from(faults > 0));
+        });
     }
 
     /// Demo `members-scroll`: a server of 229 online whose list is scrolled
@@ -794,6 +910,7 @@ impl AppState {
                 heading.set_margin_bottom(2);
                 heading.upcast()
             }
+            MemberRow::Section { guild, group, text, folded } => self.member_section_heading(text, *guild, group, *folded).upcast(),
             MemberRow::Member {
                 id,
                 name,

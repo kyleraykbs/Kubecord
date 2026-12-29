@@ -91,6 +91,8 @@ mod media_proxy;
 mod media_stream;
 #[cfg(any(windows, feature = "activities"))]
 mod mini_player;
+mod member_counts;
+mod member_sections;
 mod members;
 mod heavy;
 mod memory;

@@ -36,6 +36,9 @@ fn drawn(list: &impl IsA<gtk::Widget>) -> Vec<String> {
         let mut classes: Vec<String> = widget.css_classes().iter().map(ToString::to_string).collect();
         // Those that come and go by themselves.
         classes.retain(|class| !class.starts_with("kc-arrive"));
+        // GtkOverlay's own, given with the first layout: later on a busy
+        // computer.
+        classes.retain(|class| !["left", "right", "top", "bottom"].contains(&class.as_str()));
         classes.sort();
         // How long a call has lasted goes on by itself.
         let timer = widget.has_css_class("kc-call-time");

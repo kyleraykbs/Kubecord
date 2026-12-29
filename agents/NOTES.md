@@ -2367,3 +2367,17 @@ From one run's log of 2026-12-25/26 (it filled its 20 MB in a day, 124,812 of it
   and change their number (`reactions_updated`; `KUBECORD_DEMO=reaction-stays`
   checks it). Rebuilding the row made the clicked one flicker.
 - `KUBECORD_VIDEO_DEMO=focus-two`: a stream enlarged in a call of two.
+
+## The member list: cards, counts, folding (2026-12-29)
+
+- Cards as in the DMs, all equally high (`leave_room` counts on it). The counts
+  above it are `member_counts.rs`.
+- Sections fold (`member_sections.rs`, per server, on this device only: Discord
+  has no such thing). With one folded the rows come from
+  `MemberList::unfolded`, which knows every heading's place from the counts, and
+  `unfolded_ranges` asks for what shows, past what is folded. With none folded
+  nothing is asked for differently. Demo `member-sections`.
+- Online counts of servers not opened: the web client has them from
+  `GET /guilds/{id}/profile` (`online_count`), but in the captures it asks only
+  when a server's profile or settings open. Whether it asks as the pointer
+  rests on a server is not captured.

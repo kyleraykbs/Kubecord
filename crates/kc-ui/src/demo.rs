@@ -3250,6 +3250,12 @@ impl AppState {
                 }
                 self.demo_members_scroll(&store, GUILD, GENERAL);
             }
+            "member-sections" => {
+                if let Some(general) = channel(GENERAL) {
+                    self.open_channel(general);
+                }
+                self.demo_member_sections(&store, GUILD, GENERAL);
+            }
             // `threads-…`: see there.
             mode if mode.starts_with("threads") => self.demo_threads(&store, mode, (GUILD, GENERAL, DM)),
             // `channel-list`: see `channel_list_audit`.

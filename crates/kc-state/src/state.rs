@@ -1945,6 +1945,7 @@ impl State {
         list.member_count = data["member_count"].as_u64().unwrap_or(0) as u32;
         list.online_count = data["online_count"].as_u64().unwrap_or(0) as u32;
         if let Some(groups) = data["groups"].as_array() {
+            list.group_order = groups.iter().filter_map(|group| Some(group["id"].as_str()?.to_owned())).collect();
             list.group_counts = groups
                 .iter()
                 .filter_map(|group| {

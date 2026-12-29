@@ -1789,6 +1789,19 @@ button.kc-member.kc-muted {
 button.kc-member.kc-muted > box {
     opacity: 0.45;
 }
+/* How many are online and how many there are, above the member list. */
+.kc-member-count {
+    border-radius: 10px;
+    padding: 6px 10px 8px;
+    background-color: alpha(@window_fg_color, 0.035);
+}
+.kc-member-count-number {
+    font-weight: 700;
+}
+/* On no picture: nothing to cut out of. */
+.kc-member-count .kc-status-dot {
+    box-shadow: none;
+}
 /* Places above the chats (Friends, Message Requests): sunk rather than
    raised, to be told from people. */
 button.kc-channel.kc-place {

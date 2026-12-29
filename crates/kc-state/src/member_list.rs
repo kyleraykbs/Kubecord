@@ -1,6 +1,8 @@
 //! The lazily loaded guild member list (gateway op 14 and
 //! `GUILD_MEMBER_LIST_UPDATE`).
 
+use std::collections::HashSet;
+
 use kc_core::Snowflake;
 use serde_json::Value;
 
@@ -65,15 +67,21 @@ pub(crate) fn murmur3_32(data: &[u8], seed: u32) -> u32 {
 /// next. Three at most, as the web client keeps it (known from its code;
 /// no capture of a scrolled list yet).
 pub fn ranges(first: usize, last: usize, total: usize) -> Vec<[u32; 2]> {
-    const BLOCK: usize = 100;
-    /// Asked for this many rows before they show.
-    const AHEAD: usize = 40;
     let end = total.saturating_sub(1) / BLOCK;
     let from = (first / BLOCK).min(end);
     let to = ((last + AHEAD) / BLOCK).clamp(from, end).min(from + 1);
     let mut blocks = vec![0, from, to];
     blocks.dedup();
-    blocks.into_iter().map(|block| [(block * BLOCK) as u32, (block * BLOCK + BLOCK - 1) as u32]).collect()
+    blocks.into_iter().map(block_range).collect()
+}
+
+/// Members are subscribed to by the hundred.
+const BLOCK: usize = 100;
+/// Asked for this many rows before they show.
+const AHEAD: usize = 40;
+
+fn block_range(block: usize) -> [u32; 2] {
+    [(block * BLOCK) as u32, (block * BLOCK + BLOCK - 1) as u32]
 }
 
 /// One row of the member list, in render order.
@@ -99,6 +107,8 @@ pub struct MemberList {
     /// Member count per group id. Group rows inside `items` do not always
     /// carry their count; this table is refreshed with every update.
     pub group_counts: std::collections::HashMap<String, u32>,
+    /// The group ids in the order they are listed.
+    pub group_order: Vec<String>,
     pub items: Vec<Option<MemberListItem>>,
 }
 
@@ -153,6 +163,51 @@ impl MemberList {
         groups.map(|count| *count as usize + 1).sum::<usize>().max(self.items.len())
     }
 
+    /// The groups that have anyone, in order: where their heading is in the
+    /// whole list, and how many are in them.
+    fn groups(&self) -> impl Iterator<Item = (usize, &str, usize)> {
+        let mut next = 0;
+        self.group_order.iter().filter_map(move |id| {
+            let count = self.group_counts.get(id).copied().filter(|count| *count > 0)? as usize;
+            let at = next;
+            next += count + 1;
+            Some((at, id.as_str(), count))
+        })
+    }
+
+    /// The list without the members of the `folded` groups: each row's place
+    /// in the whole list, and the row where it is known. The headings are
+    /// known from the counts, also far below what was subscribed to.
+    pub fn unfolded<'a>(&'a self, folded: &'a HashSet<String>) -> impl Iterator<Item = (usize, Option<MemberListItem>)> + 'a {
+        self.groups().flat_map(move |(at, id, count)| {
+            let heading = MemberListItem::Group { id: id.to_owned(), count: count as u32 };
+            let members = if folded.contains(id) { 0 } else { count };
+            let known = move |place: usize| self.items.get(place).cloned().flatten().filter(|item| matches!(item, MemberListItem::Member { .. }));
+            std::iter::once((at, Some(heading))).chain((at + 1..=at + members).map(move |place| (place, known(place))))
+        })
+    }
+
+    /// How many rows [`Self::unfolded`] has.
+    pub fn unfolded_total(&self, folded: &HashSet<String>) -> usize {
+        self.groups().map(|(_, id, count)| if folded.contains(id) { 1 } else { count + 1 }).sum()
+    }
+
+    /// As [`ranges`], with groups folded: what to subscribe to while `rows`
+    /// rows from the one at `place` show. What is folded is not asked for.
+    pub fn unfolded_ranges(&self, folded: &HashSet<String>, place: usize, rows: usize) -> Vec<[u32; 2]> {
+        let mut blocks = vec![0];
+        let near = self.unfolded(folded).skip_while(|(at, _)| *at < place).take(rows + AHEAD);
+        for (at, _) in near.filter(|(_, row)| !matches!(row, Some(MemberListItem::Group { .. }))) {
+            if !blocks.contains(&(at / BLOCK)) {
+                blocks.push(at / BLOCK);
+            }
+            if blocks.len() == 3 {
+                break;
+            }
+        }
+        blocks.into_iter().map(block_range).collect()
+    }
+
     /// Known rows, in order.
     pub fn rows(&self) -> impl Iterator<Item = &MemberListItem> {
         self.items.iter().flatten()
@@ -183,6 +238,26 @@ mod tests {
         list.update(50, member(1));
         list.insert(50, member(1));
         assert_eq!(list.items.len(), 3);
+    }
+
+    #[test]
+    fn folded_groups_leave_their_headings() {
+        let mut list = MemberList { group_order: ["7", "online", "none", "offline"].map(str::to_owned).to_vec(), ..MemberList::default() };
+        list.group_counts = [("7", 2), ("online", 229), ("none", 0), ("offline", 300)].map(|(id, count)| (id.to_owned(), count)).into();
+        let head = |id: &str, count| Some(MemberListItem::Group { id: id.to_owned(), count });
+        list.sync(0, vec![head("7", 2), member(1), member(2), head("online", 229), member(3)]);
+        let none = HashSet::new();
+        assert_eq!(list.unfolded(&none).count(), 534);
+        assert_eq!((list.unfolded_total(&none), list.total()), (534, 534));
+        let folded = HashSet::from(["online".to_owned()]);
+        let rows: Vec<_> = list.unfolded(&folded).take(6).collect();
+        assert_eq!(rows, [(0, head("7", 2)), (1, member(1)), (2, member(2)), (3, head("online", 229)), (233, head("offline", 300)), (234, None)]);
+        assert_eq!(list.unfolded_total(&folded), 305);
+        // Who is offline is asked for past everyone folded away.
+        assert_eq!(list.unfolded_ranges(&folded, 0, 15), [[0, 99], [200, 299]]);
+        assert_eq!(list.unfolded_ranges(&folded, 380, 15), [[0, 99], [300, 399], [400, 499]]);
+        let all = HashSet::from(["7", "online", "offline"].map(str::to_owned));
+        assert_eq!(list.unfolded_ranges(&all, 0, 3), [[0, 99]]);
     }
 
     #[test]
