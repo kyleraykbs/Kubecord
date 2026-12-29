@@ -19,7 +19,7 @@ use crate::shell::AppState;
 use crate::widgets::label;
 
 /// With fewer messages than this a channel has no older ones.
-const A_PAGE: usize = 15;
+const A_PAGE: usize = 10;
 
 /// The unread part of a channel.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -12,7 +12,9 @@ use gtk::{gdk, glib, graphene, gsk};
 /// Drawing this long without ending is fine.
 const FINE_AFTER: Duration = Duration::from_secs(20);
 /// How often it may end early before the processor draws.
-const TRIES: u32 = 2;
+pub(super) const TRIES: u32 = 2;
+/// Where that is noted, in the cache folder.
+const NOTE: &str = "drawing.txt";
 /// The card is tried again after this long, or with another version.
 const TRY_AGAIN: Duration = Duration::from_secs(7 * 24 * 3600);
 
@@ -28,18 +30,24 @@ pub(crate) fn choose() {
         unsafe { std::env::set_var("GSK_RENDERER", "cairo") };
         return;
     }
-    let Some(file) = file() else { return };
-    let is_old = std::fs::metadata(&file)
-        .and_then(|about| about.modified())
-        .is_ok_and(|time| time.elapsed().is_ok_and(|age| age > TRY_AGAIN));
-    let early = std::fs::read_to_string(&file).ok().filter(|_| !is_old).map_or(0, |said| ended_early(&said));
+    let early = early_ends(NOTE);
     if early >= TRIES {
         tracing::warn!("Kubecord ended early or drew wrong on the graphics card; the processor draws");
         // SAFETY: called before the threads that read variables start.
         unsafe { std::env::set_var("GSK_RENDERER", "cairo") };
     } else {
-        note(early + 1);
+        note(NOTE, early + 1);
     }
+}
+
+/// How often this version ended early while it did what is noted in the
+/// file `name`, in the last week.
+pub(super) fn early_ends(name: &str) -> u32 {
+    let Some(file) = file(name) else { return 0 };
+    let is_old = std::fs::metadata(&file)
+        .and_then(|about| about.modified())
+        .is_ok_and(|time| time.elapsed().is_ok_and(|age| age > TRY_AGAIN));
+    std::fs::read_to_string(&file).ok().filter(|_| !is_old).map_or(0, |said| ended_early(&said))
 }
 
 /// How often this version ended early, by what was noted.
@@ -50,19 +58,23 @@ fn ended_early(said: &str) -> u32 {
     }
 }
 
-fn file() -> Option<PathBuf> {
-    Some(kc_core::paths::cache_dir().ok()?.join("drawing.txt"))
+fn file(name: &str) -> Option<PathBuf> {
+    Some(kc_core::paths::cache_dir().ok()?.join(name))
 }
 
-fn note(times: u32) {
-    if let Some(file) = file() {
+pub(super) fn note(name: &str, times: u32) {
+    if let Some(file) = file(name) {
         let _ = std::fs::write(file, format!("{} {times}", env!("CARGO_PKG_VERSION")));
     }
 }
 
 /// Forgets what went wrong, so that the card draws from the next start on.
 pub(crate) fn forget() {
-    if let Some(file) = file() {
+    clear(NOTE);
+}
+
+pub(super) fn clear(name: &str) {
+    if let Some(file) = file(name) {
         let _ = std::fs::remove_file(file);
     }
 }
@@ -75,7 +87,7 @@ pub(super) fn watch(window: &impl IsA<gtk::Window>, renderer: &gsk::Renderer) {
     }
     if !draws_right(renderer) {
         tracing::warn!("the graphics card draws wrong; the processor draws from the next start on");
-        note(TRIES);
+        note(NOTE, TRIES);
         return;
     }
     glib::timeout_add_local_once(FINE_AFTER, forget);

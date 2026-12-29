@@ -83,7 +83,7 @@ mod media_menu;
 mod media_overlay;
 mod media_proxy;
 mod media_stream;
-#[cfg(all(not(windows), feature = "activities"))]
+#[cfg(any(windows, feature = "activities"))]
 mod mini_player;
 mod members;
 mod heavy;
@@ -143,8 +143,9 @@ mod view_raw;
 mod voice;
 mod who_reacted;
 #[cfg(any(windows, feature = "activities"))]
-#[cfg_attr(windows, allow(dead_code))]
 mod site_stream;
+#[cfg(any(windows, test))]
+mod web_picture;
 mod web_video;
 mod widgets;
 mod windows;

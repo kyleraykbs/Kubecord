@@ -14,6 +14,7 @@ mod instance;
 mod picker;
 mod screens;
 mod toasts;
+mod web_capture;
 mod webview;
 
 use std::rc::Rc;
@@ -32,6 +33,9 @@ pub(crate) use font::set_font;
 pub(crate) use glass::{set_glass, watch};
 pub(crate) use instance::another_is_running;
 pub(crate) use toasts::{Notification, notify, withdraw};
+pub(crate) use web_capture::{
+    Mouse, Page, Said, WebCapture, is_safe as capture_is_safe, went_well as capture_went_well,
+};
 pub(crate) use webview::{Events, Setup, WebWindow, installed as web_view_installed, missing as web_view_missing};
 
 /// The window as Windows knows it, once it is up.
