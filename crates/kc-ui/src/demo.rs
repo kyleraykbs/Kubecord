@@ -2654,6 +2654,18 @@ impl AppState {
                     self.open_channel(general);
                 }
             }
+            "video-link" => {
+                // A link to an uploaded video with words after it, whose
+                // still does not load (offline).
+                let link = "https://cdn.discordapp.com/attachments/1/2/clip.mp4?ex=1&is=2&hm=3&";
+                let mut posted = message(id_at(1_000, 61), 2, &format!("{link}\n\nwords after the link"));
+                posted["embeds"] = json!([{"type": "video", "url": link, "video": {"url": link, "width": 1920, "height": 1080,
+                    "proxy_url": "https://media.discordapp.net/attachments/1/2/clip.mp4?ex=1&is=2&hm=3&"}}]);
+                store.apply("MESSAGE_CREATE", &posted);
+                if let Some(general) = channel(GENERAL) {
+                    self.open_channel(general);
+                }
+            }
             "embed-parts" => {
                 // A link whose preview is made of components, as sites like
                 // fixsteamcommunity.com send. KUBECORD_DEMO_PICTURE: its GIF.
@@ -2675,6 +2687,7 @@ impl AppState {
             }
             "narrow" => self.demo_narrow(&store, GENERAL, DM),
             "rail-folder" => self.demo_rail_folder(&store),
+            "rail-hover" => self.demo_rail_hover(&store),
             "members-scroll" => {
                 if let Some(general) = channel(GENERAL) {
                     self.open_channel(general);

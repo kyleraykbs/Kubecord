@@ -79,7 +79,7 @@ pub(crate) struct Participant {
 /// A made-up call for `KUBECORD_VIDEO_DEMO`.
 pub(crate) struct DemoCall {
     people: Vec<Participant>,
-    watching: Option<Snowflake>,
+    pub(crate) watching: Option<Snowflake>,
 }
 
 /// A video shown in a window of its own.

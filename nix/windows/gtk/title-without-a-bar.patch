@@ -1,0 +1,33 @@
+For a new title or icon Windows draws the title bar at once, by itself and not
+through WM_NCPAINT: over GTK's, until the next frame. A window that is not
+visible has none to draw, so for that moment it is not.
+
+--- a/gdk/win32/gdkevents-win32.c
++++ b/gdk/win32/gdkevents-win32.c
+@@ -2824,6 +2824,26 @@
+       return_val = TRUE;
+       break;
+ 
++    case WM_SETTEXT:
++    case WM_SETICON:
++      if (!GDK_WIN32_SURFACE (surface)->native_frame)
++        break;
++
++      /* Windows draws the title bar itself for these, over what is ours.
++       * Not that of a window which is not visible.
++       */
++      {
++        LONG_PTR style = GetWindowLongPtrW (msg->hwnd, GWL_STYLE);
++
++        if (style & WS_VISIBLE)
++          SetWindowLongPtrW (msg->hwnd, GWL_STYLE, style & ~WS_VISIBLE);
++        *ret_valp = DefWindowProcW (msg->hwnd, msg->message, msg->wParam, msg->lParam);
++        if (style & WS_VISIBLE)
++          SetWindowLongPtrW (msg->hwnd, GWL_STYLE, GetWindowLongPtrW (msg->hwnd, GWL_STYLE) | WS_VISIBLE);
++      }
++      return_val = TRUE;
++      break;
++
+     case WM_NCPAINT:
+     case 0x00AE: /* WM_NCUAHDRAWCAPTION */
+     case 0x00AF: /* WM_NCUAHDRAWFRAME */

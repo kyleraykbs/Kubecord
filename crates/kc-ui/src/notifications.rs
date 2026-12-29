@@ -448,7 +448,11 @@ impl AppState {
         } else {
             0
         };
-        self.window.set_title(Some(&window_title(&title, unseen)));
+        let title = window_title(&title, unseen);
+        // GTK hands even the same one to the system again.
+        if self.window.title().as_deref() != Some(title.as_str()) {
+            self.window.set_title(Some(&title));
+        }
     }
 
     /// Sets the window title (what is open); the count of unseen

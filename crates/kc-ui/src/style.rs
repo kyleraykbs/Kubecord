@@ -775,6 +775,12 @@ popover.kc-autoscroll.background > contents {
     border-radius: 8px;
 }
 
+/* Seen until its still is in, or when it has none. */
+.kc-video-frame {
+    border-radius: 8px;
+    background-color: alpha(@window_fg_color, 0.12);
+}
+
 .kc-video-frame .kc-web-video {
     border-radius: 8px;
 }

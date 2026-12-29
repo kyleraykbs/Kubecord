@@ -1828,8 +1828,16 @@ impl AppState {
         {
             let (width, height) = (video.width.unwrap_or(400), video.height.unwrap_or(300));
             let gif = is_gif_host(&source);
+            // Discord sends no still with it, but makes one when asked, of a
+            // file of its own.
+            let still = [&video.proxy_url, &video.url]
+                .into_iter()
+                .flatten()
+                .map(|url| url.replacen("https://cdn.discordapp.com/", &format!("{}/", cdn::MEDIA_BASE), 1))
+                .find(|url| !gif && url.starts_with(cdn::MEDIA_BASE))
+                .unwrap_or_default();
             return Some(self.media_preview(Media {
-                still: "",
+                still: &still,
                 target: &source,
                 width,
                 height,
@@ -2101,6 +2109,10 @@ mod link_media_tests {
         assert!(same_link(
             "https://cdn.discordapp.com/attachments/1/2/w.gif?ex=1&is=2&hm=3",
             "https://media.discordapp.net/attachments/1/2/w.gif"
+        ));
+        assert!(!same_link(
+            "https://cdn.discordapp.com/attachments/1/2/a.mp4",
+            "https://cdn.discordapp.com/attachments/1/2/a.mp4?ex=1&hm=2&\n\nwords after it"
         ));
         assert!(!same_link(
             "https://cdn.discordapp.com/attachments/1/2/w.gif",
