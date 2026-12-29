@@ -2430,6 +2430,10 @@ time tries again, or measures how long it really took.
 - One at a time at the lowest priority, about 0.7 s each, once. While the
   favourites are open those not scrolled to are loaded too, one by one, as
   scrolling would: the user asked for every one to be read.
+- No `videorate` on files from outside: it aborts the program over a frame
+  that lasts no time (every still WebP). `stills.rs` picks frames by their
+  times itself. Its ignored test reads a whole folder (`KC_STILLS_DIR`): try
+  it on copies of a real cache, still pictures too, on the packaged GStreamer.
 - `KUBECORD_DEMO=gif-words` with `KUBECORD_GIF_DIR` and `KUBECORD_GIF_FIND`
   checks it all, and tells how long the window was held up meanwhile.
 
