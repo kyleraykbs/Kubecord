@@ -2524,6 +2524,10 @@ impl AppState {
                 channel_id,
                 message_id,
             } => self.message_updated(channel_id, message_id),
+            StoreEvent::ReactionsUpdated {
+                channel_id,
+                message_id,
+            } => self.reactions_updated(channel_id, message_id),
             StoreEvent::MessageDeleted {
                 channel_id,
                 message_id,
@@ -2655,6 +2659,7 @@ fn store_event_label(event: &StoreEvent) -> &'static str {
         StoreEvent::ChannelRemoved(_) => "store:channel-removed",
         StoreEvent::MessageAdded { .. } => "store:message-added",
         StoreEvent::MessageUpdated { .. } => "store:message-updated",
+        StoreEvent::ReactionsUpdated { .. } => "store:reactions-updated",
         StoreEvent::MessageDeleted { .. } => "store:message-deleted",
         StoreEvent::Typing { .. } => "store:typing",
         StoreEvent::PresenceUpdated { .. } => "store:presence",

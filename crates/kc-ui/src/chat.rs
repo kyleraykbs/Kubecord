@@ -334,9 +334,25 @@ fn remove_row(row: &gtk::ListBoxRow) {
     }
 }
 
-/// A reaction as [`NEW_REACTIONS`] tells them apart: one more of the same
-/// counts as new.
-type SeenReaction = (Option<Snowflake>, Option<String>, u32);
+/// A reaction as [`NEW_REACTIONS`] tells them apart.
+type SeenReaction = (Option<Snowflake>, Option<String>);
+
+/// Which of a message's reactions just came, to pop them in.
+fn new_reactions(message: &Message) -> Vec<bool> {
+    let reactions =
+        message.reactions.iter().map(|reaction| (reaction.emoji.id, reaction.emoji.name.clone())).collect();
+    NEW_REACTIONS.with_borrow_mut(|lists| lists.seen(message.id, reactions, std::time::Instant::now()))
+}
+
+/// How a reaction is named to Discord, and which chip shows it: `name:id`
+/// for a server's emoji, the character otherwise.
+fn reaction_key(reaction: &Reaction) -> String {
+    let name = reaction.emoji.name.as_deref().unwrap_or_default();
+    match reaction.emoji.id {
+        Some(id) => format!("{name}:{id}"),
+        None => name.to_owned(),
+    }
+}
 
 thread_local! {
     /// Each message's reactions when last drawn, to pop in the new ones.
@@ -1118,6 +1134,85 @@ impl AppState {
             return;
         };
         self.rebuild_row(channel_id, position);
+    }
+
+    /// A message's reactions changed, and nothing else of it. The ones shown
+    /// stay where they are and change their number: made anew, the one just
+    /// clicked shrank, sprang back and lost the pointer for a moment.
+    pub(crate) fn reactions_updated(self: &Rc<Self>, channel_id: Snowflake, message_id: Snowflake) {
+        if self.chat.borrow().channel != Some(channel_id) {
+            return;
+        }
+        let body = self.chat.borrow().rows.iter().find(|entry| entry.id == message_id).map(|entry| entry.body.clone());
+        let Some(body) = body else {
+            return;
+        };
+        let message = self.active().and_then(|(_, _, store)| {
+            store.read(|state| {
+                let messages = state.messages.get(&channel_id)?.messages();
+                let index = messages.binary_search_by_key(&message_id, |message| message.id).ok()?;
+                Some(messages[index].clone())
+            })
+        });
+        let wrap = find_class(body.upcast_ref(), "kc-reactions").and_downcast::<adw::WrapBox>();
+        // The first one, or none left: the row as a whole.
+        let (Some(message), Some(wrap)) = (message.filter(|message| !message.reactions.is_empty()), wrap) else {
+            self.message_updated(channel_id, message_id);
+            return;
+        };
+        let new = new_reactions(&message);
+        // They may go onto another line: the view holds, as for an edit.
+        self.take_anchor_now();
+        let mut old: Vec<gtk::ToggleButton> = Vec::new();
+        let mut child = wrap.first_child();
+        while let Some(widget) = child {
+            child = widget.next_sibling();
+            old.extend(widget.downcast::<gtk::ToggleButton>().ok());
+        }
+        let mut before: Option<gtk::ToggleButton> = None;
+        for (reaction, new) in message.reactions.iter().zip(new) {
+            let key = reaction_key(reaction);
+            let kept = old.iter().position(|chip| {
+                chip.widget_name() == key.as_str() && chip.has_css_class("kc-only-super") == reaction.burst_only()
+            });
+            let chip = match kept {
+                Some(at) => {
+                    let chip = old.remove(at);
+                    self.update_chip(&chip, &message, reaction, &key);
+                    chip
+                }
+                None => {
+                    let chip = self.reaction_chip(&message, reaction);
+                    if new {
+                        crate::motion::arrive(&chip, "kc-arrive-chip");
+                    }
+                    wrap.insert_child_after(&chip, before.as_ref());
+                    chip
+                }
+            };
+            before = Some(chip);
+        }
+        for chip in old {
+            // Not to a neighbour, which the list would scroll to.
+            if chip.has_focus() {
+                gtk::prelude::GtkWindowExt::set_focus(&self.window, None::<&gtk::Widget>);
+            }
+            wrap.remove(&chip);
+        }
+    }
+
+    /// A reaction's new number, and whether it is ours too.
+    fn update_chip(self: &Rc<Self>, chip: &gtk::ToggleButton, message: &Message, reaction: &Reaction, key: &str) {
+        if chip.is_active() != reaction.me {
+            chip.set_active(reaction.me);
+        }
+        let count = find_class(chip.upcast_ref(), "kc-reaction-count").and_downcast::<gtk::Label>();
+        let text = reaction.count.to_string();
+        if let Some(count) = count.filter(|count| count.text() != text.as_str()) {
+            count.set_text(&text);
+            let faces = find_class(chip.upcast_ref(), "kc-reaction-faces").and_downcast::<gtk::Box>();
+            self.refresh_faces(chip, faces.as_ref(), message, reaction, key);
+        }
     }
 
     pub(crate) fn message_deleted(self: &Rc<Self>, channel_id: Snowflake, message_id: Snowflake) {
@@ -2284,13 +2379,7 @@ impl AppState {
             column.append(&self.sticker_widget(sticker));
         }
         // Asked even with none, so that a message's first one is new.
-        let reactions = message
-            .reactions
-            .iter()
-            .map(|reaction| (reaction.emoji.id, reaction.emoji.name.clone(), reaction.count))
-            .collect();
-        let new = NEW_REACTIONS
-            .with_borrow_mut(|lists| lists.seen(message.id, reactions, std::time::Instant::now()));
+        let new = new_reactions(message);
         if !message.reactions.is_empty() {
             column.append(&self.reactions_row(message, new));
         }
@@ -2684,6 +2773,7 @@ impl AppState {
 
     fn reactions_row(self: &Rc<Self>, message: &Message, new: Vec<bool>) -> adw::WrapBox {
         let wrap = adw::WrapBox::new();
+        wrap.add_css_class("kc-reactions");
         wrap.set_child_spacing(4);
         wrap.set_line_spacing(4);
         wrap.set_margin_top(4);
@@ -2702,35 +2792,35 @@ impl AppState {
         chip.add_css_class("kc-reaction");
         chip.add_css_class("flat");
         chip.set_active(reaction.me);
+        let key = reaction_key(reaction);
+        chip.set_widget_name(&key);
+        if reaction.burst_only() {
+            chip.add_css_class("kc-only-super");
+        }
         let content = gtk::Box::new(gtk::Orientation::Horizontal, 5);
         let name = reaction.emoji.name.clone().unwrap_or_default();
-        // REST key: `name:id` for custom emoji, the character otherwise.
-        let key = match reaction.emoji.id {
+        match reaction.emoji.id {
             Some(id) => {
                 let image = gtk::Image::new();
                 image.set_pixel_size(18);
                 self.images.set_image(&image, &cdn::emoji(id, false, 48));
                 content.append(&image);
-                format!("{name}:{id}")
             }
-            None => {
-                match crate::discord_emoji::image(&name, 18) {
-                    Some(image) => content.append(&image),
-                    None => content.append(&gtk::Label::new(Some(&name))),
-                }
-                name.clone()
-            }
-        };
-        content.append(&gtk::Label::new(Some(&reaction.count.to_string())));
+            None => match crate::discord_emoji::image(&name, 18) {
+                Some(image) => content.append(&image),
+                None => content.append(&gtk::Label::new(Some(&name))),
+            },
+        }
+        content.append(&label(&reaction.count.to_string(), &["kc-reaction-count"]));
         chip.set_child(Some(&content));
         chip.set_tooltip_text(Some(&format!(":{name}:")));
         self.attach_who_reacted(&chip, &content, message, reaction, &key);
 
         let app = self.clone();
         let (channel_id, message_id) = (message.channel_id, message.id);
-        let was_mine = reaction.me;
-        chip.connect_clicked(move |_| {
-            app.toggle_reaction(channel_id, message_id, key.clone(), !was_mine, "Message Inline Button");
+        chip.connect_clicked(move |chip| {
+            // The click has already switched it.
+            app.toggle_reaction(channel_id, message_id, key.clone(), chip.is_active(), "Message Inline Button");
         });
         chip
     }

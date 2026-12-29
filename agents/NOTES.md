@@ -2355,3 +2355,15 @@ From one run's log of 2026-12-25/26 (it filled its 20 MB in a day, 124,812 of it
 - `popover-outline.patch`: a popover with an arrow drew its outline in software each time anything in it changed (2.5 ms a frame while the inbox fills or a spinner turns, four times that at 200 %).
 - `save-shaders-aside.patch`: ten seconds after the last new shader GTK wrote its cache and waited for the disk on the main thread, 27 ms without a frame, later more. It looked like a hitch of whatever was open then (the inbox).
 - To find such things: time turns by the wall clock as well as the CPU's. "N ms of it waiting" in the log means that something slept; only a sampler on the wall clock shows what.
+
+## Rings and reactions (2026-12-29)
+
+- GTK 4.22 (what Kyle's system builds Kubecord with; the flake has 4.24) draws
+  a see-through `box-shadow` ring round a full circle with its pieces lying
+  over each other: four lines across it. Blur does not help. `border-radius:
+  49%` does, on both. To see such things, draw them with that version's
+  `gtk4-rendernode-tool render`.
+- A change of reactions alone is `StoreEvent::ReactionsUpdated`: the chips stay
+  and change their number (`reactions_updated`; `KUBECORD_DEMO=reaction-stays`
+  checks it). Rebuilding the row made the clicked one flicker.
+- `KUBECORD_VIDEO_DEMO=focus-two`: a stream enlarged in a call of two.

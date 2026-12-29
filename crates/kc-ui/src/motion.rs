@@ -272,6 +272,18 @@ button.image-button:hover:not(:active) > image, .kc-rail-button:hover:not(:activ
 .kc-dm-row:hover > button > box > :first-child, .kc-cards > row.activatable:hover > box > .prefixes > * {{
     transform: scale(1.07);
 }}
+.kc-channel-glyph {{
+    transition: transform {back} {spring};
+}}
+.kc-channel:hover .kc-channel-glyph {{
+    transform: scale(1.18);
+}}
+label.kc-channel-name.kc-beside-glyph {{
+    transition: opacity {back} ease, transform {back} {spring};
+}}
+.kc-channel:hover label.kc-channel-name.kc-beside-glyph {{
+    transform: translateX(3px);
+}}
 .kc-rail-button:active > .kc-rail-face {{
     transform: none;
 }}

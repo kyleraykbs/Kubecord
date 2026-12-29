@@ -142,6 +142,7 @@
 //! - `chat-extras`: the Chat features: linked-message previews, reactors'
 //!   faces beside reactions, a voice message's Download button;
 //!   `chat-reactors` also shows who reacted (`<screenshot>.menu.png`),
+//!   `reaction-stays` checks that a clicked one is not made anew,
 //!   `view-raw` a message's View Raw dialog.
 //! - `gif-rebuild`: two GIFs, their rows redrawn while a re-check waits,
 //!   then a third; with `RUST_LOG=kc_ui::animation=debug` every player
@@ -1017,7 +1018,7 @@ impl AppState {
                                     "channel_id": general.id, "message_id": message, "user_id": "3",
                                     "emoji": {"id": null, "name": "\u{1f44d}"}
                                 }));
-                                app.message_updated(general.id, message);
+                                app.reactions_updated(general.id, message);
                             }
                             "press" => {
                                 let button = gtk::Window::list_toplevels()
@@ -1291,7 +1292,7 @@ impl AppState {
                     }
                 });
             }
-            "chat-extras" | "chat-reactors" | "view-raw" => {
+            "chat-extras" | "chat-reactors" | "reaction-stays" | "view-raw" => {
                 // The Chat features: previews of linked messages (one
                 // loaded, one in a channel never loaded, which the demo
                 // cannot fetch, so it shows nothing), reactions with the
@@ -1348,6 +1349,51 @@ impl AppState {
                         channel_id: general_id,
                         message_id: Snowflake::new(reacted),
                     }),
+                    // Clicking a reaction others have too: it must stay the
+                    // same chip, only its number changing.
+                    "reaction-stays" => {
+                        let chips = |app: &Rc<AppState>| -> Vec<gtk::ToggleButton> {
+                            descendants::<gtk::ToggleButton>(&app.window.clone().upcast())
+                                .into_iter()
+                                .filter(|chip| chip.has_css_class("kc-reaction"))
+                                .collect()
+                        };
+                        let says = |chip: &gtk::ToggleButton| {
+                            descendants::<gtk::Label>(chip.upcast_ref())
+                                .iter()
+                                .find(|label| label.has_css_class("kc-reaction-count"))
+                                .map(|label| label.text().to_string())
+                        };
+                        let before = chips(&app);
+                        let react = |kind: &str, user: u64, emoji: &str| {
+                            store.apply(kind, &json!({"channel_id": general_id.to_string(), "message_id": reacted.to_string(),
+                                "user_id": user.to_string(), "emoji": {"id": null, "name": emoji}}));
+                            app.reactions_updated(general_id, Snowflake::new(reacted));
+                        };
+                        let mut faults = Vec::new();
+                        react("MESSAGE_REACTION_ADD", ME, "\u{1f389}");
+                        let after = chips(&app);
+                        if before.len() != 2 || before != after {
+                            faults.push("a reaction was made anew");
+                        }
+                        if !after.get(1).is_some_and(|chip| chip.is_active() && says(chip).as_deref() == Some("3")) {
+                            faults.push("ours was not counted");
+                        }
+                        react("MESSAGE_REACTION_REMOVE", ME, "\u{1f389}");
+                        react("MESSAGE_REACTION_ADD", ADA, "\u{1f525}");
+                        let after = chips(&app);
+                        if after.len() != 3 || after[..2] != before[..] || before[1].is_active() || says(&before[1]).as_deref() != Some("2") {
+                            faults.push("a new one did not come last, or ours did not go");
+                        }
+                        react("MESSAGE_REACTION_REMOVE", ADA, "\u{1f525}");
+                        if chips(&app) != before {
+                            faults.push("one nobody has any more stayed");
+                        }
+                        for fault in &faults {
+                            eprintln!("reaction-stays: FAULT {fault}");
+                        }
+                        eprintln!("reaction-stays: {}", if faults.is_empty() { "PASS" } else { "FAIL" });
+                    }
                     "chat-reactors" => {
                         let chip = descendants::<gtk::ToggleButton>(&app.window.clone().upcast())
                             .into_iter()

@@ -94,6 +94,22 @@ const CSS: &str = r#"
 .kc-call-length {
     margin-top: 8px;
 }
+/* Over an enlarged picture: there while the pointer is on it. */
+.kc-call-length.kc-over-picture {
+    margin-top: 6px;
+    padding: 3px 10px;
+    border-radius: 8px;
+    color: white;
+    background-color: alpha(black, 0.6);
+    opacity: 0;
+    transition: opacity 120ms ease;
+}
+.kc-tile:hover .kc-call-length.kc-over-picture {
+    opacity: 1;
+}
+.kc-over-picture .dim-label {
+    opacity: 1;
+}
 
 /* The call controls over a call you are in (shown while hovering it). */
 .kc-call-bar {
@@ -1420,14 +1436,16 @@ image.kc-thumbnail {
 }
 
 /* The incoming call card: a pulsing ring round the caller, and Discord's
-   red and green buttons. */
+   red and green buttons.
+   The rings are 49%, not quite round: of a full circle GTK 4.22 draws the
+   pieces over each other, which showed as four lines across it. */
 @keyframes kc-ring-pulse {
     from { box-shadow: 0 0 0 0 alpha(@success_bg_color, 0.7); }
     to { box-shadow: 0 0 0 18px alpha(@success_bg_color, 0); }
 }
 
 .kc-ringing {
-    border-radius: 9999px;
+    border-radius: 49%;
     animation: kc-ring-pulse 1.4s ease-out infinite;
 }
 
@@ -1450,7 +1468,7 @@ image.kc-thumbnail {
     100% { box-shadow: 0 0 0 11px alpha(@window_fg_color, 0), 0 0 0 20px alpha(@window_fg_color, 0); }
 }
 .kc-rung-pulse {
-    border-radius: 9999px;
+    border-radius: 49%;
     animation: kc-rung-pulse 1.5s ease-out infinite;
 }
 .kc-rung avatar {

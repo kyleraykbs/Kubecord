@@ -35,11 +35,19 @@ pub(crate) fn tile_avatar(width: i32, height: i32) -> i32 {
     by_height.min(by_width).clamp(48, TILE_AVATAR_MOST)
 }
 
-/// Keeps `avatar` sized to its tile as the tile is laid out. An overlay
+/// The same in a small tile under an enlarged one, where the picture is all
+/// there is to see: most of the height, 48 and up.
+fn mini_avatar(width: i32, height: i32) -> i32 {
+    let by_height = (f64::from(height) * 0.78) as i32;
+    by_height.min(width / 2).clamp(48, TILE_AVATAR_MOST)
+}
+
+/// Keeps `avatar` sized to its tile (`size` of its width and height) as the
+/// tile is laid out. An overlay
 /// asks where each overlaid child goes on every layout, which gives the
 /// tile's size without a callback every frame; the avatar is resized after
 /// that layout (resizing within it would lay it out again mid-way).
-fn grow_with_tile(tile: &gtk::Overlay, avatar: &libadwaita::Avatar) {
+fn grow_with_tile(tile: &gtk::Overlay, avatar: &libadwaita::Avatar, size: fn(i32, i32) -> i32) {
     let probe = gtk::Box::new(gtk::Orientation::Horizontal, 0);
     probe.set_can_target(false);
     tile.add_overlay(&probe);
@@ -48,7 +56,7 @@ fn grow_with_tile(tile: &gtk::Overlay, avatar: &libadwaita::Avatar) {
         if child == probe.upcast_ref::<gtk::Widget>()
             && let Some(avatar) = avatar.upgrade()
         {
-            let wanted = tile_avatar(tile.width(), tile.height());
+            let wanted = size(tile.width(), tile.height());
             if avatar.size() != wanted {
                 glib::idle_add_local_once(move || avatar.set_size(wanted));
             }
@@ -92,8 +100,18 @@ fn resize_faces(widget: &gtk::Widget, size: i32) {
 /// The most pictures side by side.
 const FACES_ACROSS: usize = 5;
 
-/// Size of a tile in the row under an enlarged one (16:9).
-const MINI_TILE: (i32, i32) = (176, 99);
+/// The least and the most a tile in the row under an enlarged one is high.
+const MINI_HEIGHT: (i32, i32) = (99, 240);
+
+/// How big each of `count` tiles in the row under an enlarged one is (16:9),
+/// in a call `room` wide and high: a quarter of the height, while they all
+/// fit side by side. Past that they stay at the least and the row scrolls.
+fn mini_tile(count: usize, room: (i32, i32)) -> (i32, i32) {
+    let count = count.max(1) as i32;
+    let across = (room.0 - tile_grid::SPACING * (count - 1)) / count;
+    let height = (room.1 / 4).min(across * 9 / 16).clamp(MINI_HEIGHT.0, MINI_HEIGHT.1);
+    (height * 16 / 9, height)
+}
 
 /// A camera or stream: account, person, and whether it is their stream.
 pub(crate) type VideoKey = (AccountId, Snowflake, bool);
@@ -119,6 +137,8 @@ pub(crate) struct Participant {
 pub(crate) struct DemoCall {
     people: Vec<Participant>,
     pub(crate) watching: Option<Snowflake>,
+    /// When it began, for the modes that show how long it has lasted.
+    start: Option<kc_state::CallStart>,
 }
 
 /// A video shown in a window of its own.
@@ -964,6 +984,8 @@ impl AppState {
             self.with_session(|session| session.store.read(|state| state.call_starts.get(&channel_id).copied()))
                 .flatten()
         });
+        let start = start.or_else(|| self.voice_demo.borrow().as_ref().and_then(|demo| demo.start));
+        let mut length = None;
         if let Some(start) = start {
             let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
             row.add_css_class("kc-call-length");
@@ -972,7 +994,7 @@ impl AppState {
             icon.add_css_class("dim-label");
             row.append(&icon);
             row.append(&crate::call_timer::label(start));
-            top.append(&row);
+            length = Some(row);
         }
 
         let guild_of_call = channel_id.and_then(|channel_id| {
@@ -1027,6 +1049,13 @@ impl AppState {
             self.place_call();
         }
 
+        // Over an enlarged picture (below), so that it takes no room from it
+        // and the row under it; else on top.
+        let over = focused.and(length.take_if(|_| !faces_only));
+        if let Some(length) = &length {
+            top.append(length);
+        }
+
         if faces_only {
             // In the middle of the whole view, not of what `top` leaves.
             let page = gtk::CenterBox::new();
@@ -1077,11 +1106,18 @@ impl AppState {
                 {
                     let stage =
                         self.call_tile(&call, person, *stream, Role::Stage(!others.is_empty()));
+                    if let (Some(length), Some(stage)) = (&over, stage.downcast_ref::<gtk::Overlay>()) {
+                        length.add_css_class("kc-over-picture");
+                        length.set_valign(gtk::Align::Start);
+                        stage.add_overlay(length);
+                    }
                     self.voice_view.append(&stage);
                 }
+                let area = self.voice_view.ancestor(gtk::ScrolledWindow::static_type());
+                let room = move || area.as_ref().map_or((0, 0), |area| (area.width(), area.height()));
                 let activities = channel_id
                     .map(|channel| {
-                        self.activity_tiles(channel, guild_of_call, joined, Some(MINI_TILE))
+                        self.activity_tiles(channel, guild_of_call, joined, Some(mini_tile(1, room())))
                     })
                     .unwrap_or_default();
                 if (!others.is_empty() || !activities.is_empty()) && !self.members_hidden.get() {
@@ -1096,7 +1132,33 @@ impl AppState {
                     let scroll = gtk::ScrolledWindow::new();
                     scroll.set_policy(gtk::PolicyType::Automatic, gtk::PolicyType::Never);
                     scroll.set_child(Some(&strip));
-                    self.voice_view.append(&scroll);
+                    // As big as the room allows, now and as it changes.
+                    let count = strip.observe_children().n_items() as usize;
+                    let resize = |strip: &gtk::Box, (width, height): (i32, i32)| {
+                        let mut child = strip.first_child();
+                        while let Some(tile) = child {
+                            tile.set_size_request(width, height);
+                            child = tile.next_sibling();
+                        }
+                    };
+                    let shown = Cell::new(mini_tile(count, room()));
+                    resize(&strip, shown.get());
+                    let probe = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+                    probe.set_can_target(false);
+                    let row = gtk::Overlay::new();
+                    row.set_child(Some(&scroll));
+                    row.add_overlay(&probe);
+                    let strip = strip.downgrade();
+                    row.connect_get_child_position(move |_, _| {
+                        let wanted = mini_tile(count, room());
+                        if shown.replace(wanted) != wanted
+                            && let Some(strip) = strip.upgrade()
+                        {
+                            glib::idle_add_local_once(move || resize(&strip, wanted));
+                        }
+                        None
+                    });
+                    self.voice_view.append(&row);
                 }
             }
             None => {
@@ -1206,8 +1268,8 @@ impl AppState {
             tile.add_css_class("kc-speaking");
         }
         match role {
-            Role::Grid | Role::Face(_) => {}
-            Role::Mini => tile.set_size_request(MINI_TILE.0, MINI_TILE.1),
+            // The row gives a small one its size.
+            Role::Grid | Role::Face(_) | Role::Mini => {}
             Role::Stage(_) => {
                 tile.set_hexpand(true);
                 tile.set_vexpand(true);
@@ -1217,7 +1279,7 @@ impl AppState {
 
         // -- what fills the tile -----------------------------------------
         let avatar_size = match role {
-            Role::Mini => 44,
+            Role::Mini => mini_avatar(0, 0),
             Role::Face(size) => size,
             _ => TILE_AVATAR,
         };
@@ -1249,8 +1311,10 @@ impl AppState {
                     .images
                     .avatar(avatar_size, &person.name, Some(&person.avatar));
                 // In the grid and on stage, as big as the tile allows.
-                if !matches!(role, Role::Mini | Role::Face(_)) {
-                    grow_with_tile(&tile, &avatar);
+                match role {
+                    Role::Face(_) => {}
+                    Role::Mini => grow_with_tile(&tile, &avatar, mini_avatar),
+                    _ => grow_with_tile(&tile, &avatar, tile_avatar),
                 }
                 if person.ringing {
                     // Round it, as the picture itself is grayed.
@@ -1347,7 +1411,7 @@ impl AppState {
         }
         let text = gtk::Label::new(Some(&person.name));
         text.set_ellipsize(gtk::pango::EllipsizeMode::End);
-        text.set_max_width_chars(if role == Role::Mini { 12 } else { 28 });
+        text.set_max_width_chars(28);
         name.append(&text);
         if !is_stream {
             if person.muted {
@@ -1833,8 +1897,9 @@ impl AppState {
 
     /// Development aid (`KUBECORD_VIDEO_DEMO`): a made-up call with
     /// locally generated video, to check the layout without a real one.
-    /// The value picks the state: `grid`, `focus`, `hidden` (focused, with
-    /// the others hidden), `popout`, `info` and `info-grid` (information
+    /// The value picks the state: `grid`, `focus`, `focus-two` (a call of
+    /// two, one of them seen as their picture), `hidden` (focused, with the
+    /// others hidden), `popout`, `info` and `info-grid` (information
     /// panels showing), or `sequence` (watch a stream, enlarge a camera,
     /// then put it back).
     pub(crate) fn show_video_demo(self: &Rc<Self>, mode: &str) {
@@ -1851,7 +1916,8 @@ impl AppState {
             is_self: id == 2,
             ringing: false,
         };
-        let people = vec![
+        let two = mode == "focus-two";
+        let mut people = vec![
             person(1, "kyleraykbs", true),
             person(2, "Lambda Ignition", true),
             person(3, "lain", false),
@@ -1860,7 +1926,12 @@ impl AppState {
             person(6, "Delta", false),
         ];
         // Streams from the first two, cameras from the first three.
-        let keys = [(1, true), (2, true), (1, false), (2, false), (3, false)];
+        let mut keys = vec![(1, true), (2, true), (1, false), (2, false), (3, false)];
+        if two {
+            people.truncate(2);
+            people[1].streaming = false;
+            keys = vec![(1, true), (1, false)];
+        }
         let mut feeds = Vec::new();
         for (id, stream) in keys {
             let feed = std::sync::Arc::new(kc_media::decode::VideoFeed::default());
@@ -1907,6 +1978,7 @@ impl AppState {
             people,
             // The demo's own user is 1: a stream in its own window is another's.
             watching: Some(Snowflake::new(if mode == "popout" { 2 } else { 1 })),
+            start: two.then(|| kc_state::CallStart { at: kc_state::time::unix_millis_now() - 360_000, exact: true }),
         });
         self.stack.set_visible_child_name("chat");
         self.set_call_layout(CallLayout::Only);
@@ -1921,7 +1993,7 @@ impl AppState {
         let stream = (Snowflake::new(if mode == "popout" { 2 } else { 1 }), true);
         let camera = (Snowflake::new(3), false);
         match mode {
-            "focus" => self.focused_video.set(Some(stream)),
+            "focus" | "focus-two" => self.focused_video.set(Some(stream)),
             // Information panels: on the enlarged stream, or on grid tiles.
             "info" => {
                 self.focused_video.set(Some(stream));
@@ -2232,6 +2304,12 @@ mod tile_avatar_tests {
     fn call_pictures_grow_with_the_room() {
         // A small room leaves them as they were.
         assert_eq!(face_size(2, (500, 250)), 112);
+        // The row under a stream: a quarter of the height, while they fit.
+        assert_eq!(mini_tile(2, (1050, 800)), (355, 200));
+        assert_eq!(mini_tile(2, (0, 0)), (176, 99));
+        assert_eq!(mini_tile(20, (1050, 800)), (176, 99));
+        assert!(mini_tile(4, (1050, 800)).0 * 4 + 24 <= 1050);
+        assert_eq!(mini_avatar(355, 200), 156);
         assert_eq!(face_size(2, (0, 0)), 112);
         // A large one does not, up to what the picture has.
         assert_eq!(face_size(2, (1050, 796)), 238);

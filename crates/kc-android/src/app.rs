@@ -976,7 +976,9 @@ impl Shared {
                     changed::LISTS
                 }
             }
-            StoreEvent::MessageUpdated { channel_id, .. } | StoreEvent::MessageDeleted { channel_id, .. } => {
+            StoreEvent::MessageUpdated { channel_id, .. }
+            | StoreEvent::ReactionsUpdated { channel_id, .. }
+            | StoreEvent::MessageDeleted { channel_id, .. } => {
                 if let StoreEvent::MessageDeleted { message_id, .. } = event
                     && self.lock().notified.contains(&channel_id)
                 {

@@ -284,6 +284,11 @@ pub enum StoreEvent {
         channel_id: Snowflake,
         message_id: Snowflake,
     },
+    /// Only the message's reactions changed.
+    ReactionsUpdated {
+        channel_id: Snowflake,
+        message_id: Snowflake,
+    },
     MessageDeleted {
         channel_id: Snowflake,
         message_id: Snowflake,
@@ -1770,7 +1775,7 @@ impl State {
             }
         });
         if updated {
-            events.push(StoreEvent::MessageUpdated {
+            events.push(StoreEvent::ReactionsUpdated {
                 channel_id,
                 message_id,
             });
@@ -1795,7 +1800,7 @@ impl State {
                 None => message.reactions.clear(),
             })
         {
-            events.push(StoreEvent::MessageUpdated {
+            events.push(StoreEvent::ReactionsUpdated {
                 channel_id,
                 message_id,
             });

@@ -119,7 +119,7 @@ impl AppState {
             emoji: emoji.to_owned(),
             burst: reaction.burst_only(),
         };
-        let (channel_id, count) = (message.channel_id, reaction.count);
+        let channel_id = message.channel_id;
         let name = reaction.emoji.name.clone().unwrap_or_default();
         let emoji_id = reaction.emoji.id;
         quiet_children(content.upcast_ref());
@@ -131,23 +131,17 @@ impl AppState {
             content.append(&faces);
             faces
         });
-        if let Some(faces) = &faces {
-            match known(&key, count) {
-                Some((users, current)) => {
-                    self.fill_faces(faces, &users);
-                    if !current {
-                        self.queue_reactors(key.clone(), channel_id, count, chip, faces);
-                    }
-                }
-                None => self.queue_reactors(key.clone(), channel_id, count, chip, faces),
-            }
-        }
+        self.refresh_faces(chip, faces.as_ref(), message, reaction, emoji);
 
         chip.set_has_tooltip(true);
         let app = Rc::downgrade(self);
         let faces = faces.map(|faces| faces.downgrade());
         chip.connect_query_tooltip(move |chip, _, _, _, tooltip| {
             let Some(app) = app.upgrade() else {
+                return false;
+            };
+            // The number as it is now: the chip stays when it changes.
+            let Some(count) = shown_count(chip) else {
                 return false;
             };
             let found = known(&key, count);
@@ -157,6 +151,31 @@ impl AppState {
             tooltip.set_custom(Some(&app.reactors_panel(emoji_id, &name, channel_id, count, found.map(|(users, _)| users))));
             true
         });
+    }
+
+    /// The faces inside a reaction, for its number now; with none known
+    /// for it, they are asked for (and those from before stay till then).
+    pub(crate) fn refresh_faces(
+        self: &Rc<Self>,
+        chip: &gtk::ToggleButton,
+        faces: Option<&gtk::Box>,
+        message: &Message,
+        reaction: &Reaction,
+        emoji: &str,
+    ) {
+        let (Some(faces), Some((account, _, _))) = (faces, self.active()) else {
+            return;
+        };
+        let key =
+            Key { account, message_id: message.id, emoji: emoji.to_owned(), burst: reaction.burst_only() };
+        let found = known(&key, reaction.count);
+        let current = found.as_ref().is_some_and(|(_, current)| *current);
+        if let Some((users, _)) = found {
+            self.fill_faces(faces, &users);
+        }
+        if !current {
+            self.queue_reactors(key, message.channel_id, reaction.count, chip, faces);
+        }
     }
 
     /// The tooltip: the emoji's name, then each reactor, "and N more".
@@ -420,6 +439,18 @@ impl AppState {
 pub(crate) fn demo_seed(account: AccountId, message_id: Snowflake, emoji: &str, count: u32, users: Vec<User>) {
     let key = Key { account, message_id, emoji: emoji.to_owned(), burst: false };
     KNOWN.with_borrow_mut(|known| known.insert(key, Reactors { count, users }));
+}
+
+/// The number a reaction shows.
+fn shown_count(chip: &gtk::ToggleButton) -> Option<u32> {
+    let mut child = chip.child()?.first_child();
+    while let Some(widget) = child {
+        if widget.has_css_class("kc-reaction-count") {
+            return widget.downcast::<gtk::Label>().ok()?.text().parse().ok();
+        }
+        child = widget.next_sibling();
+    }
+    None
 }
 
 /// Takes the tooltips off everything in a reaction chip, so the whole chip

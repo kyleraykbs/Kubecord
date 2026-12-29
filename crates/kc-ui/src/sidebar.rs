@@ -1193,8 +1193,10 @@ impl AppState {
         if channel.kind.is_thread() {
             content.set_margin_start(18);
         }
-        content.append(&channel_glyph(channel));
-        let name = label(&channel.display_name(), &["kc-channel-name"]);
+        let glyph = channel_glyph(channel);
+        glyph.add_css_class("kc-channel-glyph");
+        content.append(&glyph);
+        let name = label(&channel.display_name(), &["kc-channel-name", "kc-beside-glyph"]);
         name.set_hexpand(true);
         content.append(&name);
         if let Some(start) = row.call {
