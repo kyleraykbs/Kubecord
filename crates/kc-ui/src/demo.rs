@@ -2696,6 +2696,39 @@ impl AppState {
             "narrow" => self.demo_narrow(&store, GENERAL, DM),
             "rail-folder" => self.demo_rail_folder(&store),
             "rail-hover" => self.demo_rail_hover(&store),
+            // Opens the account menu and leaves it open.
+            "account-menu" => {
+                let popover = self.account_popover.clone();
+                self.render_account_controls();
+                let app = Rc::downgrade(self);
+                glib::spawn_future_local(async move {
+                    glib::timeout_future(std::time::Duration::from_secs(4)).await;
+                    popover.popup();
+                    glib::timeout_future(std::time::Duration::from_secs(1)).await;
+                    let row = |app: &Rc<Self>| app.account_popover_box.first_child();
+                    let Some(app) = app.upgrade() else { return };
+                    let before = row(&app);
+                    app.render_account_controls();
+                    eprintln!("demo: account-menu: {} high, {} when it says the same", popover.height(),
+                        if before.is_some() && before == row(&app) { "kept" } else { "FAULT: made anew" });
+                    if let Ok(path) = std::env::var("KUBECORD_SCREENSHOT") {
+                        let _ = crate::app::save_window_png(&popover, std::path::Path::new(&format!("{path}.menu.png")));
+                    }
+                });
+            }
+            // Three ways to go down, for what the log says then.
+            "crash" => {
+                glib::timeout_add_local_once(std::time::Duration::from_secs(2), || {
+                    // SAFETY: none; it is meant to fail.
+                    unsafe { std::ptr::write_volatile(std::hint::black_box(8) as *mut u32, 1) };
+                });
+            }
+            "abort" => {
+                glib::timeout_add_local_once(std::time::Duration::from_secs(2), || std::process::abort());
+            }
+            "library-error" => {
+                glib::timeout_add_local_once(std::time::Duration::from_secs(2), || glib::g_error!("Demo", "a library gives up"));
+            }
             "members-scroll" => {
                 if let Some(general) = channel(GENERAL) {
                     self.open_channel(general);

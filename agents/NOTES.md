@@ -2139,3 +2139,32 @@ From one run's log of 2026-12-25/26 (it filled its 20 MB in a day, 124,812 of it
 - Rows are read again at the start of each search, so hidden ones (Border Fix on Windows, an account's own) are left out as they are then.
 - An option of a feature that is off cannot be opened without switching it on: the feature's row is shown instead.
 - Demos: `find-setting`, `find-setting-pick` (`KUBECORD_FIND`, `KUBECORD_FIND_FROM`), `find-setting-time`; `find-setting-check` is also a test (`every_setting_is_found`): every row of every page, every synonym, one pick per place, and the keys.
+
+## Loading rings, new messages, and what a tester found on Windows (2026-12-28)
+
+- `images.rs::loader_over` puts a ring over a picture until it is in, only
+  after a moment. Not over the full-size viewer: the preview shows there.
+- `new_messages.rs`: the red "NEW" line (on the date's line when both fall
+  together) and the bar with "Mark As Read". Where they start is noted before
+  the channel is acked, and forgotten with an own message.
+- A stream in a window of its own has the stream's menu (`anchor_popover`:
+  a popover must belong to the window that was clicked).
+- `links::same_link` compares without the query string, so text after a link
+  passed for part of it: "link, blank line, words" lost its words. Text with
+  a space in it is no link.
+- Discord sends no still with a linked upload (`video` embed with only a
+  video), but the media host makes one: `format=webp` on
+  `media.discordapp.net`.
+- `crashes.rs` (Windows) writes faults and aborts into the log, as library
+  and offset. `llvm-symbolizer --obj=kubecord.exe 0x140000000+offset` with
+  the very build names the function: keep the released `kubecord.exe`.
+  GLib's messages go there too. `std::process::abort` cannot be caught; a
+  panic is told of before it. Demos: `crash`, `abort`, `library-error`.
+  A log without "Kubecord closes" at its end was cut short. Windows' own
+  reports are switched off on some computers: finding none says nothing.
+- For a new title Windows draws its title bar over GTK's by itself
+  (`title-without-a-bar.patch`). GTK passes on even the same title again.
+- GTK looks what is under a resting pointer after a layout, but outside
+  Wayland only with the next event; `feel_for_pointer` asks for the
+  `FLUSH_EVENTS` phase. Demo `rail-hover`, with xdotool or under Wine.
+- Square window buttons on Windows; `KUBECORD_SQUARE_BUTTONS=1` elsewhere.

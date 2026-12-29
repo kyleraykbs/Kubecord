@@ -70,7 +70,7 @@ mod leaks;
 mod narrow;
 mod link_tracking;
 mod live;
-#[cfg(all(target_os = "linux", target_env = "gnu"))]
+#[cfg(any(windows, all(target_os = "linux", target_env = "gnu")))]
 mod library_messages;
 #[cfg(all(target_os = "linux", target_env = "gnu"))]
 mod stuck;

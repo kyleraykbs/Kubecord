@@ -598,13 +598,18 @@ impl AppState {
     }
 
     /// What was made anew under a resting pointer does not know of it until
-    /// it moves. GTK looks again when the whole window is laid out.
+    /// it moves. GTK means to look again once the window is laid out, but
+    /// without Wayland's frame signals waits for the next event to do it.
     fn feel_for_pointer(&self) {
         let window = self.window.downgrade();
         glib::spawn_future_local(async move {
             crate::stalls::after_a_frame().await;
             if let Some(window) = window.upgrade() {
                 window.queue_allocate();
+            }
+            crate::stalls::after_a_frame().await;
+            if let Some(clock) = window.upgrade().and_then(|window| window.frame_clock()) {
+                clock.request_phase(gtk::gdk::FrameClockPhase::FLUSH_EVENTS);
             }
         });
     }
