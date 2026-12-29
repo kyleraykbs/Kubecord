@@ -25,8 +25,17 @@ const DEPTH: usize = 40;
 const SIGABRT: i32 = 22;
 
 /// Ends of the program that may never reach the filter for unhandled faults:
-/// there is no stack left for it, or Windows ends the program itself.
-const NEVER_HANDLED: [u32; 2] = [0xC000_00FD /* stack overflow */, 0xC000_0374 /* damaged heap */];
+/// there is no stack left for it, it cannot be found, or Windows ends the
+/// program itself.
+const NEVER_HANDLED: [u32; 6] = [
+    0xC000_00FD, // stack overflow
+    0xC000_0374, // damaged heap
+    // The way back up the stack is lost: the filter is found by it.
+    0xC000_00FF, // bad function table
+    0xC000_0028, // bad stack
+    0xC000_0029, // invalid unwind target
+    0xC000_0026, // invalid disposition
+];
 
 /// Stack kept for telling of its overflow, in bytes.
 const KEPT_STACK: u32 = 128 * 1024;

@@ -1,0 +1,112 @@
+A drag of ours was let go of once too often when it ended: the data object has
+no reference of its own (as the comment there says), but one was dropped. The
+drag was freed while its card was still gliding back, which crashed; and after
+any drag, freed memory was written to. The card is hidden when it is back, too,
+instead of only with the drag. And a drag ends when no button is down any more,
+also when the release did not come to GTK: it went on for good otherwise, with
+its card left on the screen.
+
+--- a/gdk/win32/gdkdrag-win32.c
++++ b/gdk/win32/gdkdrag-win32.c
+@@ -200,6 +200,7 @@
+ #include "gdk/gdkdragprivate.h"
+ #include "gdkwin32dnd-private.h"
+ #include "gdkdisplay-win32.h"
++#include "gdkdevicemanager-win32.h"
+ #include "gdkdevice-win32.h"
+ #include "gdkdeviceprivate.h"
+ #include "gdkhdataoutputstream-win32.h"
+@@ -243,6 +244,12 @@
+    * Will be INVALID_HANDLE_VALUE (not NULL!) when unset.
+    */
+   HWND                            dest_window_handle;
++
++  /* Whether a mouse button was down since the drag began, and since when
++   * (monotonic time) none is; 0 while one is.
++   */
++  gboolean                        button_seen;
++  gint64                          released_at;
+ } source_drag_context;
+ 
+ typedef struct {
+@@ -532,7 +539,7 @@
+    * by nullifying the drag pointer (it doesn't hold
+    * a reference, so no unreffing).
+    */
+-  g_clear_object (&ddd->src_object->drag);
++  ddd->src_object->drag = NULL;
+ 
+   IDropSource_Release (&ddd->src_context->ids);
+   IDataObject_Release (&ddd->src_object->ido);
+@@ -1026,6 +1033,35 @@
+   return ref_count;
+ }
+ 
++/* How long no button is down before a drag GTK has not ended is ended. */
++#define LOST_RELEASE_TIME (300 * 1000)
++
++/* Whether the button was let go of a while ago without GTK hearing of it:
++ * the release can go elsewhere (outside our windows for one), and the drag
++ * then lasted until the end of the program, its card left on the screen.
++ * One by touch or pen may show no button at all, and is left alone.
++ */
++static gboolean
++release_was_lost (source_drag_context *ctx)
++{
++  if ((GetAsyncKeyState (VK_LBUTTON) & 0x8000) ||
++      (GetAsyncKeyState (VK_RBUTTON) & 0x8000) ||
++      (GetAsyncKeyState (VK_MBUTTON) & 0x8000))
++    {
++      ctx->button_seen = TRUE;
++      ctx->released_at = 0;
++      return FALSE;
++    }
++
++  if (!ctx->button_seen)
++    return FALSE;
++
++  if (ctx->released_at == 0)
++    ctx->released_at = g_get_monotonic_time ();
++
++  return g_get_monotonic_time () - ctx->released_at > LOST_RELEASE_TIME;
++}
++
+ /* NOTE: This method is called continuously, even if nothing is
+  * happening, as long as the drag operation is in progress.
+  * It is OK to return a "safe" value (S_OK, to keep the drag
+@@ -1061,6 +1097,11 @@
+       GDK_NOTE (DND, g_print ("DRAGDROP_S_CANCEL\n"));
+       return DRAGDROP_S_CANCEL;
+     }
++  else if (release_was_lost (ctx))
++    {
++      GDK_NOTE (DND, g_print ("DRAGDROP_S_CANCEL (no button is down)\n"));
++      return DRAGDROP_S_CANCEL;
++    }
+   else
+     {
+       GDK_NOTE (DND, g_print ("S_OK\n"));
+@@ -1594,6 +1635,10 @@
+   result->scale = drag_win32->scale;
+   result->util_data.state = GDK_WIN32_DND_PENDING; /* Implicit */
+   result->dest_window_handle = INVALID_HANDLE_VALUE;
++  /* A mouse's button may be up again by the time the drag begins; what a pen
++   * or a finger does is not seen in the buttons.
++   */
++  result->button_seen = !GDK_WIN32_DISPLAY (gdk_drag_get_display (drag))->device_manager->pen_touch_input;
+ 
+   g_object_unref (surface);
+ 
+@@ -1890,7 +1935,11 @@
+   f = (current_time - anim->start_time) / (double) ANIM_TIME;
+ 
+   if (f >= 1.0)
+-    return G_SOURCE_REMOVE;
++    {
++      /* Not left to whoever lets go of the drag last. */
++      gdk_surface_hide (drag->drag_surface);
++      return G_SOURCE_REMOVE;
++    }
+ 
+   t = ease_out_cubic (f);
+ 

@@ -205,6 +205,7 @@ let
       ./gtk/native-frame.patch
       ./gtk/title-without-a-bar.patch
       ./gtk/title-and-pointer.patch
+      ./gtk/drag-let-go-once.patch
       ./gtk/time-the-swap.patch
       ../gtk/hover-stays.patch
     ];
