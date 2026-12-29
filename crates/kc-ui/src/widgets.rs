@@ -107,13 +107,44 @@ const PAINT_FALLBACK: std::time::Duration = std::time::Duration::from_millis(150
 pub(crate) const LIST_FIRST: usize = 5;
 pub(crate) const LIST_MORE: usize = 5;
 
+const ROOM: &str = "kc-room-left";
+
+/// Keeps room at the end of `list` for the `missing` rows still to be made,
+/// each as high as `row`. Without it the list ends where its rows do: a flick
+/// ran into that end, and GTK drops the momentum when more rows then move it.
+pub(crate) fn leave_room(list: &gtk::Box, row: Option<&gtk::Widget>, missing: usize) {
+    let room = list.last_child().filter(|last| last.has_css_class(ROOM));
+    let Some(row) = row.filter(|_| missing > 0) else {
+        if let Some(room) = room {
+            list.remove(&room);
+        }
+        return;
+    };
+    let room = room.unwrap_or_else(|| {
+        let room = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        room.add_css_class(ROOM);
+        room.set_can_target(false);
+        list.append(&room);
+        room.upcast()
+    });
+    let height = row.measure(gtk::Orientation::Vertical, -1).1 + list.spacing();
+    room.set_height_request(height.saturating_mul(missing as i32));
+}
+
+/// How high the room is that [`leave_room`] keeps in `list`.
+pub(crate) fn room_left(list: &gtk::Box) -> f64 {
+    let room = list.last_child().filter(|last| last.has_css_class(ROOM));
+    room.map_or(0.0, |room| room.height_request().into())
+}
+
 /// Calls `more` (between frames) whenever `scroll` is within a screenful and
-/// a half of its end. `more` adds rows if the list has any left.
-pub(crate) fn near_the_end(scroll: &gtk::ScrolledWindow, more: impl Fn() + 'static) {
+/// a half of the end of its rows, `room` of its height being kept for others.
+/// `more` adds rows if the list has any left.
+pub(crate) fn near_the_end(scroll: &gtk::ScrolledWindow, room: impl Fn() -> f64 + Clone + 'static, more: impl Fn() + 'static) {
     let more = Rc::new(more);
     let queued = Rc::new(std::cell::Cell::new(false));
     let look = move |adjustment: &gtk::Adjustment| {
-        let left = adjustment.upper() - adjustment.value() - adjustment.page_size();
+        let left = adjustment.upper() - room() - adjustment.value() - adjustment.page_size();
         if adjustment.page_size() <= 0.0 || left > adjustment.page_size() * 1.5 || queued.replace(true) {
             return;
         }
@@ -796,7 +827,7 @@ mod click_feedback_tests {
             let window = gtk::Window::builder().default_width(200).default_height(1000).child(&scroll).build();
             let shown = Rc::new(Cell::new(10));
             let (rows, limit) = (list.clone(), shown.clone());
-            near_the_end(&scroll, move || {
+            near_the_end(&scroll, || 0.0, move || {
                 if limit.get() < total {
                     limit.set(limit.get() + 10);
                     fill(&rows, &limit, total);

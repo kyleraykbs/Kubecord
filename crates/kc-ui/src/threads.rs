@@ -373,7 +373,7 @@ impl AppState {
                 }
             }
         };
-        crate::widgets::near_the_end(&list.scroll, with(|app, list| app.more_threads(list)));
+        crate::widgets::near_the_end(&list.scroll, || 0.0, with(|app, list| app.more_threads(list)));
         let make = with(|app, list| {
             if list.forum {
                 app.new_post_dialog(list.parent);

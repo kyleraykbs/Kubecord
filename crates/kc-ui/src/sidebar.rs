@@ -247,8 +247,18 @@ impl AppState {
         // until then.
         if let (Some(adjustment), Some(value)) = (adjustment, kept) {
             adjustment.set_value(value);
+            // Only where the height did cut it short: put back at any other
+            // time it went against whoever scrolls meanwhile.
+            let cut = Rc::new(std::cell::Cell::new(adjustment.value() < value));
+            let seen = cut.clone();
+            let handler = adjustment.connect_changed(move |adjustment| {
+                if adjustment.upper() - adjustment.page_size() < value {
+                    seen.set(true);
+                }
+            });
             glib::idle_add_local_once(move || {
-                if adjustment.value() != value {
+                adjustment.disconnect(handler);
+                if cut.get() && adjustment.value() < value {
                     adjustment.set_value(value);
                 }
             });
@@ -412,6 +422,7 @@ impl AppState {
         if self.channels_fingerprint.get().is_some() && self.update_dm_rows(above, &mut pinned, &mut rows, selected) {
             self.channels_fingerprint.set(Some(fingerprint));
             self.select_dm(selected);
+            self.leave_room_for_dms();
             return;
         }
         self.channels_fingerprint.set(Some(fingerprint));
@@ -520,6 +531,14 @@ impl AppState {
             crate::motion::arrive(&item, "kc-arrive-row");
             self.channel_box.append(&item);
         }
+        self.leave_room_for_dms();
+    }
+
+    /// The DM list is as high from the start as with all its rows.
+    fn leave_room_for_dms(&self) {
+        let list = self.dm_rows.borrow();
+        let row = list.rows.values().next().map(|(_, row, _)| row.clone().upcast());
+        crate::widgets::leave_room(&self.channel_box, row.as_ref(), list.total.saturating_sub(list.limit));
     }
 
     /// The DM list was scrolled near its end: more rows, if it has more.
@@ -532,7 +551,10 @@ impl AppState {
             }
             list.limit += crate::widgets::LIST_MORE;
         }
-        self.render_channels();
+        // Not `render_channels`, which puts the scroll back where it was.
+        let selected = self.with_session(|session| session.selected_channel).flatten();
+        self.render_dm_list(selected, false);
+        crate::widgets::has_more_rows(&self.channel_box);
     }
 
     /// One DM's row: avatar with status, name and status line, mention

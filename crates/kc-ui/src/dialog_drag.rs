@@ -5,10 +5,13 @@
 //! same, so dragging any blank space there moved the window, a double click
 //! maximized it and a right click opened the window's menu. Here they only
 //! do so where the window's own title bar is.
+//!
+//! A click on the dimmed rest closes the dialog, as its × does.
 
 use gtk::glib;
 use gtk::prelude::*;
 use libadwaita as adw;
+use libadwaita::prelude::*;
 
 /// Watches every window of the program, those to come too.
 pub(crate) fn install() {
@@ -26,9 +29,23 @@ pub(crate) fn install() {
     std::mem::forget(windows);
 }
 
+const NAME: &str = "kc-dialog-drag";
+
 fn watch(window: &gtk::Window) {
-    const NAME: &str = "kc-dialog-drag";
-    let watched = window.observe_controllers().iter::<glib::Object>().flatten().any(|controller| {
+    watch_presses(window.upcast_ref());
+    // While a dialog is open the presses go to it alone.
+    if window.find_property("visible-dialog").is_some() {
+        window.connect_notify_local(Some("visible-dialog"), |window, _| {
+            if let Some(dialog) = window.property::<Option<adw::Dialog>>("visible-dialog") {
+                watch_presses(dialog.upcast_ref());
+            }
+        });
+    }
+}
+
+/// `widget` is a window or a dialog in one.
+fn watch_presses(widget: &gtk::Widget) {
+    let watched = widget.observe_controllers().iter::<glib::Object>().flatten().any(|controller| {
         controller.downcast_ref::<gtk::EventController>().and_then(|controller| controller.name()).as_deref()
             == Some(NAME)
     });
@@ -40,8 +57,10 @@ fn watch(window: &gtk::Window) {
     presses.set_name(Some(NAME));
     presses.set_button(0);
     presses.set_propagation_phase(gtk::PropagationPhase::Capture);
-    presses.connect_pressed(|gesture, _, x, y| {
-        let Some(window) = gesture.widget().and_downcast::<gtk::Window>() else { return };
+    let began = std::rc::Rc::new(std::cell::RefCell::new(None::<glib::WeakRef<adw::Dialog>>));
+    let at = began.clone();
+    presses.connect_pressed(move |gesture, _, x, y| {
+        let Some((window, x, y)) = in_window(gesture, x, y) else { return };
         // A popover's own surface has its own coordinates.
         let elsewhere = gesture
             .current_event()
@@ -50,8 +69,29 @@ fn watch(window: &gtk::Window) {
         if !elsewhere {
             pressed(&window, x, y);
         }
+        let around = (!elsewhere && gesture.current_button() == gtk::gdk::BUTTON_PRIMARY)
+            .then(|| dialog_around(&window, x, y))
+            .flatten();
+        began.replace(around.map(|dialog| dialog.downgrade()));
     });
-    window.add_controller(presses);
+    // Pressed and let go there: not a selection dragged out of the dialog.
+    presses.connect_released(move |gesture, _, x, y| {
+        let Some(dialog) = at.take().and_then(|dialog| dialog.upgrade()) else { return };
+        let Some((window, x, y)) = in_window(gesture, x, y) else { return };
+        if dialog_around(&window, x, y).as_ref() == Some(&dialog) {
+            dialog.close();
+        }
+    });
+    widget.add_controller(presses);
+}
+
+/// The window a gesture's widget is (in), and where a place in that widget is
+/// in the window.
+fn in_window(gesture: &gtk::GestureClick, x: f64, y: f64) -> Option<(gtk::Window, f64, f64)> {
+    let widget = gesture.widget()?;
+    let window = widget.root().and_downcast::<gtk::Window>()?;
+    let at = widget.compute_point(&window, &gtk::graphene::Point::new(x as f32, y as f32))?;
+    Some((window, at.x().into(), at.y().into()))
 }
 
 /// Lets the handles at a place move the window, or not. There may be
@@ -71,6 +111,18 @@ fn pressed(window: &gtk::Window, x: f64, y: f64) {
     for controller in handles.iter().flat_map(own_gestures) {
         controller.set_propagation_phase(phase);
     }
+}
+
+/// The dialog whose dimmed surroundings are at a place, under the window's
+/// title bar (which goes on moving the window).
+fn dialog_around(window: &gtk::Window, x: f64, y: f64) -> Option<adw::Dialog> {
+    if y < title_bar_bottom(window.upcast_ref()).unwrap_or(0.0) {
+        return None;
+    }
+    let at = window.pick(x, y, gtk::PickFlags::DEFAULT)?;
+    // A sheet at the bottom (a narrow window) closes by itself.
+    let around = at.css_name() == "dimming" && at.parent()?.type_().name() == "AdwFloatingSheet";
+    up_from(Some(at).filter(|_| around)).find_map(|widget| widget.downcast().ok())
 }
 
 /// A widget and all it is in.
@@ -117,7 +169,6 @@ fn title_bar_bottom(window: &gtk::Widget) -> Option<f64> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use libadwaita::prelude::*;
 
     fn phases(handle: &gtk::Widget) -> Vec<gtk::PropagationPhase> {
         own_gestures(handle).iter().map(|controller| controller.propagation_phase()).collect()
@@ -178,6 +229,11 @@ mod tests {
             .expect("the window is watched");
         let press = |x: f64, y: f64| gesture.emit_by_name::<()>("pressed", &[&1i32, &x, &y]);
 
+        let watched = dialog.observe_controllers().iter::<glib::Object>().flatten().any(|controller| {
+            controller.downcast_ref::<gtk::EventController>().and_then(|own| own.name()).as_deref() == Some(NAME)
+        });
+        assert!(watched, "the dialog gets the presses while it is open");
+
         let bottom = title_bar_bottom(root).expect("the window has a title bar");
         assert!((30.0..80.0).contains(&bottom), "{bottom}");
         let all = handles(root);
@@ -199,6 +255,11 @@ mod tests {
         press(20.0, bottom / 2.0);
         assert_eq!(phases(dimming), [gtk::PropagationPhase::Bubble; 2], "over the title bar");
         assert_eq!(phases(own), [gtk::PropagationPhase::Bubble; 2], "the title bar itself");
+        // What a click there closes.
+        assert_eq!(dialog_around(&window, 20.0, 600.0).as_ref(), Some(&dialog), "beside it");
+        let (x, y) = middle(face.upcast_ref(), root);
+        assert_eq!(dialog_around(&window, x, y), None, "in it");
+        assert_eq!(dialog_around(&window, 20.0, bottom / 2.0), None, "on the title bar");
         window.destroy();
     }
 }

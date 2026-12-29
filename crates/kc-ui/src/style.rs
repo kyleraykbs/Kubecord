@@ -1531,6 +1531,17 @@ button.kc-ring-button:active {
     opacity: 0.55;
 }
 
+/* A message is not typed in: no text cursor stays where it was clicked. */
+.kc-message-text {
+    caret-color: transparent;
+}
+label.kc-message-text {
+    /* Changes nothing (it is always on), but something has to be set here: a
+       label whose style sets nothing writes a selection's highlight into its
+       own markup, where it stays for good (GTK 4.24). */
+    font-feature-settings: "kern" 1;
+}
+
 .kc-shader-bar {
     background-color: mix(@window_bg_color, @window_fg_color, 0.16);
     border-radius: 0 0 12px 12px;

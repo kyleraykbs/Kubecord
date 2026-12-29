@@ -637,14 +637,16 @@ impl AppState {
         self.connect_call_page();
         crate::paint_watch::install(&self.window);
         for (list, more) in [
-            (self.channel_box.upcast_ref::<gtk::Widget>(), Self::more_dms as fn(&Rc<Self>)),
-            (self.friends_box.upcast_ref(), Self::more_friends),
+            (&self.channel_box, Self::more_dms as fn(&Rc<Self>)),
+            (&self.friends_box, Self::more_friends),
         ] {
             let Some(scroll) = list.ancestor(gtk::ScrolledWindow::static_type()).and_downcast::<gtk::ScrolledWindow>() else {
                 continue;
             };
             let app = Rc::downgrade(self);
-            crate::widgets::near_the_end(&scroll, move || {
+            let rows = list.downgrade();
+            let room = move || rows.upgrade().map_or(0.0, |rows| crate::widgets::room_left(&rows));
+            crate::widgets::near_the_end(&scroll, room, move || {
                 if let Some(app) = app.upgrade() {
                     more(&app);
                 }

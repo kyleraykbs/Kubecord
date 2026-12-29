@@ -61,6 +61,7 @@ mod features_page;
 mod fitted;
 mod emoji_list;
 mod emoji_usage;
+mod fling_audit;
 mod friends;
 mod gif_favorites;
 mod group_dm;

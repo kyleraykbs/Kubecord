@@ -2911,6 +2911,7 @@ impl AppState {
             }
             // `dm-open`: times opening DMs (see `scroll_audit`).
             "dm-open" => self.dm_open_timings(&store),
+            "fling" => self.demo_fling(&store),
             // `long-lists`: see `long_lists`.
             "long-lists" => self.long_lists(&store),
             // `call-typing`: a call comes in while a message is being typed,

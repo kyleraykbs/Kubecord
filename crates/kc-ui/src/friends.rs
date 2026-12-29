@@ -341,6 +341,8 @@ impl AppState {
                     }
                 });
             }
+            let row = shown.rows.last().map(|(_, _, row)| row.clone().upcast());
+            crate::widgets::leave_room(&self.friends_box, row.as_ref(), shown.total - shown.rows.len());
             if shown.limit < shown.total {
                 crate::widgets::has_more_rows(&shown.list);
             }

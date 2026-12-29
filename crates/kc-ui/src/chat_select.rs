@@ -1,12 +1,13 @@
 //! Selecting text across several messages.
 //!
 //! Each message's text is its own widget (or several: code blocks are their
-//! own), and GTK selects within one widget only. A drag gesture on the message list watches (without taking part)
-//! while a selection stays inside one message; once the pointer moves into
-//! another message it takes the drag over and selects from where it began to
-//! the pointer itself: the rest of the first message, every message between
-//! in full, and the last one up to the pointer. Ctrl+C copies all of it, one
-//! message per line, with the author's name where a new author starts.
+//! own), and GTK selects within one widget only. It also takes a drag for its
+//! own as soon as that covers one letter. A gesture on the message list, which
+//! sees the pointer first, takes it before that and selects from where the
+//! drag began to the pointer: the rest of the first message, every message
+//! between in full, and the last one up to the pointer. Near the top and
+//! bottom the list scrolls on. Ctrl+C copies all of it, one message per line,
+//! with the author's name where a new author starts.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -24,20 +25,22 @@ use crate::shell::AppState;
 struct Point {
     row: usize,
     offset: usize,
-    /// Which of the message's text widgets it is in.
-    piece: usize,
+    /// Whose place `row` is: rows move as older messages load.
+    message: Snowflake,
 }
 
 #[derive(Default)]
 struct Selection {
     /// Where the drag began (in list coordinates), and the point there.
     start: Option<(f64, f64, Point)>,
-    /// The drag has crossed into another message: the selection is ours.
+    /// There is a selection: the drag covered some text.
     across: bool,
+    /// The pointer, in the scrolled view, while the drag goes on.
+    pointer: Option<(f64, f64)>,
     /// The point under the pointer.
     end: Option<Point>,
-    /// The text widgets given a selection, to clear later.
-    marked: Vec<gtk::Widget>,
+    /// The text widgets given a selection, and from where to where.
+    marked: Vec<(gtk::Widget, usize, usize)>,
 }
 
 thread_local! {
@@ -81,14 +84,13 @@ fn total_length(texts: &[gtk::Widget]) -> usize {
     bases(texts).last().zip(texts.last()).map_or(0, |(base, text)| base + length(text))
 }
 
-/// Selects message characters `from..to` across its text widgets.
-fn select_all_in(texts: &[gtk::Widget], from: usize, to: usize) {
-    for (text, base) in texts.iter().zip(bases(texts)) {
-        let len = length(text);
-        let a = from.saturating_sub(base).min(len);
-        let b = to.saturating_sub(base).min(len);
-        select(text, a, b);
-    }
+/// Which part of each text widget the message's characters `from..to` are.
+fn parts(texts: Vec<gtk::Widget>, from: usize, to: usize) -> impl Iterator<Item = (gtk::Widget, usize, usize)> {
+    let bases = bases(&texts);
+    texts.into_iter().zip(bases).map(move |(text, base)| {
+        let len = length(&text);
+        (text, from.saturating_sub(base).min(len), to.saturating_sub(base).min(len))
+    })
 }
 
 /// The message's characters `from..to`, a line break between its pieces.
@@ -154,6 +156,9 @@ fn select(text: &gtk::Widget, from: usize, to: usize) {
         // over its text instead (laid on top of the label's markup).
         if from >= to {
             label.set_attributes(None);
+            // It asks for its place again, which stays the same, but not to
+            // be drawn: the highlight stayed until something else did.
+            label.queue_draw();
             return;
         }
         let text = label.text();
@@ -171,6 +176,7 @@ fn select(text: &gtk::Widget, from: usize, to: usize) {
         alpha.set_end_index(byte(to) as u32);
         attributes.insert(alpha);
         label.set_attributes(Some(&attributes));
+        label.queue_draw();
     } else if let Some(view) = text.downcast_ref::<gtk::TextView>() {
         // The same highlight as a label's (its own selection is grey while
         // unfocused), as a tag over the range.
@@ -198,6 +204,7 @@ fn clear_texts(bodies: &[gtk::Widget]) {
             if let Some(label) = text.downcast_ref::<gtk::Label>() {
                 if label.attributes().is_some() {
                     label.set_attributes(None);
+                    label.queue_draw();
                 }
             } else if let Some(view) = text.downcast_ref::<gtk::TextView>() {
                 let buffer = view.buffer();
@@ -254,7 +261,7 @@ impl AppState {
         let index = chat.rows.iter().position(|entry| *entry.row.upcast_ref::<gtk::Widget>() == row)?;
         let texts = texts_of(chat.rows[index].body.upcast_ref());
         if texts.is_empty() {
-            return Some(Point { row: index, offset: 0, piece: 0 });
+            return Some(Point { row: index, offset: 0, message: chat.rows[index].id });
         }
         // The last text widget that starts above the pointer (the first one
         // when it is above them all).
@@ -265,32 +272,48 @@ impl AppState {
         Some(Point {
             row: index,
             offset: bases(&texts)[piece] + offset_at(&texts[piece], f64::from(point.x()), f64::from(point.y())),
-            piece,
+            message: chat.rows[index].id,
         })
+    }
+
+    /// Where `point` is now, if its message is still there.
+    fn placed(&self, point: Point) -> Option<Point> {
+        let chat = self.chat.borrow();
+        if chat.rows.get(point.row).is_some_and(|entry| entry.id == point.message) {
+            return Some(point);
+        }
+        let row = chat.rows.iter().position(|entry| entry.id == point.message)?;
+        Some(Point { row, ..point })
     }
 
     /// Shows the selection from `a` to `b` (either order) across the rows.
     fn show_selection(&self, a: Point, b: Point) {
+        let (Some(a), Some(b)) = (self.placed(a), self.placed(b)) else { return };
         let (first, last) = if (a.row, a.offset) <= (b.row, b.offset) { (a, b) } else { (b, a) };
-        let chat = self.chat.borrow();
         let mut marked = Vec::new();
-        for index in first.row..=last.row {
-            let Some(entry) = chat.rows.get(index) else { continue };
-            let texts = texts_of(entry.body.upcast_ref());
-            let from = if index == first.row { first.offset } else { 0 };
-            let to = if index == last.row { last.offset } else { total_length(&texts) };
-            select_all_in(&texts, from, to);
-            marked.extend(texts);
-        }
-        drop(chat);
-        SELECTION.with_borrow_mut(|selection| {
-            for old in selection.marked.drain(..) {
-                if !marked.contains(&old) {
-                    select(&old, 0, 0);
-                }
+        {
+            let chat = self.chat.borrow();
+            for index in first.row..=last.row {
+                let Some(entry) = chat.rows.get(index) else { continue };
+                let texts = texts_of(entry.body.upcast_ref());
+                let from = if index == first.row { first.offset } else { 0 };
+                let to = if index == last.row { last.offset } else { total_length(&texts) };
+                marked.extend(parts(texts, from, to));
             }
-            selection.marked = marked;
-        });
+        }
+        // Only what changed: each one's text is laid out again for it.
+        let before = SELECTION.with_borrow_mut(|selection| std::mem::replace(&mut selection.marked, marked.clone()));
+        let before: std::collections::HashMap<gtk::Widget, (usize, usize)> =
+            before.into_iter().map(|(text, from, to)| (text, (from, to))).collect();
+        for (text, from, to) in &marked {
+            if before.get(text) != Some(&(*from, *to)) {
+                select(text, *from, *to);
+            }
+        }
+        let now: std::collections::HashSet<gtk::Widget> = marked.into_iter().map(|(text, _, _)| text).collect();
+        for text in before.keys().filter(|text| !now.contains(*text)) {
+            select(text, 0, 0);
+        }
     }
 
     /// Clears a selection across messages, and any selection left inside
@@ -301,9 +324,10 @@ impl AppState {
             selection.across = false;
             selection.start = None;
             selection.end = None;
+            selection.pointer = None;
             std::mem::take(&mut selection.marked)
         });
-        for text in marked {
+        for (text, _, _) in marked {
             select(&text, 0, 0);
         }
         let bodies: Vec<gtk::Widget> =
@@ -316,6 +340,7 @@ impl AppState {
         let (a, b) = SELECTION.with_borrow(|selection| {
             if selection.across { Some((selection.start?.2, selection.end?)) } else { None }
         })?;
+        let (a, b) = (self.placed(a)?, self.placed(b)?);
         let (first, last) = if (a.row, a.offset) <= (b.row, b.offset) { (a, b) } else { (b, a) };
         let channel = self.chat.borrow().channel?;
         let chat = self.chat.borrow();
@@ -352,7 +377,8 @@ impl AppState {
                 if !out.is_empty() {
                     out.push('\n');
                 }
-                if !(index == first.row && from > 0) {
+                // Nor over the text of a single message.
+                if first.row != last.row && !(index == first.row && from > 0) {
                     out.push_str(name);
                     out.push_str(":\n");
                 }
@@ -376,6 +402,9 @@ impl AppState {
         drag.connect_drag_begin(move |_, x, y| {
             let Some(app) = app.upgrade() else { return };
             app.clear_selection();
+            if app.takes_drags(x, y) {
+                return;
+            }
             let point = app.select_point(x, y);
             SELECTION.with_borrow_mut(|selection| {
                 selection.start = point.map(|point| (x, y, point));
@@ -387,29 +416,27 @@ impl AppState {
             let Some((x, y, start)) = SELECTION.with_borrow(|selection| selection.start) else {
                 return;
             };
-            let (x, y) = (x + dx, y + dy);
-            let Some(point) = app.select_point(x, y) else { return };
-            let across = SELECTION.with_borrow(|selection| selection.across);
-            if !across {
-                if point.row == start.row && point.piece == start.piece {
-                    // Still inside one text: its own selection handles it.
+            let Some(pointer) = app.in_view(x + dx, y + dy) else { return };
+            if !SELECTION.with_borrow(|selection| selection.across) {
+                // Not a letter yet: it may be a click on a link.
+                if app.point_in_view(pointer).is_none_or(|point| (point.message, point.offset) == (start.message, start.offset)) {
                     return;
                 }
-                // Into another message (or from a message's text into its
-                // code block): the drag is ours from here. The start text's
-                // own selection gives way to ours (two highlights otherwise).
                 gesture.set_state(gtk::EventSequenceState::Claimed);
                 SELECTION.with_borrow_mut(|selection| selection.across = true);
-                let chat = app.chat.borrow();
-                if let Some(entry) = chat.rows.get(start.row) {
-                    for text in texts_of(entry.body.upcast_ref()) {
-                        unselect_native(&text);
-                    }
-                }
+                app.scroll_while_selecting();
             }
-            SELECTION.with_borrow_mut(|selection| selection.end = Some(point));
-            app.show_selection(start, point);
-            app.scroll_near_edge(y);
+            SELECTION.with_borrow_mut(|selection| selection.pointer = Some(pointer));
+            app.select_to(pointer);
+        });
+        let app = Rc::downgrade(self);
+        drag.connect_drag_end(move |_, _, _| {
+            let Some(app) = app.upgrade() else { return };
+            SELECTION.with_borrow_mut(|selection| selection.pointer = None);
+            // As any selection: a middle click pastes it, where that is so.
+            if let Some(text) = app.selected_across() {
+                app.window.primary_clipboard().set_text(&text);
+            }
         });
         self.messages_column.add_controller(drag);
 
@@ -441,7 +468,12 @@ impl AppState {
             };
             let copy = modifiers.contains(gdk::ModifierType::CONTROL_MASK)
                 && matches!(key, gdk::Key::c | gdk::Key::C | gdk::Key::Insert);
-            if !copy {
+            // Text selected where the keyboard is (the message box) goes first.
+            let typed = GtkWindowExt::focus(&app.window).is_some_and(|focus| {
+                focus.downcast_ref::<gtk::TextView>().is_some_and(|view| view.buffer().has_selection())
+                    || focus.downcast_ref::<gtk::Text>().is_some_and(|text| text.selection_bounds().is_some())
+            });
+            if !copy || typed {
                 return glib::Propagation::Proceed;
             }
             match app.selected_across() {
@@ -455,24 +487,71 @@ impl AppState {
         self.window.add_controller(keys);
     }
 
-    /// Scrolls the list a little while a selection is dragged near its top
-    /// or bottom edge (`y` in the message column's coordinates).
-    fn scroll_near_edge(&self, y: f64) {
-        let Some(point) = self.messages_column.compute_point(&self.messages_scroll, &gtk::graphene::Point::new(0.0, y as f32)) else {
-            return;
-        };
-        let height = f64::from(self.messages_scroll.height());
-        let edge = 40.0;
-        let y = f64::from(point.y());
-        let step = if y < edge {
-            -(edge - y).min(edge) / 2.0
-        } else if y > height - edge {
-            (y - (height - edge)).min(edge) / 2.0
-        } else {
-            return;
-        };
-        let adjustment = self.messages_scroll.vadjustment();
-        adjustment.set_value(adjustment.value() + step);
+    /// Whether what is at a place in the message column is dragged itself: a
+    /// player's sliders, a button.
+    fn takes_drags(&self, x: f64, y: f64) -> bool {
+        std::iter::successors(self.messages_column.pick(x, y, gtk::PickFlags::DEFAULT), |widget| widget.parent())
+            .take_while(|widget| !widget.is::<gtk::ListBoxRow>())
+            .any(|widget| widget.is::<gtk::Button>() || widget.is::<gtk::Range>() || widget.is::<gtk::Editable>())
+    }
+
+    /// A place in the message column, in what shows of it.
+    fn in_view(&self, x: f64, y: f64) -> Option<(f64, f64)> {
+        let at = self.messages_column.compute_point(&self.messages_scroll, &gtk::graphene::Point::new(x as f32, y as f32))?;
+        Some((at.x().into(), at.y().into()))
+    }
+
+    /// The point in the text at a place in the view, or nearest to it when
+    /// the pointer has left the view.
+    fn point_in_view(&self, (x, y): (f64, f64)) -> Option<Point> {
+        let within = |at: f64, size: i32| at.clamp(1.0, f64::from(size - 2).max(1.0)) as f32;
+        let at = gtk::graphene::Point::new(within(x, self.messages_scroll.width()), within(y, self.messages_scroll.height()));
+        let at = self.messages_scroll.compute_point(&self.messages_column, &at)?;
+        self.select_point(at.x().into(), at.y().into())
+    }
+
+    /// Selects up to a place in the view.
+    fn select_to(&self, pointer: (f64, f64)) {
+        let Some(point) = self.point_in_view(pointer) else { return };
+        let Some((_, _, start)) = SELECTION.with_borrow(|selection| selection.start) else { return };
+        if SELECTION.with_borrow_mut(|selection| selection.end.replace(point)) != Some(point) {
+            self.show_selection(start, point);
+        }
+    }
+
+    /// Scrolls the list on for as long as a selection is dragged at its top
+    /// or bottom edge, faster further out.
+    fn scroll_while_selecting(self: &Rc<Self>) {
+        const EDGE: f64 = 40.0;
+        /// Pixels a second.
+        const FASTEST: f64 = 1400.0;
+        let app = Rc::downgrade(self);
+        let last = std::cell::Cell::new(None::<i64>);
+        self.messages_scroll.add_tick_callback(move |scroll, clock| {
+            let Some(app) = app.upgrade() else { return glib::ControlFlow::Break };
+            let Some(pointer) = SELECTION.with_borrow(|selection| selection.pointer.filter(|_| selection.across)) else {
+                // The first turn may come before the pointer is noted.
+                return if last.get().is_none() && last.replace(Some(clock.frame_time())).is_none() {
+                    glib::ControlFlow::Continue
+                } else {
+                    glib::ControlFlow::Break
+                };
+            };
+            let now = clock.frame_time();
+            let passed = last.replace(Some(now)).map_or(0.0, |last| (now - last) as f64 / 1_000_000.0).min(0.05);
+            let height = f64::from(scroll.height());
+            let out = if pointer.1 < EDGE {
+                (pointer.1 - EDGE).max(-EDGE)
+            } else {
+                (pointer.1 - (height - EDGE)).clamp(0.0, EDGE)
+            };
+            if out != 0.0 {
+                let adjustment = scroll.vadjustment();
+                adjustment.set_value(adjustment.value() + out / EDGE * FASTEST * passed);
+                app.select_to(pointer);
+            }
+            glib::ControlFlow::Continue
+        });
     }
 }
 

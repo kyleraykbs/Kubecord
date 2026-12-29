@@ -161,6 +161,13 @@ fn members_come_as_their_list_is_scrolled() {
     demo("members-scroll", 60, &[]);
 }
 
+/// A flick down the DMs or the friends goes on while more rows come and
+/// statuses change, as far as in a list that was there whole.
+#[test]
+fn a_flick_goes_on_while_rows_come() {
+    demo("fling", 60, &[]);
+}
+
 /// Every setting on every page is found by the settings search, and shown
 /// when it is picked.
 #[test]

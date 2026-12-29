@@ -1,6 +1,7 @@
 //! The voice channel view (who is connected, who is speaking) and joining
 //! a voice channel from the sidebar.
 
+use std::cell::Cell;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -55,6 +56,42 @@ fn grow_with_tile(tile: &gtk::Overlay, avatar: &libadwaita::Avatar) {
         None
     });
 }
+
+/// The biggest a picture gets in a conversation's call: as many pixels as are
+/// asked for of it.
+const FACE_MOST: i32 = 256;
+
+/// How big each of `count` pictures is in a call `room` wide and high: they
+/// grow with the room once it has more than they need.
+fn face_size(count: usize, room: (i32, i32)) -> i32 {
+    let least = match count {
+        0..=2 => 112,
+        3..=4 => 96,
+        _ => 80,
+    };
+    let across = count.clamp(1, FACES_ACROSS);
+    let down = count.max(1).div_ceil(FACES_ACROSS);
+    let by_height = f64::from(room.1) * 0.6 / (down + 1) as f64;
+    let by_width = f64::from(room.0) * 0.55 / across as f64;
+    (by_height.min(by_width) as i32).clamp(least, FACE_MOST)
+}
+
+/// Gives every picture in `widget` the size `size`.
+fn resize_faces(widget: &gtk::Widget, size: i32) {
+    if let Some(avatar) = widget.downcast_ref::<libadwaita::Avatar>() {
+        avatar.set_size(size);
+        return;
+    }
+    let mut child = widget.first_child();
+    while let Some(widget) = child {
+        resize_faces(&widget, size);
+        child = widget.next_sibling();
+    }
+}
+
+/// The most pictures side by side.
+const FACES_ACROSS: usize = 5;
+
 /// Size of a tile in the row under an enlarged one (16:9).
 const MINI_TILE: (i32, i32) = (176, 99);
 
@@ -831,22 +868,16 @@ impl AppState {
     }
 
     /// The pictures of the people in a conversation's call, side by side.
-    fn call_faces(self: &Rc<Self>, call: &CallContext, people: &[Participant]) -> gtk::Widget {
-        let size = match people.len() {
-            0..=2 => 112,
-            3..=4 => 96,
-            _ => 80,
-        };
+    fn call_faces(self: &Rc<Self>, call: &CallContext, people: &[Participant], size: i32) -> gtk::Widget {
         let faces = gtk::FlowBox::new();
         faces.add_css_class("kc-call-faces");
         faces.set_selection_mode(gtk::SelectionMode::None);
         faces.set_homogeneous(true);
-        faces.set_max_children_per_line(people.len().clamp(1, 5) as u32);
+        faces.set_max_children_per_line(people.len().clamp(1, FACES_ACROSS) as u32);
         faces.set_column_spacing(36);
         faces.set_row_spacing(32);
         faces.set_halign(gtk::Align::Center);
         faces.set_valign(gtk::Align::Center);
-        faces.set_vexpand(true);
         for person in people {
             faces.append(&self.call_tile(call, person, false, Role::Face(size)));
         }
@@ -916,12 +947,14 @@ impl AppState {
             .as_ref()
             .map(|channel| self.rung_people(channel.id, people))
             .unwrap_or_default();
+        // What stands over the people: Ring, and how long the call has lasted.
+        let top = gtk::Box::new(gtk::Orientation::Vertical, 8);
         if joined
             && people.len() == 1
             && rung.is_empty()
             && let Some(ring) = conversation.as_ref().and_then(|channel| self.ring_button(channel))
         {
-            self.voice_view.append(&ring);
+            top.append(&ring);
         }
         let everyone: Vec<Participant> = people.iter().chain(&rung).cloned().collect();
         let people = everyone.as_slice();
@@ -939,7 +972,7 @@ impl AppState {
             icon.add_css_class("dim-label");
             row.append(&icon);
             row.append(&crate::call_timer::label(start));
-            self.voice_view.append(&row);
+            top.append(&row);
         }
 
         let guild_of_call = channel_id.and_then(|channel_id| {
@@ -994,8 +1027,45 @@ impl AppState {
             self.place_call();
         }
 
+        if faces_only {
+            // In the middle of the whole view, not of what `top` leaves.
+            let page = gtk::CenterBox::new();
+            page.set_orientation(gtk::Orientation::Vertical);
+            page.set_vexpand(true);
+            page.set_start_widget(Some(&top));
+            // As big as the room allows, now and as it changes.
+            let count = people.len();
+            let scroll = self.voice_view.ancestor(gtk::ScrolledWindow::static_type());
+            let room = move || scroll.as_ref().map_or((0, 0), |scroll| (scroll.width(), scroll.height()));
+            let faces = self.call_faces(&call, people, face_size(count, room()));
+            page.set_center_widget(Some(&faces));
+            if let Some(channel) = join_target {
+                page.set_end_widget(Some(&self.join_button(channel)));
+            }
+            // An overlay asks where its children go at every layout.
+            let probe = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+            probe.set_can_target(false);
+            let view = gtk::Overlay::new();
+            view.set_child(Some(&page));
+            view.add_overlay(&probe);
+            let (faces, shown) = (faces.downgrade(), Rc::new(Cell::new(face_size(count, room()))));
+            view.connect_get_child_position(move |_, _| {
+                let wanted = face_size(count, room());
+                if shown.replace(wanted) != wanted
+                    && let Some(faces) = faces.upgrade()
+                {
+                    glib::idle_add_local_once(move || resize_faces(&faces, wanted));
+                }
+                None
+            });
+            self.voice_view.append(&view);
+            return;
+        }
+        if top.first_child().is_some() {
+            self.voice_view.append(&top);
+        }
+
         match focused {
-            _ if faces_only => self.voice_view.append(&self.call_faces(&call, people)),
             Some((user, is_stream)) => {
                 let others: Vec<&(&Participant, bool)> = tiles
                     .iter()
@@ -2156,6 +2226,19 @@ mod tile_avatar_tests {
             assert!((height - size) / 2 >= 15, "{width}x{height}: {size}");
             assert!(f64::from(size) <= f64::from(width) * 0.45, "{width}x{height}: {size}");
         }
+    }
+
+    #[test]
+    fn call_pictures_grow_with_the_room() {
+        // A small room leaves them as they were.
+        assert_eq!(face_size(2, (500, 250)), 112);
+        assert_eq!(face_size(2, (0, 0)), 112);
+        // A large one does not, up to what the picture has.
+        assert_eq!(face_size(2, (1050, 796)), 238);
+        assert_eq!(face_size(2, (3000, 2000)), FACE_MOST);
+        // Ten in two rows take less each, and always fit beside each other.
+        let many = face_size(10, (1050, 796));
+        assert!(many < 238 && many * 5 < 1050, "{many}");
     }
 
     #[test]
