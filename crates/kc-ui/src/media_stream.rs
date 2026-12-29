@@ -659,6 +659,10 @@ mod tests {
     /// shown is that of the picture, not of a track nobody hears.
     #[gtk::test]
     fn the_time_shown_is_that_of_the_picture() {
+        // The Nix build has no display.
+        if !gtk::is_initialized() {
+            return;
+        }
         kc_media::init().unwrap();
         let file = std::env::temp_dir().join(format!("kc-tracks-{}.mkv", std::process::id()));
         let made = gst::parse::launch(&format!(
