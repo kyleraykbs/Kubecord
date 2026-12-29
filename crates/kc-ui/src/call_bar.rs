@@ -46,6 +46,11 @@ pub(crate) struct CallBar {
     pub full_screen: gtk::Button,
     /// Whether the pointer is over the call.
     near: Cell<bool>,
+    /// The tiles' bottom rows (name, members button, viewers), which make
+    /// way for the controls, and the names of those that do now: a tile made
+    /// anew takes its place at once.
+    rows: RefCell<Vec<glib::WeakRef<gtk::Widget>>>,
+    lifted: RefCell<std::collections::HashSet<String>>,
     /// Whether the call on show is the one you are in.
     enabled: Cell<bool>,
     /// The pending hide after the pointer rests.
@@ -104,6 +109,10 @@ fn corner(children: &[&gtk::Widget], side: gtk::Align) -> gtk::Revealer {
     revealer.set_margin_end(16);
     revealer.set_can_target(false);
     revealer
+}
+
+fn overlap(a: &gtk::graphene::Rect, b: &gtk::graphene::Rect) -> bool {
+    a.x() < b.x() + b.width() && b.x() < a.x() + a.width() && a.y() < b.y() + b.height() && b.y() < a.y() + a.height()
 }
 
 impl CallBar {
@@ -196,6 +205,8 @@ impl CallBar {
             pop_out,
             full_screen,
             near: Cell::new(false),
+            rows: RefCell::default(),
+            lifted: RefCell::default(),
             enabled: Cell::new(false),
             idle: RefCell::new(None),
             over_bar: Cell::new(false),
@@ -332,6 +343,7 @@ impl CallBar {
         let bar = shown && self.enabled.get();
         self.revealer.set_reveal_child(bar);
         self.revealer.set_can_target(bar);
+        self.make_way();
         if !shown {
             if let Some(source) = self.idle.borrow_mut().take() {
                 source.remove();
@@ -399,6 +411,60 @@ impl CallBar {
         for (corner, shown) in [(&self.left, left), (&self.right, right)] {
             corner.set_reveal_child(shown);
             corner.set_can_target(shown);
+        }
+        self.make_way();
+    }
+
+    /// The call's tiles are about to be made anew.
+    pub(crate) fn forget_rows(&self) {
+        self.rows.borrow_mut().clear();
+    }
+
+    /// A tile's bottom row, the tile's child; `name` tells it from others.
+    pub(crate) fn add_row(&self, row: &gtk::Widget, name: &str) {
+        row.set_widget_name(name);
+        row.add_css_class("kc-tile-bottom");
+        if self.lifted.borrow().contains(name) {
+            row.add_css_class("kc-lifted");
+        }
+        self.rows.borrow_mut().push(row.downgrade());
+    }
+
+    /// Moves the bottom rows with something under the controls on show above
+    /// them, and the others back.
+    pub(crate) fn make_way(&self) {
+        let controls: Vec<gtk::graphene::Rect> = [&self.left, &self.revealer, &self.right]
+            .into_iter()
+            .filter(|control| control.reveals_child())
+            .filter_map(|control| control.compute_bounds(&self.overlay))
+            .collect();
+        let mut lifted = self.lifted.borrow_mut();
+        lifted.clear();
+        for row in self.rows.borrow().iter().filter_map(glib::WeakRef::upgrade) {
+            // Where it is when not lifted: within its tile, at the bottom.
+            let place = row.parent().and_then(|tile| tile.compute_bounds(&self.overlay)).filter(|tile| tile.width() > 0.0);
+            let under = place.is_some_and(|tile| {
+                let left = tile.x() + row.margin_start() as f32;
+                let top = tile.y() + tile.height() - (row.margin_bottom() + row.height()) as f32;
+                let mut child = row.first_child();
+                let mut under = false;
+                while let Some(part) = child {
+                    if part.is_visible()
+                        && let Some(at) = part.compute_bounds(&row)
+                    {
+                        let at = at.offset_r(left, top);
+                        under |= controls.iter().any(|control| overlap(control, &at));
+                    }
+                    child = part.next_sibling();
+                }
+                under
+            });
+            if under {
+                lifted.insert(row.widget_name().to_string());
+                row.add_css_class("kc-lifted");
+            } else {
+                row.remove_css_class("kc-lifted");
+            }
         }
     }
 

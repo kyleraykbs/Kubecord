@@ -531,7 +531,7 @@ impl AppState {
             button.add_css_class("kc-unread");
         }
         let content = gtk::Box::new(gtk::Orientation::Horizontal, 10);
-        let avatar = self.images.avatar(32, &row.title, row.icon.as_deref());
+        let avatar = self.images.avatar(40, &row.title, row.icon.as_deref());
         match &row.status {
             Some(status) => content.append(&avatar_with_status(&avatar, status)),
             None => content.append(&avatar),

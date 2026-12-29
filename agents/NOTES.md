@@ -2241,3 +2241,6 @@ From one run's log of 2026-12-25/26 (it filled its 20 MB in a day, 124,812 of it
   drops out (`kc-away`) and is hidden after. Demo `jump-down` checks it.
 - `flake.nix`: the dependencies' source names only `vendor/http2`. With all of
   `src` each change to Kubecord rebuilt them (2.5 minutes a deploy).
+- The controls over a call covered the names and the members button of the
+  tiles under them: `CallBar::make_way` lifts the bottom row of a tile that
+  something is over. Demos `KUBECORD_VIDEO_DEMO=hidden-bar|grid-bar`.

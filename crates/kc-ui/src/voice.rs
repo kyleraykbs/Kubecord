@@ -710,6 +710,14 @@ impl AppState {
     ) {
         clear_box(&self.voice_view);
         self.voice_tiles.borrow_mut().clear();
+        self.call_bar.forget_rows();
+        // Once the new tiles have their places.
+        let bar = Rc::downgrade(&self.call_bar);
+        gtk::glib::timeout_add_local_once(Duration::from_millis(60), move || {
+            if let Some(bar) = bar.upgrade() {
+                bar.make_way();
+            }
+        });
         // The call controls, over the call you are in.
         self.call_bar.set_enabled(joined);
         // The channel to offer joining, when we are not in it.
@@ -1050,6 +1058,8 @@ impl AppState {
         bottom.set_margin_start(6);
         bottom.set_margin_end(6);
         bottom.set_margin_bottom(6);
+        self.call_bar
+            .add_row(bottom.upcast_ref(), &format!("tile-{}-{is_stream}", person.id));
         let name = gtk::Box::new(gtk::Orientation::Horizontal, 5);
         name.add_css_class("kc-tile-name");
         name.set_halign(gtk::Align::Start);
@@ -1638,6 +1648,21 @@ impl AppState {
             "hidden" => {
                 self.focused_video.set(Some(stream));
                 self.members_hidden.set(true);
+            }
+            // The same with the controls over it, the arrow included: the
+            // name and the members button are above them.
+            "hidden-bar" => {
+                self.focused_video.set(Some(stream));
+                self.members_hidden.set(true);
+                let bar = self.call_bar.clone();
+                gtk::glib::timeout_add_local_once(Duration::from_millis(3000), move || {
+                    bar.show_room(Some(true), 3, None);
+                    bar.show_now();
+                });
+            }
+            "grid-bar" => {
+                let bar = self.call_bar.clone();
+                gtk::glib::timeout_add_local_once(Duration::from_millis(3000), move || bar.show_now());
             }
             "popout" => {
                 self.refresh_voice_view();

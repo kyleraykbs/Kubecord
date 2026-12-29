@@ -353,7 +353,7 @@ impl AppState {
         row.set_title_lines(1);
         row.set_tooltip_text(Some(&subtitle));
 
-        let avatar = self.images.avatar(36, &friend.name, Some(&friend.avatar));
+        let avatar = self.images.avatar(40, &friend.name, Some(&friend.avatar));
         if friend.kind == Relationship::FRIEND {
             row.add_prefix(&avatar_with_status(&avatar, &friend.status));
         } else {

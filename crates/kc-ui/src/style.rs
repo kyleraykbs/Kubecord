@@ -1528,7 +1528,7 @@ button.kc-dm-close:focus-visible {
 }
 .kc-dm-row > button.kc-channel {
     border-radius: 10px;
-    padding: 6px 8px;
+    padding: 5px 8px;
 }
 .kc-dm-row > button.kc-channel:not(.kc-selected) {
     background-color: alpha(@window_fg_color, 0.035);
@@ -1636,6 +1636,10 @@ image.kc-server-muted {
     outline-color: @success_bg_color;
 }
 
+/* Out from under the call's controls. */
+.kc-tile-bottom.kc-lifted {
+    transform: translateY(-64px);
+}
 .kc-tile-name {
     padding: 2px 8px;
     border-radius: 6px;
