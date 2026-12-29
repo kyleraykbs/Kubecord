@@ -527,6 +527,8 @@ pub(crate) struct Sounds {
     ring_serial: [Cell<u64>; 2],
     /// When our outgoing ring started.
     calling_since: Cell<Option<std::time::Instant>>,
+    /// Whether that ring is for everyone in the conversation.
+    pub(crate) calling_all: Cell<bool>,
     /// The call each account is in and the others in it.
     calls: RefCell<HashMap<AccountId, CallPeople>>,
     /// Who watches each of your streams.
@@ -785,6 +787,7 @@ impl AppState {
                 && app.sounds.ring_serial[outgoing as usize].get() == serial
             {
                 app.stop_ring(outgoing);
+                app.refresh_voice_view();
             }
         });
     }

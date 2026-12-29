@@ -36,6 +36,8 @@ thread_local! {
     static PALETTE_CSS: RefCell<Option<gtk::CssProvider>> = const { RefCell::new(None) };
     /// The stylesheet that puts gg sans on every widget, while it is on.
     static FONT_CSS: RefCell<Option<gtk::CssProvider>> = const { RefCell::new(None) };
+    /// Square Icons, while on.
+    static SQUARE_CSS: RefCell<Option<gtk::CssProvider>> = const { RefCell::new(None) };
     /// The see-through background, while on.
     static TRANSPARENCY_CSS: RefCell<Option<gtk::CssProvider>> = const { RefCell::new(None) };
     /// gg sans has been registered with Pango this run (it cannot be taken
@@ -474,6 +476,29 @@ headerbar.kc-chat-header, .kc-pane-sidebar headerbar {{ box-shadow: inset 0 -1px
 /// above kubecord's own stylesheet so its rail and message-box colors win.
 fn set_palette_css(css: Option<&str>) {
     set_css(&PALETTE_CSS, css, 1);
+}
+
+/// Pictures of people and servers with corners, and all that follows their
+/// outline.
+const SQUARE_ICONS: &str = "
+avatar, .kc-rail-face, .kc-rail-card-face, .kc-redacted-avatar, .kc-ringing, .kc-rung-pulse,
+.kc-profile-avatar, .kc-viewers-more, .kc-user-ring {
+    border-radius: 24%;
+}
+/* A square cannot go round: it breathes. */
+.kc-user-slot.kc-connecting .kc-user-ring {
+    border-color: @accent_bg_color;
+    animation: kc-square-wait 900ms ease-in-out infinite alternate;
+}
+@keyframes kc-square-wait {
+    from { border-color: alpha(@accent_bg_color, 0.2); }
+    to { border-color: @accent_bg_color; }
+}
+";
+
+/// Settings → Theming → Square Icons.
+pub(crate) fn apply_square_icons(on: bool) {
+    set_css(&SQUARE_CSS, on.then_some(SQUARE_ICONS), 2);
 }
 
 /// Installs `css` in `slot` (replacing what was there; `None` removes it),

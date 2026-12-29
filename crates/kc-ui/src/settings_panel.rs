@@ -1776,6 +1776,22 @@ impl AppState {
         colors.add(&follow);
         colors.add(&scheme);
         page.append(&colors);
+        let icons = adw::PreferencesGroup::new();
+        icons.set_title("Icons");
+        let square = adw::SwitchRow::new();
+        square.set_title("Square Icons");
+        mark_declared(&square, "square_icons");
+        square.set_subtitle("People's and servers' pictures are squares with rounded corners instead of circles.");
+        square.set_subtitle_lines(0);
+        square.set_active(self.capture.borrow().square_icons);
+        let app = self.clone();
+        square.connect_active_notify(move |row| {
+            let on = row.is_active();
+            app.update_prefs(|prefs| prefs.square_icons = on);
+            theme::apply_square_icons(on);
+        });
+        icons.add(&square);
+        page.append(&icons);
         page.append(&motion);
 
         // The desktop behind the window, showing through its background.

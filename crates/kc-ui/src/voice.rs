@@ -74,6 +74,8 @@ pub(crate) struct Participant {
     server_deafened: bool,
     streaming: bool,
     is_self: bool,
+    /// Rung, and not in the call yet.
+    ringing: bool,
 }
 
 /// A made-up call for `KUBECORD_VIDEO_DEMO`.
@@ -143,6 +145,9 @@ enum Role {
     Mini,
     /// Enlarged; `true` when there are other tiles to hide or show.
     Stage(bool),
+    /// Only the person's picture, this big, with no tile round it: a
+    /// conversation's call with nothing to watch in it.
+    Face(i32),
 }
 
 /// Whether a channel is voice-only (no text history of its own).
@@ -517,9 +522,32 @@ impl AppState {
             });
             if ring {
                 self.start_ring(channel_id, true);
+                self.sounds.calling_all.set(true);
             }
         }
         self.render_voice_view(channel_id);
+    }
+
+    /// Rings everyone in a conversation's call who is not in it, again.
+    pub(crate) fn ring_everyone(self: &Rc<Self>, channel_id: Snowflake) {
+        let Some((_, http, _)) = self.active().filter(|_| self.in_call_of(channel_id)) else {
+            return;
+        };
+        self.start_ring(channel_id, true);
+        self.sounds.calling_all.set(true);
+        self.refresh_voice_view();
+        self.spawn(
+            async move { http.ring_call(channel_id).await },
+            move |app, result| {
+                if let Err(error) = result {
+                    if app.calling_channel() == Some(channel_id) {
+                        app.stop_ring(true);
+                        app.refresh_voice_view();
+                    }
+                    app.set_status(&format!("Could not ring: {error}"));
+                }
+            },
+        );
     }
 
     /// Rings one person in a conversation's call, or stops ringing them,
@@ -543,6 +571,7 @@ impl AppState {
                 // As in the web client, the ring is heard until someone is there.
                 if alone && self.in_call_of(channel_id) {
                     self.start_ring(channel_id, true);
+                    self.sounds.calling_all.set(false);
                 }
                 self.spawn(
                     async move { http.ring_person(channel_id, user_id).await },
@@ -644,6 +673,7 @@ impl AppState {
                                 server_deafened: voice.deaf,
                                 streaming: voice.self_stream,
                                 is_self: Some(user.id) == me,
+                                ringing: false,
                             })
                         })
                         .collect();
@@ -663,41 +693,103 @@ impl AppState {
     /// Lays the call out. With nothing enlarged, every tile sits in a grid
     /// that fills the room; with one enlarged, it takes the room and the
     /// rest line up small beneath it.
-    /// A "Ringing …" banner naming the people being rung who have not
-    /// answered yet, or `None` when nobody is.
-    fn ringing_banner(
-        self: &Rc<Self>,
-        channel_id: Option<Snowflake>,
-        people: &[Participant],
-    ) -> Option<gtk::Widget> {
-        let channel_id = channel_id?;
+    /// The people being rung in a conversation's call who have not answered.
+    fn rung_people(&self, channel_id: Snowflake, people: &[Participant]) -> Vec<Participant> {
         // Everyone, until Discord says who is rung in a call just started.
-        let calling = self.calling_channel() == Some(channel_id);
-        let names: Vec<String> = self.with_session(|session| {
+        let calling = self.calling_channel() == Some(channel_id) && self.sounds.calling_all.get();
+        self.with_session(|session| {
             session.store.read(|state| {
                 let ringing = state.ringing(channel_id);
-                let recipients = state.channels.get(&channel_id)?.recipients.clone()?;
-                let names = recipients
-                    .iter()
-                    .filter(|user| ringing.contains(&user.id) || (calling && ringing.is_empty()))
-                    .filter(|user| !people.iter().any(|person| person.id == user.id))
-                    .map(|user| state.display_name(None, user))
-                    .collect::<Vec<_>>();
-                Some(names)
+                let recipients = state.channels.get(&channel_id)?.recipients.as_ref()?;
+                Some(
+                    recipients
+                        .iter()
+                        .filter(|user| ringing.contains(&user.id) || (calling && ringing.is_empty()))
+                        .filter(|user| !people.iter().any(|person| person.id == user.id))
+                        .map(|user| {
+                            let user = state.users.get(&user.id).unwrap_or(user);
+                            Participant {
+                                id: user.id,
+                                name: state.display_name(None, user),
+                                avatar: cdn::user_avatar(user.id, user.avatar.as_deref(), 160),
+                                muted: false,
+                                deafened: false,
+                                server_muted: false,
+                                server_deafened: false,
+                                streaming: false,
+                                is_self: false,
+                                ringing: true,
+                            }
+                        })
+                        .collect(),
+                )
             })
-        })??;
-        if names.is_empty() {
-            return None;
-        }
+        })
+        .flatten()
+        .unwrap_or_default()
+    }
+
+    /// "Ring …", over a conversation's call you are alone in: the other
+    /// person again, or in a group whoever you pick.
+    fn ring_button(self: &Rc<Self>, channel: &Channel) -> Option<gtk::Button> {
+        let others = channel.recipients.as_ref().filter(|others| !others.is_empty())?;
+        let (channel_id, group) = (channel.id, channel.kind == kc_state::ChannelType::GroupDm);
+        let text = match others.as_slice() {
+            [other] if !group => {
+                let name = self
+                    .with_session(|session| session.store.read(|state| state.display_name(None, other)))
+                    .unwrap_or_else(|| other.username.clone());
+                format!("Ring {name}")
+            }
+            _ => "Ring…".to_owned(),
+        };
         let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-        row.add_css_class("kc-ringing-banner");
-        row.set_halign(gtk::Align::Center);
         let phone = gtk::Image::from_icon_name("call-start-symbolic");
-        phone.set_valign(gtk::Align::Center);
-        phone.add_css_class("kc-ringing-phone");
+        phone.add_css_class("kc-ring-phone");
         row.append(&phone);
-        row.append(&label(&format!("Ringing {}…", names.join(", ")), &[]));
-        Some(row.upcast())
+        row.append(&label(&text, &[]));
+        let button = gtk::Button::new();
+        button.set_child(Some(&row));
+        button.add_css_class("kc-ring-button");
+        button.set_halign(gtk::Align::Center);
+        let app = Rc::downgrade(self);
+        button.connect_clicked(move |_| {
+            let Some(app) = app.upgrade() else { return };
+            if group {
+                app.ring_dialog(channel_id);
+            } else {
+                app.ring_everyone(channel_id);
+            }
+        });
+        Some(button)
+    }
+
+    /// The pictures of the people in a conversation's call, side by side.
+    fn call_faces(self: &Rc<Self>, call: &CallContext, people: &[Participant]) -> gtk::Widget {
+        let size = match people.len() {
+            0..=2 => 112,
+            3..=4 => 96,
+            _ => 80,
+        };
+        let faces = gtk::FlowBox::new();
+        faces.add_css_class("kc-call-faces");
+        faces.set_selection_mode(gtk::SelectionMode::None);
+        faces.set_homogeneous(true);
+        faces.set_max_children_per_line(people.len().clamp(1, 5) as u32);
+        faces.set_column_spacing(36);
+        faces.set_row_spacing(32);
+        faces.set_halign(gtk::Align::Center);
+        faces.set_valign(gtk::Align::Center);
+        faces.set_vexpand(true);
+        for person in people {
+            faces.append(&self.call_tile(call, person, false, Role::Face(size)));
+        }
+        let mut child = faces.first_child();
+        while let Some(slot) = child {
+            slot.set_focusable(false);
+            child = slot.next_sibling();
+        }
+        faces.upcast()
     }
 
     fn build_call_view(
@@ -746,12 +838,27 @@ impl AppState {
         }
         self.voice_view.set_valign(gtk::Align::Fill);
 
-        // While we are ringing others who have not answered, show who is
-        // being rung; it clears when the ring stops (answered, declined or
-        // given up), because that refreshes this view.
-        if let Some(banner) = self.ringing_banner(channel_id, people) {
-            self.voice_view.append(&banner);
+        // A DM's or group DM's call: whoever is rung is among the people,
+        // until the ring stops (answered, declined or given up).
+        let conversation = channel_id
+            .and_then(|channel_id| {
+                self.with_session(|session| session.store.read(|state| state.channels.get(&channel_id).cloned()))
+            })
+            .flatten()
+            .filter(|channel| channel.guild_id.is_none());
+        let rung = conversation
+            .as_ref()
+            .map(|channel| self.rung_people(channel.id, people))
+            .unwrap_or_default();
+        if joined
+            && people.len() == 1
+            && rung.is_empty()
+            && let Some(ring) = conversation.as_ref().and_then(|channel| self.ring_button(channel))
+        {
+            self.voice_view.append(&ring);
         }
+        let everyone: Vec<Participant> = people.iter().chain(&rung).cloned().collect();
+        let people = everyone.as_slice();
 
         // How long the call has been going, joined or not.
         let start = channel_id.and_then(|channel_id| {
@@ -810,7 +917,15 @@ impl AppState {
                 })
         });
 
+        // Tiles are for something to watch: a camera, a stream, an activity.
+        let faces_only = conversation.as_ref().is_some_and(|channel| {
+            tiles.iter().all(|(person, stream)| {
+                !stream && matches!(self.tile_face(&call, person, false), Face::Avatar)
+            }) && self.activity_tiles(channel.id, None, joined, None).is_empty()
+        });
+
         match focused {
+            _ if faces_only => self.voice_view.append(&self.call_faces(&call, people)),
             Some((user, is_stream)) => {
                 let others: Vec<&(&Participant, bool)> = tiles
                     .iter()
@@ -933,8 +1048,17 @@ impl AppState {
         };
 
         let tile = gtk::Overlay::new();
-        tile.add_css_class("kc-tile");
-        tile.set_overflow(gtk::Overflow::Hidden);
+        if matches!(role, Role::Face(_)) {
+            tile.add_css_class("kc-call-face");
+            tile.set_halign(gtk::Align::Center);
+            tile.set_valign(gtk::Align::Center);
+        } else {
+            tile.add_css_class("kc-tile");
+            tile.set_overflow(gtk::Overflow::Hidden);
+        }
+        if person.ringing {
+            tile.add_css_class("kc-rung");
+        }
         if is_stream || matches!(face, Face::Video(_)) {
             tile.add_css_class("kc-tile-dark");
         }
@@ -942,7 +1066,7 @@ impl AppState {
             tile.add_css_class("kc-speaking");
         }
         match role {
-            Role::Grid => {}
+            Role::Grid | Role::Face(_) => {}
             Role::Mini => tile.set_size_request(MINI_TILE.0, MINI_TILE.1),
             Role::Stage(_) => {
                 tile.set_hexpand(true);
@@ -954,6 +1078,7 @@ impl AppState {
         // -- what fills the tile -----------------------------------------
         let avatar_size = match role {
             Role::Mini => 44,
+            Role::Face(size) => size,
             _ => TILE_AVATAR,
         };
         let centred = |children: &[gtk::Widget]| {
@@ -984,10 +1109,18 @@ impl AppState {
                     .images
                     .avatar(avatar_size, &person.name, Some(&person.avatar));
                 // In the grid and on stage, as big as the tile allows.
-                if role != Role::Mini {
+                if !matches!(role, Role::Mini | Role::Face(_)) {
                     grow_with_tile(&tile, &avatar);
                 }
-                centred(&[avatar.upcast()]).upcast()
+                if person.ringing {
+                    // Round it, as the picture itself is grayed.
+                    let pulse = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+                    pulse.add_css_class("kc-rung-pulse");
+                    pulse.append(&avatar);
+                    centred(&[pulse.upcast()]).upcast()
+                } else {
+                    centred(&[avatar.upcast()]).upcast()
+                }
             }
             Face::Connecting => {
                 let spinner = crate::widgets::loader(32);
@@ -1114,7 +1247,7 @@ impl AppState {
                 self.stream_viewers(&crate::session::stream_key(guild, channel, user_id));
             let size = match role {
                 Role::Mini => 18,
-                Role::Grid => 24,
+                Role::Grid | Role::Face(_) => 24,
                 Role::Stage(_) => 28,
             };
             if let Some(faces) = self.viewer_faces(&viewers, size) {
@@ -1122,7 +1255,27 @@ impl AppState {
                 bottom.set_end_widget(Some(&faces));
             }
         }
-        tile.add_overlay(&bottom);
+        if matches!(role, Role::Face(_)) {
+            // Named on hover; the corner says muted or deafened.
+            tile.set_tooltip_text(Some(&if person.ringing {
+                format!("Ringing {}…", person.name)
+            } else {
+                person.name.clone()
+            }));
+            text.set_visible(false);
+            if person.deafened && let Some(muted) = text.next_sibling().filter(|_| person.muted) {
+                muted.set_visible(false);
+            }
+            name.remove_css_class("kc-tile-name");
+            name.add_css_class("kc-call-face-badge");
+            name.set_halign(gtk::Align::End);
+            name.set_margin_end(0);
+            name.set_visible(person.muted || person.deafened);
+            bottom.set_start_widget(gtk::Widget::NONE);
+            tile.add_overlay(&name);
+        } else {
+            tile.add_overlay(&bottom);
+        }
 
         if is_stream && !stage {
             let live = gtk::Label::new(Some("LIVE"));
@@ -1556,6 +1709,7 @@ impl AppState {
             server_deafened: false,
             streaming,
             is_self: id == 2,
+            ringing: false,
         };
         let people = vec![
             person(1, "kyleraykbs", true),

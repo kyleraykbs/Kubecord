@@ -188,7 +188,7 @@ impl AppState {
                     let popover = effect.emoji.as_ref().map(|emoji| {
                         // A call card: in its middle, over the avatar.
                         if let Some(card) = widget.downcast_ref::<gtk::Overlay>()
-                            && widget.has_css_class("kc-tile")
+                            && (widget.has_css_class("kc-tile") || widget.has_css_class("kc-call-face"))
                         {
                             let size = if card.width() > 220 { 56 } else { 36 };
                             let child = emoji_widget(self, emoji, size);

@@ -158,6 +158,7 @@ pub fn run() -> glib::ExitCode {
         state.install_server_sort();
         // GTK is up now: the Animations setting can take effect.
         crate::motion::apply(&state.capture.borrow());
+        crate::theme::apply_square_icons(state.capture.borrow().square_icons);
         crate::interface_size::apply(state.capture.borrow().interface_size);
         crate::smooth_scroll::set(state.capture.borrow().smooth_scrolling);
         let keeps = Rc::downgrade(&state);
@@ -956,6 +957,10 @@ impl AppState {
             if !(app.call_area.is_visible() && app.chat_box.is_visible())
                 || split.orientation() != gtk::Orientation::Vertical
             {
+                return;
+            }
+            // Squeezed by a window without room for it: not a choice.
+            if split.max_position() < app.capture.borrow().call_height {
                 return;
             }
             let height = split.position();

@@ -55,7 +55,7 @@ fn can_hold_call(channel: &Channel) -> bool {
 }
 
 impl State {
-    fn in_dm_call(&self, channel_id: Snowflake) -> impl Iterator<Item = Snowflake> + '_ {
+    pub fn in_dm_call(&self, channel_id: Snowflake) -> impl Iterator<Item = Snowflake> + '_ {
         self.voice_states
             .values()
             .filter(move |voice| voice.guild_id.is_none() && voice.channel_id == Some(channel_id))

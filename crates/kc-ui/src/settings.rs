@@ -341,6 +341,8 @@ pub struct CapturePreferences {
     pub discord_dark_theme: DiscordDarkTheme,
     /// Discord's colors from before its 2025 redesign, in place of today's.
     pub classic_discord_colors: bool,
+    /// People's and servers' pictures as squares with rounded corners.
+    pub square_icons: bool,
     /// Use Discord's typeface (gg sans, downloaded on request). Off by default.
     pub discord_font: bool,
     /// Draw emoji with Twemoji, as Discord does. On by default.
@@ -559,6 +561,7 @@ impl Default for CapturePreferences {
             dark_scheme: true,
             discord_dark_theme: DiscordDarkTheme::Dark,
             classic_discord_colors: false,
+            square_icons: false,
             discord_font: false,
             discord_emoji: true,
             interface_size: 0,

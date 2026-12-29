@@ -1409,30 +1409,65 @@ image.kc-thumbnail {
 .kc-call-decline { background-color: @error_bg_color; }
 .kc-call-accept { background-color: @success_bg_color; }
 
-/* "Ringing …" above the call while we wait for someone to answer. */
-.kc-ringing-banner {
+/* Someone rung in a call: their picture, grayer, and rings going out from
+   it until they answer. */
+@keyframes kc-rung-pulse {
+    0%   { box-shadow: 0 0 0 0 alpha(@window_fg_color, 0.55), 0 0 0 0 alpha(@window_fg_color, 0.35); }
+    60%  { box-shadow: 0 0 0 8px alpha(@window_fg_color, 0.18), 0 0 0 14px alpha(@window_fg_color, 0.1); }
+    100% { box-shadow: 0 0 0 11px alpha(@window_fg_color, 0), 0 0 0 20px alpha(@window_fg_color, 0); }
+}
+.kc-rung-pulse {
+    border-radius: 9999px;
+    animation: kc-rung-pulse 1.5s ease-out infinite;
+}
+.kc-rung avatar {
+    filter: grayscale(0.7) opacity(0.55);
+}
+
+/* A call with nothing to watch: only the pictures. The padding is room for
+   the rings. */
+.kc-call-faces {
+    padding: 20px;
+}
+.kc-call-faces > flowboxchild {
+    padding: 0;
+    background: none;
+}
+.kc-call-face avatar {
+    transition: box-shadow 120ms ease;
+}
+.kc-call-face.kc-speaking avatar {
+    box-shadow: 0 0 0 3px @window_bg_color, 0 0 0 6px @success_bg_color;
+}
+.kc-call-face.kc-soundboard avatar {
+    box-shadow: 0 0 0 3px @window_bg_color, 0 0 0 6px #5865f2;
+}
+.kc-call-face-badge {
+    min-width: 12px;
+    min-height: 26px;
+    padding: 0 7px;
+    border-radius: 9999px;
+    color: white;
+    background-color: @error_bg_color;
+    box-shadow: 0 0 0 3px @window_bg_color;
+}
+
+/* Over a call you are alone in. */
+button.kc-ring-button {
     padding: 6px 14px;
     margin-bottom: 10px;
     border-radius: 999px;
+    font-weight: normal;
     background-color: alpha(@window_fg_color, 0.08);
 }
-
-/* The phone icon shakes in bursts, like a vibrating phone, then rests. */
-@keyframes kc-phone-vibrate {
-    0%   { -gtk-icon-transform: rotate(0deg); }
-    8%   { -gtk-icon-transform: rotate(-16deg); }
-    16%  { -gtk-icon-transform: rotate(16deg); }
-    24%  { -gtk-icon-transform: rotate(-13deg); }
-    32%  { -gtk-icon-transform: rotate(13deg); }
-    40%  { -gtk-icon-transform: rotate(-9deg); }
-    48%  { -gtk-icon-transform: rotate(9deg); }
-    56%  { -gtk-icon-transform: rotate(0deg); }
-    100% { -gtk-icon-transform: rotate(0deg); }
+button.kc-ring-button:hover {
+    background-color: alpha(@window_fg_color, 0.16);
 }
-
-.kc-ringing-phone {
-    color: @success_bg_color;
-    animation: kc-phone-vibrate 1.3s ease-in-out infinite;
+button.kc-ring-button:active {
+    background-color: alpha(@window_fg_color, 0.22);
+}
+.kc-ring-phone {
+    color: @success_color;
 }
 
 .kc-composer-bar {

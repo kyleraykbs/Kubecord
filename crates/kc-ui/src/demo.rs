@@ -2733,6 +2733,67 @@ impl AppState {
                 }
                 self.render_voice_panel();
             }
+            // `ring-dm` (Ada is rung), `ring-alone` (she did not answer),
+            // `ring-both` (she did), `ring-group`, `ring-group-alone` and
+            // `ring-picker`: a conversation's call with nothing to watch.
+            _ if mode.starts_with("ring-") => {
+                let group = mode.contains("group") || mode == "ring-picker";
+                let channel_id = if group {
+                    let id = Snowflake::new(4_000_000);
+                    store.apply(
+                        "CHANNEL_CREATE",
+                        &json!({"id": id.to_string(), "type": 3, "name": "Weekend plans", "recipients": [
+                            {"id": ADA.to_string(), "username": "ada"},
+                            {"id": GRACE.to_string(), "username": "grace"},
+                            {"id": "4", "username": "linus"}]}),
+                    );
+                    id
+                } else {
+                    Snowflake::new(DM)
+                };
+                store.apply("RELATIONSHIP_ADD", &json!({"id": ADA.to_string(), "type": 1, "user": {"id": ADA.to_string(), "username": "ada"}}));
+                let rings = match mode {
+                    "ring-dm" => json!({ADA.to_string(): {}}),
+                    "ring-group" => json!({ADA.to_string(): {}, GRACE.to_string(): {}}),
+                    _ => json!({}),
+                };
+                self.with_session_mut(|session| {
+                    session.voice = Some(VoiceUiState {
+                        guild_id: None,
+                        channel_id,
+                        muted: false,
+                        deafened: false,
+                        camera: false,
+                        streaming: false,
+                        watching: None,
+                        since: std::time::Instant::now(),
+                    });
+                });
+                store.apply("CALL_CREATE", &demo_call(channel_id, ME, rings));
+                let others: &[u64] = match mode {
+                    "ring-both" => &[ADA],
+                    "ring-group" => &[4],
+                    _ => &[],
+                };
+                for person in others {
+                    store.apply(
+                        "VOICE_STATE_UPDATE",
+                        &json!({"user_id": person.to_string(), "channel_id": channel_id.to_string(),
+                                "guild_id": null, "session_id": "x", "self_mute": true}),
+                    );
+                }
+                if let Some(channel) = store.read(|state| state.channels.get(&channel_id).cloned()) {
+                    self.open_channel(channel);
+                }
+                self.render_voice_panel();
+                self.show_speaking(Snowflake::new(ME), true);
+                // The window had no size yet.
+                let app = self.clone();
+                glib::timeout_add_local_once(Duration::from_millis(500), move || app.call_split.set_position(300));
+                if mode == "ring-picker" {
+                    self.ring_dialog(channel_id);
+                }
+            }
             // `call-page`: a DM's call over its chat, in its own window and
             // back; prints FAULT where a step is not as it should be. The
             // picture is of the call over the chat with messages behind it.

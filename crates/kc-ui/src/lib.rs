@@ -93,6 +93,7 @@ mod heavy;
 mod memory;
 mod permissions_view;
 mod rich_text;
+mod ring_picker;
 mod person_settings;
 mod hidden_channels;
 mod history_stack;

@@ -93,6 +93,9 @@ fn split(main: &impl IsA<gtk::Widget>, menu: &gtk::MenuButton) -> gtk::Box {
     group
 }
 
+/// From the corners' buttons to the lower edge of the call.
+const CORNER_MARGIN: i32 = 22;
+
 /// Buttons in a lower corner of the call.
 fn corner(children: &[&gtk::Widget], side: gtk::Align) -> gtk::Revealer {
     let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
@@ -106,7 +109,7 @@ fn corner(children: &[&gtk::Widget], side: gtk::Align) -> gtk::Revealer {
     revealer.set_child(Some(&row));
     revealer.set_halign(side);
     revealer.set_valign(gtk::Align::End);
-    revealer.set_margin_bottom(22);
+    revealer.set_margin_bottom(CORNER_MARGIN);
     revealer.set_margin_start(16);
     revealer.set_margin_end(16);
     revealer.set_can_target(false);
@@ -182,6 +185,29 @@ impl CallBar {
         let right = corner(&[pop_out.upcast_ref(), full_screen.upcast_ref()], gtk::Align::End);
         overlay.add_overlay(&left);
         overlay.add_overlay(&right);
+        // Beside the bar, or above it where the call is too narrow for both:
+        // one of them would lie over Disconnect.
+        let (bar_of, left_of, right_of) = (revealer.downgrade(), left.downgrade(), right.downgrade());
+        overlay.connect_get_child_position(move |overlay, child| {
+            let (bar, left, right) = (bar_of.upgrade()?, left_of.upgrade()?, right_of.upgrade()?);
+            let at_right = child == right.upcast_ref::<gtk::Widget>();
+            if !at_right && child != left.upcast_ref::<gtk::Widget>() {
+                return None;
+            }
+            let natural = |widget: &gtk::Revealer, way| widget.measure(way, -1).1;
+            let side = natural(&left, gtk::Orientation::Horizontal).max(natural(&right, gtk::Orientation::Horizontal));
+            if natural(&bar, gtk::Orientation::Horizontal) + 2 * side <= overlay.width() {
+                return None;
+            }
+            let (width, height) = (child.measure(gtk::Orientation::Horizontal, -1).1, child.measure(gtk::Orientation::Vertical, -1).1);
+            let lift = natural(&bar, gtk::Orientation::Vertical) - CORNER_MARGIN + 8;
+            Some(gtk::gdk::Rectangle::new(
+                if at_right { overlay.width() - width } else { 0 },
+                (overlay.height() - height - lift).max(0),
+                width,
+                height,
+            ))
+        });
         // It shows when the call does.
         call.bind_property("visible", &overlay, "visible")
             .sync_create()

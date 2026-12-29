@@ -2276,3 +2276,12 @@ From one run's log of 2026-12-25/26 (it filled its 20 MB in a day, 124,812 of it
 - An audio file's seek bar seeks once it rests (60 ms). Every pixel of a drag or a shaky click was a flushing seek: the sound began anew each time.
 - The mixer keeps a person's volume when they leave a call.
 - A right-click on the call goes to the tile there by its place, also under the controls.
+
+## Ringing and conversations' calls (2026-12-28)
+
+- A DM's or group's call with no camera, stream or activity shows only pictures (`call_faces`, `Role::Face`); anything to watch brings the tiles back. Rung people are `Participant { ringing }`: gray, `kc-rung-pulse` round them. The "Ringing …" pill is gone.
+- Alone with nobody rung: "Ring …" (`ring_button`). A DM rings with `recipients: null`, as the web client's call does; a group opens `ring_picker.rs`: everyone (`null`), or one request a person as the user menu sends it (friends only).
+- `calling_all`: until Discord's first CALL_UPDATE everyone counts as rung only if everyone was.
+- `call_height` is not saved while the window has no room for it.
+- Square Icons: a stylesheet over the others (`theme::SQUARE_ICONS`). New round things around a picture belong in its list.
+- Windows drags: once no mouse button is down for 300 ms the drag is cancelled (`release_was_lost`); `pen_touch_input` tells whether it was a mouse. In Wine a drop outside every window still hangs, at any scale: untested on real Windows.
