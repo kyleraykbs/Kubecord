@@ -812,7 +812,9 @@ impl AppState {
                 }
                 let content = gtk::Box::new(gtk::Orientation::Horizontal, 10);
                 let picture = self.images.avatar(32, &name, Some(&avatar));
-                content.append(&avatar_with_status(&picture, &status));
+                let face = avatar_with_status(&picture, &status);
+                face.add_css_class("kc-member-face");
+                content.append(&face);
                 let text = gtk::Box::new(gtk::Orientation::Vertical, 0);
                 text.set_valign(gtk::Align::Center);
                 text.set_hexpand(true);

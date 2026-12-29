@@ -272,6 +272,13 @@ button.image-button:hover:not(:active) > image, .kc-rail-button:hover:not(:activ
 .kc-dm-row:hover > button > box > :first-child, .kc-cards > row.activatable:hover > box > .prefixes > * {{
     transform: scale(1.07);
 }}
+/* People in the member list: as in the DMs. */
+.kc-member-face {{
+    transition: transform {back} {spring};
+}}
+.kc-channel:hover .kc-member-face {{
+    transform: scale(1.07);
+}}
 .kc-channel-glyph {{
     transition: transform {back} {spring};
 }}
