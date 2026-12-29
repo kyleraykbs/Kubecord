@@ -89,12 +89,7 @@ fn save_record() {
     };
     let text = RECORD.with_borrow(|record| record.as_ref().and_then(|record| serde_json::to_string(record).ok()));
     if let Some(text) = text {
-        if let Some(dir) = path.parent() {
-            let _ = std::fs::create_dir_all(dir);
-        }
-        if let Err(error) = std::fs::write(&path, text) {
-            tracing::debug!(%error, "could not save the server sort record");
-        }
+        crate::saving::write_later(path, text);
     }
 }
 

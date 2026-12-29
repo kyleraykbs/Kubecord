@@ -33,10 +33,10 @@ enum MemberRow {
     },
 }
 
-/// Rows made at once: about what the window shows.
-const FIRST_ROWS: usize = 30;
+/// Rows made at once; the others follow a few a frame.
+const FIRST_ROWS: usize = 8;
 /// How long making more of them may hold up a frame.
-const ROWS_BUDGET: std::time::Duration = std::time::Duration::from_millis(5);
+const ROWS_BUDGET: std::time::Duration = std::time::Duration::from_millis(2);
 
 /// The rows the member panel shows, and those still to be made.
 #[derive(Default)]
@@ -395,11 +395,18 @@ impl AppState {
     }
 
     fn clear_members(&self) {
-        clear_box(&self.members_box);
+        let mut gone = Vec::new();
+        while let Some(row) = self.members_box.first_child() {
+            self.members_box.remove(&row);
+            gone.push(row);
+        }
         let mut shown = self.members_shown.borrow_mut();
         shown.rows.clear();
         shown.waiting.clear();
         shown.list += 1;
+        drop(shown);
+        // Hundreds let go of at once held a frame.
+        crate::widgets::drop_later(gone);
     }
 
     fn render_members_inner(self: &Rc<Self>) {

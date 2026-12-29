@@ -307,6 +307,56 @@ pub fn clear_box(container: &gtk::Box) {
     }
 }
 
+/// Something to make for a place in the window, given that place.
+type Later = (glib::WeakRef<gtk::Box>, Box<dyn FnOnce(&gtk::Box)>);
+
+thread_local! {
+    static LATER: std::cell::RefCell<std::collections::VecDeque<Later>> = const { std::cell::RefCell::new(std::collections::VecDeque::new()) };
+}
+
+/// Whether parts of messages are still to be made ([`fill_later`]).
+pub(crate) fn filling_later() -> bool {
+    LATER.with_borrow(|later| !later.is_empty())
+}
+
+/// Leaves an empty place in `parent` that `fill` fills in one of the next
+/// frames of `window`, one place a frame: a message with three large embeds
+/// took longer than a frame has.
+pub(crate) fn fill_later(window: &impl IsA<gtk::Widget>, parent: &gtk::Box, fill: impl FnOnce(&gtk::Box) + 'static) {
+    let place = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    place.set_visible(false);
+    parent.append(&place);
+    let under_way = LATER.with_borrow_mut(|later| {
+        later.push_back((place.downgrade(), Box::new(fill)));
+        later.len() > 1
+    });
+    if under_way {
+        return;
+    }
+    // The frame that shows the message itself has enough to do.
+    let first = std::cell::Cell::new(true);
+    window.add_tick_callback(move |_, _| {
+        if first.replace(false) {
+            return glib::ControlFlow::Continue;
+        }
+        // The one being made still counts, so that no second callback begins.
+        while let Some((place, fill)) = LATER.with_borrow_mut(|later| {
+            later.front_mut().map(|(place, fill)| (place.clone(), std::mem::replace(fill, Box::new(|_| ()))))
+        }) {
+            let place = place.upgrade();
+            if let Some(place) = &place {
+                crate::stalls::step("message parts", || fill(place));
+                place.set_visible(place.first_child().is_some());
+            }
+            LATER.with_borrow_mut(std::collections::VecDeque::pop_front);
+            if place.is_some() {
+                break;
+            }
+        }
+        if filling_later() { glib::ControlFlow::Continue } else { glib::ControlFlow::Break }
+    });
+}
+
 /// Lets go of `widgets`, taken out of the window already, a few after each
 /// frame: taking rows of a chat apart costs as much as building them.
 pub(crate) fn drop_later(widgets: Vec<gtk::Widget>) {

@@ -2319,6 +2319,9 @@ From one run's log of 2026-12-25/26 (it filled its 20 MB in a day, 124,812 of it
 - `emoji_list.rs`: widgets only for the emoji lines in view. Its pictures do not draw with cairo under Xvfb, in older versions neither: use `scripts/headless` with `KC_RENDERER=gl` and `KUBECORD_POPOVER_SHOT`.
 - `LIST_FIRST` and `LIST_MORE` are 5: `near_the_end` asks again each frame until there is enough.
 - The inbox makes a card and then its messages one by one (`Made`), and lets go of them gently when it closes.
-- Still over 16 ms now and then: a single message with three large embeds (17-24 ms), the member list of a DM.
+- A message's embeds after the first come one a frame (`widgets::fill_later`); older rows wait while there are any (`filling_later`).
+- Rows of a cleared member list are let go of a few a frame (`drop_later`); changed friends are made again five a frame.
+- No file is written on the main thread by a click: `saving::write_later`. A server click wrote the server sort record first.
+- Release build, quiet PC, shaders cached: 3 turns over 16 ms in the whole of `frames`, 17 ms the longest ("nothing" is the demo making its account). With a build running beside it the same version had about 60: check `/proc/loadavg` first.
 - The call bar is an `AdwWrapBox` of two groups; `connect_get_child_position` gives it its natural width or, where that does not fit, its least, which is two rows.
 - A click on the red NEW line does what Mark As Read does (`read_what_is_new`).

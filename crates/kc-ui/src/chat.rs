@@ -692,8 +692,8 @@ impl AppState {
             }
             self.chat.borrow_mut().channel = None;
             if dm_mode {
-                self.content_stack.set_visible_child_name("friends");
-                self.render_friends();
+                crate::stalls::step("friends page", || self.content_stack.set_visible_child_name("friends"));
+                crate::stalls::step("friends", || self.render_friends());
             } else {
                 self.content_stack.set_visible_child_name("chat");
                 self.show_placeholder(
@@ -1394,6 +1394,10 @@ impl AppState {
             // Another list is shown now (it cleared the flag itself).
             if app.chat.borrow().list_epoch != epoch {
                 return glib::ControlFlow::Break;
+            }
+            // Parts of the messages before are made in this frame.
+            if crate::widgets::filling_later() {
+                return glib::ControlFlow::Continue;
             }
             // Nothing to scroll yet: what is missing is missing on screen.
             let adjustment = app.messages_scroll.vadjustment();
@@ -2205,15 +2209,27 @@ impl AppState {
             let removable = !message.embeds.is_empty()
                 && (state.my_id() == Some(message.author.id)
                     || state.permissions_in(message.channel_id) & permissions::MANAGE_MESSAGES != 0);
-            for embed in &message.embeds {
-                if let Some(widget) = self.embed_widget(embed, &message.content, guild, state) {
+            for (index, embed) in message.embeds.iter().enumerate() {
+                let put = move |app: &Rc<Self>, into: &gtk::Box, embed: &_, message: &Message, state: &State| {
+                    let Some(widget) = app.embed_widget(embed, &message.content, guild, state) else { return };
                     widget.set_margin_top(2);
                     if removable {
-                        column.append(&self.with_remove_embeds(&widget, message));
+                        into.append(&app.with_remove_embeds(&widget, message));
                     } else {
-                        column.append(&widget);
+                        into.append(&widget);
                     }
+                };
+                if index == 0 {
+                    put(self, &column, embed, message, state);
+                    continue;
                 }
+                let (app, message) = (Rc::downgrade(self), message.clone());
+                crate::widgets::fill_later(&self.window, &column, move |place| {
+                    let Some(app) = app.upgrade() else { return };
+                    if let Some((_, _, store)) = app.active() {
+                        store.read(|state| put(&app, place, &message.embeds[index], &message, state));
+                    }
+                });
             }
             // Invite links resolve into their own card (Discord does not embed
             // them server-side for user clients).

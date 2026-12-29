@@ -1501,7 +1501,7 @@ impl AppState {
 
     pub(crate) fn select_guild(self: &Rc<Self>, guild_id: Snowflake) {
         crate::autoscroll::stop();
-        self.note_server_opened(guild_id);
+        crate::stalls::step("noting the server", || self.note_server_opened(guild_id));
         // The web client asks for the server's voice channel statuses as it
         // opens one.
         if let Some((account, _, _)) = self.active()
@@ -1509,6 +1509,7 @@ impl AppState {
         {
             gateway.request_channel_info(guild_id);
         }
+        let picking = std::time::Instant::now();
         let target = self.with_session_mut(|session| {
             session.dm_mode = false;
             session.selected_guild = Some(guild_id);
@@ -1533,6 +1534,7 @@ impl AppState {
                     })
             })
         });
+        crate::stalls::mark("picking a channel", Some(picking.elapsed()));
         match target.flatten() {
             Some(channel) => self.keeping_lists(|| self.open_channel(channel)),
             None => self.render_all(),
@@ -1593,9 +1595,9 @@ impl AppState {
         self.withdraw_channel_notification(active, channel.id);
         // Left and come back to, it has been seen.
         if self.with_session(|session| session.selected_channel != Some(channel.id)).unwrap_or(true) {
-            self.forget_unread();
+            crate::stalls::step("what was new", || self.forget_unread());
         }
-        self.note_unread(channel.id);
+        crate::stalls::step("what is new", || self.note_unread(channel.id));
         kc_core::page::show_channel(channel.guild_id, channel.id);
         // Opening a DM, the web client asks whether a call is going on in it.
         if channel.is_private()

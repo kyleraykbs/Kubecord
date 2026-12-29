@@ -293,10 +293,22 @@ impl AppState {
                 }
                 stays
             });
-            for (at, friend) in rows.iter().enumerate() {
+            // A few new or changed ones a frame; the others keep how they
+            // looked, or wait, until the next.
+            let (mut at, mut made, mut left) = (0, 0, false);
+            for friend in rows {
                 let looks = looks(friend);
                 let old = shown.rows.iter().position(|(id, _, _)| *id == friend.id);
-                if old == Some(at) && shown.rows[at].1 == looks {
+                if made >= crate::widgets::LIST_MORE && old.is_none_or(|old| shown.rows[old].1 != looks) {
+                    left = true;
+                    if old.is_none() {
+                        continue;
+                    }
+                }
+                let old_looks = old.map(|old| shown.rows[old].1);
+                let looks = if left { old_looks.unwrap_or(looks) } else { looks };
+                if old == Some(at) && old_looks == Some(looks) {
+                    at += 1;
                     continue;
                 }
                 let kept = old.map(|old| {
@@ -306,10 +318,24 @@ impl AppState {
                 });
                 let row = match kept {
                     Some((before, row)) if before == looks => row,
-                    _ => self.friend_row(friend),
+                    _ => {
+                        made += 1;
+                        self.friend_row(friend)
+                    }
                 };
                 shown.list.insert(&row, at as i32);
                 shown.rows.insert(at, (friend.id, looks, row));
+                at += 1;
+            }
+            if left && !self.friends_redraw_queued.replace(true) {
+                let app = Rc::downgrade(self);
+                crate::widgets::after_next_paint(&shown.list, move || {
+                    if let Some(app) = app.upgrade()
+                        && app.friends_redraw_queued.replace(false)
+                    {
+                        app.render_friends();
+                    }
+                });
             }
             if shown.limit < shown.total {
                 crate::widgets::has_more_rows(&shown.list);
