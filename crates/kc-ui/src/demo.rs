@@ -2891,6 +2891,15 @@ impl AppState {
                 }
             }
             "rail-card" | "rail-card-few" => self.demo_rail_card(&store, GUILD, LOUNGE, mode.ends_with("few")),
+            // The buttons at the bottom left in each of their states.
+            "tray" => {
+                self.voice_panel.set_visible(true);
+                self.voice_mute.set_sensitive(true);
+                self.voice_deafen.set_sensitive(true);
+                self.voice_mute.set_active(true);
+                self.voice_screen.set_active(true);
+                self.voice_activities.set_state_flags(gtk::StateFlags::PRELIGHT, false);
+            }
             // `new-jump`: the bar's button goes to the first of many.
             "new-jump" => {
                 let ids: Vec<u64> = (0..25).map(|at| id_at(50 - at, 100 + at)).collect();

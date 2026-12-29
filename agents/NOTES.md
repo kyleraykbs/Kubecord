@@ -2256,3 +2256,8 @@ From one run's log of 2026-12-25/26 (it filled its 20 MB in a day, 124,812 of it
   has no counts in it; ours come from the server and its member list, so the
   online count only once the server was opened. Demos `rail-card`,
   `rail-card-few` (the card's own picture is `<name>.card.png`).
+- "About Me" has 190 letters, or 300 for accounts in the web client's
+  experiment `2026-08-user-bio-max-length` (`State::about_limit`, from
+  READY's `apex_experiments`: rows of [murmur3 of the name, variant, …]).
+- `kc-tray`: the buttons beside the account and of the voice panel; demo
+  `tray` shows their states.

@@ -435,6 +435,7 @@ impl AppState {
         content.append(&row_badge(pending));
         friends.set_child(Some(&content));
         friends.set_height_request(40);
+        friends.add_css_class("kc-place");
         let app = self.clone();
         friends.connect_clicked(move |_| {
             app.open_home();
@@ -461,6 +462,7 @@ impl AppState {
             content.append(&row_badge(requests as u32));
             entry.set_child(Some(&content));
             entry.set_height_request(40);
+            entry.add_css_class("kc-place");
             let app = self.clone();
             entry.connect_clicked(move |_| app.show_message_requests());
             self.channel_box.append(&entry);

@@ -328,6 +328,43 @@ pub enum StoreEvent {
     CommandsChanged(Option<Snowflake>),
 }
 
+/// Most letters an "About Me" may have, by the experiment
+/// `2026-08-user-bio-max-length` of the web client.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AboutLimit(pub usize);
+
+impl Default for AboutLimit {
+    fn default() -> Self {
+        Self(190)
+    }
+}
+
+impl AboutLimit {
+    const LONG: Self = Self(300);
+
+    /// What `READY` says: under `apex_experiments`, for every kind of unit
+    /// and every unit, rows of a name's hash, the variant, and more.
+    fn told(ready: &Value) -> Self {
+        let name = u64::from(crate::member_list::murmur3_32(b"2026-08-user-bio-max-length", 0));
+        let long = ready["apex_experiments"]["assignments"]
+            .as_object()
+            .into_iter()
+            .flat_map(|kinds| kinds.values())
+            .filter_map(Value::as_object)
+            .flat_map(|units| units.values())
+            .filter_map(|unit| unit["assignments"].as_array())
+            .flatten()
+            .any(|row| row[0].as_u64() == Some(name) && row[1].as_u64() == Some(1));
+        if long { Self::LONG } else { Self::default() }
+    }
+
+    /// The limit for an account that has `text` already: one longer than the
+    /// usual limit shows that it may be.
+    pub fn with(self, text: &str) -> usize {
+        if text.chars().count() > self.0 { Self::LONG.0.max(text.chars().count()) } else { self.0 }
+    }
+}
+
 #[derive(Default)]
 pub struct State {
     pub me: Option<User>,
@@ -374,6 +411,9 @@ pub struct State {
     /// Notification settings per guild; `None` holds the DM settings.
     pub guild_settings: HashMap<Option<Snowflake>, GuildSettings>,
     pub guild_folders: Vec<GuildFolder>,
+    /// Most letters an "About Me" may have: Discord tries out more than its
+    /// 190 with some accounts, and says at login which.
+    pub about_limit: AboutLimit,
     /// Guild id -> its member lists, one per audience (list id). A guild can
     /// have several when some channels restrict who can view them; keeping them
     /// separate stops one audience's update from wiping another's rows.
@@ -1049,6 +1089,7 @@ impl State {
     }
 
     fn ready(&mut self, data: &Value, events: &mut Vec<StoreEvent>) {
+        self.about_limit = AboutLimit::told(data);
         // Whom a call rang while we were away is not known.
         for call in self.calls.values_mut() {
             call.ringing.clear();
@@ -2346,6 +2387,16 @@ fn snowflake(value: &Value, key: &str) -> Option<Snowflake> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn some_accounts_may_write_more_about_themselves() {
+        let told = |rows: Value| AboutLimit::told(&json!({"apex_experiments": {"assignments": {"1": {"7": {"evaluation_id": "x", "assignments": rows}}}}}));
+        assert_eq!(told(json!([[5, 1, 0, 2], [1_242_012_908u64, 1, 0, 2]])), AboutLimit(300));
+        assert_eq!(told(json!([[1_242_012_908u64, 0, 0, 2]])), AboutLimit(190));
+        assert_eq!(AboutLimit::told(&json!({})), AboutLimit(190));
+        assert_eq!(AboutLimit(190).with(&"a".repeat(287)), 300, "it has more than the usual already");
+        assert_eq!(AboutLimit(190).with("short"), 190);
+    }
     use serde_json::json;
 
     fn message(id: u64, channel: u64, content: &str) -> Value {

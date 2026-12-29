@@ -1553,11 +1553,6 @@ impl AppState {
         } else {
             "Share Your Screen (right-click for options)"
         }));
-        if streaming {
-            self.voice_screen.add_css_class("suggested-action");
-        } else {
-            self.voice_screen.remove_css_class("suggested-action");
-        }
 
         let mut state = Vec::new();
         if camera {

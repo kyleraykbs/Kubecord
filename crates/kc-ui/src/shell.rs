@@ -393,6 +393,9 @@ impl AppState {
             ]),
             "Activities",
         );
+        for button in [voice_camera.upcast_ref::<gtk::Widget>(), voice_screen.upcast_ref(), voice_activities.upcast_ref(), voice_soundboard.upcast_ref()] {
+            button.add_css_class("kc-tray");
+        }
         voice_buttons.append(&voice_camera);
         voice_buttons.append(&voice_screen);
         voice_buttons.append(&voice_activities);
@@ -411,7 +414,7 @@ impl AppState {
 
         // User bar, fixed at the bottom of the sidebar. The avatar and name
         // open the status and account menu.
-        let user_avatar = adw::Avatar::new(40, None, true);
+        let user_avatar = adw::Avatar::new(48, None, true);
         // Room round it for the speaking ring, which the button around the
         // account area would otherwise cut off.
         user_avatar.set_margin_top(3);
@@ -493,11 +496,15 @@ impl AppState {
         // Square, not as tall as the bar when pressed in.
         for button in [voice_mute.upcast_ref::<gtk::Widget>(), voice_deafen.upcast_ref(), capture_button.upcast_ref()] {
             button.set_valign(gtk::Align::Center);
+            button.add_css_class("kc-tray");
         }
+        // On, these two take something away: red, not green.
+        voice_mute.add_css_class("kc-tray-off");
+        voice_deafen.add_css_class("kc-tray-off");
 
         let user_bar = gtk::Box::new(gtk::Orientation::Horizontal, 2);
         user_bar.add_css_class("kc-userbar");
-        let user_bar_inner = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        let user_bar_inner = gtk::Box::new(gtk::Orientation::Horizontal, 4);
         user_bar_inner.set_margin_start(4);
         user_bar_inner.set_margin_end(6);
         user_bar_inner.set_margin_top(4);

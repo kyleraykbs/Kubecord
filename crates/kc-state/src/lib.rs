@@ -36,5 +36,5 @@ pub use message::{
 };
 pub use queries::{ChannelSection, VoiceActivity};
 pub use settings::{CustomStatus, GuildEntry, GuildFolder, GuildSettings, ReadState};
-pub use state::{CallStart, MessageBuffer, State, Store, StoreEvent, set_unload_distant};
+pub use state::{AboutLimit, CallStart, MessageBuffer, State, Store, StoreEvent, set_unload_distant};
 pub use user::User;

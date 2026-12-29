@@ -1,5 +1,6 @@
 //! The member list, the channel header, the user bar and profile popovers.
 
+use std::cell::Cell;
 use std::rc::Rc;
 
 use gtk::prelude::*;
@@ -245,7 +246,7 @@ impl AppState {
                 self.user_avatar.set_text(Some(&name));
                 self.images.set_avatar(
                     &self.user_avatar,
-                    &cdn::user_avatar(user.id, user.avatar.as_deref(), 64),
+                    &cdn::user_avatar(user.id, user.avatar.as_deref(), 128),
                 );
                 self.user_name_label.set_label(&name);
             }
@@ -258,7 +259,11 @@ impl AppState {
             } else {
                 &status
             };
-            self.user_avatar_slot.add_overlay(&status_dot(shown));
+            let dot = status_dot(shown);
+            // On the picture, not on the room around it for the talking ring.
+            dot.set_margin_end(4);
+            dot.set_margin_bottom(4);
+            self.user_avatar_slot.add_overlay(&dot);
             // The custom status (its emoji drawn ahead of the text, so a
             // server emoji shows too), else the status itself.
             let text = match &custom {
@@ -931,16 +936,21 @@ impl AppState {
         let (bio_view, bio_scroll) = bio_editor();
         bio_scroll.add_css_class("card");
         bio_scroll.add_css_class("kc-bio-card");
-        let count = gtk::Label::new(Some("0/190"));
+        let known = self
+            .with_session(|session| session.store.read(|state| state.about_limit))
+            .unwrap_or_default();
+        let limit = Rc::new(Cell::new(known.0));
+        let count = gtk::Label::new(Some(&format!("0/{}", known.0)));
         count.add_css_class("dim-label");
         count.add_css_class("numeric");
         count.add_css_class("caption");
         count.set_valign(gtk::Align::End);
         let counted = count.clone();
+        let own_limit = limit.clone();
         bio_view.buffer().connect_changed(move |buffer| {
             let used = buffer.char_count();
-            counted.set_label(&format!("{used}/190"));
-            if used > 190 {
+            counted.set_label(&format!("{used}/{}", limit.get()));
+            if used as usize > limit.get() {
                 counted.add_css_class("error");
             } else {
                 counted.remove_css_class("error");
@@ -1098,7 +1108,7 @@ impl AppState {
             });
             fields.add(&server_pronouns);
             server_bio.set_title("About Me");
-            server_bio.set_max_length(190);
+            server_bio.set_max_length(known.0 as i32);
             fields.add(&server_bio);
             server_page.append(&fields);
 
@@ -1127,6 +1137,8 @@ impl AppState {
                             .to_owned()
                     };
                     let (bio, pronouns) = (field("bio"), field("pronouns"));
+                    // One that is longer already is not to be cut.
+                    bio_ref.set_max_length(known.with(&bio) as i32);
                     bio_ref.set_text(&bio);
                     pronouns_ref.set_text(&pronouns);
                     *initial_ref.borrow_mut() = (bio, pronouns);
@@ -1169,6 +1181,7 @@ impl AppState {
                 };
                 let bio = me["bio"].as_str().unwrap_or("").to_owned();
                 if let Some(view) = bio_ref.upgrade() {
+                    own_limit.set(known.with(&bio));
                     view.buffer().set_text(&bio);
                 }
                 initial_bio.borrow_mut().1 = bio;

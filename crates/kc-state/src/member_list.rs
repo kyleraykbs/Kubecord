@@ -31,7 +31,7 @@ pub fn compute_list_id(overwrites: &[Overwrite], _guild_id: Snowflake) -> String
 }
 
 /// MurmurHash3 x86 32-bit, the variant Discord uses to key member lists.
-fn murmur3_32(data: &[u8], seed: u32) -> u32 {
+pub(crate) fn murmur3_32(data: &[u8], seed: u32) -> u32 {
     const C1: u32 = 0xcc9e_2d51;
     const C2: u32 = 0x1b87_3593;
     let mut hash = seed;

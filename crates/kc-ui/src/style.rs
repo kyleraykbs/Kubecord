@@ -1587,6 +1587,21 @@ button.kc-dm-close:focus-visible {
 .kc-dm-row > button.kc-channel.kc-selected {
     background-color: alpha(@window_fg_color, 0.13);
 }
+/* Places above the chats (Friends, Message Requests): sunk rather than
+   raised, to be told from people. */
+button.kc-channel.kc-place {
+    margin-bottom: 3px;
+    border-radius: 10px;
+}
+button.kc-channel.kc-place:not(.kc-selected) {
+    background-color: alpha(black, 0.16);
+}
+button.kc-channel.kc-place:not(.kc-selected):hover {
+    background-color: alpha(@window_fg_color, 0.075);
+}
+button.kc-channel.kc-place.kc-selected {
+    background-color: alpha(@window_fg_color, 0.13);
+}
 list.boxed-list-separate.kc-cards > row {
     margin-bottom: 5px;
     border-radius: 10px;
@@ -1912,6 +1927,32 @@ image.kc-server-muted {
 
 /* Your own avatar in the user bar: green while you talk, blurple while
    your soundboard sound plays. */
+/* The buttons beside the account and those of the voice panel: always seen
+   as buttons, brighter under the pointer, in colour while on. */
+button.kc-tray {
+    border-radius: 8px;
+    background-color: alpha(currentColor, 0.08);
+}
+button.kc-tray:hover {
+    background-color: alpha(currentColor, 0.2);
+}
+button.kc-tray:active {
+    background-color: alpha(currentColor, 0.28);
+}
+button.kc-tray:checked {
+    color: @success_color;
+    background-color: alpha(@success_bg_color, 0.25);
+}
+button.kc-tray:checked:hover {
+    background-color: alpha(@success_bg_color, 0.4);
+}
+button.kc-tray.kc-tray-off:checked {
+    color: @error_color;
+    background-color: alpha(@error_bg_color, 0.25);
+}
+button.kc-tray.kc-tray-off:checked:hover {
+    background-color: alpha(@error_bg_color, 0.4);
+}
 .kc-user-ring {
     border: 3px solid transparent;
     border-radius: 9999px;
