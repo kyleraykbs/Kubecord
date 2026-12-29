@@ -320,7 +320,11 @@ impl AppState {
                     Some((before, row)) if before == looks => row,
                     _ => {
                         made += 1;
-                        self.friend_row(friend)
+                        let row = self.friend_row(friend);
+                        if old.is_none() {
+                            crate::motion::arrive(&row, "kc-arrive-row");
+                        }
+                        row
                     }
                 };
                 shown.list.insert(&row, at as i32);

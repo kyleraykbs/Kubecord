@@ -730,6 +730,9 @@ impl AppState {
                     };
                     let Some(row) = row else { return };
                     let widget = app.member_row(&row);
+                    if app.members_shown.borrow().rows.len() < 60 {
+                        crate::motion::arrive(&widget, "kc-arrive-row");
+                    }
                     app.members_box.append(&widget);
                     app.members_shown.borrow_mut().rows.push((row, widget));
                 }

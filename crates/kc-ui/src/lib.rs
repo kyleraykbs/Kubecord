@@ -113,6 +113,7 @@ mod player;
 mod profile;
 mod rail;
 mod saving;
+mod shader_warmup;
 mod scroll_anchor;
 mod scroll_audit;
 mod server;

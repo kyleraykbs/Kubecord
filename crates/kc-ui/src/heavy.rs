@@ -150,6 +150,13 @@ impl AppState {
             clock.disconnect(watch);
             let frames = frames.borrow();
             let all = frames.last().map_or(0, |(_, rows)| *rows);
+            let most = frames.windows(2).map(|two| two[1].1.saturating_sub(two[0].1)).max().unwrap_or(0);
+            let gap = frames
+                .windows(2)
+                .filter(|two| two[1].1 != two[0].1)
+                .map(|two| (two[1].0 - two[0].0).as_secs_f32() * 1000.0)
+                .fold(0.0f32, f32::max);
+            eprintln!("servers: {turn}: at most {most} rows more in a frame, at most {gap:.1} ms between those frames");
             let ms = |at: Option<&(Duration, u32)>| at.map_or(0.0, |(at, _)| at.as_secs_f32() * 1000.0);
             eprintln!(
                 "servers: {turn}: the click held {:.1} ms, painted after {:.1} ms with {} rows, all {all} after {:.1} ms",

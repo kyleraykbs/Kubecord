@@ -288,6 +288,11 @@ windowcontrols > button > image, windowcontrols > button:hover > image, windowco
             ".kc-arrive-person {{ animation: kc-arrive-person {person} {spring}; }}
 .kc-arrive-chip {{ animation: kc-arrive-chip {chip} {spring}; }}
 .kc-arrive-message {{ animation: kc-arrive-message {message} ease-out; }}
+.kc-arrive-row {{ animation: kc-arrive-row {row} ease-out; }}
+@keyframes kc-arrive-row {{
+    from {{ opacity: 0; transform: translateY(-6px); }}
+    to {{ opacity: 1; transform: none; }}
+}}
 @keyframes kc-arrive-person {{
     from {{ opacity: 0; transform: translateX(-14px) scale(0.9); }}
     to {{ opacity: 1; transform: none; }}
@@ -302,6 +307,7 @@ windowcontrols > button > image, windowcontrols > button:hover > image, windowco
 }}
 ",
             person = ms(320.0),
+            row = ms(150.0),
             chip = ms(260.0),
             message = ms(130.0),
         ));

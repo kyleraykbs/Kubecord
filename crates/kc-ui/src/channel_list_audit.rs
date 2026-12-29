@@ -173,7 +173,10 @@ impl AppState {
                 let began = Instant::now();
                 app.render_channels();
                 let whole = began.elapsed();
-                let whole_laid_out = settled().await;
+                let mut whole_laid_out = settled().await;
+                while app.guild_rows_left.get() && began.elapsed() < Duration::from_secs(20) {
+                    whole_laid_out = whole_laid_out.max(settled().await);
+                }
                 let wanted = drawn(&app.channel_box);
                 let ms = |took: Duration| took.as_secs_f64() * 1000.0;
                 eprintln!(

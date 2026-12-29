@@ -2289,7 +2289,7 @@ From one run's log of 2026-12-25/26 (it filled its 20 MB in a day, 124,812 of it
 ## Answering at once (2026-12-28)
 
 - The web client asks for a channel's first page when the mouse goes *down* on its row (`CHANNEL_PRELOAD`), so we do (`load_on_press`). A pressed row looks open (`:active`), and rows have no transitions: each was a dozen whole frames on Windows.
-- Another server: name, pill and a spinner in the first frame (`show_server_opening`), then 4 channels or 3 ms of them a frame (`queue_guild_rows`, `guild_rows_left`), the messages behind a spinner of their own. Demo `servers`: 400 channels, first frame after 12-25 ms, all after 70 ms (release).
+- Another server: name, pill and a spinner in the first frame (`show_server_opening`), then 4 channels a frame while they show, each fading in (`kc-arrive-row`), and 8 beyond that, or 3 ms of them (`queue_guild_rows`, `guild_rows_left`), the messages behind a spinner of their own. Demo `servers`: 400 channels, first frame after 16 ms, all after 0.85 s, 17 ms between frames (release).
 - The rail shows no card while it scrolls (`rest_while_scrolling`): each icon passing under the pointer opened a window.
 - A `gtk::Paned` position changed by a window without room is not a choice: check `max_position` before saving. The channel list was kept at its least width that way; saved widths of 220 go back to the default.
 - Demos and `KUBECORD_TEST_SILENT` open no links (`widgets::open_uri`): test clicks had opened tabs in the developer's browser. In Wine also put a fake `xdg-open` first in PATH.
@@ -2327,3 +2327,5 @@ From one run's log of 2026-12-25/26 (it filled its 20 MB in a day, 124,812 of it
 - A click on the red NEW line does what Mark As Read does (`read_what_is_new`).
 - `scripts/windows-tests` makes the list of media plugins with the program's own `--media-helper scan` first. A test that lets GStreamer scan by itself reads every plugin in its own process, and one of them holds the window's thread for good under Wine.
 - The chat button on a voice channel's row closes the chat when it is open (`side_chat_open`; demo `sidebar-chat`).
+- A setting that changes every channel row remakes them in place, a few a frame (their `looks` are made wrong): emptied and filled again, the list lost its scroll position. While a list fills, `queue_guild_rows` calls `render_guild_channels` itself: `render_channels` puts the scroll back.
+- `shader_warmup.rs` draws a sample of every kind of thing GTK draws, for each clip, straight and aside, as the window opens: 1.9 s from an empty cache (radv), 0.34 s and unseen otherwise. The bar shows once two frames were slow. Which shaders are still compiled later: `GSK_DEBUG=shaders` prints `Create Vulkan pipeline (name, clip/colours/variation/blend/format)`; format 44 is the window, 37 what is drawn aside. From an empty cache the first inbox went from 152 to 17 ms, Settings from 124 to no slow frame.

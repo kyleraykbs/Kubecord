@@ -1531,6 +1531,13 @@ button.kc-ring-button:active {
     opacity: 0.55;
 }
 
+.kc-shader-bar {
+    background-color: mix(@window_bg_color, @window_fg_color, 0.16);
+    border-radius: 0 0 12px 12px;
+    /* As high as the title it lies over. */
+    padding: 11px 16px;
+}
+
 .kc-new-line separator {
     background-color: #f23f43;
     opacity: 0.8;

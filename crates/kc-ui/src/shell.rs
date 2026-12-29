@@ -1039,6 +1039,7 @@ impl AppState {
         let page = gtk::Overlay::new();
         page.set_child(Some(&stack));
         page.add_overlay(&notices);
+        crate::shader_warmup::begin(&page);
         window.set_content(Some(&page));
         window.add_css_class("kc-main-window");
         crate::interface_size::watch(&window);

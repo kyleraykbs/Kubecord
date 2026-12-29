@@ -189,6 +189,12 @@ thread_local! {
 /// Channels made each frame while a server's list fills, however slow it
 /// goes, and what making more than those may take of the frame.
 const ROWS_LEAST: usize = 4;
+/// And never more than this: laying them out comes on top, and they are to be
+/// seen coming in, not to appear a screenful at a time.
+const ROWS_MOST: usize = 8;
+/// Rows are at least this high: tells which show, and come in one after
+/// another.
+const ROW_HEIGHT: i32 = 27;
 const ROWS_BUDGET: std::time::Duration = std::time::Duration::from_millis(3);
 
 impl AppState {
@@ -483,7 +489,9 @@ impl AppState {
             self.channel_box.append(&heading);
             self.dm_rows.borrow_mut().pinned_heading = Some(heading.upcast());
             for row in pinned {
-                self.channel_box.append(&self.dm_row(row, selected));
+                let item = self.dm_row(row, selected);
+                crate::motion::arrive(&item, "kc-arrive-row");
+                self.channel_box.append(&item);
             }
         }
 
@@ -508,7 +516,9 @@ impl AppState {
         self.dm_rows.borrow_mut().heading = Some(heading_row.upcast());
 
         for row in rows {
-            self.channel_box.append(&self.dm_row(row, selected));
+            let item = self.dm_row(row, selected);
+            crate::motion::arrive(&item, "kc-arrive-row");
+            self.channel_box.append(&item);
         }
     }
 
@@ -689,6 +699,9 @@ impl AppState {
                     old => {
                         let item = self.dm_row(row, selected);
                         self.channel_box.insert_child_after(&item, before.as_ref());
+                        if old.is_none() {
+                            crate::motion::arrive(&item, "kc-arrive-row");
+                        }
                         if let Some((_, old)) = old {
                             let focused = self.unfocus_row(old.upcast_ref());
                             self.channel_box.remove(&old);
@@ -823,9 +836,15 @@ impl AppState {
         // changes a row or two of what can be hundreds. Only those are made
         // again; the others stay, with the focus and the pointer on them.
         let anew = self.channels_fingerprint.replace(Some(fingerprint)).is_none();
-        if anew || sections.is_empty() {
+        if sections.is_empty() {
             self.clear_channels();
-            self.guild_rows_left.set(anew);
+        } else if anew {
+            // Every row looks different (a setting): each is made again in its
+            // place, a few a frame, so that the list stays where it is.
+            for row in self.guild_rows.borrow_mut().rows.values_mut() {
+                row.looks = !row.looks;
+            }
+            self.guild_rows_left.set(true);
         }
 
         self.guild_name_label
@@ -902,14 +921,21 @@ impl AppState {
         let began = std::time::Instant::now();
         let mut made = 0;
         let mut left_out = false;
-        for (what, looks, wanted) in wanted {
+        let on_screen = (self.window.height() / ROW_HEIGHT).max(0) as usize;
+        for (at, (what, looks, wanted)) in wanted.into_iter().enumerate() {
             let known = old.remove(&what);
-            if known.is_none() && self.guild_rows_left.get() {
-                if made >= ROWS_LEAST && began.elapsed() >= ROWS_BUDGET {
+            let cascades = known.is_none() && self.guild_rows_left.get() && at < on_screen;
+            let mut looks = looks;
+            if self.guild_rows_left.get() && known.as_ref().is_none_or(|known| known.looks != looks) {
+                let most = if cascades { ROWS_LEAST } else { ROWS_MOST };
+                if made >= most || (made >= ROWS_LEAST && began.elapsed() >= ROWS_BUDGET) {
                     left_out = true;
-                    continue;
+                    // One that is there stays as it is until its turn comes.
+                    let Some(known) = &known else { continue };
+                    looks = known.looks;
+                } else {
+                    made += 1;
                 }
-                made += 1;
             }
             let row = match known {
                 Some(row) if row.looks == looks => {
@@ -945,6 +971,9 @@ impl AppState {
                         }
                     };
                     self.channel_box.insert_child_after(&item, before.as_ref());
+                    if cascades {
+                        crate::motion::arrive(&item, "kc-arrive-row");
+                    }
                     if let Some(known) = known {
                         let focused = self.unfocus_row(&known.item);
                         self.channel_box.remove(&known.item);
@@ -1009,8 +1038,13 @@ impl AppState {
         crate::widgets::after_next_paint(&self.channel_box, move || {
             let Some(app) = app.upgrade() else { return };
             app.guild_rows_queued.set(false);
-            if app.guild_rows_left.get() {
-                crate::stalls::step("channels", || app.render_channels());
+            // Not `render_channels`: that puts the scroll back where it was,
+            // against whoever scrolls meanwhile.
+            let open = app
+                .with_session(|session| Some((session.selected_guild.filter(|_| !session.dm_mode)?, session.selected_channel)))
+                .flatten();
+            if let Some((guild, selected)) = open.filter(|_| app.guild_rows_left.get()) {
+                crate::stalls::step("channels", || app.render_guild_channels(guild, selected));
             }
         });
     }
