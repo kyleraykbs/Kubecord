@@ -15,6 +15,36 @@ const PEOPLE: u64 = 300;
 /// How fast GTK's momentum wears off: a flick of `v` goes `v` / this far.
 const FRICTION: f64 = 4.0;
 
+/// How far a flick of `speed` px/s goes in a list that is there whole.
+pub(crate) fn reach(speed: f64) -> f64 {
+    speed / FRICTION
+}
+
+/// Flicks `scroll` down as fingers on a touchpad do, letting go at `speed`
+/// px/s.
+pub(crate) fn flick(scroll: &gtk::ScrolledWindow, speed: f64) {
+    let controllers = scroll.observe_controllers();
+    // GTK's own: one sees the scrolling, one the letting go.
+    let wheels: Vec<_> = (0..controllers.n_items())
+        .filter_map(|n| controllers.item(n).and_downcast::<gtk::EventControllerScroll>())
+        .filter(|wheel| wheel.flags().contains(gtk::EventControllerScrollFlags::KINETIC))
+        .collect();
+    // Said in a wheel's steps, for want of a real event.
+    let step = crate::smooth_scroll::wheel_step(scroll.vadjustment().page_size());
+    for wheel in &wheels {
+        wheel.emit_by_name::<()>("scroll-begin", &[]);
+    }
+    for wheel in &wheels {
+        wheel.emit_by_name::<bool>("scroll", &[&0.0f64, &0.01f64]);
+    }
+    for wheel in &wheels {
+        wheel.emit_by_name::<()>("decelerate", &[&0.0f64, &(speed / step)]);
+    }
+    for wheel in &wheels {
+        wheel.emit_by_name::<()>("scroll-end", &[]);
+    }
+}
+
 impl AppState {
     pub(crate) fn demo_fling(self: &Rc<Self>, store: &kc_state::Store) {
         for n in 0..PEOPLE {
@@ -34,12 +64,6 @@ impl AppState {
             for (what, list) in [("DMs", app.channel_box.clone()), ("friends", app.friends_box.clone())] {
                 let scroll = list.ancestor(gtk::ScrolledWindow::static_type()).and_downcast::<gtk::ScrolledWindow>().expect("the list scrolls");
                 let at = scroll.vadjustment();
-                let controllers = scroll.observe_controllers();
-                // GTK's own: one sees the scrolling, one the letting go.
-                let wheels: Vec<_> = (0..controllers.n_items())
-                    .filter_map(|n| controllers.item(n).and_downcast::<gtk::EventControllerScroll>())
-                    .filter(|wheel| wheel.flags().contains(gtk::EventControllerScrollFlags::KINETIC))
-                    .collect();
                 for speed in [9000.0, 20000.0, 40000.0, 58000.0] {
                     at.set_value(0.0);
                     wait(400).await;
@@ -49,20 +73,7 @@ impl AppState {
                         let (last, most) = seen.get();
                         seen.set((at.value(), most.max(last - at.value())));
                     });
-                    // Said in a wheel's steps, for want of a real event.
-                    let step = crate::smooth_scroll::wheel_step(at.page_size());
-                    for wheel in &wheels {
-                        wheel.emit_by_name::<()>("scroll-begin", &[]);
-                    }
-                    for wheel in &wheels {
-                        wheel.emit_by_name::<bool>("scroll", &[&0.0f64, &0.01f64]);
-                    }
-                    for wheel in &wheels {
-                        wheel.emit_by_name::<()>("decelerate", &[&0.0f64, &(speed / step)]);
-                    }
-                    for wheel in &wheels {
-                        wheel.emit_by_name::<()>("scroll-end", &[]);
-                    }
+                    flick(&scroll, speed);
                     // People come and go meanwhile.
                     for turn in 0..60u64 {
                         let status = ["online", "idle", "dnd"][(turn % 3) as usize];
@@ -72,7 +83,7 @@ impl AppState {
                         wait(50).await;
                     }
                     at.disconnect(handler);
-                    let wanted = (speed / FRICTION).min(at.upper() - at.page_size());
+                    let wanted = reach(speed).min(at.upper() - at.page_size());
                     let good = (at.value() - wanted).abs() < 30.0 && back.get().1 < 1.0;
                     faults += u32::from(!good);
                     eprintln!("fling: {}{what} at {speed}: went {:.0} of {wanted:.0}, back by at most {:.0}, list {:.0} high",

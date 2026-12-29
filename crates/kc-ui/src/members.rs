@@ -578,8 +578,31 @@ impl AppState {
             own.list += 1;
             own.list
         };
+        self.leave_room_for_members();
         self.make_waiting_members(list);
         self.queue_member_ranges();
+    }
+
+    /// Room for the next of the members Discord has not told us yet: it sends
+    /// them by the hundred, as the list is scrolled, and until then a flick
+    /// ran into the end.
+    fn leave_room_for_members(&self) {
+        let total = self
+            .with_session(|session| {
+                let channel = session.selected_channel?;
+                session.store.read(|state| {
+                    let guild = state.channels.get(&channel)?.guild_id?;
+                    Some(state.member_list_for(guild, channel)?.total().min(MAX_MEMBER_ROWS))
+                })
+            })
+            .flatten()
+            .unwrap_or(0);
+        let own = self.members_shown.borrow();
+        // As high as a person, not a heading.
+        let row = own.rows.iter().rev().find(|(row, _)| matches!(row, MemberRow::Member { .. }));
+        // Those that wait to be made have no height yet either.
+        let missing = total.max(own.rows.len() + own.waiting.len()) - own.rows.len();
+        crate::widgets::leave_room(&self.members_box, row.map(|(_, widget)| widget), missing);
     }
 
     /// More members come as the list is scrolled.
@@ -622,7 +645,7 @@ impl AppState {
         let at = scroll.vadjustment();
         let made = self.members_shown.borrow().rows.len();
         // Rows are about equally high.
-        let row_at = |y: f64| ((y / at.upper().max(1.0)).clamp(0.0, 1.0) * made as f64) as usize;
+        let row_at = |y: f64| ((y / (at.upper() - crate::widgets::room_left(&self.members_box)).max(1.0)).clamp(0.0, 1.0) * made as f64) as usize;
         let (first, last) = (row_at(at.value()), row_at(at.value() + at.page_size()));
         let asked = self.with_session_mut(|session| {
             let channel = session.selected_channel?;
@@ -683,6 +706,15 @@ impl AppState {
                 wait(100).await;
             }
             check(&format!("{} rows at first", known(&app)), known(&app) == 100);
+            // A flick past the hundred known goes on over the room for more.
+            let scroll = app.members_scroll().expect("the list scrolls");
+            let whole = at.upper() - crate::widgets::room_left(&app.members_box);
+            let far = whole + 600.0 - at.page_size();
+            crate::fling_audit::flick(&scroll, far * 4.0);
+            wait(3000).await;
+            check(&format!("a flick went {:.0} of {far:.0}, {whole:.0} known", at.value()), (at.value() - far).abs() < 30.0);
+            at.set_value(0.0);
+            wait(400).await;
             let mut given = vec![0];
             for _ in 0..12 {
                 at.set_value(at.upper() - at.page_size());
@@ -719,8 +751,8 @@ impl AppState {
             loop {
                 crate::stalls::after_a_frame().await;
                 let Some(app) = app.upgrade() else { return };
-                let began = std::time::Instant::now();
-                while began.elapsed() < ROWS_BUDGET {
+                let turn = crate::frame_share::turn(ROWS_BUDGET);
+                while !turn.is_over() {
                     let row = {
                         let mut own = app.members_shown.borrow_mut();
                         if own.list != list {
@@ -728,14 +760,27 @@ impl AppState {
                         }
                         own.waiting.pop()
                     };
-                    let Some(row) = row else { return };
+                    let Some(row) = row else {
+                        app.leave_room_for_members();
+                        // Those asked for were told from the rows there were
+                        // then: without a scroll nothing else asks for the
+                        // rest of who shows.
+                        app.queue_member_ranges();
+                        return;
+                    };
                     let widget = app.member_row(&row);
                     if app.members_shown.borrow().rows.len() < 60 {
                         crate::motion::arrive(&widget, "kc-arrive-row");
                     }
-                    app.members_box.append(&widget);
+                    let last = app.members_shown.borrow().rows.last().map(|(_, widget)| widget.clone());
+                    match last {
+                        // The room for more stays behind it.
+                        Some(last) => app.members_box.insert_child_after(&widget, Some(&last)),
+                        None => app.members_box.append(&widget),
+                    }
                     app.members_shown.borrow_mut().rows.push((row, widget));
                 }
+                app.leave_room_for_members();
             }
         });
     }

@@ -251,6 +251,23 @@ impl AppState {
         }
     }
 
+    /// The same for a channel being left: its messages go anyway, so the line
+    /// is taken from them only if they are still there afterwards.
+    pub(crate) fn leave_unread(self: &Rc<Self>) {
+        let old = self.new_messages.fresh.take();
+        self.new_messages.bar.set_visible(false);
+        let Some(old) = old else { return };
+        let app = Rc::downgrade(self);
+        gtk::glib::timeout_add_local_once(std::time::Duration::from_millis(300), move || {
+            if let Some(app) = app.upgrade()
+                && app.chat.borrow().channel == Some(old.channel)
+                && app.new_messages.fresh.get().is_none_or(|fresh| fresh.channel != old.channel)
+            {
+                app.redraw_first_after(old);
+            }
+        });
+    }
+
     fn redraw_first_after(self: &Rc<Self>, old: Fresh) {
         let first = self.chat.borrow().rows.iter().map(|row| row.id).find(|id| *id > old.after);
         if let Some(first) = first {

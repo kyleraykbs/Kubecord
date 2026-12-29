@@ -572,6 +572,17 @@ fn split_code_blocks(pieces: &[Piece]) -> Option<Vec<CodeSegment>> {
     Some(segments)
 }
 
+/// Tells long text that it is never narrower than a few letters. To find out,
+/// GTK lays all of it out with a line break wherever one can be: that took
+/// 1.3 of the 1.5 ms of a message of three lines. Short text keeps its own
+/// width, which cards and fields are made to fit.
+pub(crate) fn wrap_cheaply(text: &gtk::Label) {
+    const LEAST: i32 = 10;
+    if text.text().lines().any(|line| line.chars().nth(3 * LEAST as usize).is_some()) {
+        text.set_width_chars(LEAST);
+    }
+}
+
 /// A fenced code block: monospace on a darker block, highlighted for its
 /// language (about 200 known; others show plain), the language named above.
 fn code_block(code: &str, language: Option<&str>) -> gtk::Widget {
@@ -604,6 +615,7 @@ fn code_block(code: &str, language: Option<&str>) -> gtk::Widget {
         Some(markup) => text.set_markup(&markup),
         None => text.set_text(code),
     }
+    wrap_cheaply(&text);
     if later && let Some(language) = language {
         let (code, language, label) = (code.to_owned(), language.to_owned(), text.downgrade());
         glib::MainContext::default().spawn_local(async move {
@@ -678,6 +690,7 @@ impl AppState {
         text.set_wrap_mode(gtk::pango::WrapMode::WordChar);
         text.set_selectable(true);
         text.set_markup(&rich::to_markup(&pieces, resolver, false));
+        wrap_cheaply(&text);
         let app = self.clone();
         text.connect_activate_link(move |text, uri| {
             if uri == "kubecord://spoiler" {
@@ -850,13 +863,14 @@ impl AppState {
         links: &Links,
         emoji_texts: &EmojiTexts,
     ) {
-        let buffer = view.buffer();
-        buffer.set_text("");
+        // The pictures shown before go with their text.
+        view.buffer().set_text("");
         emoji_texts.borrow_mut().clear();
-        let table = buffer.tag_table();
-        for (tag, _) in links.borrow_mut().drain(..) {
-            table.remove(&tag);
-        }
+        links.borrow_mut().clear();
+        // Put together before the view has it: in a view, each piece that
+        // came had the whole text laid out again, over a millisecond in all.
+        let buffer = gtk::TextBuffer::new(None);
+        let images = RefCell::new(Vec::new());
 
         let mut run: Vec<Piece> = Vec::new();
         let flush = |run: &mut Vec<Piece>| {
@@ -868,7 +882,7 @@ impl AppState {
         let place = |run: &mut Vec<Piece>, image: &gtk::Image, text: String| {
             flush(run);
             let anchor = buffer.create_child_anchor(&mut buffer.end_iter());
-            view.add_child_at_anchor(image, &anchor);
+            images.borrow_mut().push((image.clone(), anchor.clone()));
             emoji_texts.borrow_mut().push((anchor, text));
         };
         for piece in pieces {
@@ -908,6 +922,10 @@ impl AppState {
             }
         }
         flush(&mut run);
+        view.set_buffer(Some(&buffer));
+        for (image, anchor) in images.into_inner() {
+            view.add_child_at_anchor(&image, &anchor);
+        }
     }
 
     /// A message's attachments, in order. Two or more pictures and videos

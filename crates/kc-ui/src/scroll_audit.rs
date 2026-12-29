@@ -238,6 +238,291 @@ struct Findings {
     waits: Vec<(f64, usize)>,
 }
 
+impl AppState {
+    /// Demo `row-cost`: what a message row costs, by kind: to build, and to
+    /// style, lay out and paint for the first time. And what its parts do.
+    pub(crate) fn demo_row_cost(self: &Rc<Self>, store: &kc_state::Store) {
+        const ROWS: u64 = 40;
+        const ROUNDS: usize = 7;
+        store.apply("CHANNEL_CREATE", &json!({"id": CHANNEL.to_string(), "type": 1,
+            "recipients": [{"id": "2", "username": "ada"}]}));
+        let dir = std::env::temp_dir().join(format!("kubecord-audit-{}", std::process::id()));
+        let pictures = make_pictures(&dir, 12);
+        let (app, store) = (self.clone(), store.clone());
+        glib::spawn_future_local(async move {
+            let wait = |ms| glib::timeout_future(Duration::from_millis(ms));
+            wait(5000).await;
+            let clock = app.window.frame_clock().expect("the window shows");
+            // One frame's work, from its start to its end, without waiting
+            // for the screen.
+            let (began, frames) = (Rc::new(Cell::new(None::<Instant>)), Rc::new(RefCell::new(Vec::<Duration>::new())));
+            let start = began.clone();
+            clock.connect_before_paint(move |_| start.set(Some(Instant::now())));
+            let (start, all) = (began, frames.clone());
+            clock.connect_after_paint(move |_| all.borrow_mut().extend(start.take().map(|at| at.elapsed())));
+
+            let kept = app.messages_scroll.child();
+            let list_with = |rows: Vec<gtk::Widget>| {
+                let list = crate::chat::new_message_list();
+                for row in rows {
+                    list.append(&row);
+                }
+                app.messages_scroll.set_child(Some(&list));
+            };
+            let ms = |time: Duration| time.as_secs_f64() * 1000.0;
+            let middle = |mut times: Vec<f64>| {
+                times.sort_by(f64::total_cmp);
+                times[times.len() / 2]
+            };
+            let kinds: [(&str, u64, bool); 12] = [
+                ("one line, under a name", 0, true), ("one line, no name over it", 0, false),
+                ("three or four lines", 1, true), ("code block", 2, true), ("a picture", 3, true),
+                ("link with a card and picture", 4, true), ("bot card with fields", 5, true), ("a reply", 6, true),
+                ("two reactions", 7, true), ("two pictures", 8, true), ("quote, bold, emoji", 9, true), ("a list", 10, true),
+            ];
+            let mut id = 9_500_000u64;
+            for (what, kind, headed) in kinds {
+                let (mut built, mut shown) = (Vec::new(), Vec::new());
+                for _ in 0..ROUNDS {
+                    let messages: Vec<kc_state::Message> = (0..ROWS)
+                        .filter_map(|n| {
+                            id += 1;
+                            let before = varied(0, (id + 1_000_000) << 22, &pictures, None);
+                            parse(&varied(kind + 11 * n, id << 22, &pictures, Some(&before)))
+                        })
+                        .collect();
+                    let started = Instant::now();
+                    let rows: Vec<gtk::Widget> = store.read(|state| {
+                        messages.iter().map(|message| app.message_row(message, headed, (false, false), state).0.upcast()).collect()
+                    });
+                    built.push(ms(started.elapsed()) / ROWS as f64);
+                    frames.borrow_mut().clear();
+                    list_with(rows);
+                    wait(120).await;
+                    shown.push(frames.borrow().iter().map(|time| ms(*time)).fold(0.0, f64::max) / ROWS as f64);
+                }
+                let (built, shown) = (middle(built), middle(shown));
+                eprintln!("row-cost: {what}: {:.3} ms ({built:.3} to build, {shown:.3} to show first)", built + shown);
+            }
+
+            // Where the time of a text with an emoji goes.
+            {
+                let took = |what: &str, work: &mut dyn FnMut()| {
+                    let started = Instant::now();
+                    (0..40).for_each(|_| work());
+                    eprintln!("row-cost: emoji: {what}: {:.3} ms", ms(started.elapsed()) / 40.0);
+                };
+                let views: RefCell<Vec<gtk::TextView>> = RefCell::default();
+                took("a view", &mut || views.borrow_mut().push(crate::rich_text::RichText::new().upcast()));
+                let nth = Cell::new(0);
+                let next = || {
+                    nth.set(nth.get() + 1);
+                    views.borrow()[(nth.get() - 1) % 40].clone()
+                };
+                took("its settings", &mut || {
+                    let view = next();
+                    view.set_wrap_mode(gtk::WrapMode::WordChar);
+                    view.set_editable(false);
+                    view.add_css_class("kc-rich");
+                });
+                took("its buffer", &mut || { let _ = next().buffer(); });
+                took("words", &mut || {
+                    let buffer = next().buffer();
+                    buffer.insert_markup(&mut buffer.end_iter(), "some <b>words</b> and more");
+                });
+                took("cut up", &mut || { let _ = crate::discord_emoji::split("some words and enough of them to wrap over a line 🎉"); });
+                let images: RefCell<Vec<gtk::Image>> = RefCell::default();
+                took("the emoji's picture", &mut || images.borrow_mut().extend(crate::discord_emoji::image("🎉", 22)));
+                took("the picture's place", &mut || {
+                    let view = next();
+                    let buffer = view.buffer();
+                    let anchor = buffer.create_child_anchor(&mut buffer.end_iter());
+                    if let Some(image) = images.borrow_mut().pop() {
+                        view.add_child_at_anchor(&image, &anchor);
+                    }
+                });
+                took("a link's tag", &mut || {
+                    let buffer = next().buffer();
+                    let Some(tag) = buffer.create_tag(None, &[]) else { return };
+                    tag.set_foreground_rgba(Some(&libadwaita::StyleManager::default().accent_color_rgba()));
+                    buffer.apply_tag(&tag, &buffer.start_iter(), &buffer.end_iter());
+                });
+                eprintln!("row-cost: emoji: Discord's are {}", if crate::discord_emoji::active() { "on" } else { "off" });
+                for text in ["words 🎉", "words", "with `code` 🎉", "with `code`", "a [link](https://example.com/1) 🎉", "a [link](https://example.com/1)", "**bold** 🎉",
+                    "enough words to wrap over more than one line of the chat, as announcements do, so that it is a long text 🎉", "🔥 words 🎉"] {
+                    took(text, &mut || {
+                        store.read(|state| {
+                            let _ = app.text_widget(text, None, state);
+                        });
+                    });
+                }
+            }
+            // A bot's announcement, a piece at a time.
+            let words = "with `code`, a [link](https://example.com/1) and enough words to wrap over more than one line of the chat, as announcements do.";
+            let field = |n: u32| json!({"name": format!("Field {n}"), "value": "Some **value**", "inline": true});
+            let card = |more: Value| {
+                let mut card = json!({"type": "rich", "title": "Part", "description": "All systems normal."});
+                for (name, value) in more.as_object().into_iter().flatten() {
+                    card[name] = value.clone();
+                }
+                json!([card])
+            };
+            let (path, width, height) = &pictures[0];
+            let pieces = [
+                ("only a word", json!({"content": "word"})),
+                ("the text", json!({"content": words})),
+                ("the text and an emoji", json!({"content": format!("{words} 🎉")})),
+                ("a card", json!({"content": "", "embeds": card(json!({}))})),
+                ("a card with a colour", json!({"content": "", "embeds": card(json!({"color": 5_793_266}))})),
+                ("a card with a link", json!({"content": "", "embeds": card(json!({"url": "https://example.com"}))})),
+                ("a card with six fields", json!({"content": "", "embeds": card(json!({"fields": (0..6).map(field).collect::<Vec<_>>()}))})),
+                ("a card with a picture", json!({"content": "", "embeds": card(json!({"image": {"url": format!("file://{path}?card"), "proxy_url": "", "width": width, "height": height}}))})),
+                ("two reactions", json!({"content": "word", "reactions": [
+                    {"emoji": {"id": null, "name": "🔥"}, "count": 12, "me": false}, {"emoji": {"id": null, "name": "👍"}, "count": 3, "me": true}]})),
+            ];
+            // Dev aid: builds one piece over and over, for a profiler.
+            if let Ok(wanted) = std::env::var("KUBECORD_ROW_PIECE") {
+                for (_, piece) in pieces.iter().filter(|(what, _)| *what == wanted) {
+                    let mut message = varied(0, id << 22, &pictures, None);
+                    for (name, value) in piece.as_object().into_iter().flatten() {
+                        message[name] = value.clone();
+                    }
+                    let Some(message) = parse(&message) else { continue };
+                    for _ in 0..100 {
+                        let started = Instant::now();
+                        let rows: Vec<_> = store.read(|state| (0..40).map(|_| app.message_row(&message, true, (false, false), state)).collect());
+                        eprintln!("row-cost: {:.3}", ms(started.elapsed()) / 40.0);
+                        drop(rows);
+                    }
+                }
+                std::process::exit(0);
+            }
+            for (what, piece) in pieces {
+                let (mut built, mut shown) = (Vec::new(), Vec::new());
+                for _ in 0..ROUNDS {
+                    let messages: Vec<kc_state::Message> = (0..ROWS)
+                        .filter_map(|_| {
+                            id += 1;
+                            let mut message = varied(0, id << 22, &pictures, None);
+                            for (name, value) in piece.as_object().into_iter().flatten() {
+                                message[name] = value.clone();
+                            }
+                            parse(&message)
+                        })
+                        .collect();
+                    let started = Instant::now();
+                    let rows: Vec<gtk::Widget> = store.read(|state| {
+                        messages.iter().map(|message| app.message_row(message, true, (false, false), state).0.upcast()).collect()
+                    });
+                    built.push(ms(started.elapsed()) / ROWS as f64);
+                    frames.borrow_mut().clear();
+                    list_with(rows);
+                    wait(120).await;
+                    shown.push(frames.borrow().iter().map(|time| ms(*time)).fold(0.0, f64::max) / ROWS as f64);
+                }
+                eprintln!("row-cost: piece: {what}: {:.3} to build, {:.3} to show", middle(built), middle(shown));
+            }
+
+            // Its parts, alone: each made and shown 200 times.
+            let label = |selectable: bool| {
+                let label = gtk::Label::new(None);
+                label.add_css_class("kc-message-text");
+                label.set_wrap(true);
+                label.set_xalign(0.0);
+                label.set_selectable(selectable);
+                label.set_markup("short one 12");
+                label.upcast::<gtk::Widget>()
+            };
+            let empty = || gtk::Box::new(gtk::Orientation::Vertical, 0).upcast::<gtk::Widget>();
+            type Part<'a> = (&'a str, Box<dyn Fn() -> gtk::Widget + 'a>);
+            let parts: Vec<Part> = vec![
+                ("nothing (an empty box)", Box::new(empty)),
+                ("text that can be selected", Box::new(|| label(true))),
+                ("text that cannot", Box::new(|| label(false))),
+                ("the round picture", Box::new(|| app.images.avatar(40, "ada", None).upcast())),
+                ("a hover watcher", Box::new(|| {
+                    let part = empty();
+                    part.add_controller(gtk::EventControllerMotion::new());
+                    part
+                })),
+                ("the person's menu", Box::new(|| {
+                    let part = empty();
+                    app.attach_user_menu(&part, Snowflake::new(2));
+                    part
+                })),
+                ("the media menu", Box::new(|| {
+                    let part = empty();
+                    app.attach_media_menu_beside(&part);
+                    part
+                })),
+                ("the hidden time at the side", Box::new(|| {
+                    let time = gtk::Label::new(Some("10:15 PM"));
+                    time.set_tooltip_text(Some("Yesterday at 10:15 PM"));
+                    time.add_css_class("kc-gutter-time");
+                    let slot = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+                    slot.set_size_request(40, -1);
+                    let gutter = gtk::Overlay::new();
+                    gutter.set_child(Some(&slot));
+                    gutter.add_overlay(&time);
+                    gutter.upcast()
+                })),
+            ];
+            // Long text, and the passes GTK makes over it.
+            let long = |chars: i32| {
+                let label = gtk::Label::new(None);
+                label.add_css_class("kc-message-text");
+                label.set_wrap(true);
+                label.set_wrap_mode(gtk::pango::WrapMode::WordChar);
+                label.set_xalign(0.0);
+                label.set_selectable(true);
+                label.set_width_chars(chars);
+                label.set_text(&"A longer message that wraps over several lines in a normal window, so rows differ. ".repeat(3));
+                label
+            };
+            let mut parts = parts;
+            for chars in [-1, 1, 5, 10, 20] {
+                let what: &str = Box::leak(format!("long text, least {chars} letters").into_boxed_str());
+                parts.push((what, Box::new(move || long(chars).upcast())));
+                let labels: Vec<gtk::Label> = (0..200).map(|_| long(chars)).collect();
+                let holder = gtk::Box::new(gtk::Orientation::Vertical, 0);
+                labels.iter().for_each(|label| holder.append(label));
+                app.messages_scroll.set_child(Some(&holder));
+                let pass = |orientation, size| {
+                    let started = Instant::now();
+                    let mut got = (0, 0);
+                    for label in &labels {
+                        let (least, natural, ..) = label.measure(orientation, size);
+                        got = (least, natural);
+                    }
+                    (ms(started.elapsed()) / 200.0, got)
+                };
+                let (first, wide) = pass(gtk::Orientation::Horizontal, -1);
+                let (second, high) = pass(gtk::Orientation::Vertical, 700);
+                eprintln!("row-cost: passes, least {chars}: widths {first:.3} ms {wide:?}, height at 700 {second:.3} ms {high:?}");
+            }
+            for (what, make) in &parts {
+                let mut whole = Vec::new();
+                for _ in 0..ROUNDS {
+                    let started = Instant::now();
+                    let column = gtk::Box::new(gtk::Orientation::Vertical, 0);
+                    for _ in 0..200 {
+                        column.append(&make());
+                    }
+                    let built = ms(started.elapsed());
+                    frames.borrow_mut().clear();
+                    app.messages_scroll.set_child(Some(&column));
+                    wait(120).await;
+                    whole.push((built + frames.borrow().iter().map(|time| ms(*time)).fold(0.0, f64::max)) / 200.0);
+                }
+                eprintln!("row-cost: part: {what}: {:.3} ms", middle(whole));
+            }
+            app.messages_scroll.set_child(kept.as_ref());
+            eprintln!("row-cost: PASS");
+            std::process::exit(0);
+        });
+    }
+}
+
 /// Messages of every kind, each the first of its kind the window builds,
 /// for timing what a first one costs (`KUBECORD_AUDIT_COLD`).
 fn cold_samples(pictures: &[(String, u32, u32)]) -> Vec<(&'static str, Value)> {

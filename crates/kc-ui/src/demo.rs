@@ -2960,6 +2960,7 @@ impl AppState {
                 glib::timeout_add_local_once(Duration::from_millis(5000), move || app.scroll_audit(&store));
             }
             "scroll-audit" => self.scroll_audit(&store),
+            "row-cost" => self.demo_row_cost(&store),
             // `leaks`: see there.
             // The settings search: see `settings_search_demo`.
             mode if mode.starts_with("find-setting") => {

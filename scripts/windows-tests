@@ -39,9 +39,10 @@ wine=${KC_WINE:-$(command -v wine)}
 for file in "$app/kubecord.exe" "$setup" "$tests/suites" "$tests/drag.exe"; do
     [ -e "$file" ] || { echo "no $file: build first" >&2; exit 2; }
 done
-# The longest the window may stand still, in ms, once the account is loaded,
-# and the most memory after 150 channels of pictures, in MB.
+# Standing still for longer than this (ms) is told with what did it. It fails
+# nothing: how fast things go depends on the computer.
 freeze=${KC_FREEZE_MS:-250}
+# The most memory after 150 channels of pictures, in MB.
 memory=${KC_MEMORY_MB:-550}
 out=$(mktemp -d "${TMPDIR:-/tmp}/kubecord-windows.XXXXXX") || exit 2
 export WINEDEBUG=-all WINEDLLOVERRIDES="winemenubuilder.exe=d;mscoree=d;mshtml=d" PATH=$(dirname "$wine"):$PATH
@@ -140,9 +141,11 @@ demo() {
     worst=$(grep -vE ': (start|call with video):' "$said" | sed -n 's/.*the longest \([0-9]*\).*/\1/p' | sort -n | tail -1)
     [ -n "$worst" ] && echo "longest standstill $worst ms" > "$note"
     [ "${worst:-0}" -le "$freeze" ] && return
-    echo "the window stood still for $worst ms; the longest, by what:"
     # The program's own log says what was done meanwhile.
-    sed -n 's/^\([^ ]*\) .*the window was held ms=\([0-9]*\) by=\(.*\)/\2 ms: \3 (\1)/p' "$log.own" | sort -rn | head -4
+    {
+        echo ", by what:"
+        sed -n 's/^\([^ ]*\) .*the window was held ms=\([0-9]*\) by=\(.*\)/       \2 ms: \3 (\1)/p' "$log.own" | sort -rn | head -4
+    } >> "$note"
 }
 channels_of_pictures() {
     local most

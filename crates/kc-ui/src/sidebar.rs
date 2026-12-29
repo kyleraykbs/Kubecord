@@ -16,7 +16,7 @@ use kc_state::{Channel, ChannelType};
 use crate::session::{AccountId, Command};
 use crate::shell::AppState;
 use crate::voice::is_voice_only;
-use crate::widgets::{avatar_with_status, badge, clear_box, first_icon, label};
+use crate::widgets::{avatar_with_status, badge, first_icon, label};
 use crate::channel_drag::VOICE_DRAG;
 
 /// The least time between two acks of one channel sent to Discord while it
@@ -282,9 +282,15 @@ impl AppState {
         self.guild_rows_left.set(false);
         self.guild_rows_loader.take();
         self.unfocus_row(self.channel_box.upcast_ref());
-        clear_box(&self.channel_box);
+        // Let go of a few a frame: hundreds at once took half of one.
+        let mut gone = Vec::new();
+        while let Some(row) = self.channel_box.first_child() {
+            self.channel_box.remove(&row);
+            gone.push(row);
+        }
         self.voice_rows.borrow_mut().clear();
         self.guild_rows.take();
+        crate::widgets::drop_later(gone);
     }
 
     fn fill_channels(
@@ -313,6 +319,10 @@ impl AppState {
     }
 
     fn render_dm_list(self: &Rc<Self>, selected: Option<Snowflake>, batched: bool) {
+        // Only as many as were scrolled to; a list newly shown starts over.
+        let limit = if batched { 0 } else { self.dm_rows.borrow().limit }.max(crate::widgets::list_step());
+        let pins = self.dm_pins();
+        let mut total = 0;
         let rows: Vec<DmRow> = self
             .with_session(|session| {
                 let own_call = session.voice.as_ref().map(|voice| voice.channel_id);
@@ -321,6 +331,16 @@ impl AppState {
                     state
                         .dm_channels()
                         .into_iter()
+                        // What a row says is worked out for those shown only:
+                        // for a thousand it took a frame of its own, at every
+                        // change of a status.
+                        .filter(|channel| {
+                            if pins.contains(&channel.id) {
+                                return true;
+                            }
+                            total += 1;
+                            total <= limit
+                        })
                         .map(|channel| {
                             let recipient = channel.dm_recipient();
                             let presence = recipient.and_then(|user| state.presence(user.id));
@@ -365,7 +385,6 @@ impl AppState {
             .unwrap_or_default();
 
         // Pinned DMs (Pin DMs) first, in pin order, in a section of their own.
-        let pins = self.dm_pins();
         let (mut pinned, mut rows): (Vec<DmRow>, Vec<DmRow>) =
             rows.into_iter().partition(|row| pins.contains(&row.channel.id));
         pinned.sort_by_key(|row| pins.iter().position(|id| *id == row.channel.id));
@@ -383,10 +402,6 @@ impl AppState {
             })
             .unwrap_or(0);
 
-        // Only as many as were scrolled to; a list newly shown starts over.
-        let limit = if batched { 0 } else { self.dm_rows.borrow().limit }.max(crate::widgets::LIST_FIRST);
-        let total = rows.len();
-        rows.truncate(limit);
         {
             let mut list = self.dm_rows.borrow_mut();
             list.limit = limit;
@@ -426,7 +441,8 @@ impl AppState {
             return;
         }
         self.channels_fingerprint.set(Some(fingerprint));
-        self.dm_rows.replace(DmList { above, limit, total, ..DmList::default() });
+        let old = self.dm_rows.replace(DmList { above, limit, total, ..DmList::default() });
+        crate::widgets::drop_later(old.rows.into_values().map(|(_, row, _)| row.upcast()).collect());
 
         self.guild_name_label.set_label("Direct Messages");
         // No server menu in the DM view.
@@ -549,7 +565,7 @@ impl AppState {
             if !dms || list.heading.is_none() || list.limit >= list.total {
                 return;
             }
-            list.limit += crate::widgets::LIST_MORE;
+            list.limit += crate::widgets::list_step();
         }
         // Not `render_channels`, which puts the scroll back where it was.
         let selected = self.with_session(|session| session.selected_channel).flatten();
@@ -940,7 +956,7 @@ impl AppState {
         self.voice_rows.borrow_mut().clear();
         let mut rows = std::collections::HashMap::with_capacity(wanted.len());
         let mut before: Option<gtk::Widget> = None;
-        let began = std::time::Instant::now();
+        let turn = crate::frame_share::turn(ROWS_BUDGET);
         let mut made = 0;
         let mut left_out = false;
         let on_screen = (self.window.height() / ROW_HEIGHT).max(0) as usize;
@@ -949,8 +965,8 @@ impl AppState {
             let cascades = known.is_none() && self.guild_rows_left.get() && at < on_screen;
             let mut looks = looks;
             if self.guild_rows_left.get() && known.as_ref().is_none_or(|known| known.looks != looks) {
-                let most = if cascades { ROWS_LEAST } else { ROWS_MOST };
-                if made >= most || (made >= ROWS_LEAST && began.elapsed() >= ROWS_BUDGET) {
+                let most = crate::frame_share::each_frame(if cascades { ROWS_LEAST } else { ROWS_MOST });
+                if made >= most || (made >= crate::frame_share::each_frame(ROWS_LEAST) && turn.is_over()) {
                     left_out = true;
                     // One that is there stays as it is until its turn comes.
                     let Some(known) = &known else { continue };
@@ -1668,7 +1684,7 @@ impl AppState {
         self.withdraw_channel_notification(active, channel.id);
         // Left and come back to, it has been seen.
         if self.with_session(|session| session.selected_channel != Some(channel.id)).unwrap_or(true) {
-            crate::stalls::step("what was new", || self.forget_unread());
+            crate::stalls::step("what was new", || self.leave_unread());
         }
         crate::stalls::step("what is new", || self.note_unread(channel.id));
         kc_core::page::show_channel(channel.guild_id, channel.id);

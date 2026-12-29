@@ -303,7 +303,7 @@ impl AppState {
         // Those in view now and the rest a few after each frame: with
         // hundreds of friends the dialog took most of a second to open.
         let mut waiting = friends.into_iter();
-        waiting.by_ref().take(crate::widgets::LIST_FIRST).for_each(|friend| add_row(&friend));
+        waiting.by_ref().take(crate::widgets::list_step()).for_each(|friend| add_row(&friend));
         let shown = dialog.downgrade();
         glib::spawn_future_local(async move {
             const AT_ONCE: std::time::Duration = std::time::Duration::from_millis(4);
@@ -311,8 +311,8 @@ impl AppState {
             while left && shown.upgrade().is_some() {
                 crate::stalls::after_a_frame().await;
                 left = crate::stalls::step("friends to pick from", || {
-                    let began = std::time::Instant::now();
-                    while began.elapsed() < AT_ONCE {
+                    let turn = crate::frame_share::turn(AT_ONCE);
+                    while !turn.is_over() {
                         let Some(friend) = waiting.next() else { return false };
                         add_row(&friend);
                     }

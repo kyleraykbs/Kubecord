@@ -1,0 +1,162 @@
+GTK saves its cache of Vulkan pipelines ten seconds after the last new one,
+and waited for the disk (fsync) on the main thread: 27 ms without a frame.
+Now that is done beside it. When the display closes it still waits.
+
+--- a/gdk/gdkvulkancontext.c	2026-12-29 02:27:02.121707942 -0800
++++ b/gdk/gdkvulkancontext.c	2026-12-29 02:27:02.132929076 -0800
+@@ -1442,8 +1442,80 @@
+   return result;
+ }
+ 
++static gboolean gdk_vulkan_save_pipeline_cache (GdkDisplay *display,
++                                                gboolean    wait);
++
++typedef struct
++{
++  GdkDisplay *display;
++  char *data;
++  gsize size;
++} PipelineCacheSave;
++
++/* Merges what another process saved meanwhile into our cache. */
++static void
++gdk_vulkan_merge_saved_pipeline_cache (GdkDisplay *display)
++{
++  VkPipelineCache new_cache;
++
++  GDK_DEBUG (VULKAN, "Pipeline cache file modified, merging into current");
++  new_cache = gdk_display_load_pipeline_cache (display);
++  if (new_cache)
++    {
++      GDK_VK_CHECK (vkMergePipelineCaches, display->vk_device, display->vk_pipeline_cache, 1, &new_cache);
++      vkDestroyPipelineCache (display->vk_device, new_cache, NULL);
++    }
++  else
++    {
++      g_clear_pointer (&display->vk_pipeline_cache_etag, g_free);
++    }
++}
++
++static void
++gdk_vulkan_pipeline_cache_saved (GObject      *file,
++                                 GAsyncResult *result,
++                                 gpointer      user_data)
++{
++  PipelineCacheSave *save = user_data;
++  GdkDisplay *display = save->display;
++  GError *error = NULL;
++  char *etag = NULL;
++
++  if (g_file_replace_contents_finish (G_FILE (file), result, &etag, &error))
++    {
++      /* Otherwise Vulkan is not in use anymore */
++      if (display->vk_pipeline_cache != VK_NULL_HANDLE)
++        {
++          g_free (display->vk_pipeline_cache_etag);
++          display->vk_pipeline_cache_etag = g_steal_pointer (&etag);
++          display->vk_pipeline_cache_size = save->size;
++        }
++      g_free (etag);
++    }
++  else if (g_error_matches (error, G_IO_ERROR, G_IO_ERROR_WRONG_ETAG))
++    {
++      if (display->vk_pipeline_cache != VK_NULL_HANDLE)
++        {
++          gdk_vulkan_merge_saved_pipeline_cache (display);
++          gdk_vulkan_save_pipeline_cache (display, FALSE);
++        }
++    }
++  else
++    {
++      g_warning ("Failed to save pipeline cache: %s", error->message);
++    }
++
++  g_clear_error (&error);
++  g_free (save->data);
++  g_object_unref (save->display);
++  g_free (save);
++}
++
++/* With @wait, returns once the file is on the disk. That takes tens of
++ * milliseconds, more than a frame. */
+ static gboolean
+-gdk_vulkan_save_pipeline_cache (GdkDisplay *display)
++gdk_vulkan_save_pipeline_cache (GdkDisplay *display,
++                                gboolean    wait)
+ {
+   G_GNUC_UNUSED gint64 begin_time = GDK_PROFILER_CURRENT_TIME;
+   GError *error = NULL;
+@@ -1488,6 +1560,26 @@
+ 
+   GDK_DEBUG (VULKAN, "Saving pipeline cache of size %" G_GSIZE_FORMAT " to %s", size, g_file_peek_path (file));
+ 
++  if (!wait)
++    {
++      PipelineCacheSave *save = g_new (PipelineCacheSave, 1);
++
++      save->display = g_object_ref (display);
++      save->data = data;
++      save->size = size;
++      g_file_replace_contents_async (file,
++                                     data,
++                                     size,
++                                     display->vk_pipeline_cache_etag,
++                                     FALSE,
++                                     0,
++                                     NULL,
++                                     gdk_vulkan_pipeline_cache_saved,
++                                     save);
++      g_object_unref (file);
++      return TRUE;
++    }
++
+   if (!g_file_replace_contents (file,
+                                 data,
+                                 size,
+@@ -1500,25 +1592,13 @@
+     {
+       if (g_error_matches (error, G_IO_ERROR, G_IO_ERROR_WRONG_ETAG))
+         {
+-          VkPipelineCache new_cache;
+-
+-          GDK_DEBUG (VULKAN, "Pipeline cache file modified, merging into current");
+-          new_cache = gdk_display_load_pipeline_cache (display);
+-          if (new_cache)
+-            {
+-              GDK_VK_CHECK (vkMergePipelineCaches, device, cache, 1, &new_cache);
+-              vkDestroyPipelineCache (device, new_cache, NULL);
+-            }
+-          else
+-            {
+-              g_clear_pointer (&display->vk_pipeline_cache_etag, g_free);
+-            }
++          gdk_vulkan_merge_saved_pipeline_cache (display);
+           g_clear_error (&error);
+           g_object_unref (file);
+           g_free (data);
+ 
+           /* try again */
+-          return gdk_vulkan_save_pipeline_cache (display);
++          return gdk_vulkan_save_pipeline_cache (display, TRUE);
+         }
+ 
+       g_warning ("Failed to save pipeline cache: %s", error->message);
+@@ -1546,7 +1626,7 @@
+ {
+   GdkDisplay *display = data;
+ 
+-  gdk_vulkan_save_pipeline_cache (display);
++  gdk_vulkan_save_pipeline_cache (display, FALSE);
+ 
+   display->vk_save_pipeline_cache_source = 0;
+   return G_SOURCE_REMOVE;
+@@ -2107,8 +2187,7 @@
+   if (display->vk_save_pipeline_cache_source)
+     {
+       g_clear_handle_id (&display->vk_save_pipeline_cache_source, g_source_remove);
+-      gdk_vulkan_save_pipeline_cache_cb (display);
+-      g_assert (display->vk_save_pipeline_cache_source == 0);
++      gdk_vulkan_save_pipeline_cache (display, TRUE);
+     }
+   vkDestroyPipelineCache (display->vk_device, display->vk_pipeline_cache, NULL);
+   display->vk_pipeline_cache = VK_NULL_HANDLE;

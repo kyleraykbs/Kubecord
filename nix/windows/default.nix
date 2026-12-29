@@ -211,6 +211,8 @@ let
       ./gtk/time-the-swap.patch
       ./gtk/time-the-paint.patch
       ../gtk/hover-stays.patch
+      ../gtk/popover-outline.patch
+      ../gtk/share-styles.patch
       ./gtk/tooltip-at-once.patch
     ];
     nativeBuildInputs = [

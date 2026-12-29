@@ -1,0 +1,269 @@
+Widgets in like places share their styles, through a cache each node has for
+its children. Hardly any did: every row of a list had each style in it
+computed on its own (0.1 ms a widget), and a change of focus had it done for
+all of the window, in one frame.
+
+- The cache was thrown away each time a node got a style, where only an
+  animated one needs that. Now also not when the animation only fades or moves
+  the node: what is below it stays as it is, frame for frame.
+- A node that keeps its style while something changes around it shares again,
+  instead of having a cache for itself alone.
+- A window keeps the caches of the states it goes back and forth between.
+- A style asked for before its turn had no list of its ancestors, and so
+  counted as depending on whatever any rule asks of them.
+
+As parents share now, a style that depends on the siblings or the position of
+a parent stays out of the cache. A child that inherits the opacity, transform
+or filter of an animated parent by name (nobody does) gets that of its end.
+
+--- a/gtk/gtkcssnode.c
++++ b/gtk/gtkcssnode.c
+@@ -238,6 +238,7 @@
+   gtk_css_node_set_invalid (cssnode, FALSE);
+ 
+   g_clear_pointer (&cssnode->cache, gtk_css_node_style_cache_unref);
++  g_clear_pointer (&cssnode->root_caches, g_hash_table_unref);
+ 
+  if (cssnode->children_observer)
+    gtk_list_list_model_clear (cssnode->children_observer);
+@@ -304,6 +305,49 @@
+   return TRUE;
+ }
+ 
++/* A node without a parent, a window, has nobody to share with but itself: it
++ * goes back and forth between a few states (focus somewhere inside or not, in
++ * the background or not), and each time all of its children need a style. */
++#define MAX_ROOT_CACHES 16
++
++static GtkCssStyle *
++lookup_in_root_caches (GtkCssNode                  *node,
++                       const GtkCssNodeDeclaration *decl)
++{
++  GtkCssNodeStyleCache *cache;
++
++  cache = node->root_caches ? g_hash_table_lookup (node->root_caches, decl) : NULL;
++  if (cache == NULL)
++    return NULL;
++
++  g_assert (node->cache == NULL);
++  node->cache = gtk_css_node_style_cache_ref (cache);
++
++  return gtk_css_node_style_cache_get_style (cache);
++}
++
++static void
++store_in_root_caches (GtkCssNode                  *node,
++                      const GtkCssNodeDeclaration *decl,
++                      GtkCssStyle                 *style)
++{
++  if (GTK_DEBUG_CHECK (NO_CSS_CACHE))
++    return;
++
++  if (node->root_caches == NULL)
++    node->root_caches = g_hash_table_new_full (gtk_css_node_declaration_hash,
++                                               gtk_css_node_declaration_equal,
++                                               (GDestroyNotify) gtk_css_node_declaration_unref,
++                                               (GDestroyNotify) gtk_css_node_style_cache_unref);
++  else if (g_hash_table_size (node->root_caches) >= MAX_ROOT_CACHES)
++    g_hash_table_remove_all (node->root_caches);
++
++  node->cache = gtk_css_node_style_cache_new (style);
++  g_hash_table_insert (node->root_caches,
++                       gtk_css_node_declaration_ref ((GtkCssNodeDeclaration *) decl),
++                       gtk_css_node_style_cache_ref (node->cache));
++}
++
+ static GtkCssStyle *
+ lookup_in_global_parent_cache (GtkCssNode                  *node,
+                                const GtkCssNodeDeclaration *decl)
+@@ -312,6 +356,9 @@
+ 
+   parent = node->parent;
+ 
++  if (parent == NULL)
++    return lookup_in_root_caches (node, decl);
++
+   if (parent == NULL ||
+       !may_use_global_parent_cache (node))
+     return NULL;
+@@ -341,6 +388,12 @@
+ 
+   parent = node->parent;
+ 
++  if (parent == NULL)
++    {
++      store_in_root_caches (node, decl, style);
++      return;
++    }
++
+   if (parent == NULL ||
+       !may_use_global_parent_cache (node))
+     return;
+@@ -360,6 +413,7 @@
+                            const GtkCountingBloomFilter *filter,
+                            GtkCssChange                  change)
+ {
++  GtkCountingBloomFilter own_filter = GTK_COUNTING_BLOOM_FILTER_INIT;
+   const GtkCssNodeDeclaration *decl;
+   GtkCssStyle *style;
+   GtkCssChange style_change;
+@@ -372,6 +426,16 @@
+ 
+   created_styles++;
+ 
++  /* A style asked for before its turn. Without the names of its ancestors it
++   * would count as changing with whatever any rule asks of them, and be
++   * computed again, not shared, with nearly every change above it. */
++  if (filter == NULL)
++    {
++      for (GtkCssNode *ancestor = cssnode->parent; ancestor; ancestor = ancestor->parent)
++        gtk_css_node_declaration_add_bloom_hashes (ancestor->decl, &own_filter);
++      filter = &own_filter;
++    }
++
+   if (change & GTK_CSS_CHANGE_NEEDS_RECOMPUTE)
+     {
+       /* Need to recompute the change flags */
+@@ -414,6 +478,35 @@
+     return FALSE;
+ }
+ 
++/* Whether what is below a node looks the same with either style: they are the
++ * same but for what is applied to the node as a whole. An animation that
++ * fades or moves a node changes nothing else. Compared by reference, so a
++ * FALSE may be wrong. */
++static gboolean
++gtk_css_styles_are_same_for_children (GtkCssStyle *style1,
++                                      GtkCssStyle *style2)
++{
++  if (style1 == style2)
++    return TRUE;
++
++  return style1->core == style2->core &&
++         style1->background == style2->background &&
++         style1->border == style2->border &&
++         style1->icon == style2->icon &&
++         style1->outline == style2->outline &&
++         style1->font == style2->font &&
++         style1->text_decoration == style2->text_decoration &&
++         style1->font_variant == style2->font_variant &&
++         style1->animation == style2->animation &&
++         style1->transition == style2->transition &&
++         style1->size == style2->size &&
++         style1->variables == style2->variables &&
++         gtk_css_value_equal (style1->used->color, style2->used->color) &&
++         style1->other->icon_source == style2->other->icon_source &&
++         style1->other->icon_transform == style2->other->icon_transform &&
++         style1->other->icon_filter == style2->other->icon_filter;
++}
++
+ static GtkCssStyle *
+ gtk_css_node_real_update_style (GtkCssNode                   *cssnode,
+                                 const GtkCountingBloomFilter *filter,
+@@ -440,8 +533,10 @@
+                                               should_create_transitions (change) ? style : NULL);
+ 
+       /* Clear the cache again, the static style we looked up above
+-       * may have populated it. */
+-      g_clear_pointer (&cssnode->cache, gtk_css_node_style_cache_unref);
++       * may have populated it. Unless it is what is shown: then the styles
++       * below are shared with every node like this one. */
++      if (!gtk_css_styles_are_same_for_children (new_style, new_static_style))
++        g_clear_pointer (&cssnode->cache, gtk_css_node_style_cache_unref);
+     }
+   else if (static_style != style && (change & GTK_CSS_CHANGE_TIMESTAMP))
+     {
+@@ -947,9 +1042,18 @@
+ 
+   if (cssnode->style_is_invalid)
+     {
+-      GtkCssStyle *new_style;
++      GtkCssStyle *old_style, *new_style;
++      gboolean same_for_children;
++
++      /* Without changes of its own it only comes after a node that changed,
++       * and with TIMESTAMP it is only animated: see below. */
++      if ((cssnode->pending_changes & ~GTK_CSS_CHANGE_TIMESTAMP) != 0)
++        g_clear_pointer (&cssnode->cache, gtk_css_node_style_cache_unref);
++
++      if (cssnode->parent != NULL || (cssnode->pending_changes & GTK_CSS_CHANGE_SOURCE) != 0)
++        g_clear_pointer (&cssnode->root_caches, g_hash_table_unref);
+ 
+-      g_clear_pointer (&cssnode->cache, gtk_css_node_style_cache_unref);
++      old_style = g_object_ref (cssnode->style);
+ 
+       new_style = GTK_CSS_NODE_GET_CLASS (cssnode)->update_style (cssnode,
+                                                                   filter,
+@@ -957,8 +1061,24 @@
+                                                                   current_time,
+                                                                   cssnode->style);
+ 
+-      style_changed = gtk_css_node_set_style (cssnode, new_style);
++      same_for_children = gtk_css_styles_are_same_for_children (old_style, new_style);
++      if (!same_for_children && (cssnode->pending_changes & ~GTK_CSS_CHANGE_TIMESTAMP) == 0)
++        g_clear_pointer (&cssnode->cache, gtk_css_node_style_cache_unref);
++
++      /* It kept its style, though something changed around it: what is below
++       * is shared again, now with the nodes that are like it since. */
++      if (cssnode->cache == NULL)
++        {
++          GtkCssStyle *static_style = GTK_CSS_STYLE (gtk_css_style_get_static_style (new_style));
++
++          if (gtk_css_styles_are_same_for_children (new_style, static_style) &&
++              lookup_in_global_parent_cache (cssnode, cssnode->decl) == NULL)
++            store_in_global_parent_cache (cssnode, cssnode->decl, static_style);
++        }
++
++      style_changed = gtk_css_node_set_style (cssnode, new_style) && !same_for_children;
+       g_object_unref (new_style);
++      g_object_unref (old_style);
+     }
+   else
+     {
+--- a/gtk/gtkcssnodeprivate.h
++++ b/gtk/gtkcssnodeprivate.h
+@@ -51,6 +51,7 @@
+   GtkCssNodeDeclaration *decl;
+   GtkCssStyle           *style;
+   GtkCssNodeStyleCache  *cache;                 /* cache for children to look up styles */
++  GHashTable            *root_caches;           /* without a parent: the caches of all it has been, by declaration */
+ 
+   GtkCssChange           pending_changes;       /* changes that accumulated since the style was last computed */
+ 
+--- a/gtk/gtkcssnodestylecache.c
++++ b/gtk/gtkcssnodestylecache.c
+@@ -28,6 +28,8 @@
+   GHashTable  *children;
+ };
+ 
++#define MAX_CHILDREN 512
++
+ #define UNPACK_DECLARATION(packed) ((GtkCssNodeDeclaration *) (GPOINTER_TO_SIZE (packed) & ~0x3))
+ #define UNPACK_FLAGS(packed) (GPOINTER_TO_SIZE (packed) & 0x3)
+ #define PACK(decl, first_child, last_child) GSIZE_TO_POINTER (GPOINTER_TO_SIZE (decl) | ((first_child) ? 0x2 : 0) | ((last_child) ? 0x1 : 0))
+@@ -100,6 +102,13 @@
+   if (change & GTK_CSS_CHANGE_ANY_SIBLING)
+     return FALSE;
+ 
++  /* It is shared with the children of every node like the parent as well,
++   * and those have siblings of their own.
++   */
++  if (change & (GTK_CSS_CHANGE_ANY_PARENT_SIBLING |
++                GTK_CSS_CHANGE_PARENT_NTH_CHILD | GTK_CSS_CHANGE_PARENT_NTH_LAST_CHILD))
++    return FALSE;
++
+   /* Again, the cache is shared between all children of the parent.
+    * If the position is relevant, no child has the same style.
+    */
+@@ -153,6 +162,11 @@
+ 
+   result = gtk_css_node_style_cache_new (style);
+ 
++  /* For parents that live long and see ever new classes in their children.
++   * Those in use are kept by their nodes. */
++  if (g_hash_table_size (parent->children) >= MAX_CHILDREN)
++    g_hash_table_remove_all (parent->children);
++
+   g_hash_table_insert (parent->children,
+                        PACK (gtk_css_node_declaration_ref (decl), is_first, is_last),
+                        gtk_css_node_style_cache_ref (result));

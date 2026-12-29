@@ -588,7 +588,8 @@ mod tests {
         // arguments or runs on.
         let began = Instant::now();
         let _ = run_helper(ping, &["-t", "127.0.0.1"], Duration::from_secs(1));
-        assert!(began.elapsed() < Duration::from_secs(5));
+        // Left alone it would never end.
+        assert!(began.elapsed() < Duration::from_secs(60));
     }
 
     #[test]

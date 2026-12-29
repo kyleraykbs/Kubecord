@@ -101,7 +101,12 @@
           # GTK with our patch, for the program alone: libadwaita and WebKit are
           # built against the stock one, and use whichever is loaded first.
           gtkPatched = pkgs.gtk4.overrideAttrs (old: {
-            patches = (old.patches or [ ]) ++ [ ./nix/gtk/hover-stays.patch ];
+            patches = (old.patches or [ ]) ++ [
+              ./nix/gtk/hover-stays.patch
+              ./nix/gtk/save-shaders-aside.patch
+              ./nix/gtk/popover-outline.patch
+              ./nix/gtk/share-styles.patch
+            ];
             doCheck = false;
           });
 

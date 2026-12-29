@@ -2126,16 +2126,16 @@ mod tests {
                 .unwrap();
         assert_eq!(source.quiet_for(), None);
         // Starting takes longer on a busy computer.
-        let until = Instant::now() + Duration::from_secs(10);
-        while source.quiet_for().is_none() && Instant::now() < until {
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        let running = source.quiet_for().expect("frames by now");
-        assert!(running < Duration::from_millis(300), "{running:?}");
+        let until = Instant::now() + Duration::from_secs(60);
+        let wait = |quiet: &dyn Fn(Duration) -> bool| {
+            while !source.quiet_for().is_some_and(quiet) {
+                assert!(Instant::now() < until, "{:?}", source.quiet_for());
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        wait(&|quiet| quiet < Duration::from_millis(300));
         // The thirty frames take a second.
-        std::thread::sleep(Duration::from_millis(2600));
-        let stopped = source.quiet_for().expect("frames by now");
-        assert!(stopped > Duration::from_millis(1200), "{stopped:?}");
+        wait(&|quiet| quiet > Duration::from_millis(1200));
     }
 
     /// The encoder's bitrate can be changed while it runs.

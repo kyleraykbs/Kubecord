@@ -185,7 +185,7 @@ pub fn run() -> glib::ExitCode {
             let mut began = std::time::Instant::now();
             loop {
                 let event = if let Ok(event) = receiver.try_recv() {
-                    if began.elapsed() >= AT_ONCE {
+                    if began.elapsed() >= crate::frame_share::scaled(AT_ONCE) {
                         crate::stalls::after_a_frame().await;
                         began = std::time::Instant::now();
                     }
@@ -1649,11 +1649,22 @@ impl AppState {
             step("composer", &|| app.render_composer());
             step("account-controls", &|| app.render_account_controls());
             step("user-bar", &|| app.render_user_bar());
-            step("guilds", &|| app.render_guilds());
-            step("members", &|| app.render_members());
-            step("voice-panel", &|| app.render_voice_panel());
             step("connection", &|| app.update_connection());
             app.review_call_question();
+            // Each after a frame of its own: all three are lists.
+            let app = Rc::downgrade(&app);
+            glib::spawn_future_local(async move {
+                let parts: [(&'static str, fn(&Rc<AppState>)); 3] = [
+                    ("guilds", |app| app.render_guilds()),
+                    ("members", |app| app.render_members()),
+                    ("voice-panel", |app| app.render_voice_panel()),
+                ];
+                for (name, part) in parts {
+                    crate::stalls::after_a_frame().await;
+                    let Some(app) = app.upgrade() else { return };
+                    crate::stalls::step(name, || part(&app));
+                }
+            });
         };
         if another_server {
             crate::widgets::after_next_paint(&self.window, rest);

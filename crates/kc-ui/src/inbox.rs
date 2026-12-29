@@ -401,7 +401,8 @@ impl AppState {
     }
 
     /// Puts a spinner into `list`, and once that is on the screen the cards
-    /// `cards` tells of in its place, a few each frame.
+    /// `cards` tells of in its place, a few each frame, and only as far as the
+    /// reader is: each card made has the whole inbox laid out again.
     fn fill(self: &Rc<Self>, inbox: &Rc<Inbox>, list: &gtk::Box, cards: impl FnOnce(&Rc<Inbox>) -> Vec<Card> + 'static) {
         clear_box(list);
         let loader = crate::widgets::list_loader();
@@ -419,8 +420,8 @@ impl AppState {
                 loop {
                     {
                         let Some(inbox) = still() else { return };
-                        let began = std::time::Instant::now();
-                        while began.elapsed() < CARDS_BUDGET {
+                        let turn = crate::frame_share::turn(CARDS_BUDGET);
+                        while !turn.is_over() {
                             if let Some(more) = rest.next() {
                                 more();
                                 continue;
@@ -435,6 +436,14 @@ impl AppState {
                         }
                     }
                     crate::widgets::next_paint(&list).await;
+                    let scroll = list.ancestor(gtk::ScrolledWindow::static_type()).and_downcast::<gtk::ScrolledWindow>();
+                    if let Some(scroll) = scroll {
+                        // Not turning meanwhile, out of sight: that has every
+                        // frame drawn.
+                        loader.set_visible(false);
+                        crate::widgets::end_is_near(&scroll).await;
+                        loader.set_visible(true);
+                    }
                 }
             });
         });

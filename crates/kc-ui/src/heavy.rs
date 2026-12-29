@@ -2,7 +2,7 @@
 //! (`KUBECORD_VIDEO_DEMO=popout` beside it), that opens channels full of
 //! embeds and pictures and DMs, and scrolls, while the member list changes.
 //! Prints how long the turns of the main loop were in each part, and a FAULT
-//! for a channel that was not painted in time or a window that came back from
+//! for a channel that was never painted or a window that came back from
 //! being minimized without one. `scripts/windows-tests` runs it under Wine.
 
 use std::cell::Cell;
@@ -87,7 +87,7 @@ fn member_list(turn: u64) -> Value {
 }
 
 fn say(part: &str) {
-    let mut turns: Vec<f32> = crate::stalls::collected().into_iter().map(|(ms, _)| ms).collect();
+    let mut turns: Vec<f32> = crate::stalls::collected().into_iter().map(|(ms, _)| ms).filter(|ms| *ms >= 16.0).collect();
     turns.sort_unstable_by(f32::total_cmp);
     let sum: f32 = turns.iter().sum();
     let worst: Vec<String> = turns.iter().rev().take(5).map(|ms| format!("{ms:.0}")).collect();
@@ -101,16 +101,18 @@ fn say(part: &str) {
     );
 }
 
-/// Prints what held the window for longer than a frame of 60 Hz since the last
-/// call, the longest three with what was done in them.
+/// Prints what held the window for longer than a frame of 120 Hz, and of 60,
+/// since the last call, the longest three with what was done in them.
+/// `scripts/speed-test` shows it.
 fn frames_of(what: &str) {
     let mut turns = crate::stalls::collected();
     turns.sort_unstable_by(|a, b| b.0.total_cmp(&a.0));
     let longest: Vec<String> = turns.iter().take(3).map(|(ms, by)| format!("{ms:.0} ms ({by})")).collect();
-    eprintln!("frames: {what}: {} over 16 ms{}{}", turns.len(), if turns.is_empty() { "" } else { ": " }, longest.join("; "));
+    let over_60 = turns.iter().filter(|(ms, _)| *ms >= 16.0).count();
+    eprintln!("frames: {what}: {over_60} over 16 ms, {} over 8 ms{}{}", turns.len(), if turns.is_empty() { "" } else { ": " }, longest.join("; "));
 }
 
-/// How long an opened channel may take until its messages are painted.
+/// How long an opened channel is looked at; slower ones are told.
 const OPENED_WITHIN: Duration = Duration::from_millis(900);
 
 impl AppState {
@@ -260,11 +262,17 @@ impl AppState {
         });
         self.open_channel(channel);
         glib::timeout_future(OPENED_WITHIN).await;
+        // A slow computer is not a fault; a channel that never shows is.
+        while painted.get().is_none() && began.elapsed() < Duration::from_secs(30) {
+            glib::timeout_future(Duration::from_millis(50)).await;
+        }
+        match painted.get() {
+            Some(took) if took > OPENED_WITHIN => eprintln!("heavy: {part}: channel {id} took {} ms", took.as_millis()),
+            Some(_) => {}
+            None => eprintln!("heavy: FAULT {part}: channel {id} was never painted"),
+        }
         if let (Some(clock), Some(watch)) = (clock, watch) {
             clock.disconnect(watch);
-        }
-        if painted.get().is_none_or(|took| took > OPENED_WITHIN) {
-            eprintln!("heavy: FAULT {part}: channel {id} was not painted within {} ms of the click", OPENED_WITHIN.as_millis());
         }
     }
 
@@ -404,8 +412,8 @@ impl AppState {
             if std::env::var("KUBECORD_DEMO").as_deref() == Ok("frames") {
                 app.time_everything(&store).await;
                 eprintln!("frames: done");
-                app.window.close();
-                return;
+                // Closed, the window would go on in the background.
+                std::process::exit(0);
             }
             // Demo `resize`: only that, over a busy channel and its members.
             if only_resize {

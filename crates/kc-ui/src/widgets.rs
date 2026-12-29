@@ -104,13 +104,20 @@ const PAINT_FALLBACK: std::time::Duration = std::time::Duration::from_millis(150
 /// reader is near the end of those ([`near_the_end`]): every row in a list
 /// costs something at each redraw and restyle, seen or not, and thirty made
 /// at once held the window for two frames.
-pub(crate) const LIST_FIRST: usize = 5;
-pub(crate) const LIST_MORE: usize = 5;
+pub(crate) fn list_step() -> usize {
+    crate::frame_share::each_frame(5)
+}
 
 const ROOM: &str = "kc-room-left";
 
-/// Keeps room at the end of `list` for the `missing` rows still to be made,
-/// each as high as `row`. Without it the list ends where its rows do: a flick
+/// The most rows there is room for ahead: as far as the hardest flick goes.
+/// Blank space only, the rows still come a chunk at a time. Not the whole of
+/// a list of thousands: its scroll bar's handle dragged to the end would make
+/// every row on the way.
+const ROOM_ROWS: usize = 400;
+
+/// Keeps room at the end of `list` for the next of the `missing` rows still to
+/// be made, each as high as `row`. Without it the list ends where its rows do: a flick
 /// ran into that end, and GTK drops the momentum when more rows then move it.
 pub(crate) fn leave_room(list: &gtk::Box, row: Option<&gtk::Widget>, missing: usize) {
     let room = list.last_child().filter(|last| last.has_css_class(ROOM));
@@ -128,7 +135,8 @@ pub(crate) fn leave_room(list: &gtk::Box, row: Option<&gtk::Widget>, missing: us
         room.upcast()
     });
     let height = row.measure(gtk::Orientation::Vertical, -1).1 + list.spacing();
-    room.set_height_request(height.saturating_mul(missing as i32));
+    // The room is a row of its own: one gap less.
+    room.set_height_request(height * missing.min(ROOM_ROWS) as i32 - list.spacing());
 }
 
 /// How high the room is that [`leave_room`] keeps in `list`.
@@ -158,6 +166,28 @@ pub(crate) fn near_the_end(scroll: &gtk::ScrolledWindow, room: impl Fn() -> f64 
     adjustment.connect_value_changed(look.clone());
     // Its height changed: rows were added, or the window grew.
     adjustment.connect_changed(look);
+}
+
+/// Waits until `scroll` is within a screenful and a half of the end of what is
+/// in it (at once, when it is). What is not shown is that once it is.
+pub(crate) async fn end_is_near(scroll: &gtk::ScrolledWindow) {
+    let adjustment = scroll.vadjustment();
+    let near = |adjustment: &gtk::Adjustment| {
+        let page = adjustment.page_size();
+        page > 0.0 && adjustment.upper() - adjustment.value() - page <= page * 1.5
+    };
+    if near(&adjustment) {
+        return;
+    }
+    let (moved, waits) = async_channel::bounded(1);
+    let look = move |adjustment: &gtk::Adjustment| {
+        if near(adjustment) {
+            let _ = moved.try_send(());
+        }
+    };
+    let handlers = [adjustment.connect_value_changed(look.clone()), adjustment.connect_changed(look)];
+    let _ = waits.recv().await;
+    handlers.into_iter().for_each(|handler| adjustment.disconnect(handler));
 }
 
 /// Says that the list `list` is in has rows left after being filled: looks
@@ -376,7 +406,9 @@ pub(crate) fn fill_later(window: &impl IsA<gtk::Widget>, parent: &gtk::Box, fill
         }) {
             let place = place.upgrade();
             if let Some(place) = &place {
+                let began = std::time::Instant::now();
                 crate::stalls::step("message parts", || fill(place));
+                crate::frame_share::spend(began.elapsed());
                 place.set_visible(place.first_child().is_some());
             }
             LATER.with_borrow_mut(std::collections::VecDeque::pop_front);
@@ -409,9 +441,9 @@ pub(crate) fn drop_later(widgets: Vec<gtk::Widget>) {
     glib::spawn_future_local(async {
         loop {
             crate::stalls::after_a_frame().await;
-            let began = std::time::Instant::now();
+            let turn = crate::frame_share::turn(BUDGET);
             crate::stalls::step("rows let go", || {
-                while began.elapsed() < BUDGET {
+                while !turn.is_over() {
                     // Not dropped inside: that runs handlers.
                     let Some(widget) = GONE.with_borrow_mut(Vec::pop) else { break };
                     drop(widget);

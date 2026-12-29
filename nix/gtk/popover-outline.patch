@@ -1,0 +1,111 @@
+A popover with an arrow drew its outline in software, as large as itself, each
+time anything in it changed: once for where it takes clicks, once for the
+arrow. Milliseconds of every frame while it fills or a spinner turns in it,
+and many times that on a scaled display. Now only when the outline changes.
+
+--- a/gtk/gtkpopover.c	2026-12-29 02:28:20.981289419 -0800
++++ b/gtk/gtkpopover.c	2026-12-29 02:28:20.994611126 -0800
+@@ -164,6 +164,17 @@
+ 
+ #define POS_IS_VERTICAL(p) ((p) == GTK_POS_TOP || (p) == GTK_POS_BOTTOM)
+ 
++/* All that the outline of a popover with an arrow is made from */
++typedef struct {
++  GskRoundedRect box;
++  graphene_point_t box_origin;
++  double native_x, native_y;
++  int surface_width, surface_height, scale;
++  int width, height;
++  int gap[6];
++  GtkPositionType position;
++} GtkPopoverOutline;
++
+ typedef struct {
+   GdkSurface *surface;
+   GskRenderer *renderer;
+@@ -188,6 +199,9 @@
+   GtkCssNode *arrow_node;
+   GskRenderNode *arrow_render_node;
+ 
++  GtkPopoverOutline outline;
++  gboolean outline_valid;
++
+   GdkPopupLayout *layout;
+   GdkRectangle final_rect;
+   GtkPositionType final_position;
+@@ -1086,6 +1100,7 @@
+   parent = gtk_widget_get_parent (widget);
+   parent_surface = gtk_native_get_surface (gtk_widget_get_native (parent));
+   priv->surface = gdk_surface_new_popup (parent_surface, priv->autohide);
++  priv->outline_valid = FALSE;
+ 
+   gdk_surface_set_widget (priv->surface, widget);
+ 
+@@ -1263,6 +1278,7 @@
+   GTK_WIDGET_CLASS (gtk_popover_parent_class)->unmap (widget);
+   gtk_tooltip_unset_surface (GTK_NATIVE (popover));
+   gdk_surface_hide (priv->surface);
++  priv->outline_valid = FALSE;
+ }
+ 
+ static void
+@@ -1452,6 +1468,50 @@
+   cairo_line_to (cr, final_x, final_y);
+ }
+ 
++/* Whether the outline is another than the last time. Drawing it takes
++ * milliseconds, much more on a scaled display, and a popover is allocated
++ * whenever anything in it changes. */
++static gboolean
++gtk_popover_outline_changed (GtkPopover *popover)
++{
++  GtkPopoverPrivate *priv = gtk_popover_get_instance_private (popover);
++  GtkPopoverOutline outline;
++  GtkCssBoxes boxes;
++
++  if (!priv->has_arrow)
++    {
++      priv->outline_valid = FALSE;
++      return TRUE;
++    }
++
++  /* Compared as memory */
++  memset (&outline, 0, sizeof (outline));
++
++  gtk_css_boxes_init (&boxes, priv->contents_widget);
++  gsk_rounded_rect_init_copy (&outline.box, gtk_css_boxes_get_border_box (&boxes));
++  if (!gtk_widget_compute_point (priv->contents_widget, GTK_WIDGET (popover),
++                                 &GRAPHENE_POINT_INIT (0, 0), &outline.box_origin))
++    graphene_point_init (&outline.box_origin, 0, 0);
++  gtk_native_get_surface_transform (GTK_NATIVE (popover), &outline.native_x, &outline.native_y);
++  outline.surface_width = gdk_surface_get_width (priv->surface);
++  outline.surface_height = gdk_surface_get_height (priv->surface);
++  outline.scale = gdk_surface_get_scale_factor (priv->surface);
++  outline.width = gtk_widget_get_width (GTK_WIDGET (popover));
++  outline.height = gtk_widget_get_height (GTK_WIDGET (popover));
++  gtk_popover_get_gap_coords (popover,
++                              &outline.gap[0], &outline.gap[1],
++                              &outline.gap[2], &outline.gap[3],
++                              &outline.gap[4], &outline.gap[5]);
++  outline.position = priv->final_position;
++
++  if (priv->outline_valid && memcmp (&outline, &priv->outline, sizeof (outline)) == 0)
++    return FALSE;
++
++  memcpy (&priv->outline, &outline, sizeof (outline));
++  priv->outline_valid = TRUE;
++  return TRUE;
++}
++
+ static void
+ gtk_popover_update_shape (GtkPopover *popover)
+ {
+@@ -1663,7 +1723,7 @@
+ 
+   gtk_widget_size_allocate (priv->contents_widget, &child_alloc, baseline);
+ 
+-  if (priv->surface)
++  if (priv->surface && gtk_popover_outline_changed (popover))
+     {
+       gtk_popover_update_shape (popover);
+       g_clear_pointer (&priv->arrow_render_node, gsk_render_node_unref);

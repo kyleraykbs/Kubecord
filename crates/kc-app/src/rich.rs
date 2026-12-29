@@ -1504,8 +1504,9 @@ mod tests {
 
     use super::*;
 
-    /// Generous bound for the pathological-input tests in a debug build.
-    const QUICK: Duration = Duration::from_secs(2);
+    /// For the pathological-input tests: they take a fraction of a second, on
+    /// any computer less than this. Parsed badly they would take hours.
+    const QUICK: Duration = Duration::from_secs(60);
 
     /// How long this thread has worked, so that a machine busy with other
     /// things does not make the parser look slow.

@@ -215,13 +215,15 @@ mod tests {
         gst::init().unwrap();
         let file = std::env::temp_dir().join(format!("kc-slow-{}.wav", std::process::id()));
         std::fs::write(&file, tone_wav(&[(440.0, 60)], 0.5)).unwrap();
-        let begun = Instant::now();
-        let slow = || {
-            std::thread::sleep(Duration::from_secs(3));
+        // Opens only once the caller has gone on.
+        let (go_on, opens) = std::sync::mpsc::channel();
+        let slow = move || {
+            let _ = opens.recv_timeout(Duration::from_secs(60));
             Ok(fakesink())
         };
         let sound = play_into(&file, 1.0, false, slow).unwrap();
-        assert!(begun.elapsed() < Duration::from_secs(1), "{:?}", begun.elapsed());
+        assert!(go_on.send(()).is_ok(), "held until the output was open");
+        let begun = Instant::now();
         while !sound.finished() && begun.elapsed() < Duration::from_secs(20) {
             std::thread::sleep(Duration::from_millis(10));
         }

@@ -636,6 +636,7 @@ impl AppState {
         self.connect_tile_menus();
         self.connect_call_page();
         crate::paint_watch::install(&self.window);
+        crate::frame_share::watch(&self.window);
         for (list, more) in [
             (&self.channel_box, Self::more_dms as fn(&Rc<Self>)),
             (&self.friends_box, Self::more_friends),

@@ -120,10 +120,11 @@ impl RowCost {
     }
 
     /// The same for a channel being opened, and for each frame until its rows
-    /// fill the view: nothing scrolls yet, so they may have more of it, but
-    /// all they cost still fits in a frame of 60 Hz.
+    /// fill the view: nothing scrolls yet, so they may have more of it. Half
+    /// is left for the rest of the window, which changes as well.
     fn opening(self) -> std::time::Duration {
-        std::time::Duration::from_micros((16_667.0 * 0.65 / self.0).clamp(700.0, 5_000.0) as u64)
+        let interval = crate::frame_share::interval().as_micros() as f64;
+        std::time::Duration::from_micros((interval * 0.5 / self.0).clamp(500.0, 5_000.0) as u64)
     }
 
     /// Rows that took `built` to build cost `whole` once laid out. Dearer
@@ -825,6 +826,7 @@ impl AppState {
                 }
             }
             crate::stalls::mark(format!("{} rows", entries.len()), Some(started.elapsed()));
+            crate::frame_share::spend(started.elapsed());
             unbuilt = entries.len() < messages.len();
             entries.reverse();
             entries
@@ -1472,6 +1474,7 @@ impl AppState {
             }
             built
         });
+        crate::frame_share::spend(started.elapsed());
         if slice.is_empty() {
             return 0;
         }
@@ -1748,7 +1751,7 @@ impl AppState {
 
     // -- rows ------------------------------------------------------------
 
-    fn message_row(
+    pub(crate) fn message_row(
         self: &Rc<Self>,
         message: &Message,
         headed: bool,

@@ -262,7 +262,7 @@ impl AppState {
             removals: self.capture.borrow().relationship_notifier,
             count,
             list,
-            limit: crate::widgets::LIST_FIRST,
+            limit: crate::widgets::list_step(),
             total: 0,
             rows: Vec::new(),
         }));
@@ -286,20 +286,16 @@ impl AppState {
             shown.count.set_label(&heading(tab, rows.len()));
             let rows = &rows[..rows.len().min(shown.limit)];
             let wanted: std::collections::HashSet<Snowflake> = rows.iter().map(|row| row.id).collect();
-            shown.rows.retain(|(id, _, row)| {
-                let stays = wanted.contains(id);
-                if !stays {
-                    shown.list.remove(row);
-                }
-                stays
-            });
+            let gone = shown.rows.extract_if(.., |(id, _, _)| !wanted.contains(id)).map(|(_, _, row)| row);
+            let gone: Vec<gtk::Widget> = gone.inspect(|row| shown.list.remove(row)).map(|row| row.upcast()).collect();
+            crate::widgets::drop_later(gone);
             // A few new or changed ones a frame; the others keep how they
             // looked, or wait, until the next.
             let (mut at, mut made, mut left) = (0, 0, false);
             for friend in rows {
                 let looks = looks(friend);
                 let old = shown.rows.iter().position(|(id, _, _)| *id == friend.id);
-                if made >= crate::widgets::LIST_MORE && old.is_none_or(|old| shown.rows[old].1 != looks) {
+                if made >= crate::widgets::list_step() && old.is_none_or(|old| shown.rows[old].1 != looks) {
                     left = true;
                     if old.is_none() {
                         continue;
@@ -356,7 +352,7 @@ impl AppState {
             shown.as_mut().is_some_and(|shown| {
                 let more = shown.limit < shown.total && shown.list.is_mapped();
                 if more {
-                    shown.limit += crate::widgets::LIST_MORE;
+                    shown.limit += crate::widgets::list_step();
                 }
                 more
             })

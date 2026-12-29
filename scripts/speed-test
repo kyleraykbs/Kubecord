@@ -1,0 +1,44 @@
+#!/usr/bin/env bash
+# Tells how smooth the app is on this computer: the demo `frames` (a huge
+# made-up account: channels, DMs, servers, the inbox, settings, scrolling) on
+# a hidden display, with the graphics card, at 60 and at 120 Hz.
+#   scripts/speed-test [path to kubecord]     (default: builds a release)
+# A report to read, not a check: how long things take depends on the computer
+# and on what else it does. Never make a build or a test suite depend on it.
+# It ends with an error only when the app crashed or measured nothing.
+# To compare two versions, run both a few times: one slow frame in one run is
+# as likely the computer's as the app's.
+set -uo pipefail
+cd "$(dirname "$0")/.." || exit 2
+app=${1:-}
+if [ -z "$app" ]; then
+    cargo build --release -p kubecord || exit 2
+    app=${CARGO_TARGET_DIR:-target}/release/kubecord
+fi
+home=$(mktemp -d) || exit 2
+trap 'rm -rf -- "$home"' EXIT
+mkdir -p "$home"/{home,config,cache,data,bin}
+# Nothing it does may open a real browser.
+printf '#!/bin/sh\nexit 0\n' > "$home/bin/xdg-open"
+chmod +x "$home/bin/xdg-open"
+
+run() { # <hz>
+    PATH="$home/bin:$PATH" BROWSER="$home/bin/xdg-open" HOME="$home/home" \
+        XDG_CONFIG_HOME="$home/config" XDG_CACHE_HOME="$home/cache" XDG_DATA_HOME="$home/data" \
+        DBUS_SESSION_BUS_ADDRESS=disabled: KUBECORD_TEST_SILENT=1 KC_RENDERER=gl KC_HZ="$1" \
+        KUBECORD_DEMO=frames timeout 80 scripts/headless "$app" 2>&1 | grep -a -E '^frames: |FAULT|panicked'
+}
+
+broken=0
+for hz in 60 120; do
+    out=$(run "$hz")
+    # Its own start (the made-up account logging in) is not the app's.
+    seen=$(grep ' over 16 ms' <<< "$out" | grep -v '^frames: nothing')
+    echo "--- $hz Hz: $(grep -c . <<< "$seen") things done, $(grep -vc ': 0 over 16 ms' <<< "$seen") with a frame over 16 ms, $(grep -vc ', 0 over 8 ms' <<< "$seen") with one over 8 ms"
+    grep -v ', 0 over 8 ms' <<< "$seen" | cut -c1-200
+    if [ -z "$seen" ] || grep -E 'FAULT|panicked' <<< "$out"; then
+        echo "the app crashed, or did not get through it"
+        broken=1
+    fi
+done
+exit "$broken"
