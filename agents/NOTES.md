@@ -2223,3 +2223,12 @@ From one run's log of 2026-12-25/26 (it filled its 20 MB in a day, 124,812 of it
 - The log names what an activity asks and what it gets (never contents), and
   what stays unanswered for 8 s: for the black screens.
 - A DM's card has a green phone while you are in a call with that person.
+
+## Cards (2026-12-28)
+
+- `card_list` (lists) and `.kc-dm-row` (DMs): a ground of their own, all
+  equally high (`name_alone` takes the height of a name over a caption). The
+  count sits at the row's end; `.kc-dm-close-room` opens under the pointer
+  and moves it over for the ×. Demo `card-hover` shows both hover states.
+- The × asks first unless you are friends (`ask_to_close_dm`, demo `close-dm`).
+- Something with nothing to show yet gets `list_loader`, not "Loading…".

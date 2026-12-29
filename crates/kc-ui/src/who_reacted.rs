@@ -208,7 +208,7 @@ impl AppState {
         };
         let Some(users) = users else {
             place_head(0);
-            panel.append(&label("Loading…", &["dim-label"]));
+            panel.append(&crate::widgets::list_loader());
             return panel.upcast();
         };
         let named: Vec<(String, String, Snowflake, Option<String>)> = self

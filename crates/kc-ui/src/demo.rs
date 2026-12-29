@@ -746,6 +746,43 @@ impl AppState {
         };
         match mode {
             "big-login" => self.demo_big_login(account, store.clone()),
+            // `close-dm`: the question before closing a DM with someone who is
+            // not a friend. Prints FAULT when it closes without asking.
+            "close-dm" => {
+                self.open_home();
+                let app = self.clone();
+                let store = store.clone();
+                glib::timeout_add_local_once(Duration::from_millis(1500), move || {
+                    store.apply("RELATIONSHIP_REMOVE", &json!({"id": ADA.to_string(), "type": 1}));
+                    app.ask_to_close_dm(Snowflake::new(DM));
+                    let asked = adw::prelude::AdwApplicationWindowExt::visible_dialog(&app.window).is_some();
+                    println!("{}", if asked { "close-dm: asked first" } else { "FAULT: closed without asking" });
+                });
+            }
+            // `card-hover`: the third DM as with the pointer over it, and the
+            // fourth as with the pointer over its ×.
+            "card-hover" => {
+                self.demo_big_login(account, store.clone());
+                let app = self.clone();
+                glib::timeout_add_local_once(Duration::from_millis(2500), move || {
+                    let mut row = app.channel_box.first_child();
+                    let mut dms = 0;
+                    while let Some(widget) = row {
+                        dms += u32::from(widget.has_css_class("kc-dm-row"));
+                        if dms == 3 || dms == 4 {
+                            widget.set_state_flags(gtk::StateFlags::PRELIGHT, false);
+                        }
+                        if dms == 4 {
+                            // And over its ×.
+                            if let Some(close) = widget.last_child() {
+                                close.set_state_flags(gtk::StateFlags::PRELIGHT, false);
+                            }
+                            break;
+                        }
+                        row = widget.next_sibling();
+                    }
+                });
+            }
             "sidebar" => self.demo_sidebar(&store),
             "voice-empty" => {
                 if let Some(room) = channel(EMPTY_VOICE) {
@@ -3087,7 +3124,7 @@ impl AppState {
                     let app = self.clone();
                     glib::timeout_add_local_once(Duration::from_millis(500), move || {
                         use adw::prelude::{AdwApplicationWindowExt as _, AdwDialogExt};
-                        let Some(alert) = app.window.visible_dialog().and_downcast::<adw::AlertDialog>() else {
+                        let Some(alert) = adw::prelude::AdwApplicationWindowExt::visible_dialog(&app.window).and_downcast::<adw::AlertDialog>() else {
                             eprintln!("demo: no File Too Large prompt is open");
                             return;
                         };
@@ -3597,7 +3634,7 @@ impl AppState {
                         let app = app.clone();
                         glib::timeout_add_local_once(Duration::from_millis(700), move || {
                             use adw::prelude::*;
-                            let question = app.window.visible_dialog().and_downcast::<adw::AlertDialog>();
+                            let question = adw::prelude::AdwApplicationWindowExt::visible_dialog(&app.window).and_downcast::<adw::AlertDialog>();
                             eprintln!("demo: asked: {:?}, box still holds {} characters", question.as_ref().and_then(|dialog| dialog.body().split('.').next().map(str::to_owned)), app.composer_text().chars().count());
                             let Some(question) = question.filter(|_| answer != "ask") else { return };
                             let wanted = if answer == "file" { "Send as a File" } else { "Send as 3 Messages" };
@@ -4478,7 +4515,7 @@ impl AppState {
             let say = |what: &str, right: bool| {
                 eprintln!("demo: {}{what}", if right { "" } else { "FAULT " });
             };
-            let shown = || app.window.visible_dialog().is_some_and(|dialog| dialog.is::<adw::AlertDialog>());
+            let shown = || adw::prelude::AdwApplicationWindowExt::visible_dialog(&app.window).is_some_and(|dialog| dialog.is::<adw::AlertDialog>());
             app.composer.grab_focus();
             app.toggle_dm_call();
             wait(1000).await;
@@ -4636,7 +4673,7 @@ impl AppState {
                 glib::timeout_future(Duration::from_millis(400)).await;
                 {
                     use adw::prelude::{AdwApplicationWindowExt as _, AdwDialogExt as _};
-                    if let Some(dialog) = app.window.visible_dialog() {
+                    if let Some(dialog) = adw::prelude::AdwApplicationWindowExt::visible_dialog(&app.window) {
                         dialog.force_close();
                     }
                 }

@@ -251,9 +251,7 @@ impl AppState {
         count.set_margin_bottom(6);
         self.friends_box.append(&count);
 
-        let list = gtk::ListBox::new();
-        list.set_selection_mode(gtk::SelectionMode::None);
-        list.add_css_class("boxed-list");
+        let list = crate::widgets::card_list();
         list.set_margin_start(16);
         list.set_margin_end(16);
         list.set_margin_bottom(16);
@@ -350,6 +348,10 @@ impl AppState {
                 .unwrap_or_else(|| status_label(&friend.status).to_owned()),
         };
         row.set_subtitle(&glib::markup_escape_text(&subtitle));
+        // One line, so that all are equally high; the pointer shows the rest.
+        row.set_subtitle_lines(1);
+        row.set_title_lines(1);
+        row.set_tooltip_text(Some(&subtitle));
 
         let avatar = self.images.avatar(36, &friend.name, Some(&friend.avatar));
         if friend.kind == Relationship::FRIEND {

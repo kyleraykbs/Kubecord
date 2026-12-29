@@ -238,7 +238,9 @@ fn css(motion: Motion) -> String {
 popover.kc-popmenu > contents {{ animation: kc-menu-in {menu} {ease}; }}
 .kc-dragging {{ transition: opacity {quick} ease; }}
 .kc-channel, list > row.activatable, .kc-search-result {{ transition: background-color {fade} ease; }}
-.kc-channel label.kc-channel-name, .kc-dm-close, .kc-channel-chat {{ transition: opacity {fade} ease; }}
+.kc-channel label.kc-channel-name, .kc-channel-chat {{ transition: opacity {fade} ease; }}
+.kc-dm-close {{ transition: opacity {fade} ease, background-color {quick} ease, color {quick} ease; }}
+.kc-dm-close-room {{ transition: min-width {quick} {ease}; }}
 .kc-drop-above, .kc-drop-below, .kc-drop-into {{ transition: box-shadow {quick} ease, background-color {quick} ease; }}
 ",
         menu = ms(140.0),
@@ -261,6 +263,12 @@ button:active > label, button:active > box {{
 }}
 button.image-button:hover:not(:active) > image, .kc-rail-button:hover:not(:active) > * {{
     transform: scale(1.1);
+}}
+.kc-dm-row > button > box > :first-child, .kc-cards > row.activatable > box > .prefixes > * {{
+    transition: transform {back} {spring};
+}}
+.kc-dm-row:hover > button > box > :first-child, .kc-cards > row.activatable:hover > box > .prefixes > * {{
+    transform: scale(1.07);
 }}
 windowcontrols > button > image, windowcontrols > button:hover > image, windowcontrols > button:active > image {{
     transform: none;

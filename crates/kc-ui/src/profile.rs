@@ -283,8 +283,8 @@ impl AppState {
         let friends = list_box();
         let servers = list_box();
         if !is_me {
-            friends.append(&placeholder("Loading…"));
-            servers.append(&placeholder("Loading…"));
+            friends.append(&crate::widgets::list_loader());
+            servers.append(&crate::widgets::list_loader());
             stack.add_titled(&scrolled(&friends), Some("friends"), "Mutual Friends");
             stack.add_titled(&scrolled(&servers), Some("servers"), "Mutual Servers");
             // Settings → Features → Mutual Group DMs: from the store, no request.

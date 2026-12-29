@@ -365,11 +365,11 @@ impl AppState {
                     }
                     list.append(&grid);
                 }
-                if !any {
+                if !any && discord && packs.is_none() {
+                    list.append(&crate::widgets::list_loader());
+                } else if !any {
                     let empty = label(
-                        if discord && packs.is_none() {
-                            "Loading stickers…"
-                        } else if !discord && query.is_empty() {
+                        if !discord && query.is_empty() {
                             "This server has no stickers"
                         } else {
                             "No stickers found"

@@ -643,9 +643,7 @@ impl AppState {
             inbox.fetched.borrow_mut().clear();
             *inbox.done.borrow_mut() = false;
             clear_box(&inbox.list);
-            let loading = label("Loading…", &["dim-label"]);
-            loading.set_margin_top(24);
-            inbox.list.append(&loading);
+            inbox.list.append(&crate::widgets::list_loader());
         }
         self.fetch_mention_pages(inbox, *inbox.generation.borrow(), MAX_PAGES);
     }

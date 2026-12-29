@@ -573,7 +573,10 @@ impl AppState {
             run.loading = true;
             (run.scope, run.filters.params.clone(), run.tab, run.sort, run.offset, run.generation)
         };
-        panel.footer.set_label(if offset == 0 { "" } else { "Loading more…" });
+        panel.footer.set_label("");
+        // Taken away by the answer, or with the list by another search.
+        let loading = crate::widgets::list_loader();
+        panel.list.append(&loading);
         let panel = panel.clone();
         crate::video_setup::spawn_local(
             self,
@@ -583,6 +586,9 @@ impl AppState {
                     return;
                 }
                 panel.run.borrow_mut().loading = false;
+                if loading.parent().is_some() {
+                    panel.list.remove(&loading);
+                }
                 match result {
                     Ok(page) if page.indexing => {
                         // Discord indexes a channel on its first search; ask

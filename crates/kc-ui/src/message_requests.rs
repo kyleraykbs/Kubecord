@@ -149,9 +149,7 @@ impl AppState {
         );
         note.set_xalign(0.0);
         page.append(&note);
-        let list = gtk::ListBox::new();
-        list.add_css_class("boxed-list");
-        list.set_selection_mode(gtk::SelectionMode::None);
+        let list = crate::widgets::card_list();
         for request in requests {
             let row = adw::ActionRow::new();
             row.set_title(&glib::markup_escape_text(&request.title));

@@ -209,9 +209,7 @@ impl AppState {
                     list.append(&grid);
                 }
                 if !any {
-                    let empty = label("Loading sounds…", &["dim-label"]);
-                    empty.set_margin_top(24);
-                    list.append(&empty);
+                    list.append(&crate::widgets::list_loader());
                 }
             })
         };

@@ -194,7 +194,12 @@ impl AppState {
                 // Missing: no card at all.
                 Some(None) => continue,
                 Some(Some(found)) => self.fill_message_link(&frame, &found, state),
-                None => frame.append(&label("Loading message…", &["caption", "dim-label"])),
+                None => {
+                    let line = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+                    line.append(&crate::widgets::loader(16));
+                    line.append(&label("Loading message…", &["caption", "dim-label"]));
+                    frame.append(&line);
+                }
             }
             cards.push(max_width(&frame, WIDTH).upcast());
         }

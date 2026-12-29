@@ -3159,33 +3159,46 @@ impl AppState {
         let Some((_, http, _)) = self.active() else {
             return;
         };
-        self.spawn(
-            async move { http.pins(channel_id).await },
-            move |app, result| match result {
-                Ok(messages) => app.show_message_dialog(
-                    "Pinned Messages",
-                    "No pinned messages in this channel.",
-                    messages,
-                ),
-                Err(error) => app.set_status(&format!("Could not load pins: {error}")),
-            },
-        );
-    }
-
-    /// A dialog listing messages (pins, search results) with a jump button.
-    fn show_message_dialog(self: &Rc<Self>, title: &str, empty: &str, messages: Vec<Message>) {
         let list = gtk::Box::new(gtk::Orientation::Vertical, 8);
         list.set_margin_top(12);
         list.set_margin_bottom(12);
         list.set_margin_start(12);
         list.set_margin_end(12);
+        list.append(&crate::widgets::list_loader());
         let dialog = adw::Dialog::new();
-        dialog.set_title(title);
+        dialog.set_title("Pinned Messages");
         dialog.set_content_width(560);
         dialog.set_content_height(520);
+        let scroll = gtk::ScrolledWindow::new();
+        crate::smooth_scroll::attach(&scroll);
+        scroll.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
+        scroll.set_child(Some(&list));
+        let view = adw::ToolbarView::new();
+        view.add_top_bar(&adw::HeaderBar::new());
+        view.set_content(Some(&scroll));
+        dialog.set_child(Some(&view));
+        dialog.present(Some(&self.window));
+        crate::video_setup::spawn_local(
+            self,
+            async move { http.pins(channel_id).await },
+            move |app, result| {
+                clear_box(&list);
+                match result {
+                    Ok(messages) => app.list_pins(&dialog, &list, messages),
+                    Err(error) => list.append(&empty_state(
+                        "dialog-warning-symbolic",
+                        "Could Not Load Pins",
+                        &error.to_string(),
+                    )),
+                }
+            },
+        );
+    }
 
+    /// Pinned messages, each with a jump button.
+    fn list_pins(self: &Rc<Self>, dialog: &adw::Dialog, list: &gtk::Box, messages: Vec<Message>) {
         if messages.is_empty() {
-            list.append(&empty_state("edit-find-symbolic", empty, ""));
+            list.append(&empty_state("edit-find-symbolic", "No pinned messages in this channel.", ""));
         }
         if let Some((_, _, store)) = self.active() {
             store.read(|state| {
@@ -3218,16 +3231,6 @@ impl AppState {
                 }
             });
         }
-
-        let scroll = gtk::ScrolledWindow::new();
-        crate::smooth_scroll::attach(&scroll);
-        scroll.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
-        scroll.set_child(Some(&list));
-        let view = adw::ToolbarView::new();
-        view.add_top_bar(&adw::HeaderBar::new());
-        view.set_content(Some(&scroll));
-        dialog.set_child(Some(&view));
-        dialog.present(Some(&self.window));
     }
 
     /// Jumps to a message, loading the history around it when necessary.

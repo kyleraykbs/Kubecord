@@ -1479,23 +1479,34 @@ button.kc-dm-create {
 
 /* A DM row's close button: there only while the row is hovered. */
 button.kc-dm-close {
-    min-width: 20px;
-    min-height: 20px;
+    min-width: 24px;
+    min-height: 24px;
     padding: 0;
     opacity: 0;
+    color: @window_fg_color;
+    background-color: alpha(@window_fg_color, 0.14);
 }
 
 button.kc-dm-close image {
-    -gtk-icon-size: 12px;
+    -gtk-icon-size: 14px;
 }
 
 .kc-dm-row:hover button.kc-dm-close,
 button.kc-dm-close:focus-visible {
-    opacity: 0.7;
+    opacity: 1;
 }
 
 .kc-dm-row:hover button.kc-dm-close:hover {
-    opacity: 1;
+    color: @error_fg_color;
+    background-color: @error_bg_color;
+}
+
+/* What moves the count over for it. */
+.kc-dm-close-room {
+    min-width: 0;
+}
+.kc-dm-row:hover .kc-dm-close-room {
+    min-width: 32px;
 }
 
 .kc-dm-row:hover label.kc-channel-name,
@@ -1503,9 +1514,33 @@ button.kc-dm-close:focus-visible {
     opacity: 1;
 }
 
-/* The row stays lit while the pointer is on its ×. */
+/* Cards: people, chats and the like. Each has a faint ground of its own, a
+   brighter one under the pointer, and the brightest when open. A card never
+   changes its size: nothing around it moves. */
+.kc-dm-row {
+    margin-bottom: 3px;
+}
+.kc-dm-row > button.kc-channel {
+    border-radius: 10px;
+    padding: 6px 8px;
+}
+.kc-dm-row > button.kc-channel:not(.kc-selected) {
+    background-color: alpha(@window_fg_color, 0.035);
+}
 .kc-dm-row:hover > button.kc-channel:not(.kc-selected) {
-    background-color: alpha(currentColor, 0.07);
+    background-color: alpha(@window_fg_color, 0.075);
+}
+.kc-dm-row > button.kc-channel.kc-selected {
+    background-color: alpha(@window_fg_color, 0.13);
+}
+list.boxed-list-separate.kc-cards > row {
+    margin-bottom: 5px;
+    border-radius: 10px;
+    background-color: alpha(@window_fg_color, 0.045);
+    box-shadow: none;
+}
+list.boxed-list-separate.kc-cards > row.activatable:hover {
+    background-color: alpha(@window_fg_color, 0.085);
 }
 
 .kc-menu-sep {

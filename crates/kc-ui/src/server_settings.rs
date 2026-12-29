@@ -1530,7 +1530,7 @@ impl AppState {
                 })
             })
             .unwrap_or_default();
-        let list = boxed_list();
+        let list = crate::widgets::card_list();
         if members.is_empty() {
             placeholder_row(&list, "No members found");
         }
@@ -1573,8 +1573,7 @@ impl AppState {
             app.fill_bans(&target);
         });
         page.append(&search);
-        let loading = boxed_list();
-        placeholder_row(&loading, "Loading…");
+        let loading = crate::widgets::list_loader();
         panel.bans.append(&loading);
         page.append(&panel.bans);
         page
@@ -1601,7 +1600,7 @@ impl AppState {
                 }
                 Err(error) => {
                     clear_box(&panel.bans);
-                    let list = boxed_list();
+                    let list = crate::widgets::card_list();
                     placeholder_row(&list, &format!("Could not load bans: {}", error.describe()));
                     panel.bans.append(&list);
                 }
@@ -1613,7 +1612,7 @@ impl AppState {
         clear_box(&panel.bans);
         let query = panel.ban_query.borrow().clone();
         let bans = panel.bans_loaded.borrow().clone();
-        let list = boxed_list();
+        let list = crate::widgets::card_list();
         let shown: Vec<_> = bans
             .into_iter()
             .filter(|ban| {
@@ -1721,8 +1720,7 @@ impl AppState {
         create.connect_clicked(move |_| app.invite_dialog(guild));
         header.append(&create);
         page.append(&header);
-        let loading = boxed_list();
-        placeholder_row(&loading, "Loading…");
+        let loading = crate::widgets::list_loader();
         panel.invites.append(&loading);
         page.append(&panel.invites);
         page
@@ -1745,7 +1743,7 @@ impl AppState {
                 Ok(invites) => app.fill_invites(&panel, invites),
                 Err(error) => {
                     clear_box(&panel.invites);
-                    let list = boxed_list();
+                    let list = crate::widgets::card_list();
                     placeholder_row(
                         &list,
                         &format!("Could not load invites: {}", error.describe()),
@@ -1758,7 +1756,7 @@ impl AppState {
 
     fn fill_invites(self: &Rc<Self>, panel: &Rc<Panel>, invites: Vec<Invite>) {
         clear_box(&panel.invites);
-        let list = boxed_list();
+        let list = crate::widgets::card_list();
         if invites.is_empty() {
             placeholder_row(&list, "No invites");
         }
@@ -1983,8 +1981,7 @@ impl AppState {
             "The last 50 changes made in this server.",
             &["dim-label"],
         ));
-        let loading = boxed_list();
-        placeholder_row(&loading, "Loading…");
+        let loading = crate::widgets::list_loader();
         panel.audit.append(&loading);
         page.append(&panel.audit);
         page
@@ -2007,7 +2004,7 @@ impl AppState {
                 Ok(log) => app.fill_audit(&panel, &log),
                 Err(error) => {
                     clear_box(&panel.audit);
-                    let list = boxed_list();
+                    let list = crate::widgets::card_list();
                     placeholder_row(
                         &list,
                         &format!("Could not load the audit log: {}", error.describe()),
@@ -2064,7 +2061,7 @@ impl AppState {
                         .map(|(_, name)| format!("#{name}"))
                 })
         };
-        let list = boxed_list();
+        let list = crate::widgets::card_list();
         let entries = log["audit_log_entries"]
             .as_array()
             .cloned()

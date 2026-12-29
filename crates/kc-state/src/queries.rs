@@ -574,6 +574,13 @@ impl State {
         }
     }
 
+    /// Whether the account is friends with `user` (a request is not enough).
+    pub fn is_friend(&self, user: Snowflake) -> bool {
+        self.relationships
+            .get(&user)
+            .is_some_and(|relationship| relationship.kind == crate::Relationship::FRIEND)
+    }
+
     /// Whether the sidebar should mark a channel unread: unread messages in a
     /// visible channel that is not muted, or any mention.
     pub fn unread(&self, channel_id: Snowflake) -> bool {

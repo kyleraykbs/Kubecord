@@ -378,6 +378,42 @@ pub(crate) fn loader(size: i32) -> libadwaita::Spinner {
     loader
 }
 
+/// [`loader`] for a list or panel that has nothing to show yet.
+pub(crate) fn list_loader() -> libadwaita::Spinner {
+    let loader = loader(28);
+    loader.set_margin_top(24);
+    loader.set_margin_bottom(24);
+    loader
+}
+
+/// A list whose rows are cards: each with a ground of its own and a little
+/// room between them.
+pub(crate) fn card_list() -> gtk::ListBox {
+    let list = gtk::ListBox::new();
+    list.add_css_class("boxed-list-separate");
+    list.add_css_class("kc-cards");
+    list.set_selection_mode(gtk::SelectionMode::None);
+    list
+}
+
+/// `name` alone in a card, in the middle of the height that a name over a
+/// caption takes, so cards with and without a status are equally high.
+pub(crate) fn name_alone(name: &gtk::Label) -> gtk::Widget {
+    let two = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    for classes in [&["kc-channel-name"][..], &["caption"]] {
+        let line = gtk::Label::new(Some(" "));
+        line.set_css_classes(classes);
+        line.set_accessible_role(gtk::AccessibleRole::Presentation);
+        two.append(&line);
+    }
+    let text = gtk::Overlay::new();
+    text.set_child(Some(&two));
+    name.set_valign(gtk::Align::Center);
+    text.add_overlay(name);
+    text.set_measure_overlay(name, true);
+    text.upcast()
+}
+
 /// A red count badge; hidden when the count is zero.
 pub fn badge(count: u32) -> gtk::Label {
     let text = if count > 99 {

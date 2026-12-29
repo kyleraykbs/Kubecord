@@ -3559,6 +3559,7 @@ mod tests {
             let order: Vec<u64> = state.dm_channels().iter().map(|c| c.id.0).collect();
             assert_eq!(order, vec![101, 100]);
             assert_eq!(state.relationships_of(Relationship::FRIEND).len(), 1);
+            assert!(state.is_friend(Snowflake(2)) && !state.is_friend(Snowflake(3)) && !state.is_friend(Snowflake(99)));
             assert!(state.is_blocked(Snowflake(3)));
             assert_eq!(state.status_of(Snowflake(1)), "dnd");
             assert_eq!(

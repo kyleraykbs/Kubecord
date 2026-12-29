@@ -110,9 +110,7 @@ impl AppState {
         counter.set_xalign(0.0);
         content.append(&counter);
 
-        let list = gtk::ListBox::new();
-        list.add_css_class("boxed-list");
-        list.set_selection_mode(gtk::SelectionMode::None);
+        let list = crate::widgets::card_list();
         let scroll = gtk::ScrolledWindow::new();
         crate::smooth_scroll::attach(&scroll);
         scroll.set_hscrollbar_policy(gtk::PolicyType::Never);

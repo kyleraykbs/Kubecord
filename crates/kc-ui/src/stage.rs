@@ -233,9 +233,7 @@ impl AppState {
         let hands: Vec<&OnStage> = view.people.iter().filter(|person| person.hand).collect();
         if !hands.is_empty() {
             page.append(&section(&format!("Requested to Speak — {}", hands.len())));
-            let list = gtk::ListBox::new();
-            list.add_css_class("boxed-list");
-            list.set_selection_mode(gtk::SelectionMode::None);
+            let list = crate::widgets::card_list();
             for person in hands {
                 let row = adw::ActionRow::new();
                 row.set_title(&glib::markup_escape_text(&person.name));

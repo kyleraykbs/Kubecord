@@ -269,9 +269,7 @@ impl AppState {
                     body.append(&page);
                     return;
                 }
-                let list = gtk::ListBox::new();
-                list.set_selection_mode(gtk::SelectionMode::None);
-                list.add_css_class("boxed-list");
+                let list = crate::widgets::card_list();
                 list.set_margin_top(12);
                 list.set_margin_bottom(12);
                 list.set_margin_start(12);

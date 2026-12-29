@@ -168,9 +168,7 @@ impl AppState {
         chips.set_visible(false);
         body.append(&chips);
 
-        let list = gtk::ListBox::new();
-        list.add_css_class("boxed-list");
-        list.set_selection_mode(gtk::SelectionMode::None);
+        let list = crate::widgets::card_list();
         list.set_valign(gtk::Align::Start);
         let scroll = gtk::ScrolledWindow::new();
         crate::smooth_scroll::attach(&scroll);
@@ -491,6 +489,39 @@ impl AppState {
         let app = self.clone();
         dialog.connect_response(None, move |_, response| {
             if response == "leave" {
+                app.close_private_channel(channel_id);
+            }
+        });
+        dialog.present(Some(&self.window));
+    }
+
+    /// Closes a DM: at once with a friend, who is easily found again, and
+    /// after asking with anyone else.
+    pub(crate) fn ask_to_close_dm(self: &Rc<Self>, channel_id: Snowflake) {
+        let stranger = self
+            .with_session(|session| {
+                session.store.read(|state| {
+                    let channel = state.channels.get(&channel_id)?;
+                    let friend = channel.dm_recipient().is_some_and(|user| state.is_friend(user.id));
+                    (!friend).then(|| state.channel_title(channel))
+                })
+            })
+            .flatten();
+        let Some(name) = stranger else {
+            self.close_private_channel(channel_id);
+            return;
+        };
+        let dialog = adw::AlertDialog::new(
+            Some(&format!("Close your DM with {name}?")),
+            Some("You aren't friends, so it may be hard to find this DM again. Do you really want to close it?"),
+        );
+        dialog.add_responses(&[("cancel", "Keep It"), ("close", "Close DM")]);
+        dialog.set_response_appearance("close", adw::ResponseAppearance::Destructive);
+        dialog.set_default_response(Some("cancel"));
+        dialog.set_close_response("cancel");
+        let app = self.clone();
+        dialog.connect_response(None, move |_, response| {
+            if response == "close" {
                 app.close_private_channel(channel_id);
             }
         });

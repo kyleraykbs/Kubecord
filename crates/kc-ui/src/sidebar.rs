@@ -548,10 +548,7 @@ impl AppState {
                 &["caption", "dim-label"],
             )
         } else {
-            let text = gtk::Box::new(gtk::Orientation::Vertical, 0);
-            text.set_valign(gtk::Align::Center);
-            text.append(&name);
-            text.upcast()
+            crate::widgets::name_alone(&name)
         };
         text.set_hexpand(true);
         content.append(&text);
@@ -561,11 +558,14 @@ impl AppState {
             phone.set_tooltip_text(Some("In a call with you"));
             content.append(&phone);
         }
-        content.append(&row_badge(row.mentions));
-        // Room for the × laid over the row's end.
+        // The count sits at the row's end, and moves over for the × laid
+        // there, which shows with the pointer over the row.
+        let end = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        end.append(&row_badge(row.mentions));
         let room = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-        room.set_size_request(20, -1);
-        content.append(&room);
+        room.add_css_class("kc-dm-close-room");
+        end.append(&room);
+        content.append(&end);
         button.set_child(Some(&content));
         let app = self.clone();
         let channel = row.channel.clone();
@@ -1270,7 +1270,7 @@ impl AppState {
             if group {
                 app.confirm_leave_group(id);
             } else {
-                app.close_private_channel(id);
+                app.ask_to_close_dm(id);
             }
         });
         close
