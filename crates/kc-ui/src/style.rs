@@ -1011,6 +1011,17 @@ popover.kc-autoscroll.background > contents {
     min-height: 0;
 }
 
+/* Seen to be a button without the pointer on it. */
+.kc-download {
+    background-color: alpha(@window_fg_color, 0.1);
+}
+.kc-download:hover {
+    background-color: alpha(@window_fg_color, 0.18);
+}
+.kc-download:active {
+    background-color: alpha(@window_fg_color, 0.26);
+}
+
 .kc-reaction {
     padding: 1px 6px;
     min-height: 24px;

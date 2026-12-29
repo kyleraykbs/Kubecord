@@ -1048,6 +1048,7 @@ impl AppState {
             first_icon(&["folder-download-symbolic", "document-save-symbolic"]),
             "Download",
         );
+        download.add_css_class("kc-download");
         download.set_valign(gtk::Align::Center);
         let app = self.clone();
         let url = if attachment.url.is_empty() {
