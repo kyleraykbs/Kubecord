@@ -13,7 +13,7 @@ use kc_state::{Channel, ChannelType, GuildEntry, State, VoiceActivity};
 use crate::rail_pill::Beside;
 use crate::rail_drag::RailItem;
 use crate::shell::AppState;
-use crate::widgets::{badge, clear_box, first_icon, hex_color};
+use crate::widgets::{badge, first_icon, hex_color};
 
 const ICON: i32 = 48;
 
@@ -57,6 +57,77 @@ enum RailEntry {
     },
 }
 
+/// What the rail is made of. Each piece keeps its widget, in its place, as
+/// long as it would be drawn the same: taken apart and put back whole at
+/// every click on a server, a long rail held the window for two frames.
+#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
+pub(crate) enum Piece {
+    Home,
+    ReadAll,
+    Dm(Snowflake),
+    Separator,
+    Add,
+    Order,
+    /// Under the pinned ones.
+    Line,
+    Guild(Snowflake),
+    /// A folder's button, with its pill when closed.
+    Folder(i64),
+    /// What an open folder and its servers stand in.
+    Group(i64),
+}
+
+fn hash_of(what: impl std::hash::Hash) -> u64 {
+    use std::hash::Hasher;
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    what.hash(&mut hasher);
+    hasher.finish()
+}
+
+fn take_out(widget: &gtk::Widget) {
+    if let Some(parent) = widget.parent().and_downcast::<gtk::Box>() {
+        parent.remove(widget);
+    }
+}
+
+/// Fills a box from its top, moving nothing that is where it should be.
+struct Placing {
+    into: gtk::Box,
+    last: Option<gtk::Widget>,
+}
+
+impl Placing {
+    fn new(into: &gtk::Box) -> Self {
+        Self { into: into.clone(), last: None }
+    }
+
+    fn next(&self) -> Option<gtk::Widget> {
+        match &self.last {
+            Some(last) => last.next_sibling(),
+            None => self.into.first_child(),
+        }
+    }
+
+    fn put(&mut self, widget: gtk::Widget) {
+        if self.next().as_ref() != Some(&widget) {
+            if widget.parent().as_ref() == Some(self.into.upcast_ref()) {
+                self.into.reorder_child_after(&widget, self.last.as_ref());
+            } else {
+                take_out(&widget);
+                self.into.insert_child_after(&widget, self.last.as_ref());
+            }
+        }
+        self.last = Some(widget);
+    }
+
+    /// Takes out what is left after the last one put.
+    fn end(&self) {
+        while let Some(more) = self.next() {
+            self.into.remove(&more);
+        }
+    }
+}
+
 impl AppState {
     pub(crate) fn render_guilds(self: &Rc<Self>) {
         // Sorting by use: pins to draw, and Discord's record to fetch once.
@@ -72,9 +143,10 @@ impl AppState {
                 .as_ref()
                 .map(|voice| (voice.guild_id, voice.channel_id));
             session.store.read(|state| {
+                let news = state.guilds_unread();
                 let item = |id: Snowflake| -> Option<GuildItem> {
                     let guild = state.guilds.get(&id)?;
-                    let (unread, mentions) = state.guild_unread(id);
+                    let (unread, mentions) = news.get(&id).copied().unwrap_or_default();
                     Some(GuildItem {
                         id,
                         name: if guild.name.is_empty() {
@@ -189,17 +261,44 @@ impl AppState {
             .ancestor(gtk::ScrolledWindow::static_type())
             .and_downcast::<gtk::ScrolledWindow>()
             .is_some_and(|list| list.vadjustment().value() > 0.0);
-        clear_box(&self.guild_box);
+        // Pieces no longer there go first, so the others find their places.
+        let mut present: std::collections::HashSet<Piece> =
+            [Piece::Home, Piece::Separator, Piece::Add, Piece::Order].into();
+        present.extend(read_all.then_some(Piece::ReadAll));
+        present.extend(unread_dms.iter().map(|(channel, ..)| Piece::Dm(channel.id)));
+        for entry in &entries {
+            if entry_pin(entry) == Some(true) {
+                present.insert(Piece::Line);
+            }
+            match entry {
+                RailEntry::Guild(guild) => {
+                    present.insert(Piece::Guild(guild.id));
+                }
+                RailEntry::Folder { id, guilds, .. } => {
+                    present.insert(Piece::Folder(*id));
+                    if open_folders.contains(id) {
+                        present.insert(Piece::Group(*id));
+                    }
+                    present.extend(guilds.iter().map(|guild| Piece::Guild(guild.id)));
+                }
+            }
+        }
+        let gone: Vec<gtk::Widget> =
+            self.rail_pieces.borrow_mut().extract_if(|piece, _| !present.contains(piece)).map(|(_, (_, widget))| widget).collect();
+        gone.iter().for_each(take_out);
+        let mut rail = Placing::new(&self.guild_box);
 
         // Home.
-        let home = gtk::Button::new();
-        home.add_css_class("kc-rail-button");
-        home.add_css_class(if dm_mode { "suggested-action" } else { "flat" });
-        home.set_icon_name(first_icon(&["user-home-symbolic", "go-home-symbolic"]));
-        crate::rail_card::attach_name(&home, "Direct Messages");
-        let app = self.clone();
-        home.connect_clicked(move |_| app.open_home());
-        self.guild_box.append(&rail_slot(&home, Some(Beside::Home), dm_mode, false, 0, None));
+        rail.put(self.rail_piece(Piece::Home, hash_of(dm_mode), || {
+            let home = gtk::Button::new();
+            home.add_css_class("kc-rail-button");
+            home.add_css_class(if dm_mode { "suggested-action" } else { "flat" });
+            home.set_icon_name(first_icon(&["user-home-symbolic", "go-home-symbolic"]));
+            crate::rail_card::attach_name(&home, "Direct Messages");
+            let app = self.clone();
+            home.connect_clicked(move |_| app.open_home());
+            rail_slot(&home, Some(Beside::Home), dm_mode, false, 0, None).upcast()
+        }));
 
         // Settings → Features → Read All Button: every server read at once.
         if read_all {
@@ -207,70 +306,66 @@ impl AppState {
                 RailEntry::Guild(guild) => guild.unread,
                 RailEntry::Folder { guilds, .. } => guilds.iter().any(|guild| guild.unread),
             });
-            let button = gtk::Button::new();
-            button.add_css_class("kc-rail-button");
-            button.add_css_class("flat");
-            button.add_css_class("kc-rail-read-all");
-            button.set_icon_name("kc-read-all-symbolic");
-            crate::rail_card::attach_name(&button, if any_unread { "Mark All Servers as Read" } else { "No Unread Servers" });
-            button.set_sensitive(any_unread);
-            let app = self.clone();
-            button.connect_clicked(move |_| app.read_all_servers());
-            self.guild_box.append(&rail_slot(&button, None, false, false, 0, None));
+            rail.put(self.rail_piece(Piece::ReadAll, hash_of(any_unread), || {
+                let button = gtk::Button::new();
+                button.add_css_class("kc-rail-button");
+                button.add_css_class("flat");
+                button.add_css_class("kc-rail-read-all");
+                button.set_icon_name("kc-read-all-symbolic");
+                crate::rail_card::attach_name(&button, if any_unread { "Mark All Servers as Read" } else { "No Unread Servers" });
+                button.set_sensitive(any_unread);
+                let app = self.clone();
+                button.connect_clicked(move |_| app.read_all_servers());
+                rail_slot(&button, None, false, false, 0, None).upcast()
+            }));
         }
 
         for (channel, title, icon, count) in unread_dms {
-            let button = gtk::Button::new();
-            button.add_css_class("kc-rail-button");
-            button.add_css_class("flat");
-            button.set_child(Some(&self.images.avatar(ICON, &title, icon.as_deref())));
-            crate::rail_card::attach_name(&button, &title);
-            let app = self.clone();
-            let id = channel.id;
-            button.connect_clicked(move |_| app.open_channel(channel.clone()));
-            self.guild_box
-                .append(&rail_slot(&button, Some(Beside::Dm(id)), false, true, count, None));
+            rail.put(self.rail_piece(Piece::Dm(channel.id), hash_of((&title, &icon, count)), || {
+                let button = gtk::Button::new();
+                button.add_css_class("kc-rail-button");
+                button.add_css_class("flat");
+                button.set_child(Some(&self.images.avatar(ICON, &title, icon.as_deref())));
+                crate::rail_card::attach_name(&button, &title);
+                let app = self.clone();
+                let id = channel.id;
+                button.connect_clicked(move |_| app.open_channel(channel.clone()));
+                rail_slot(&button, Some(Beside::Dm(id)), false, true, count, None).upcast()
+            }));
         }
 
-        let separator = gtk::Separator::new(gtk::Orientation::Horizontal);
-        separator.set_margin_start(20);
-        separator.set_margin_end(20);
-        self.guild_box.append(&separator);
+        rail.put(self.rail_piece(Piece::Separator, 0, || {
+            let separator = gtk::Separator::new(gtk::Orientation::Horizontal);
+            separator.set_margin_start(20);
+            separator.set_margin_end(20);
+            separator.upcast()
+        }));
 
         // Add or join a server: first in the servers section.
-        let add = gtk::Button::new();
-        add.add_css_class("kc-rail-button");
-        add.add_css_class("flat");
-        add.add_css_class("kc-rail-add");
-        add.set_icon_name("list-add-symbolic");
-        crate::rail_card::attach_name(&add, "Add a Server");
-        let app = self.clone();
-        add.connect_clicked(move |_| app.add_server_dialog());
-        self.guild_box.append(&rail_slot(&add, None, false, false, 0, None));
+        rail.put(self.rail_piece(Piece::Add, 0, || {
+            let add = gtk::Button::new();
+            add.add_css_class("kc-rail-button");
+            add.add_css_class("flat");
+            add.add_css_class("kc-rail-add");
+            add.set_icon_name("list-add-symbolic");
+            crate::rail_card::attach_name(&add, "Add a Server");
+            let app = self.clone();
+            add.connect_clicked(move |_| app.add_server_dialog());
+            rail_slot(&add, None, false, false, 0, None).upcast()
+        }));
 
         // How the list is ordered: Settings → Server List.
-        let order = gtk::Button::new();
-        order.add_css_class("kc-rail-button");
-        order.add_css_class("flat");
-        order.add_css_class("kc-rail-order");
-        order.set_icon_name("emblem-system-symbolic");
-        crate::rail_card::attach_name(&order, "Server List Settings");
-        let app = self.clone();
-        order.connect_clicked(move |_| app.show_settings_page("servers"));
-        self.guild_box.append(&rail_slot(&order, None, false, false, 0, None));
-
-        // Forget cached tiles for servers no longer present, so the cache
-        // does not grow without bound.
-        let present: std::collections::HashSet<Snowflake> = entries
-            .iter()
-            .flat_map(|entry| match entry {
-                RailEntry::Guild(guild) => vec![guild.id],
-                RailEntry::Folder { guilds, .. } => guilds.iter().map(|g| g.id).collect(),
-            })
-            .collect();
-        self.guild_slots
-            .borrow_mut()
-            .retain(|id, _| present.contains(id));
+        rail.put(self.rail_piece(Piece::Order, 0, || {
+            let order = gtk::Button::new();
+            order.add_css_class("kc-rail-button");
+            order.add_css_class("flat");
+            order.add_css_class("kc-rail-order");
+            order.set_icon_name("emblem-system-symbolic");
+            crate::rail_card::attach_name(&order, "Server List Settings");
+            let app = self.clone();
+            order.connect_clicked(move |_| app.show_settings_page("servers"));
+            rail_slot(&order, None, false, false, 0, None).upcast()
+        }));
 
         // While sorting, a line between the pinned items and the rest.
         let any_pinned = entries.iter().any(|entry| entry_pin(entry) == Some(true));
@@ -294,7 +389,7 @@ impl AppState {
         const FIRST: usize = 16;
         const BATCH: usize = 24;
         let uncached = {
-            let slots = self.guild_slots.borrow();
+            let kept = self.rail_pieces.borrow();
             pieces
                 .iter()
                 .flatten()
@@ -304,28 +399,29 @@ impl AppState {
                     // A closed folder makes no tiles of its servers.
                     RailEntry::Folder { .. } => Vec::new(),
                 })
-                .filter(|id| !slots.contains_key(id))
+                .filter(|id| !kept.contains_key(&Piece::Guild(*id)))
                 .count()
         };
         let first = if uncached > FIRST && !scrolled { FIRST } else { usize::MAX };
         let mut pieces = pieces.into_iter();
         for piece in pieces.by_ref().take(first) {
-            self.append_rail_piece(piece, dm_mode, selected_guild, &open_folders);
+            self.put_rail_entry(&mut rail, piece, dm_mode, selected_guild, &open_folders);
         }
+        rail.end();
         let rest: Vec<Option<RailEntry>> = pieces.collect();
         if rest.is_empty() {
             return;
         }
-        let rest = std::cell::RefCell::new(rest.into_iter());
+        let rest = std::cell::RefCell::new((rail, rest.into_iter()));
         let app = self.clone();
         glib::idle_add_local(move || {
             if app.rail_fingerprint.get() != Some(fingerprint) {
                 return glib::ControlFlow::Break;
             }
-            let mut rest = rest.borrow_mut();
+            let (rail, rest) = &mut *rest.borrow_mut();
             let mut added = 0;
             for piece in rest.by_ref().take(BATCH) {
-                app.append_rail_piece(piece, dm_mode, selected_guild, &open_folders);
+                app.put_rail_entry(rail, piece, dm_mode, selected_guild, &open_folders);
                 added += 1;
             }
             if added < BATCH {
@@ -338,26 +434,28 @@ impl AppState {
 
     /// Adds one rail entry (a server, or a folder with its servers when
     /// open), or the line under the pinned ones (`None`).
-    fn append_rail_piece(
+    fn put_rail_entry(
         self: &Rc<Self>,
+        rail: &mut Placing,
         piece: Option<RailEntry>,
         dm_mode: bool,
         selected_guild: Option<Snowflake>,
         open_folders: &std::collections::HashSet<i64>,
     ) {
         let Some(entry) = piece else {
-            let line = gtk::Separator::new(gtk::Orientation::Horizontal);
-            line.set_margin_start(24);
-            line.set_margin_end(24);
-            line.set_tooltip_text(Some("Pinned above; sorted by use below"));
-            self.guild_box.append(&line);
+            rail.put(self.rail_piece(Piece::Line, 0, || {
+                let line = gtk::Separator::new(gtk::Orientation::Horizontal);
+                line.set_margin_start(24);
+                line.set_margin_end(24);
+                line.set_tooltip_text(Some("Pinned above; sorted by use below"));
+                line.upcast()
+            }));
             return;
         };
         match entry {
             RailEntry::Guild(guild) => {
                 let selected = !dm_mode && selected_guild == Some(guild.id);
-                self.guild_box
-                    .append(&self.cached_guild_slot(&guild, selected));
+                rail.put(self.kept_guild_slot(&guild, selected));
             }
             RailEntry::Folder {
                 id,
@@ -377,62 +475,69 @@ impl AppState {
                 let contains_selected =
                     !dm_mode && guilds.iter().any(|guild| selected_guild == Some(guild.id));
 
-                let folder = self.folder_button(id, name.as_deref(), color, &guilds, open);
                 if open {
                     // The folder background is inset from the rail edges;
                     // the pills of its guilds sit just inside it.
-                    let group = gtk::Box::new(gtk::Orientation::Vertical, 8);
-                    group.add_css_class("kc-folder");
-                    group.set_margin_start(4);
-                    group.set_margin_end(4);
-                    let header = rail_slot(&folder, None, false, false, 0, None);
-                    self.attach_rail_drop(&header, RailItem::Folder(id), true);
-                    if let Some(pinned) = pin {
-                        self.add_pin(&header, RailItem::Folder(id), pinned);
-                    }
-                    group.append(&header);
+                    let group = self.rail_piece(Piece::Group(id), 0, || {
+                        let group = gtk::Box::new(gtk::Orientation::Vertical, 8);
+                        group.add_css_class("kc-folder");
+                        group.set_margin_start(4);
+                        group.set_margin_end(4);
+                        group.upcast()
+                    });
+                    let named: Vec<(Snowflake, &str)> = guilds.iter().map(|guild| (guild.id, guild.name.as_str())).collect();
+                    let header = self.rail_piece(Piece::Folder(id), hash_of((true, &name, color, pin, named)), || {
+                        let folder = self.folder_button(id, name.as_deref(), color, &guilds, true);
+                        let header = rail_slot(&folder, None, false, false, 0, None);
+                        self.attach_rail_drop(&header, RailItem::Folder(id), true);
+                        if let Some(pinned) = pin {
+                            self.add_pin(&header, RailItem::Folder(id), pinned);
+                        }
+                        header.upcast()
+                    });
+                    let Some(inside) = group.downcast_ref::<gtk::Box>() else { return };
+                    let mut inside = Placing::new(inside);
+                    inside.put(header);
                     for guild in &guilds {
                         let selected = !dm_mode && selected_guild == Some(guild.id);
-                        group.append(&self.cached_guild_slot(guild, selected));
+                        inside.put(self.kept_guild_slot(guild, selected));
                     }
-                    self.guild_box.append(&group);
+                    inside.end();
+                    rail.put(group);
                 } else {
-                    let slot = rail_slot(&folder, Some(Beside::Folder(id)), contains_selected, unread, mentions, voice);
-                    self.attach_rail_drop(&slot, RailItem::Folder(id), false);
-                    if let Some(pinned) = pin {
-                        self.add_pin(&slot, RailItem::Folder(id), pinned);
-                    }
-                    self.guild_box.append(&slot);
+                    let drawn = hash_of((false, &name, color, pin, &guilds, contains_selected));
+                    rail.put(self.rail_piece(Piece::Folder(id), drawn, || {
+                        let folder = self.folder_button(id, name.as_deref(), color, &guilds, false);
+                        let slot = rail_slot(&folder, Some(Beside::Folder(id)), contains_selected, unread, mentions, voice);
+                        self.attach_rail_drop(&slot, RailItem::Folder(id), false);
+                        if let Some(pinned) = pin {
+                            self.add_pin(&slot, RailItem::Folder(id), pinned);
+                        }
+                        slot.upcast()
+                    }));
                 }
             }
         }
     }
 
-    /// A guild tile, reused from the cache when its drawn state is unchanged
-    /// so a rail rebuild does not recreate every server's avatar. `clear_box`
-    /// has already unparented the cached tiles, so a reused one re-appends
-    /// cleanly.
-    fn cached_guild_slot(self: &Rc<Self>, guild: &GuildItem, selected: bool) -> gtk::Overlay {
-        use std::hash::{Hash, Hasher};
-        let mut hasher = std::collections::hash_map::DefaultHasher::new();
-        guild.name.hash(&mut hasher);
-        guild.icon.hash(&mut hasher);
-        guild.unread.hash(&mut hasher);
-        guild.mentions.hash(&mut hasher);
-        guild.voice.hash(&mut hasher);
-        guild.pin.hash(&mut hasher);
-        selected.hash(&mut hasher);
-        let key = hasher.finish();
-        if let Some((cached_key, overlay)) = self.guild_slots.borrow().get(&guild.id)
-            && *cached_key == key
+    /// The widget of `piece`: the one there is if it was made for the same
+    /// `drawn`, else a new one from `make`.
+    fn rail_piece(&self, piece: Piece, drawn: u64, make: impl FnOnce() -> gtk::Widget) -> gtk::Widget {
+        if let Some((known, widget)) = self.rail_pieces.borrow().get(&piece)
+            && *known == drawn
         {
-            return overlay.clone();
+            return widget.clone();
         }
-        let overlay = self.guild_slot(guild, selected);
-        self.guild_slots
-            .borrow_mut()
-            .insert(guild.id, (key, overlay.clone()));
-        overlay
+        let widget = make();
+        let old = self.rail_pieces.borrow_mut().insert(piece, (drawn, widget.clone()));
+        if let Some((_, old)) = old {
+            take_out(&old);
+        }
+        widget
+    }
+
+    fn kept_guild_slot(self: &Rc<Self>, guild: &GuildItem, selected: bool) -> gtk::Widget {
+        self.rail_piece(Piece::Guild(guild.id), hash_of((guild, selected)), || self.guild_slot(guild, selected).upcast())
     }
 
     fn guild_slot(self: &Rc<Self>, guild: &GuildItem, selected: bool) -> gtk::Overlay {

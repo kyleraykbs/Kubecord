@@ -87,7 +87,7 @@ fn member_list(turn: u64) -> Value {
 }
 
 fn say(part: &str) {
-    let mut turns = crate::stalls::collected();
+    let mut turns: Vec<f32> = crate::stalls::collected().into_iter().map(|(ms, _)| ms).collect();
     turns.sort_unstable_by(f32::total_cmp);
     let sum: f32 = turns.iter().sum();
     let worst: Vec<String> = turns.iter().rev().take(5).map(|ms| format!("{ms:.0}")).collect();
@@ -99,6 +99,15 @@ fn say(part: &str) {
         over(100.0),
         worst.join(" ")
     );
+}
+
+/// Prints what held the window for longer than a frame of 60 Hz since the last
+/// call, the longest three with what was done in them.
+fn frames_of(what: &str) {
+    let mut turns = crate::stalls::collected();
+    turns.sort_unstable_by(|a, b| b.0.total_cmp(&a.0));
+    let longest: Vec<String> = turns.iter().take(3).map(|(ms, by)| format!("{ms:.0} ms ({by})")).collect();
+    eprintln!("frames: {what}: {} over 16 ms{}{}", turns.len(), if turns.is_empty() { "" } else { ": " }, longest.join("; "));
 }
 
 /// How long an opened channel may take until its messages are painted.
@@ -150,6 +159,76 @@ impl AppState {
                 ms(frames.iter().find(|(_, rows)| *rows == all)),
             );
         }
+    }
+
+    /// Demo `frames`: does what one does all day, a thing at a time, in an
+    /// account as big as they come, and prints which frames came late.
+    async fn time_everything(self: &Rc<Self>, store: &kc_state::Store) {
+        let wait = |ms| glib::timeout_future(Duration::from_millis(ms));
+        crate::stalls::collected();
+        wait(1000).await;
+        frames_of("nothing");
+        for round in ["first", "again"] {
+            for id in CHANNELS.take(3) {
+                self.open_and_see(store, id, "frames").await;
+                frames_of(&format!("a channel, {round}"));
+            }
+            for id in DMS.take(2) {
+                self.open_and_see(store, id, "frames").await;
+                frames_of(&format!("a DM, {round}"));
+            }
+            self.open_home();
+            wait(900).await;
+            frames_of(&format!("home, {round}"));
+            let guilds: Vec<Snowflake> =
+                store.read(|state| state.ordered_guilds().into_iter().map(|guild| guild.id).take(4).collect());
+            for guild in guilds {
+                self.select_guild(guild);
+                wait(900).await;
+                frames_of(&format!("a server, {round}"));
+            }
+            self.show_inbox();
+            wait(1500).await;
+            frames_of(&format!("the inbox, {round}"));
+            if let Some(inbox) = self.inbox_button.last_child().and_downcast::<gtk::Popover>() {
+                inbox.popdown();
+            }
+            wait(500).await;
+            frames_of(&format!("the inbox closed, {round}"));
+            store.apply("GUILD_MEMBER_LIST_UPDATE", &member_list(0));
+            wait(600).await;
+            frames_of(&format!("the member list, {round}"));
+            self.show_settings();
+            wait(1200).await;
+            frames_of(&format!("settings, {round}"));
+            for window in gtk::Window::list_toplevels() {
+                if let Ok(window) = window.downcast::<gtk::Window>()
+                    && window != *self.window.upcast_ref::<gtk::Window>()
+                    && window.is_visible()
+                {
+                    window.close();
+                }
+            }
+            wait(600).await;
+            frames_of(&format!("settings closed, {round}"));
+            let picker = self.reaction_picker();
+            if picker.parent().is_none() {
+                picker.set_parent(&self.inbox_button);
+            }
+            picker.popup();
+            wait(1200).await;
+            frames_of(&format!("the emoji picker, {round}"));
+            picker.popdown();
+            wait(400).await;
+            frames_of(&format!("the emoji picker closed, {round}"));
+        }
+        self.open_and_see(store, *CHANNELS.start(), "frames").await;
+        crate::stalls::collected();
+        for step in 0..40 {
+            crate::smooth_scroll::glide_by(&self.messages_scroll, if step < 28 { -3.0 } else { 3.0 });
+            wait(100).await;
+        }
+        frames_of("scrolling a channel");
     }
 
     /// Opens channel `id` as a click does and waits until a frame with its
@@ -312,6 +391,12 @@ impl AppState {
             }
             if std::env::var("KUBECORD_DEMO").as_deref() == Ok("servers") {
                 app.time_servers(&store).await;
+                app.window.close();
+                return;
+            }
+            if std::env::var("KUBECORD_DEMO").as_deref() == Ok("frames") {
+                app.time_everything(&store).await;
+                eprintln!("frames: done");
                 app.window.close();
                 return;
             }

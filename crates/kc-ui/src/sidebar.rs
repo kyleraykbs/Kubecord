@@ -186,33 +186,10 @@ thread_local! {
         std::cell::RefCell::new(crate::motion::Newcomers::new());
 }
 
-/// How much of a server's list is made at once.
-struct Filling {
-    /// Rows made whatever they take: at first those the window shows.
-    least: usize,
-    fresh: bool,
-    /// The first row was begun then.
-    began: std::cell::OnceCell<std::time::Instant>,
-}
-
-/// Rows are at least this high.
-const ROW_HEIGHT: i32 = 27;
-/// Made each frame after that, however slow it goes: all are there soon.
-const ROWS_LEAST: usize = 16;
-/// What making more than those may take of a frame.
-const ROWS_BUDGET: std::time::Duration = std::time::Duration::from_millis(4);
-
-impl Filling {
-    fn new(fresh: bool, height: i32) -> Self {
-        let least = if fresh { (height.max(600) / ROW_HEIGHT) as usize } else { ROWS_LEAST };
-        Self { least, fresh, began: std::cell::OnceCell::new() }
-    }
-
-    fn is_enough(&self, made: usize) -> bool {
-        let began = self.began.get_or_init(std::time::Instant::now);
-        made >= self.least && (self.fresh || began.elapsed() >= ROWS_BUDGET)
-    }
-}
+/// Channels made each frame while a server's list fills, however slow it
+/// goes, and what making more than those may take of the frame.
+const ROWS_LEAST: usize = 4;
+const ROWS_BUDGET: std::time::Duration = std::time::Duration::from_millis(3);
 
 impl AppState {
     /// Redraws the sidebar shortly after, coalescing however many events
@@ -287,6 +264,7 @@ impl AppState {
     /// Empties the channel or DM list.
     fn clear_channels(&self) {
         self.guild_rows_left.set(false);
+        self.guild_rows_loader.take();
         self.unfocus_row(self.channel_box.upcast_ref());
         clear_box(&self.channel_box);
         self.voice_rows.borrow_mut().clear();
@@ -728,6 +706,12 @@ impl AppState {
     }
 
     fn render_guild_channels(self: &Rc<Self>, guild_id: Snowflake, selected: Option<Snowflake>) {
+        // Another server: that it is open is seen first, with a spinner, and
+        // its channels come a few each frame after that.
+        if self.guild_rows.borrow().guild != Some(guild_id) {
+            self.show_server_opening(guild_id);
+            return;
+        }
         let show_hidden = self.show_hidden_channels();
         let Some((name, sections, collapsed)) = self.with_session(|session| {
             let me = session.user.as_ref().map(|user| user.id);
@@ -838,19 +822,10 @@ impl AppState {
         // Someone joining a voice channel, a message somewhere or a click
         // changes a row or two of what can be hundreds. Only those are made
         // again; the others stay, with the focus and the pointer on them.
-        let fresh = self.channels_fingerprint.replace(Some(fingerprint)).is_none()
-            || self.guild_rows.borrow().guild != Some(guild_id);
-        if fresh || sections.is_empty() {
+        let anew = self.channels_fingerprint.replace(Some(fingerprint)).is_none();
+        if anew || sections.is_empty() {
             self.clear_channels();
-        }
-
-        if fresh {
-            self.guild_menu.set_sensitive(true);
-            self.guild_menu_arrow.set_visible(true);
-            // Made when it is opened: it was made at every change of the list,
-            // and looked up two dozen icons for nobody.
-            let app = Rc::downgrade(self);
-            crate::leaks::menu_when_opened(&self.guild_menu, move || Some(app.upgrade()?.build_server_menu(guild_id)));
+            self.guild_rows_left.set(anew);
         }
 
         self.guild_name_label
@@ -861,6 +836,8 @@ impl AppState {
             empty.set_halign(gtk::Align::Center);
             empty.set_margin_top(24);
             self.channel_box.append(&empty);
+            self.guild_rows_left.set(false);
+            self.guild_rows.replace(GuildList { guild: Some(guild_id), rows: Default::default() });
             return;
         }
 
@@ -922,15 +899,13 @@ impl AppState {
         self.voice_rows.borrow_mut().clear();
         let mut rows = std::collections::HashMap::with_capacity(wanted.len());
         let mut before: Option<gtk::Widget> = None;
-        // Another server is there at once, however many channels it has:
-        // first what the window can show, the rest a few each frame.
-        let filling = Filling::new(fresh, self.window.height());
+        let began = std::time::Instant::now();
         let mut made = 0;
         let mut left_out = false;
         for (what, looks, wanted) in wanted {
             let known = old.remove(&what);
-            if known.is_none() && (fresh || self.guild_rows_left.get()) {
-                if filling.is_enough(made) {
+            if known.is_none() && self.guild_rows_left.get() {
+                if made >= ROWS_LEAST && began.elapsed() >= ROWS_BUDGET {
                     left_out = true;
                     continue;
                 }
@@ -996,18 +971,48 @@ impl AppState {
         if left_out {
             // Not what it is to look like yet: the next call goes on.
             self.channels_fingerprint.set(Some(!fingerprint));
-            if !self.guild_rows_queued.replace(true) {
-                let app = Rc::downgrade(self);
-                crate::widgets::after_next_paint(&self.channel_box, move || {
-                    if let Some(app) = app.upgrade() {
-                        app.guild_rows_queued.set(false);
-                        if app.guild_rows_left.get() {
-                            app.render_channels();
-                        }
-                    }
-                });
-            }
+            self.queue_guild_rows();
+        } else if let Some(loader) = self.guild_rows_loader.take() {
+            self.channel_box.remove(&loader);
         }
+    }
+
+    /// Shows server `guild_id` as open, its channels still to come.
+    fn show_server_opening(self: &Rc<Self>, guild_id: Snowflake) {
+        self.clear_channels();
+        let name = self
+            .with_session(|session| session.store.read(|state| state.guilds.get(&guild_id).map(|guild| guild.name.clone())))
+            .flatten()
+            .filter(|name| !name.is_empty());
+        self.guild_name_label.set_label(name.as_deref().unwrap_or("Server"));
+        self.guild_menu.set_sensitive(true);
+        self.guild_menu_arrow.set_visible(true);
+        // Made when it is opened: it was made at every change of the list,
+        // and looked up two dozen icons for nobody.
+        let app = Rc::downgrade(self);
+        crate::leaks::menu_when_opened(&self.guild_menu, move || Some(app.upgrade()?.build_server_menu(guild_id)));
+        let loader = crate::widgets::list_loader();
+        self.channel_box.append(&loader);
+        self.guild_rows_loader.replace(Some(loader.upcast()));
+        self.guild_rows.replace(GuildList { guild: Some(guild_id), rows: Default::default() });
+        self.guild_rows_left.set(true);
+        self.channels_fingerprint.set(Some(0));
+        self.queue_guild_rows();
+    }
+
+    /// Goes on with a server's channels once this frame is on the screen.
+    fn queue_guild_rows(self: &Rc<Self>) {
+        if self.guild_rows_queued.replace(true) {
+            return;
+        }
+        let app = Rc::downgrade(self);
+        crate::widgets::after_next_paint(&self.channel_box, move || {
+            let Some(app) = app.upgrade() else { return };
+            app.guild_rows_queued.set(false);
+            if app.guild_rows_left.get() {
+                crate::stalls::step("channels", || app.render_channels());
+            }
+        });
     }
 
     /// A category's heading, which folds and unfolds it.

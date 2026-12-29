@@ -166,12 +166,40 @@ impl AppState {
         let app = Rc::downgrade(self);
         self.new_messages.read.connect_clicked(move |_| {
             if let Some(app) = app.upgrade() {
-                if let Some(fresh) = app.new_messages.fresh.get() {
-                    app.ack_channel(fresh.channel);
-                }
-                app.forget_unread();
+                app.read_what_is_new();
             }
         });
+    }
+
+    /// Marks what is noted as new read, and takes line and bar away.
+    pub(crate) fn read_what_is_new(self: &Rc<Self>) {
+        if let Some(fresh) = self.new_messages.fresh.get() {
+            self.ack_channel(fresh.channel);
+        }
+        self.forget_unread();
+    }
+
+    /// The [`line`] above a message; a click on a red one marks as read.
+    pub(crate) fn line_above(self: &Rc<Self>, day: Option<&str>, new: bool) -> gtk::Box {
+        let row = line(day, new);
+        if new {
+            row.set_tooltip_text(Some("Mark As Read"));
+            row.set_cursor_from_name(Some("pointer"));
+            let click = gtk::GestureClick::new();
+            let app = Rc::downgrade(self);
+            click.connect_released(move |click, _, _, _| {
+                click.set_state(gtk::EventSequenceState::Claimed);
+                // Not in the middle of its own click: the line goes with it.
+                let app = app.clone();
+                gtk::glib::idle_add_local_once(move || {
+                    if let Some(app) = app.upgrade() {
+                        app.read_what_is_new();
+                    }
+                });
+            });
+            row.add_controller(click);
+        }
+        row
     }
 
     /// Goes to where what is new in the open channel starts.

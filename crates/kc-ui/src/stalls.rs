@@ -142,7 +142,7 @@ struct Loop {
     used: Used,
     minute: Minute,
     /// Every turn over 16 ms, for the demo that asks for them.
-    collected: Option<Vec<f32>>,
+    collected: Option<Vec<(f32, String)>>,
 }
 
 thread_local! {
@@ -150,7 +150,7 @@ thread_local! {
 }
 
 /// The turns over 16 ms since the last call; collected from the first on.
-pub(crate) fn collected() -> Vec<f32> {
+pub(crate) fn collected() -> Vec<(f32, String)> {
     LOOP.with_borrow_mut(|own| own.collected.replace(Vec::new()).unwrap_or_default())
 }
 
@@ -385,7 +385,7 @@ impl Loop {
             }
         }
         if let Some(all) = self.collected.as_mut().filter(|_| took >= Duration::from_millis(16)) {
-            all.push(took.as_secs_f32() * 1000.0);
+            all.push((took.as_secs_f32() * 1000.0, named(&self.done, took.saturating_sub(self.covered.sum()))));
         }
         self.done.clear();
         self.covered.0.clear();

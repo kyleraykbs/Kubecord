@@ -1819,7 +1819,7 @@ Demos: `KUBECORD_DEMO=places-…` (list at the top of `demo.rs`).
 ## Channels of embeds, stuck history, picture memory (2026-12-22)
 
 - From the first real Windows PC (4K). A channel of large embeds froze for seconds: `AdwClamp` passes on "how wide at this height?", which a wrapping label answers by laying its text out at one width after another. `max_width.rs` answers from the width alone. Don't put wrapping text in an `AdwClamp` in the chat. `KUBECORD_DEMO=dm-open KUBECORD_AUDIT_EMBEDS=1` measures it: many frames per opening is good, 1 is the freeze.
-- An opened channel builds rows for `OPEN_BUDGET`, newest first, then a few a frame.
+- An opened channel builds rows for `ROW_COST.opening()`, newest first, then a few a frame.
 - API requests have no timeout. Message pages go through `kc_app::pages::messages` (12 s a try, 4 tries). When it gives up, `UiEvent::HistoryFailed` shows "Messages Did Not Load" with Try Again; before, the spinner stayed for ever and the channel was never asked for again. `KUBECORD_DEMO=history-failed`.
 - At the top a scroll up changes no value, so the wheel itself asks for older messages there.
 - `ImageCache` keeps 96 MB of decoded pictures (was 1500 pictures of any size).
@@ -2270,7 +2270,7 @@ From one run's log of 2026-12-25/26 (it filled its 20 MB in a day, 124,812 of it
 ## Holding a jump, clicks by an edge, louder than 100 % (2026-12-28)
 
 - A message jumped to is centred after layout and before painting (`settle_scroll_after_layout`), as the anchor is. In an idle it was a frame late: each older page going in above showed the message pushed away. Demo `jump-load` measures every frame.
-- Rows added after opening have 20 ms a frame until they fill the view (`FILL_BUDGET`); the small budget is for a scroll under way.
+- Rows added after opening have `ROW_COST.opening()` a frame until about three views are filled; the smaller budget is for a scroll under way.
 - A widget that grows when hovered and shrinks when pressed must not be what takes the pointer: it leaves the pointer in mid-click. Rail buttons have a square face (`steady_face`), and no rounded corners of their own: GTK counts a release only within the button's rounded outline.
 - `gtk::MediaStream` keeps its volume within 1. More is `UriStream::set_boost`; websites' players stay at 100 %.
 - An audio file's seek bar seeks once it rests (60 ms). Every pixel of a drag or a shaky click was a flushing seek: the sound began anew each time.
@@ -2289,7 +2289,7 @@ From one run's log of 2026-12-25/26 (it filled its 20 MB in a day, 124,812 of it
 ## Answering at once (2026-12-28)
 
 - The web client asks for a channel's first page when the mouse goes *down* on its row (`CHANNEL_PRELOAD`), so we do (`load_on_press`). A pressed row looks open (`:active`), and rows have no transitions: each was a dozen whole frames on Windows.
-- Another server: its name, list and pill in the first frame, the messages in the next (`render_opened`, `server_shown`). Its list makes only the rows the window shows, then 16 or more a frame (`Filling`, `guild_rows_left`). Demo `servers` times it: 400 channels 59 → 21 ms to the first frame (debug build).
+- Another server: name, pill and a spinner in the first frame (`show_server_opening`), then 4 channels or 3 ms of them a frame (`queue_guild_rows`, `guild_rows_left`), the messages behind a spinner of their own. Demo `servers`: 400 channels, first frame after 12-25 ms, all after 70 ms (release).
 - The rail shows no card while it scrolls (`rest_while_scrolling`): each icon passing under the pointer opened a window.
 - A `gtk::Paned` position changed by a window without room is not a choice: check `max_position` before saving. The channel list was kept at its least width that way; saved widths of 220 go back to the default.
 - Demos and `KUBECORD_TEST_SILENT` open no links (`widgets::open_uri`): test clicks had opened tabs in the developer's browser. In Wine also put a fake `xdg-open` first in PATH.
@@ -2310,3 +2310,15 @@ From one run's log of 2026-12-25/26 (it filled its 20 MB in a day, 124,812 of it
 - Media with a right-click menu keeps its `MediaLinks` on the widget; the
   message's body answers for it in the space beside, and its ⋮ menu lists the
   same items.
+
+## No frame over 16 ms
+
+- The rule: nothing is built in bulk. What a click asks for shows in the next frame, with a spinner, and is filled a few pieces a frame.
+- Demo `frames` opens everything twice and prints the turns of the main loop over 16 ms with what took them (`stalls::collected`). Measure on an idle PC, and with the cache kept: with an empty one the first paint of the call, the inbox and Settings is radv compiling shaders (90-150 ms, once).
+- The rail keeps every piece (`rail::Piece`, `rail_piece`, `Placing`) and makes again only those whose hash changed. `State::guilds_unread` looks at every channel once for all servers.
+- `emoji_list.rs`: widgets only for the emoji lines in view. Its pictures do not draw with cairo under Xvfb, in older versions neither: use `scripts/headless` with `KC_RENDERER=gl` and `KUBECORD_POPOVER_SHOT`.
+- `LIST_FIRST` and `LIST_MORE` are 5: `near_the_end` asks again each frame until there is enough.
+- The inbox makes a card and then its messages one by one (`Made`), and lets go of them gently when it closes.
+- Still over 16 ms now and then: a single message with three large embeds (17-24 ms), the member list of a DM.
+- The call bar is an `AdwWrapBox` of two groups; `connect_get_child_position` gives it its natural width or, where that does not fit, its least, which is two rows.
+- A click on the red NEW line does what Mark As Read does (`read_what_is_new`).

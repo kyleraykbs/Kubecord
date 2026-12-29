@@ -600,20 +600,42 @@ impl State {
     /// only reports mentions.
     pub fn guild_unread(&self, guild_id: Snowflake) -> (bool, u32) {
         let muted = self.guild_muted(guild_id);
-        let mut unread = false;
-        let mut mentions = 0;
+        let (mut unread, mut mentions) = (false, 0);
         for channel in self.channels.values().filter(|channel| channel.guild_id == Some(guild_id)) {
-            let mentioned = self.mention_count(channel.id);
-            let maybe_unread = !unread && !muted && self.has_unread(channel);
-            // The cheap questions first: this runs for every server each time
-            // the rail is drawn, and few channels have anything new.
-            if (mentioned == 0 && !maybe_unread) || !self.can(channel.id, permissions::VIEW_CHANNEL) {
-                continue;
-            }
-            mentions += mentioned;
-            unread |= maybe_unread && !self.is_muted(channel.id) && self.left_out(channel) == LeftOut::No;
+            self.count_unread(channel, muted, &mut unread, &mut mentions);
         }
         (unread || mentions > 0, mentions)
+    }
+
+    /// [`Self::guild_unread`] of every server with anything unread, in one
+    /// pass over the channels: asked one server at a time, the rail of an
+    /// account in a hundred of them went over all channels a hundred times.
+    pub fn guilds_unread(&self) -> HashMap<Snowflake, (bool, u32)> {
+        // Muted, unread and mentions so far.
+        let mut guilds: HashMap<Snowflake, (bool, bool, u32)> = HashMap::new();
+        for channel in self.channels.values() {
+            let Some(guild) = channel.guild_id else { continue };
+            let (muted, unread, mentions) =
+                guilds.entry(guild).or_insert_with(|| (self.guild_muted(guild), false, 0));
+            self.count_unread(channel, *muted, unread, mentions);
+        }
+        guilds
+            .into_iter()
+            .filter(|(_, (_, unread, mentions))| *unread || *mentions > 0)
+            .map(|(guild, (_, _, mentions))| (guild, (true, mentions)))
+            .collect()
+    }
+
+    fn count_unread(&self, channel: &Channel, guild_muted: bool, unread: &mut bool, mentions: &mut u32) {
+        let mentioned = self.mention_count(channel.id);
+        let maybe_unread = !*unread && !guild_muted && self.has_unread(channel);
+        // The cheap questions first: this runs each time the rail is drawn,
+        // and few channels have anything new.
+        if (mentioned == 0 && !maybe_unread) || !self.can(channel.id, permissions::VIEW_CHANNEL) {
+            return;
+        }
+        *mentions += mentioned;
+        *unread |= maybe_unread && !self.is_muted(channel.id) && self.left_out(channel) == LeftOut::No;
     }
 
     /// What the web client acknowledges when servers are marked read (a

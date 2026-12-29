@@ -129,7 +129,14 @@ fn shown(state: &State, filters: &Filters, message: &Message) -> bool {
 }
 
 /// Makes one card, when its turn comes.
-type Card = Box<dyn FnOnce(&Rc<Inbox>) -> gtk::Widget>;
+type Card = Box<dyn FnOnce(&Rc<Inbox>) -> Made>;
+
+/// A card, and what goes into it when its turn comes: its messages, each of
+/// which may be as large as a frame allows.
+struct Made {
+    card: gtk::Widget,
+    rest: Vec<Box<dyn FnOnce()>>,
+}
 
 fn caught_up() -> impl IsA<gtk::Widget> {
     empty_state("mail-inbox-symbolic", "All Caught Up", "Nothing unread.")
@@ -176,7 +183,6 @@ impl AppState {
         let popover = gtk::Popover::new();
         popover.set_parent(&self.inbox_button);
         popover.set_position(gtk::PositionType::Bottom);
-        popover.connect_closed(|popover| popover.unparent());
         let content = gtk::Box::new(gtk::Orientation::Vertical, 8);
         content.set_margin_top(4);
         content.set_margin_bottom(4);
@@ -255,6 +261,22 @@ impl AppState {
             fetched: RefCell::default(),
             done: RefCell::new(false),
             generation: RefCell::new(0),
+        });
+        // Its cards are let go of a few each frame: together they held the
+        // window as it closed.
+        let kept = Rc::downgrade(&inbox);
+        popover.connect_closed(move |popover| {
+            if let Some(inbox) = kept.upgrade() {
+                let mut cards = Vec::new();
+                for list in [&inbox.unreads, &inbox.list] {
+                    while let Some(card) = list.first_child() {
+                        list.remove(&card);
+                        cards.push(card);
+                    }
+                }
+                crate::widgets::drop_later(cards);
+            }
+            popover.unparent();
         });
         // Weakly, as the cards' buttons do: what is in the inbox must not keep
         // it. Its tabs do, as long as it is open.
@@ -393,17 +415,23 @@ impl AppState {
         crate::widgets::after_next_paint(&popover, move || {
             gtk::glib::spawn_future_local(async move {
                 let Some(mut cards) = still().map(|inbox| cards(&inbox).into_iter()) else { return };
+                let mut rest: std::vec::IntoIter<Box<dyn FnOnce()>> = Vec::new().into_iter();
                 loop {
                     {
                         let Some(inbox) = still() else { return };
                         let began = std::time::Instant::now();
                         while began.elapsed() < CARDS_BUDGET {
+                            if let Some(more) = rest.next() {
+                                more();
+                                continue;
+                            }
                             let Some(make) = cards.next() else {
                                 list.remove(&loader);
                                 return;
                             };
-                            let card = make(&inbox);
-                            card.insert_before(&list, Some(&loader));
+                            let made = make(&inbox);
+                            made.card.insert_before(&list, Some(&loader));
+                            rest = made.rest.into_iter();
                         }
                     }
                     crate::widgets::next_paint(&list).await;
@@ -414,7 +442,8 @@ impl AppState {
 
     /// One unread channel: where it is, Jump and Mark as Read, and its
     /// unread messages (or Show Messages when Kubecord has none of them).
-    fn unread_card(self: &Rc<Self>, inbox: &Rc<Inbox>, channel_id: Snowflake, state: &State) -> gtk::Widget {
+    fn unread_card(self: &Rc<Self>, inbox: &Rc<Inbox>, channel_id: Snowflake, state: &State) -> Made {
+        let mut rest: Vec<Box<dyn FnOnce()>> = Vec::new();
         let channel = state.channels.get(&channel_id);
         let guild = channel.and_then(|channel| channel.guild_id);
         let card = gtk::Box::new(gtk::Orientation::Vertical, 0);
@@ -512,12 +541,17 @@ impl AppState {
                 older.set_xalign(0.0);
                 body.append(&older);
             }
-            for message in &unread[skip..] {
-                body.append(&self.message_body(message, true, guild, state));
+            for message in unread.into_iter().skip(skip) {
+                let (app, body) = (self.clone(), body.clone());
+                rest.push(Box::new(move || {
+                    if let Some((_, _, store)) = app.active() {
+                        store.read(|state| body.append(&app.message_body(&message, true, guild, state)));
+                    }
+                }));
             }
         }
         card.append(&body);
-        card.upcast()
+        Made { card: card.upcast(), rest }
     }
 
     /// Fetches a channel's first page, as opening the channel does, so its
@@ -536,8 +570,9 @@ impl AppState {
                     let Some(old) = old.upgrade().filter(|old| old.parent().as_ref() == Some(inbox.unreads.upcast_ref())) else {
                         return;
                     };
-                    let card = store.read(|state| app.unread_card(&inbox, channel_id, state));
-                    card.insert_after(&inbox.unreads, Some(&old));
+                    let made = store.read(|state| app.unread_card(&inbox, channel_id, state));
+                    made.rest.into_iter().for_each(|more| more());
+                    made.card.insert_after(&inbox.unreads, Some(&old));
                     inbox.unreads.remove(&old);
                 }
                 Err(error) => app.set_status(&format!("Could not load the messages: {error}")),
@@ -793,7 +828,7 @@ impl AppState {
         count
     }
 
-    fn mention_card(self: &Rc<Self>, inbox: &Rc<Inbox>, message: &Message, state: &State) -> gtk::Widget {
+    fn mention_card(self: &Rc<Self>, inbox: &Rc<Inbox>, message: &Message, state: &State) -> Made {
         let guild = message
             .guild_id
             .or_else(|| state.channels.get(&message.channel_id).and_then(|channel| channel.guild_id));
@@ -845,7 +880,7 @@ impl AppState {
         body.set_margin_start(8);
         body.set_margin_end(8);
         card.append(&body);
-        card.upcast()
+        Made { card: card.upcast(), rest: Vec::new() }
     }
 
     fn remove_mention(self: &Rc<Self>, inbox: &Rc<Inbox>, message_id: Snowflake) {

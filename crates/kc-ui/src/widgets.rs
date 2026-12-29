@@ -100,11 +100,12 @@ pub(crate) fn after_next_paint(widget: &impl IsA<gtk::Widget>, work: impl FnOnce
 /// How long [`after_next_paint`] waits for a frame before running anyway.
 const PAINT_FALLBACK: std::time::Duration = std::time::Duration::from_millis(150);
 
-/// Rows a long list starts with, and how many follow when the reader nears
-/// the end of those: every row in a list costs something at each redraw and
-/// restyle, seen or not.
-pub(crate) const LIST_FIRST: usize = 30;
-pub(crate) const LIST_MORE: usize = 30;
+/// Rows a long list starts with, and how many follow each frame while the
+/// reader is near the end of those ([`near_the_end`]): every row in a list
+/// costs something at each redraw and restyle, seen or not, and thirty made
+/// at once held the window for two frames.
+pub(crate) const LIST_FIRST: usize = 5;
+pub(crate) const LIST_MORE: usize = 5;
 
 /// Calls `more` (between frames) whenever `scroll` is within a screenful and
 /// a half of its end. `more` adds rows if the list has any left.

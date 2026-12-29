@@ -20,12 +20,6 @@ use crate::widgets::{clear_box, clear_list, empty_state, hex_color, icon_button,
 const GROUP_WINDOW_MS: u64 = 7 * 60 * 1000;
 /// Rows built when a channel is opened; older ones load on scroll.
 const INITIAL_ROWS: usize = 60;
-/// How long a channel being opened may build rows before it is shown: with
-/// large embeds, enough rows to fill the window took a fifth of a second.
-/// Laying them out takes about four times as long again.
-const OPEN_BUDGET: std::time::Duration = std::time::Duration::from_millis(8);
-/// How long each frame after that may spend on more, until they fill the view.
-const FILL_BUDGET: std::time::Duration = std::time::Duration::from_millis(20);
 /// Rows built at a time from messages already loaded; also the page for a
 /// jump to a message (the messages around it).
 const PAGE: u8 = 50;
@@ -123,6 +117,13 @@ impl RowCost {
     fn budget(self, interval_us: i64) -> std::time::Duration {
         let interval = if interval_us > 0 { interval_us } else { 16_667 } as f64;
         std::time::Duration::from_micros((interval / 3.0 / self.0).clamp(200.0, 2_000.0) as u64)
+    }
+
+    /// The same for a channel being opened, and for each frame until its rows
+    /// fill the view: nothing scrolls yet, so they may have more of it, but
+    /// all they cost still fits in a frame of 60 Hz.
+    fn opening(self) -> std::time::Duration {
+        std::time::Duration::from_micros((16_667.0 * 0.65 / self.0).clamp(700.0, 5_000.0) as u64)
     }
 
     /// Rows that took `built` to build cost `whole` once laid out. Dearer
@@ -813,12 +814,13 @@ impl AppState {
                 .map(|buffer| buffer.messages())
                 .unwrap_or(&[]);
             let started = std::time::Instant::now();
+            let budget = ROW_COST.get().opening();
             let mut entries = Vec::with_capacity(first.min(messages.len()));
             // The newest first: those are at the bottom, where it opens.
             for index in (messages.len().saturating_sub(first)..messages.len()).rev() {
                 let previous = (index > 0).then(|| &messages[index - 1]);
                 entries.push(self.build_entry(&messages[index], previous, state));
-                if another_is_too_much(started.elapsed(), entries.len(), OPEN_BUDGET) {
+                if another_is_too_much(started.elapsed(), entries.len(), budget) {
                     break;
                 }
             }
@@ -1396,7 +1398,7 @@ impl AppState {
             // Nothing to scroll yet: what is missing is missing on screen.
             let adjustment = app.messages_scroll.vadjustment();
             let budget = if adjustment.upper() <= adjustment.page_size() + 1.0 {
-                FILL_BUDGET
+                ROW_COST.get().opening()
             } else {
                 ROW_COST.get().budget(clock.refresh_info(clock.frame_time()).0)
             };
@@ -1410,6 +1412,10 @@ impl AppState {
                 eprintln!("timing: slice of {built} rows {:.1} ms", timing.elapsed().as_secs_f64() * 1000.0);
             }
             left.set(left.get().saturating_sub(built));
+            // Enough to scroll into: the rest is built when that begins.
+            if !go_on && adjustment.upper() > 3.0 * adjustment.page_size() {
+                left.set(0);
+            }
             any.set(any.get() || built > 0);
             if built > 0 && left.get() > 0 {
                 return glib::ControlFlow::Continue;
@@ -1767,7 +1773,7 @@ impl AppState {
         let outer = gtk::Box::new(gtk::Orientation::Vertical, 0);
         if divider || new {
             let day = divider.then(|| long_date(&message.timestamp));
-            outer.append(&crate::new_messages::line(day.as_deref(), new));
+            outer.append(&self.line_above(day.as_deref(), new));
         }
 
         let body = if message.is_system() {

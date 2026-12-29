@@ -3942,6 +3942,13 @@ mod tests {
             store.read(|state| state.guild_unread(Snowflake(80))),
             (true, 1)
         );
+        // All servers at once say the same as each alone.
+        store.read(|state| {
+            let all = state.guilds_unread();
+            for id in state.guilds.keys() {
+                assert_eq!(all.get(id).copied().unwrap_or_default(), state.guild_unread(*id));
+            }
+        });
     }
 
     #[test]

@@ -59,6 +59,7 @@ mod discord_emoji;
 mod drafts;
 mod features_page;
 mod fitted;
+mod emoji_list;
 mod emoji_usage;
 mod friends;
 mod gif_favorites;

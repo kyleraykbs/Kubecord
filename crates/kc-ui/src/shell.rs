@@ -248,6 +248,8 @@ pub(crate) struct AppState {
     /// more is on its way.
     pub guild_rows_left: Cell<bool>,
     pub guild_rows_queued: Cell<bool>,
+    /// The spinner under them until all are there.
+    pub guild_rows_loader: RefCell<Option<gtk::Widget>>,
     /// DMs or not, and the server, that `render_opened` last showed.
     pub server_shown: Cell<Option<(bool, Option<Snowflake>)>>,
     /// The call above a DM's chat has something to watch, not only faces.
@@ -272,7 +274,7 @@ pub(crate) struct AppState {
     /// Cached guild tiles by id, with a hash of their drawn state, so a rail
     /// rebuild reuses the tiles (and their loaded avatars) that did not
     /// change instead of recreating one per server.
-    pub guild_slots: RefCell<HashMap<Snowflake, (u64, gtk::Overlay)>>,
+    pub(crate) rail_pieces: RefCell<HashMap<crate::rail::Piece, (u64, gtk::Widget)>>,
     /// Inline GIF players and the widgets showing them.
     pub players: RefCell<Vec<(glib::WeakRef<gtk::Widget>, std::rc::Weak<LoopingVideo>)>>,
     pub players_update_queued: Cell<bool>,
@@ -701,7 +703,8 @@ impl AppState {
         let message_stack = gtk::Stack::new();
         message_stack.add_named(&message_overlay, Some("messages"));
         message_stack.add_named(&placeholder_scroll, Some("placeholder"));
-        message_stack.add_named(&gtk::Box::new(gtk::Orientation::Vertical, 0), Some("blank"));
+        // Between the click on a server or DM and its messages.
+        message_stack.add_named(&crate::widgets::loader(28), Some("blank"));
         message_stack.set_vexpand(true);
         // The placeholder page is taller than a short window allows; it must
         // not set the minimum height of the message list.
@@ -1183,6 +1186,7 @@ impl AppState {
             render_rest_queued: Cell::new(false),
             guild_rows_left: Cell::new(false),
             guild_rows_queued: Cell::new(false),
+            guild_rows_loader: RefCell::default(),
             server_shown: Cell::new(None),
             call_watching: Cell::new(false),
             call_placed: Cell::new((0, 0)),
@@ -1192,7 +1196,7 @@ impl AppState {
             channels_fingerprint: Cell::new(None),
             guild_rows: RefCell::default(),
             dm_rows: RefCell::default(),
-            guild_slots: RefCell::new(HashMap::new()),
+            rail_pieces: RefCell::default(),
             players: RefCell::new(Vec::new()),
             players_update_queued: Cell::new(false),
         })

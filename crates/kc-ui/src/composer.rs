@@ -15,6 +15,7 @@ use kc_state::ChannelType;
 
 use crate::app::TYPING_THROTTLE;
 use crate::session::{Command, Upload};
+use crate::emoji_list::{Emoji, EmojiList};
 use crate::shell::AppState;
 use crate::widgets::{clear_box, clear_list, label, paragraph};
 
@@ -23,8 +24,6 @@ const PICKER_EMOJI_SIZE: i32 = 28;
 const MIB: usize = 1024 * 1024;
 /// Rows offered by autocomplete.
 const COMPLETIONS: usize = 8;
-/// Custom emoji drawn in the picker before the search has to narrow it.
-const PICKER_EMOJI: usize = 400;
 /// How many tiles to render per scroll page. Discord's GIF endpoints return a
 /// single (cursor-less) batch, so "load more on scroll" renders that batch
 /// incrementally rather than building every tile up front.
@@ -66,8 +65,6 @@ pub(crate) struct Completion {
 
 /// The most emoji the picker's Frequently Used section may show.
 pub(crate) const FREQUENT_EMOJI_MAX: u32 = 80;
-/// The most emoji a picker search shows at once.
-const SEARCH_EMOJI_MAX: usize = 240;
 
 /// Emoji size in the composer, drawn in Discord's art.
 const COMPOSER_EMOJI: i32 = 20;
@@ -1962,8 +1959,14 @@ impl AppState {
         let search = gtk::SearchEntry::new();
         search.set_placeholder_text(Some("Search server emoji"));
         server.append(&search);
-        let sections = gtk::Box::new(gtk::Orientation::Vertical, 6);
-        server.append(&picker_scroll(&sections));
+        let sections = self.emoji_list(on_pick.clone(), Some(on_custom.clone()));
+        server.append(&sections.scroll);
+        let none = paragraph("", &["dim-label", "caption"]);
+        none.set_margin_top(12);
+        none.set_vexpand(true);
+        none.set_valign(gtk::Align::Start);
+        none.set_visible(false);
+        server.append(&none);
         let server_page = stack.add_titled(&server, Some("server"), "Server Emoji");
 
         // Standard emoji, built the first time the tab opens.
@@ -2005,7 +2008,7 @@ impl AppState {
         let app = self.clone();
         let target = sections.clone();
         let entry = search.clone();
-        let pick = on_custom.clone();
+        let nothing = none.clone();
         popover.connect_show(move |_| {
             let in_dm = app
                 .with_session(|session| session.dm_mode || session.selected_guild.is_none())
@@ -2017,14 +2020,14 @@ impl AppState {
             stack.set_visible_child_name("standard");
             if !in_dm {
                 entry.set_text("");
-                app.fill_emoji_sections(&target, "", &pick);
+                app.fill_emoji_sections(&target, &nothing, "");
             }
             ensure_standard();
         });
         let app = self.clone();
         let target = sections.clone();
         search.connect_search_changed(move |entry| {
-            app.fill_emoji_sections(&target, &entry.text().to_lowercase(), &on_custom);
+            app.fill_emoji_sections(&target, &none, &entry.text().to_lowercase());
         });
         popover
     }
@@ -2050,176 +2053,136 @@ impl AppState {
         nav.add_css_class("kc-emoji-nav");
         nav.set_halign(gtk::Align::Center);
         page.append(&nav);
-        let groups = gtk::Box::new(gtk::Orientation::Vertical, 6);
-        let scroll = picker_scroll(&groups);
-        page.append(&scroll);
-
-        // Your most used emoji, refilled each time the page shows.
-        let frequent_heading = label("FREQUENTLY USED", &["kc-category"]);
-        let frequent = emoji_flow();
-        groups.append(&frequent_heading);
-        groups.append(&frequent);
-        let frequent_jump = match crate::discord_emoji::image("🕒", 20) {
-            Some(image) => {
-                let jump = gtk::Button::new();
-                jump.set_child(Some(&image));
-                jump
-            }
-            None => gtk::Button::with_label("🕒"),
-        };
-        frequent_jump.add_css_class("flat");
-        frequent_jump.add_css_class("kc-emoji-nav-button");
-        frequent_jump.set_tooltip_text(Some("Frequently Used"));
-        {
-            let scroll = scroll.clone();
-            let heading = frequent_heading.clone();
-            frequent_jump.connect_clicked(move |_| scroll_to_heading(&scroll, heading.upcast_ref()));
-        }
-        nav.append(&frequent_jump);
-
-        // While searching: every match in one list, most used first.
-        let results_heading = label("SEARCH RESULTS", &["kc-category"]);
-        let results = emoji_flow();
+        let customs = on_custom.is_some();
+        let list = self.emoji_list(on_pick, on_custom);
+        page.append(&list.scroll);
         let no_results = label("No emoji match.", &["dim-label", "caption"]);
         no_results.set_margin_top(12);
-        for widget in [results_heading.upcast_ref::<gtk::Widget>(), results.upcast_ref(), no_results.upcast_ref()] {
-            widget.set_visible(false);
-            groups.append(widget);
-        }
+        no_results.set_visible(false);
+        page.append(&no_results);
 
-        let query = Rc::new(std::cell::RefCell::new(String::new()));
-        let refill_frequent: Rc<dyn Fn()> = {
-            let app = self.clone();
-            let flow = frequent.clone();
-            let heading = frequent_heading.clone();
-            let jump = frequent_jump.clone();
-            let query = query.clone();
-            let on_pick = on_pick.clone();
-            Rc::new(move || {
-                clear_flow(&flow);
-                let wanted = app.capture.borrow().frequent_emoji_count.min(FREQUENT_EMOJI_MAX) as usize;
-                let sendable = if on_custom.is_some() && wanted > 0 {
-                    app.sendable_emoji_map()
-                } else {
-                    std::collections::HashMap::new()
-                };
-                let mut shown = 0;
-                for used in crate::emoji_usage::most_used() {
-                    if shown >= wanted {
-                        break;
-                    }
-                    let button = match used {
-                        crate::emoji_usage::Used::Standard(text) => {
-                            let Some(emoji) = emojis::get(&text) else {
-                                continue;
-                            };
-                            standard_emoji_button(emoji, &on_pick)
-                        }
-                        crate::emoji_usage::Used::Custom(id) => {
-                            let (Some(pick), Some((name, animated))) = (on_custom.clone(), sendable.get(&id)) else {
-                                continue;
-                            };
-                            let (shown, name, animated) = (name.clone(), name.clone(), *animated);
-                            app.custom_emoji_button(id, &shown, move || pick(id, &name, animated))
-                        }
-                    };
-                    flow.insert(&button, -1);
-                    shown += 1;
-                }
-                let visible = shown > 0 && query.borrow().is_empty();
-                heading.set_visible(visible);
-                flow.set_visible(visible);
-                jump.set_visible(shown > 0);
-            })
-        };
-        refill_frequent();
-        {
-            let refill = refill_frequent.clone();
-            groups.connect_map(move |_| refill());
-        }
-
-        let mut all: Vec<(&'static emojis::Emoji, String)> = Vec::new();
-        let mut parts: Vec<(gtk::Label, gtk::FlowBox)> = Vec::new();
-        for group in emojis::Group::iter() {
-            let heading = label(&group_title(group).to_uppercase(), &["kc-category"]);
-
-            // The nav button that scrolls this section's heading to the top.
-            let jump = match crate::discord_emoji::image(group_icon(group), 20) {
+        // Buttons that jump to each section: the most used, then each group.
+        let mut faces = vec![("🕒", "Frequently Used")];
+        faces.extend(emojis::Group::iter().map(|group| (group_icon(group), group_title(group))));
+        let mut jumps = Vec::new();
+        for (index, (face, title)) in faces.into_iter().enumerate() {
+            let jump = match crate::discord_emoji::image(face, 20) {
                 Some(image) => {
                     let jump = gtk::Button::new();
                     jump.set_child(Some(&image));
                     jump
                 }
-                None => gtk::Button::with_label(group_icon(group)),
+                None => gtk::Button::with_label(face),
             };
             jump.add_css_class("flat");
             jump.add_css_class("kc-emoji-nav-button");
-            jump.set_tooltip_text(Some(group_title(group)));
-            let scroll = scroll.clone();
-            let heading_target = heading.clone();
+            jump.set_tooltip_text(Some(title));
+            let list = Rc::downgrade(&list);
             jump.connect_clicked(move |_| {
-                scroll_to_heading(&scroll, heading_target.upcast_ref());
+                if let Some(list) = list.upgrade() {
+                    list.jump_to(index);
+                }
             });
             nav.append(&jump);
-            let flow = emoji_flow();
-            // Discord's emoji go up to Unicode 15.1; newer ones may be
-            // missing from the system emoji font and draw as boxes.
-            for emoji in group.emojis().filter(|emoji| {
-                emoji
-                    .skin_tone()
-                    .is_none_or(|tone| tone == emojis::SkinTone::Default)
-                    && emoji.unicode_version() <= emojis::UnicodeVersion::new(15, 1)
-            }) {
-                flow.insert(&standard_emoji_button(emoji, &on_pick), -1);
-                let mut key = emoji.name().to_lowercase();
-                for code in emoji.shortcodes() {
-                    key.push(' ');
-                    key.push_str(code);
-                }
-                all.push((emoji, key));
-            }
-            groups.append(&heading);
-            groups.append(&flow);
-            parts.push((heading, flow));
+            jumps.push(jump);
         }
+
+        let show_all: Rc<dyn Fn()> = {
+            let (app, list, jump) = (Rc::downgrade(self), list.clone(), jumps[0].clone());
+            Rc::new(move || {
+                let Some(app) = app.upgrade() else { return };
+                let frequent = app.frequent_emoji(customs);
+                jump.set_visible(!frequent.is_empty());
+                let mut sections = vec![("FREQUENTLY USED".to_owned(), frequent)];
+                sections.extend(emojis::Group::iter().map(|group| {
+                    let emoji = pickable(group).map(Emoji::Standard).collect();
+                    (group_title(group).to_uppercase(), emoji)
+                }));
+                list.show(sections);
+            })
+        };
+        show_all();
+        {
+            // What is used most may have changed since it was last open.
+            let (show_all, search) = (show_all.clone(), search.clone());
+            list.scroll.connect_map(move |_| {
+                if search.text().is_empty() {
+                    show_all();
+                }
+            });
+        }
+
         search.connect_search_changed(move |entry| {
             let text = entry.text().trim().to_lowercase();
-            *query.borrow_mut() = text.clone();
             let searching = !text.is_empty();
-            for (heading, flow) in &parts {
-                heading.set_visible(!searching);
-                flow.set_visible(!searching);
-            }
             nav.set_sensitive(!searching);
-            clear_flow(&results);
             if !searching {
-                results_heading.set_visible(false);
-                results.set_visible(false);
                 no_results.set_visible(false);
-                refill_frequent();
+                list.scroll.set_visible(true);
+                show_all();
                 return;
             }
-            frequent_heading.set_visible(false);
-            frequent.set_visible(false);
             // Most used first; among the rest, names and shortcodes that
             // start with the search before those that only contain it.
-            let mut hits: Vec<_> = all
-                .iter()
-                .filter(|(_, key)| key.contains(text.as_str()))
-                .map(|(emoji, key)| {
+            let mut hits: Vec<_> = emojis::Group::iter()
+                .flat_map(pickable)
+                .filter_map(|emoji| {
+                    let mut key = emoji.name().to_lowercase();
+                    for code in emoji.shortcodes() {
+                        key.push(' ');
+                        key.push_str(code);
+                    }
+                    if !key.contains(text.as_str()) {
+                        return None;
+                    }
                     let starts = key.split([' ', '_']).any(|word| word.starts_with(text.as_str()));
                     let rank = crate::emoji_usage::rank(&crate::emoji_usage::standard_key(emoji.as_str()));
-                    (rank, !starts, *emoji)
+                    Some((rank, !starts, emoji))
                 })
                 .collect();
             hits.sort_by_key(|(rank, later, _)| (*rank, *later));
-            for (_, _, emoji) in hits.iter().take(SEARCH_EMOJI_MAX) {
-                results.insert(&standard_emoji_button(emoji, &on_pick), -1);
-            }
-            results_heading.set_visible(!hits.is_empty());
-            results.set_visible(!hits.is_empty());
             no_results.set_visible(hits.is_empty());
+            list.scroll.set_visible(!hits.is_empty());
+            let hits = hits.into_iter().map(|(_, _, emoji)| Emoji::Standard(emoji)).collect();
+            list.show(vec![("SEARCH RESULTS".to_owned(), hits)]);
         });
+    }
+
+    /// The account's most used emoji, server emoji it can send here among
+    /// them with `customs`; as many as Settings says.
+    fn frequent_emoji(self: &Rc<Self>, customs: bool) -> Vec<Emoji> {
+        let wanted = self.capture.borrow().frequent_emoji_count.min(FREQUENT_EMOJI_MAX) as usize;
+        if wanted == 0 {
+            return Vec::new();
+        }
+        let sendable = if customs { self.sendable_emoji_map() } else { Default::default() };
+        crate::emoji_usage::most_used()
+            .into_iter()
+            .filter_map(|used| match used {
+                crate::emoji_usage::Used::Standard(text) => emojis::get(&text).map(Emoji::Standard),
+                crate::emoji_usage::Used::Custom(id) => {
+                    let (name, animated) = sendable.get(&id)?;
+                    Some(Emoji::Custom { id, name: name.clone(), animated: *animated })
+                }
+            })
+            .take(wanted)
+            .collect()
+    }
+
+    /// A list of emoji to pick from.
+    fn emoji_list(self: &Rc<Self>, on_pick: Rc<dyn Fn(&str)>, on_custom: Option<PickCustom>) -> Rc<EmojiList> {
+        let app = self.clone();
+        EmojiList::new(move |emoji| match emoji {
+            Emoji::Standard(emoji) => standard_emoji_button(emoji, &on_pick),
+            Emoji::Custom { id, name, animated } => {
+                let (pick, id, given, animated) = (on_custom.clone(), *id, name.clone(), *animated);
+                app.custom_emoji_button(id, name, move || {
+                    if let Some(pick) = &pick {
+                        pick(id, &given, animated);
+                    }
+                })
+            }
+        })
     }
 
     /// The server emoji usable here, by ID: `(name, animated)`.
@@ -2265,8 +2228,9 @@ impl AppState {
         self.insert_composer_text(&format!("{display} "));
     }
 
-    fn fill_emoji_sections(self: &Rc<Self>, sections: &gtk::Box, query: &str, on_custom: &PickCustom) {
-        clear_box(sections);
+    /// Shows the server emoji usable here whose names hold `query`; `none`
+    /// says so when there are none.
+    fn fill_emoji_sections(self: &Rc<Self>, sections: &EmojiList, none: &gtk::Label, query: &str) {
         let groups: Vec<EmojiGroup> = self
             .with_session(|session| {
                 let guild = session.selected_guild.filter(|_| !session.dm_mode);
@@ -2294,44 +2258,22 @@ impl AppState {
             })
             .unwrap_or_default();
 
-        if groups.is_empty() {
-            let empty = paragraph(
-                if query.is_empty() {
-                    "This server has no custom emoji you can use here."
-                } else {
-                    "No server emoji match."
-                },
-                &["dim-label", "caption"],
-            );
-            empty.set_margin_top(12);
-            sections.append(&empty);
-            return;
-        }
-
-        let mut budget = PICKER_EMOJI;
-        for (guild, mut emojis) in groups {
+        none.set_visible(groups.is_empty());
+        none.set_text(if query.is_empty() {
+            "This server has no custom emoji you can use here."
+        } else {
+            "No server emoji match."
+        });
+        sections.scroll.set_visible(!groups.is_empty());
+        let sorted = groups.into_iter().map(|(guild, mut emoji)| {
             // Searching puts your most used first.
             if !query.is_empty() {
-                emojis.sort_by_key(|(id, _, _)| crate::emoji_usage::rank(&crate::emoji_usage::custom_key(*id)));
+                emoji.sort_by_key(|(id, _, _)| crate::emoji_usage::rank(&crate::emoji_usage::custom_key(*id)));
             }
-            if budget == 0 {
-                break;
-            }
-            sections.append(&label(&guild.to_uppercase(), &["kc-category"]));
-            let flow = gtk::FlowBox::new();
-            flow.set_selection_mode(gtk::SelectionMode::None);
-            flow.set_max_children_per_line(8);
-            flow.set_min_children_per_line(8);
-            flow.set_homogeneous(true);
-            for (id, name, animated) in emojis.into_iter().take(budget) {
-                budget -= 1;
-                let pick = on_custom.clone();
-                let shown = name.clone();
-                let button = self.custom_emoji_button(id, &shown, move || pick(id, &name, animated));
-                flow.insert(&button, -1);
-            }
-            sections.append(&flow);
-        }
+            let emoji = emoji.into_iter().map(|(id, name, animated)| Emoji::Custom { id, name, animated }).collect();
+            (guild.to_uppercase(), emoji)
+        });
+        sections.show(sorted.collect());
     }
 
     // -- GIF picker ------------------------------------------------------
@@ -3293,23 +3235,15 @@ fn slowmode_text(left: Duration) -> String {
 }
 
 /// An empty grid of picker emoji, eight to a row.
-fn emoji_flow() -> gtk::FlowBox {
-    let flow = gtk::FlowBox::new();
-    flow.set_selection_mode(gtk::SelectionMode::None);
-    flow.set_max_children_per_line(8);
-    flow.set_min_children_per_line(8);
-    flow.set_homogeneous(true);
-    flow
+/// The emoji of `group` a picker offers. Discord's go up to Unicode 15.1;
+/// newer ones may be missing from the system emoji font and draw as boxes.
+fn pickable(group: emojis::Group) -> impl Iterator<Item = &'static emojis::Emoji> {
+    group.emojis().filter(|emoji| {
+        emoji.skin_tone().is_none_or(|tone| tone == emojis::SkinTone::Default)
+            && emoji.unicode_version() <= emojis::UnicodeVersion::new(15, 1)
+    })
 }
 
-/// Empties a picker grid.
-fn clear_flow(flow: &gtk::FlowBox) {
-    while let Some(child) = flow.first_child() {
-        flow.remove(&child);
-    }
-}
-
-/// A picker button for a standard emoji; `on_pick` receives it.
 fn standard_emoji_button(emoji: &'static emojis::Emoji, on_pick: &Rc<dyn Fn(&str)>) -> gtk::Button {
     let button = match crate::discord_emoji::image(emoji.as_str(), PICKER_EMOJI_SIZE) {
         Some(image) => {
@@ -3465,29 +3399,6 @@ impl AppState {
 }
 
 /// The scrolled area under a picker's search entry.
-fn picker_scroll(child: &gtk::Box) -> gtk::ScrolledWindow {
-    let scroll = gtk::ScrolledWindow::new();
-    crate::smooth_scroll::attach(&scroll);
-    scroll.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
-    scroll.set_min_content_height(280);
-    scroll.set_min_content_width(336);
-    scroll.set_child(Some(child));
-    scroll
-}
-
-/// Scrolls `scroll` so `heading` sits at the top of its viewport.
-fn scroll_to_heading(scroll: &gtk::ScrolledWindow, heading: &gtk::Widget) {
-    let Some(content) = scroll.child() else {
-        return;
-    };
-    let Some(bounds) = heading.compute_bounds(&content) else {
-        return;
-    };
-    let adjustment = scroll.vadjustment();
-    let max = (adjustment.upper() - adjustment.page_size()).max(adjustment.lower());
-    adjustment.set_value(f64::from(bounds.y()).clamp(adjustment.lower(), max));
-}
-
 /// A representative emoji for each category, shown in the jump-to-section bar.
 fn group_icon(group: emojis::Group) -> &'static str {
     match group {

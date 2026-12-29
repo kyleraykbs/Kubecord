@@ -3081,6 +3081,14 @@ impl AppState {
                     app.open_channel(general);
                     glib::timeout_future(Duration::from_millis(600)).await;
                     check("not new when come back to", !app.has_unread_noted() && !app.new_messages.bar.is_visible());
+                    // Something arrives unseen; a click on the red line reads it.
+                    store.apply("MESSAGE_CREATE", &message(id_at(30, 73), 3, "Something newer."));
+                    app.note_unread(Snowflake::new(GENERAL));
+                    glib::timeout_future(Duration::from_millis(600)).await;
+                    check("new again", shown());
+                    app.read_what_is_new();
+                    glib::timeout_future(Duration::from_millis(300)).await;
+                    check("read by the line", !app.has_unread_noted() && !app.new_messages.bar.is_visible());
                     println!("new-left: done");
                 });
             }
@@ -3189,7 +3197,7 @@ impl AppState {
             // `windows`, `heavy`: see `heavy`.
             "windows" => self.demo_windows(),
             "heavy" => self.demo_heavy(account, &store, false),
-            "resize" | "servers" => self.demo_heavy(account, &store, true),
+            "resize" | "servers" | "frames" => self.demo_heavy(account, &store, true),
             #[cfg(any(windows, feature = "activities"))]
             "activity" => self.demo_activity(account),
             // `row-heights`: no blank space left in messages (see there too).

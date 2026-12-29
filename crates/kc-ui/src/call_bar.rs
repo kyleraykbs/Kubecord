@@ -10,6 +10,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use gtk::glib;
+use libadwaita as adw;
 use gtk::prelude::*;
 use kc_core::Snowflake;
 
@@ -144,18 +145,27 @@ impl CallBar {
         let hang_up = bar_button("call-stop-symbolic", "Disconnect");
         hang_up.add_css_class("kc-call-hang-up");
 
-        let bar = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        // In one row, or where the call is too narrow for that, the first
+        // three above the others.
+        let bar = adw::WrapBox::new();
+        bar.set_child_spacing(8);
+        bar.set_line_spacing(8);
+        bar.set_align(0.5);
         bar.add_css_class("kc-call-bar");
-        bar.append(&split(&mute, &mute_menu));
-        bar.append(&split(&camera, &camera_menu));
-        bar.append(&split(&screen, &screen_menu));
+        let yours = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        yours.append(&split(&mute, &mute_menu));
+        yours.append(&split(&camera, &camera_menu));
+        yours.append(&split(&screen, &screen_menu));
+        bar.append(&yours);
+        let others = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         let middle = gtk::Box::new(gtk::Orientation::Horizontal, 4);
         middle.add_css_class("kc-call-group");
         middle.append(&activities);
         middle.append(&soundboard);
         middle.append(&more);
-        bar.append(&middle);
-        bar.append(&hang_up);
+        others.append(&middle);
+        others.append(&hang_up);
+        bar.append(&others);
 
         let revealer = gtk::Revealer::new();
         revealer.set_transition_type(gtk::RevealerTransitionType::Crossfade);
@@ -190,17 +200,29 @@ impl CallBar {
         let (bar_of, left_of, right_of) = (revealer.downgrade(), left.downgrade(), right.downgrade());
         overlay.connect_get_child_position(move |overlay, child| {
             let (bar, left, right) = (bar_of.upgrade()?, left_of.upgrade()?, right_of.upgrade()?);
+            // As wide as it wants to be, or its two rows.
+            let (least, wanted, ..) = bar.measure(gtk::Orientation::Horizontal, -1);
+            let bar_width = if wanted <= overlay.width() { wanted } else { least };
+            let bar_height = bar.measure(gtk::Orientation::Vertical, bar_width).1;
+            if child == bar.upcast_ref::<gtk::Widget>() {
+                return Some(gtk::gdk::Rectangle::new(
+                    (overlay.width() - bar_width) / 2,
+                    overlay.height() - bar_height,
+                    bar_width,
+                    bar_height,
+                ));
+            }
             let at_right = child == right.upcast_ref::<gtk::Widget>();
             if !at_right && child != left.upcast_ref::<gtk::Widget>() {
                 return None;
             }
             let natural = |widget: &gtk::Revealer, way| widget.measure(way, -1).1;
             let side = natural(&left, gtk::Orientation::Horizontal).max(natural(&right, gtk::Orientation::Horizontal));
-            if natural(&bar, gtk::Orientation::Horizontal) + 2 * side <= overlay.width() {
+            if bar_width + 2 * side <= overlay.width() {
                 return None;
             }
             let (width, height) = (child.measure(gtk::Orientation::Horizontal, -1).1, child.measure(gtk::Orientation::Vertical, -1).1);
-            let lift = natural(&bar, gtk::Orientation::Vertical) - CORNER_MARGIN + 8;
+            let lift = bar_height - CORNER_MARGIN + 8;
             Some(gtk::gdk::Rectangle::new(
                 if at_right { overlay.width() - width } else { 0 },
                 (overlay.height() - height - lift).max(0),
