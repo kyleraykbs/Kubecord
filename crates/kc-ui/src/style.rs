@@ -1737,7 +1737,7 @@ image.kc-server-muted {
 }
 
 /* Out from under the call's controls. */
-.kc-tile-bottom.kc-lifted {
+.kc-members-toggle.kc-lifted {
     transform: translateY(-64px);
 }
 .kc-tile-name {

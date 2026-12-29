@@ -710,7 +710,7 @@ impl AppState {
     ) {
         clear_box(&self.voice_view);
         self.voice_tiles.borrow_mut().clear();
-        self.call_bar.forget_rows();
+        self.call_bar.forget_tiles();
         // Once the new tiles have their places.
         let bar = Rc::downgrade(&self.call_bar);
         gtk::glib::timeout_add_local_once(Duration::from_millis(60), move || {
@@ -1058,8 +1058,6 @@ impl AppState {
         bottom.set_margin_start(6);
         bottom.set_margin_end(6);
         bottom.set_margin_bottom(6);
-        self.call_bar
-            .add_row(bottom.upcast_ref(), &format!("tile-{}-{is_stream}", person.id));
         let name = gtk::Box::new(gtk::Orientation::Horizontal, 5);
         name.add_css_class("kc-tile-name");
         name.set_halign(gtk::Align::Start);
@@ -1229,6 +1227,7 @@ impl AppState {
                 app.members_hidden.set(!app.members_hidden.get());
                 app.refresh_voice_view();
             });
+            self.call_bar.set_members_button(toggle.upcast_ref());
             bottom.set_center_widget(Some(&toggle));
         }
 
@@ -1249,11 +1248,7 @@ impl AppState {
             tile.set_cursor_from_name(Some("pointer"));
         }
         // A stream's tile is about the stream; a person's, about them.
-        if is_stream {
-            self.attach_stream_menu(&tile, user_id);
-        } else {
-            self.attach_user_menu(&tile, user_id);
-        }
+        self.call_bar.add_tile(tile.upcast_ref(), user_id, is_stream);
 
         if !is_stream {
             self.voice_tiles
@@ -1650,7 +1645,7 @@ impl AppState {
                 self.members_hidden.set(true);
             }
             // The same with the controls over it, the arrow included: the
-            // name and the members button are above them.
+            // members button is above them.
             "hidden-bar" => {
                 self.focused_video.set(Some(stream));
                 self.members_hidden.set(true);

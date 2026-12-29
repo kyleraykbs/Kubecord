@@ -11,6 +11,7 @@ use std::time::Duration;
 
 use gtk::glib;
 use gtk::prelude::*;
+use kc_core::Snowflake;
 
 use crate::shell::AppState;
 use crate::widgets::{first_icon, icon_available};
@@ -46,11 +47,12 @@ pub(crate) struct CallBar {
     pub full_screen: gtk::Button,
     /// Whether the pointer is over the call.
     near: Cell<bool>,
-    /// The tiles' bottom rows (name, members button, viewers), which make
-    /// way for the controls, and the names of those that do now: a tile made
-    /// anew takes its place at once.
-    rows: RefCell<Vec<glib::WeakRef<gtk::Widget>>>,
-    lifted: RefCell<std::collections::HashSet<String>>,
+    /// The enlarged tile's members button, which makes way for the controls,
+    /// and whether it does now: one made anew takes its place at once.
+    members_button: glib::WeakRef<gtk::Widget>,
+    lifted: Cell<bool>,
+    /// The tiles on show: whose, and whether it is their stream.
+    tiles: RefCell<Vec<(glib::WeakRef<gtk::Widget>, Snowflake, bool)>>,
     /// Whether the call on show is the one you are in.
     enabled: Cell<bool>,
     /// The pending hide after the pointer rests.
@@ -205,8 +207,9 @@ impl CallBar {
             pop_out,
             full_screen,
             near: Cell::new(false),
-            rows: RefCell::default(),
-            lifted: RefCell::default(),
+            members_button: glib::WeakRef::new(),
+            lifted: Cell::new(false),
+            tiles: RefCell::default(),
             enabled: Cell::new(false),
             idle: RefCell::new(None),
             over_bar: Cell::new(false),
@@ -416,55 +419,63 @@ impl CallBar {
     }
 
     /// The call's tiles are about to be made anew.
-    pub(crate) fn forget_rows(&self) {
-        self.rows.borrow_mut().clear();
+    pub(crate) fn forget_tiles(&self) {
+        self.members_button.set(None);
+        self.tiles.borrow_mut().clear();
     }
 
-    /// A tile's bottom row, the tile's child; `name` tells it from others.
-    pub(crate) fn add_row(&self, row: &gtk::Widget, name: &str) {
-        row.set_widget_name(name);
-        row.add_css_class("kc-tile-bottom");
-        if self.lifted.borrow().contains(name) {
-            row.add_css_class("kc-lifted");
-        }
-        self.rows.borrow_mut().push(row.downgrade());
+    /// A tile, whose menu a right-click opens (see `connect_tile_menus`).
+    pub(crate) fn add_tile(&self, tile: &gtk::Widget, user_id: Snowflake, is_stream: bool) {
+        self.tiles.borrow_mut().push((tile.downgrade(), user_id, is_stream));
     }
 
-    /// Moves the bottom rows with something under the controls on show above
-    /// them, and the others back.
-    pub(crate) fn make_way(&self) {
-        let controls: Vec<gtk::graphene::Rect> = [&self.left, &self.revealer, &self.right]
-            .into_iter()
-            .filter(|control| control.reveals_child())
-            .filter_map(|control| control.compute_bounds(&self.overlay))
-            .collect();
-        let mut lifted = self.lifted.borrow_mut();
-        lifted.clear();
-        for row in self.rows.borrow().iter().filter_map(glib::WeakRef::upgrade) {
-            // Where it is when not lifted: within its tile, at the bottom.
-            let place = row.parent().and_then(|tile| tile.compute_bounds(&self.overlay)).filter(|tile| tile.width() > 0.0);
-            let under = place.is_some_and(|tile| {
-                let left = tile.x() + row.margin_start() as f32;
-                let top = tile.y() + tile.height() - (row.margin_bottom() + row.height()) as f32;
-                let mut child = row.first_child();
-                let mut under = false;
-                while let Some(part) = child {
-                    if part.is_visible()
-                        && let Some(at) = part.compute_bounds(&row)
-                    {
-                        let at = at.offset_r(left, top);
-                        under |= controls.iter().any(|control| overlap(control, &at));
-                    }
-                    child = part.next_sibling();
-                }
-                under
-            });
-            if under {
-                lifted.insert(row.widget_name().to_string());
-                row.add_css_class("kc-lifted");
-            } else {
-                row.remove_css_class("kc-lifted");
+    /// The tile at `(x, y)` of the call, if it is not under the controls.
+    fn tile_at(&self, x: f64, y: f64) -> Option<(gtk::Widget, Snowflake, bool)> {
+        let mut under = self.overlay.pick(x, y, gtk::PickFlags::DEFAULT);
+        while let Some(widget) = under {
+            let tiles = self.tiles.borrow();
+            if let Some((_, user_id, is_stream)) =
+                tiles.iter().find(|(tile, ..)| tile.upgrade().as_ref() == Some(&widget))
+            {
+                return Some((widget, *user_id, *is_stream));
             }
+            under = widget.parent().filter(|parent| parent != &self.overlay);
+        }
+        None
+    }
+
+    /// The button at the bottom of the enlarged tile that brings the other
+    /// people back.
+    pub(crate) fn set_members_button(&self, button: &gtk::Widget) {
+        if self.lifted.get() {
+            button.add_css_class("kc-lifted");
+        }
+        self.members_button.set(Some(button));
+    }
+
+    /// Moves that button above the controls on show if it would be under
+    /// them, and back. Names stay: they may be covered.
+    pub(crate) fn make_way(&self) {
+        let Some(button) = self.members_button.upgrade() else {
+            return;
+        };
+        // Where it is when not lifted: within its row.
+        let place = button.parent().and_then(|row| {
+            let (row_at, at) = (row.compute_bounds(&self.overlay)?, button.compute_bounds(&row)?);
+            Some(gtk::graphene::Rect::new(row_at.x() + at.x(), row_at.y(), at.width(), row_at.height()))
+        });
+        let under = place.filter(|place| place.width() > 0.0).is_some_and(|place| {
+            [&self.left, &self.revealer, &self.right]
+                .into_iter()
+                .filter(|control| control.reveals_child())
+                .filter_map(|control| control.compute_bounds(&self.overlay))
+                .any(|control| overlap(&control, &place))
+        });
+        self.lifted.set(under);
+        if under {
+            button.add_css_class("kc-lifted");
+        } else {
+            button.remove_css_class("kc-lifted");
         }
     }
 
@@ -507,10 +518,52 @@ impl AppState {
         );
     }
 
+    /// A right-click on a tile opens its menu. Watched for on the call, not on
+    /// the tiles: they are made anew whenever someone joins, mutes or turns a
+    /// camera on, and until the pointer moves again GTK gives a click to what
+    /// is left of the old ones.
+    fn connect_tile_menus(self: &Rc<Self>) {
+        let menu = gtk::GestureClick::new();
+        menu.set_button(gtk::gdk::BUTTON_SECONDARY);
+        menu.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let app = Rc::downgrade(self);
+        menu.connect_pressed(move |gesture, _, x, y| {
+            let Some(app) = app.upgrade() else { return };
+            if app.open_tile_menu(x, y) {
+                gesture.set_state(gtk::EventSequenceState::Claimed);
+                return;
+            }
+            // New tiles have no place before the next frame.
+            let app = Rc::downgrade(&app);
+            glib::timeout_add_local_once(Duration::from_millis(50), move || {
+                if let Some(app) = app.upgrade() {
+                    app.open_tile_menu(x, y);
+                }
+            });
+        });
+        self.call_bar.overlay.add_controller(menu);
+    }
+
+    /// Opens the menu of the tile at `(x, y)` of the call, if there is one.
+    fn open_tile_menu(self: &Rc<Self>, x: f64, y: f64) -> bool {
+        let Some((_, user_id, is_stream)) = self.call_bar.tile_at(x, y) else {
+            return false;
+        };
+        // Over the call, which outlasts the tile.
+        let anchor = self.call_bar.overlay.clone().upcast::<gtk::Widget>();
+        if is_stream {
+            self.show_stream_menu(user_id, &anchor, x, y);
+        } else {
+            self.show_user_menu(user_id, &anchor, x, y);
+        }
+        true
+    }
+
     /// The bar's buttons: its toggles bound to the voice panel's, the rest
     /// doing what the panel's do.
     pub(crate) fn connect_call_bar(self: &Rc<Self>) {
         self.connect_share_menu();
+        self.connect_tile_menus();
         self.connect_call_page();
         crate::paint_watch::install(&self.window);
         for (list, more) in [
