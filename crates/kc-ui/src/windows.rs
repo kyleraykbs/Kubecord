@@ -56,6 +56,7 @@ impl AppState {
         toasts.set_child(Some(content));
         let window = adw::Window::new();
         window.set_title(Some(title));
+        window.add_css_class("kc-aux-window");
         window.set_default_size(size.0, size.1);
         window.set_modal(false);
         window.set_application(self.window.application().as_ref());

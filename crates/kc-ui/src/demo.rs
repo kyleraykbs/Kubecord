@@ -2644,6 +2644,16 @@ impl AppState {
             // `leaks`: see there.
             "leaks" => self.demo_leaks(&store, (GENERAL, DM, ADA)),
             // `narrow`: see there.
+            "new-messages" => {
+                // Read up to a while ago: the red line and the bar.
+                let ids = [id_at(30, 71), id_at(20, 72)];
+                store.apply("MESSAGE_CREATE", &message(ids[0], 2, "The first new one."));
+                store.apply("MESSAGE_CREATE", &message(ids[1], 3, "And another."));
+                store.write(|state| state.mark_read(Snowflake::new(GENERAL), Snowflake::new(id_at(1_000, 0))));
+                if let Some(general) = channel(GENERAL) {
+                    self.open_channel(general);
+                }
+            }
             "embed-parts" => {
                 // A link whose preview is made of components, as sites like
                 // fixsteamcommunity.com send. KUBECORD_DEMO_PICTURE: its GIF.

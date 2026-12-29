@@ -1,0 +1,250 @@
+//! What is new in the open channel: the red line above the first message
+//! not read yet, and the bar on top of the chat that says how many there
+//! are, goes to them and marks them read.
+//!
+//! Opening a channel reads it at once, so what was unread is noted before
+//! that ([`AppState::note_unread`]), and again for what arrives while the
+//! window is in the background. Line and bar stay until the channel is left,
+//! marked read, or answered in.
+
+use std::cell::Cell;
+use std::rc::Rc;
+
+use gtk::prelude::*;
+use kc_core::Snowflake;
+use kc_state::{Message, State};
+
+use crate::content::{clock_time, day_key, long_date};
+use crate::shell::AppState;
+use crate::widgets::label;
+
+/// The unread part of a channel.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Fresh {
+    channel: Snowflake,
+    /// The last message read; 0 when none was.
+    after: Snowflake,
+    until: Snowflake,
+}
+
+impl Fresh {
+    /// What is unread in `channel` now.
+    fn of(state: &State, channel: Snowflake) -> Option<Self> {
+        let until = state.last_message_id(channel)?;
+        let read = state.read_states.get(&channel).and_then(|read| read.last_message_id);
+        let private = state.channels.get(&channel).is_some_and(|channel| channel.is_private());
+        // A server's channel never opened: all of it, which says nothing.
+        let after = read.or(private.then_some(Snowflake::new(0)))?;
+        (after < until).then_some(Self { channel, after, until })
+    }
+
+    fn holds(&self, message: &Message, me: Option<Snowflake>) -> bool {
+        self.after < message.id && message.id <= self.until && Some(message.author.id) != me
+    }
+
+    /// Whether the red line goes above `message`, which follows `previous`.
+    fn starts_at(&self, message: &Message, previous: Option<&Message>) -> bool {
+        self.channel == message.channel_id
+            && self.after < message.id
+            && message.id <= self.until
+            // Nothing before it: the rest may only not be loaded yet.
+            && previous.map_or(self.after.0 == 0, |previous| previous.id <= self.after)
+    }
+
+    /// The bar's text, from what is loaded of the channel.
+    fn told(&self, messages: &[Message], me: Option<Snowflake>, now: &str) -> Option<String> {
+        let fresh: Vec<&Message> = messages.iter().filter(|message| self.holds(message, me)).collect();
+        let first = fresh.first()?;
+        let more = self.after.0 != 0 && messages.first().is_some_and(|oldest| oldest.id > self.after);
+        let since = if day_key(&first.timestamp) == day_key(now) {
+            clock_time(&first.timestamp)
+        } else {
+            format!("{} {}", long_date(&first.timestamp), clock_time(&first.timestamp))
+        };
+        Some(match (fresh.len(), more) {
+            (1, false) => format!("1 new message since {since}"),
+            (count, false) => format!("{count} new messages since {since}"),
+            // The time of the first one is not known.
+            (count, true) => format!("{count}+ new messages"),
+        })
+    }
+}
+
+/// The bar, and what it is about.
+pub(crate) struct NewMessages {
+    pub bar: gtk::Box,
+    text: gtk::Button,
+    read: gtk::Button,
+    fresh: Cell<Option<Fresh>>,
+}
+
+impl NewMessages {
+    pub(crate) fn new() -> Self {
+        let bar = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        bar.add_css_class("kc-new-bar");
+        bar.set_valign(gtk::Align::Start);
+        bar.set_visible(false);
+        let text = gtk::Button::new();
+        text.add_css_class("flat");
+        text.set_hexpand(true);
+        text.set_tooltip_text(Some("Go to the first new message"));
+        let words = label("", &[]);
+        words.set_xalign(0.0);
+        words.set_ellipsize(gtk::pango::EllipsizeMode::End);
+        text.set_child(Some(&words));
+        let read = gtk::Button::new();
+        read.add_css_class("flat");
+        let inside = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        inside.append(&label("Mark As Read", &[]));
+        inside.append(&gtk::Image::from_icon_name("object-select-symbolic"));
+        read.set_child(Some(&inside));
+        bar.append(&text);
+        bar.append(&read);
+        Self { bar, text, read, fresh: Cell::new(None) }
+    }
+
+    /// Whether the red line goes above `message`.
+    pub(crate) fn line_above(&self, message: &Message, previous: Option<&Message>) -> bool {
+        self.fresh.get().is_some_and(|fresh| fresh.starts_at(message, previous))
+    }
+}
+
+/// The line above a message: the day it begins, "NEW", or both in one.
+pub(crate) fn line(day: Option<&str>, new: bool) -> gtk::Box {
+    let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    row.set_margin_top(12);
+    row.set_margin_start(16);
+    row.set_margin_end(16);
+    let rule = || {
+        let rule = gtk::Separator::new(gtk::Orientation::Horizontal);
+        rule.set_hexpand(true);
+        rule.set_valign(gtk::Align::Center);
+        rule
+    };
+    row.append(&rule());
+    if let Some(day) = day {
+        row.append(&label(day, &["kc-divider"]));
+        row.append(&rule());
+    }
+    if new {
+        row.add_css_class("kc-new-line");
+        let tag = label("NEW", &["kc-new-tag"]);
+        tag.set_valign(gtk::Align::Center);
+        row.append(&tag);
+    }
+    row
+}
+
+impl AppState {
+    pub(crate) fn connect_new_messages(self: &Rc<Self>) {
+        let app = Rc::downgrade(self);
+        self.new_messages.text.connect_clicked(move |_| {
+            let Some(app) = app.upgrade() else { return };
+            let Some(fresh) = app.new_messages.fresh.get() else { return };
+            let first = app.active().and_then(|(_, _, store)| {
+                store.read(|state| {
+                    let messages = state.messages.get(&fresh.channel)?.messages();
+                    let start = messages.partition_point(|message| message.id <= fresh.after);
+                    // Where reading stopped, when that is further back.
+                    if start == 0 && fresh.after.0 != 0 { Some(fresh.after) } else { Some(messages.get(start)?.id) }
+                })
+            });
+            app.new_messages.bar.set_visible(false);
+            if let Some(first) = first {
+                app.jump_or_fetch(fresh.channel, first);
+            }
+        });
+        let app = Rc::downgrade(self);
+        self.new_messages.read.connect_clicked(move |_| {
+            if let Some(app) = app.upgrade() {
+                if let Some(fresh) = app.new_messages.fresh.get() {
+                    app.ack_channel(fresh.channel);
+                }
+                app.forget_unread();
+            }
+        });
+    }
+
+    /// Notes what is unread in `channel`, which is about to be read, or whose
+    /// messages arrive unseen. What was noted for another goes.
+    pub(crate) fn note_unread(self: &Rc<Self>, channel: Snowflake) {
+        let known = self.new_messages.fresh.get().filter(|fresh| fresh.channel == channel);
+        let now = self.active().and_then(|(_, _, store)| store.read(|state| Fresh::of(state, channel)));
+        if now == known || (now.is_none() && known.is_some()) {
+            return;
+        }
+        self.new_messages.fresh.set(now);
+        if let Some(old) = known.filter(|old| Some(old.after) != now.map(|now| now.after)) {
+            self.redraw_first_after(old);
+        }
+        self.sync_new_bar();
+    }
+
+    /// Takes line and bar away.
+    pub(crate) fn forget_unread(self: &Rc<Self>) {
+        let old = self.new_messages.fresh.take();
+        self.new_messages.bar.set_visible(false);
+        if let Some(old) = old {
+            self.redraw_first_after(old);
+        }
+    }
+
+    fn redraw_first_after(self: &Rc<Self>, old: Fresh) {
+        let first = self.chat.borrow().rows.iter().map(|row| row.id).find(|id| *id > old.after);
+        if let Some(first) = first {
+            self.message_updated(old.channel, first);
+        }
+    }
+
+    /// Shows the bar when the chat shows a channel with something new.
+    pub(crate) fn sync_new_bar(&self) {
+        let shown = self.chat.borrow().channel;
+        let text = self.new_messages.fresh.get().filter(|fresh| Some(fresh.channel) == shown).and_then(|fresh| {
+            let (_, _, store) = self.active()?;
+            let now = gtk::glib::DateTime::now_utc().ok()?.format_iso8601().ok()?;
+            store.read(|state| fresh.told(state.messages.get(&fresh.channel)?.messages(), state.my_id(), &now))
+        });
+        if let Some(text) = &text
+            && let Some(words) = self.new_messages.text.child().and_downcast::<gtk::Label>()
+        {
+            words.set_label(text);
+        }
+        self.new_messages.bar.set_visible(text.is_some());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn message(id: u64, author: u64) -> Message {
+        serde_json::from_value(serde_json::json!({"id": id.to_string(), "channel_id": "5", "type": 0, "content": "x",
+            "author": {"id": author.to_string(), "username": "a"}, "timestamp": "2026-12-28T12:00:00+00:00",
+            "attachments": [], "embeds": [], "mentions": []}))
+        .unwrap()
+    }
+
+    const ME: Option<Snowflake> = Some(Snowflake::new(1));
+    const FRESH: Fresh = Fresh { channel: Snowflake::new(5), after: Snowflake::new(20), until: Snowflake::new(40) };
+
+    #[test]
+    fn the_line_is_above_the_first_unread_only() {
+        let all: Vec<Message> = [10, 20, 30, 40, 50].map(|id| message(id, 2)).into();
+        let lines: Vec<u64> = (0..5)
+            .filter(|at| FRESH.starts_at(&all[*at], at.checked_sub(1).map(|before| &all[before])))
+            .map(|at| all[at].id.0)
+            .collect();
+        assert_eq!(lines, [30]);
+        assert!(!FRESH.starts_at(&all[2], None), "what is before it is not loaded yet");
+    }
+
+    #[test]
+    fn the_bar_counts_what_others_wrote() {
+        let now = "2026-12-28T12:30:00+00:00";
+        let all = [message(20, 2), message(30, 2), message(35, 1), message(40, 3), message(50, 2)];
+        assert!(FRESH.told(&all, ME, now).unwrap().starts_with("2 new messages since "));
+        assert!(FRESH.told(&all[..2], ME, now).unwrap().starts_with("1 new message since "));
+        assert_eq!(FRESH.told(&all[1..], ME, now).unwrap(), "2+ new messages");
+        assert_eq!(FRESH.told(&all[..1], ME, now), None);
+    }
+}

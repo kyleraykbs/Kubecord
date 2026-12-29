@@ -44,6 +44,8 @@ fn menu_icon(text: &str) -> Option<&'static str> {
         "Mute" | "Mute Server" | "Mute Channel" | "Mute Category" => &["kc-deafened-symbolic", "audio-volume-muted-symbolic"],
         "Unmute" | "Unmute Server" | "Unmute Channel" | "Unmute Category" => &["audio-volume-high-symbolic"],
         "Watch Stream" => &["video-display-symbolic"],
+        "Full Screen" => &["view-fullscreen-symbolic"],
+        "Exit Full Screen" => &["view-restore-symbolic"],
         "Stop Watching" => &["media-playback-stop-symbolic"],
         "Copy User ID" | "Copy Message ID" | "Copy Channel ID" | "Copy Server ID" | "Copy Text" | "Copy Link" => {
             &["edit-copy-symbolic"]
@@ -125,7 +127,12 @@ impl AppState {
         x: f64,
         y: f64,
     ) {
-        let parent: gtk::Widget = self.window.clone().upcast();
+        // Over the window it was clicked in: a popped-out video has its own.
+        let parent: gtk::Widget = anchor
+            .root()
+            .and_downcast::<gtk::Window>()
+            .unwrap_or_else(|| self.window.clone().upcast())
+            .upcast();
         let (px, py) = anchor
             .compute_point(&parent, &gtk::graphene::Point::new(x as f32, y as f32))
             .map(|point| (point.x() as f64, point.y() as f64))
@@ -646,7 +653,7 @@ impl AppState {
         widget.add_controller(gesture);
     }
 
-    fn show_stream_menu(self: &Rc<Self>, user_id: Snowflake, anchor: &gtk::Widget, x: f64, y: f64) {
+    pub(crate) fn show_stream_menu(self: &Rc<Self>, user_id: Snowflake, anchor: &gtk::Widget, x: f64, y: f64) {
         let Some((account, _, _)) = self.active() else {
             return;
         };
@@ -689,6 +696,12 @@ impl AppState {
                     }),
                 );
             }
+        }
+        // In a window of its own.
+        let own = anchor.root().and_downcast::<gtk::Window>().filter(|window| *window != *self.window.upcast_ref::<gtk::Window>());
+        if let Some(own) = own {
+            let full = own.is_fullscreen();
+            add(if full { "Exit Full Screen" } else { "Full Screen" }, Box::new(move |_| own.set_fullscreened(!full)));
         }
         let key = (account, user_id, true);
         if self.videos.borrow().contains_key(&key) {

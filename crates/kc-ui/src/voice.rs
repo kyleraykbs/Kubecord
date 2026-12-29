@@ -1398,6 +1398,12 @@ impl AppState {
             controls.append(&stop);
         }
         view.add_overlay(&controls);
+        // The same right-click menu as in the call: volume and so on.
+        if is_stream {
+            self.attach_stream_menu(&view, user_id);
+        } else {
+            self.attach_user_menu(&view, user_id);
+        }
         // A stream's viewers, bottom right, kept current by
         // `stream_viewers_changed`.
         let place = self
@@ -1615,6 +1621,20 @@ impl AppState {
                     let key = (account, stream.0, true);
                     if let Some(window) = app.popouts.borrow().get(&key).map(|p| p.window.clone()) {
                         window.present();
+                        // Its right-click menu, as `<screenshot>.menu.png`.
+                        let (app, menu) = (self.clone(), format!("{path}.menu.png"));
+                        gtk::glib::timeout_add_local_once(Duration::from_millis(1000), move || {
+                            app.show_stream_menu(stream.0, window.upcast_ref(), 300.0, 200.0);
+                            gtk::glib::timeout_add_local_once(Duration::from_millis(1200), move || {
+                                let mut child = window.last_child();
+                                while let Some(widget) = child {
+                                    if let Some(popover) = widget.downcast_ref::<gtk::Popover>() {
+                                        let _ = crate::app::save_window_png(popover, std::path::Path::new(&menu));
+                                    }
+                                    child = widget.prev_sibling();
+                                }
+                            });
+                        });
                     }
                     gtk::glib::timeout_add_local_once(Duration::from_millis(3000), move || {
                         if let Some(window) =

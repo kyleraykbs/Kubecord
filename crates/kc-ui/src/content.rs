@@ -1325,6 +1325,7 @@ impl AppState {
         }
 
         overlay.set_child(Some(&picture));
+        self.images.loader_over(&overlay, &picture, &[url], 32);
         if kind == LinkMedia::Gif {
             let tag = gtk::Label::new(Some("GIF"));
             tag.add_css_class("kc-media-tag");
@@ -1494,6 +1495,7 @@ impl AppState {
             let picture = picture.clone();
             let still = url.clone();
             let animate_url = animate_url.clone();
+            let around = overlay.downgrade();
             move || {
                 if animated {
                     // Animate from the original GIF, exactly like the picker tiles
@@ -1520,6 +1522,10 @@ impl AppState {
                 }
                 if let Some(video_url) = &gif_video {
                     app.play_gif(&picture, video_url);
+                }
+                if let Some(around) = around.upgrade() {
+                    let urls = [if animated { &animate_url } else { &still }, gif_video.as_deref().unwrap_or_default()];
+                    app.images.loader_over(&around, &picture, &urls, 32);
                 }
             }
         };
@@ -1927,12 +1933,15 @@ impl AppState {
             );
             let picture = gtk::Picture::new();
             picture.set_can_shrink(true);
-            let place = Fitted::new(&picture, (thumb_width.max(16), thumb_height.max(16)));
+            let around = gtk::Overlay::new();
+            around.set_child(Some(&picture));
+            let place = Fitted::new(&around, (thumb_width.max(16), thumb_height.max(16)));
             place.set_valign(gtk::Align::Start);
             picture.add_css_class("kc-media");
             picture.set_overflow(gtk::Overflow::Hidden);
-            self.images
-                .set_picture(&picture, &cdn::resized(&url, 160, 160));
+            let small = cdn::resized(&url, 160, 160);
+            self.images.set_picture(&picture, &small);
+            self.images.loader_over(&around, &picture, &[&small], 20);
             row.append(&place);
         }
         card.append(&row);

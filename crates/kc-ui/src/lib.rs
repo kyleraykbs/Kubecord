@@ -45,6 +45,7 @@ mod upload_compress;
 mod connection_icons;
 mod devices;
 mod dialog_drag;
+mod new_messages;
 mod new_server;
 mod new_thread;
 mod content;

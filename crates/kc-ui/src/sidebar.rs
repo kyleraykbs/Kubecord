@@ -1473,6 +1473,7 @@ impl AppState {
         let filled = crate::paint_watch::channel_opens(&self.window);
         crate::autoscroll::stop();
         self.withdraw_channel_notification(active, channel.id);
+        self.note_unread(channel.id);
         kc_core::page::show_channel(channel.guild_id, channel.id);
         // Opening a DM, the web client asks whether a call is going on in it.
         if channel.is_private()

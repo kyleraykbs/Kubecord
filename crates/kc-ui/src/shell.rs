@@ -127,6 +127,7 @@ pub(crate) struct AppState {
     /// are measured in it.
     pub messages_column: gtk::Box,
     pub history_spinner: adw::Spinner,
+    pub(crate) new_messages: crate::new_messages::NewMessages,
     pub chat_placeholder: gtk::Box,
     pub voice_view: gtk::Box,
     /// Participant tiles of the open voice view, for speaking updates.
@@ -663,6 +664,8 @@ impl AppState {
         let message_overlay = gtk::Overlay::new();
         message_overlay.set_child(Some(&messages_scroll));
         message_overlay.add_overlay(&history_spinner);
+        let new_messages = crate::new_messages::NewMessages::new();
+        message_overlay.add_overlay(&new_messages.bar);
         message_overlay.add_overlay(&toolbar);
 
         let message_stack = gtk::Stack::new();
@@ -1074,6 +1077,7 @@ impl AppState {
             messages_history,
             messages_column,
             history_spinner,
+            new_messages,
             chat_placeholder,
             voice_view,
             voice_tiles: RefCell::new(HashMap::new()),

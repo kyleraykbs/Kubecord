@@ -88,13 +88,19 @@ impl AppState {
         let picture = gtk::Picture::new();
         picture.set_can_shrink(true);
         picture.set_content_fit(gtk::ContentFit::Contain);
-        if format_type == LOTTIE {
-            self.play_lottie(&picture, &lottie_url(id), size, always);
-        } else if let Some(url) = cdn::sticker(id, format_type) {
-            self.images.set_picture(&picture, &url);
+        let around = gtk::Overlay::new();
+        around.set_child(Some(&picture));
+        let url = if format_type == LOTTIE { Some(lottie_url(id)) } else { cdn::sticker(id, format_type) };
+        if let Some(url) = url {
+            if format_type == LOTTIE {
+                self.play_lottie(&picture, &url, size, always);
+            } else {
+                self.images.set_picture(&picture, &url);
+            }
+            self.images.loader_over(&around, &picture, &[&url], if size > 100 { 32 } else { 20 });
         }
         // Centred, where its place is wider than it.
-        let place = Fitted::new(&picture, (size, size));
+        let place = Fitted::new(&around, (size, size));
         place.set_halign(gtk::Align::Center);
         place.set_valign(gtk::Align::Center);
         place.upcast()

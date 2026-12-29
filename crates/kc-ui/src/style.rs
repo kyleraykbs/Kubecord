@@ -3,6 +3,58 @@
 
 use gtk::gdk;
 
+/// Windows' own way: the buttons of a window are square, as high as its bar
+/// and reach its corner, so that throwing the pointer into the corner of the
+/// screen and clicking closes a maximized window.
+const SQUARE_WINDOW_BUTTONS: &str = r#"
+headerbar.kc-title-bar > windowhandle > box,
+window.kc-aux-window headerbar > windowhandle > box,
+headerbar.titlebar > windowhandle > box,
+headerbar.titlebar {
+    padding-top: 0;
+    padding-bottom: 0;
+    padding-right: 0;
+}
+headerbar.kc-title-bar windowcontrols.end,
+window.kc-aux-window headerbar windowcontrols.end,
+headerbar.titlebar windowcontrols.end {
+    margin: 0;
+    padding: 0;
+    border-spacing: 0;
+}
+headerbar.kc-title-bar windowcontrols.end > button,
+window.kc-aux-window headerbar windowcontrols.end > button,
+headerbar.titlebar windowcontrols.end > button {
+    margin: 0;
+    padding: 0;
+    min-width: 46px;
+    min-height: 40px;
+    border-radius: 0;
+    background: none;
+    box-shadow: none;
+}
+headerbar.kc-title-bar windowcontrols.end > button > image,
+window.kc-aux-window headerbar windowcontrols.end > button > image,
+headerbar.titlebar windowcontrols.end > button > image {
+    margin: 0;
+    padding: 0;
+    border-radius: 0;
+    background: none;
+    box-shadow: none;
+}
+headerbar.kc-title-bar windowcontrols.end > button:hover,
+window.kc-aux-window headerbar windowcontrols.end > button:hover,
+headerbar.titlebar windowcontrols.end > button:hover {
+    background-color: alpha(currentColor, 0.1);
+}
+headerbar.kc-title-bar windowcontrols.end > button.close:hover,
+window.kc-aux-window headerbar windowcontrols.end > button.close:hover,
+headerbar.titlebar windowcontrols.end > button.close:hover {
+    color: white;
+    background-color: #c42b1c;
+}
+"#;
+
 const CSS: &str = r#"
 /* A setting declared in Nix, and the same setting changed here for now. */
 .kc-nix-badge {
@@ -1260,6 +1312,42 @@ image.kc-thumbnail {
     opacity: 0.55;
 }
 
+.kc-new-line separator {
+    background-color: #f23f43;
+    opacity: 0.8;
+}
+
+.kc-new-line .kc-divider {
+    color: #f23f43;
+    opacity: 1;
+}
+
+.kc-new-tag {
+    padding: 1px 5px;
+    border-radius: 4px;
+    font-size: 0.65em;
+    font-weight: 800;
+    color: white;
+    background-color: #f23f43;
+}
+
+.kc-new-bar {
+    margin: 0 12px;
+    border-radius: 0 0 8px 8px;
+    color: white;
+    background-color: #5865f2;
+    box-shadow: 0 1px 4px alpha(black, 0.3);
+}
+
+.kc-new-bar button {
+    min-height: 26px;
+    padding: 0 12px;
+    border-radius: 0 0 8px 8px;
+    color: white;
+    font-size: 0.87em;
+    font-weight: 600;
+}
+
 .kc-userbar {
     background-color: alpha(black, 0.12);
 }
@@ -1853,7 +1941,12 @@ pub fn install() {
         return;
     };
     let provider = gtk::CssProvider::new();
-    provider.load_from_string(CSS);
+    // KUBECORD_SQUARE_BUTTONS: to see them elsewhere.
+    if cfg!(windows) || std::env::var_os("KUBECORD_SQUARE_BUTTONS").is_some() {
+        provider.load_from_string(&format!("{CSS}{SQUARE_WINDOW_BUTTONS}"));
+    } else {
+        provider.load_from_string(CSS);
+    }
     gtk::style_context_add_provider_for_display(
         &display,
         &provider,
