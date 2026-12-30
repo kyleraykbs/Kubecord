@@ -57,6 +57,9 @@ pub(crate) struct Hover {
 const TOOLBAR_GRACE: std::time::Duration = std::time::Duration::from_millis(150);
 
 /// The rows currently in the message list, oldest first.
+/// Views of messages above the one shown that are enough for a scroll under
+/// way. More is asked for at three ([`prefetch_distance`]).
+const ENOUGH_ABOVE: f64 = 1.5;
 /// How long the rows of a channel just opened may take more of each frame.
 const FILLING_AT_MOST: std::time::Duration = std::time::Duration::from_millis(300);
 
@@ -189,8 +192,14 @@ impl Together {
     const LATE: Self = Self { rows: 3, within: std::time::Duration::from_millis(5) };
     const ONE: Self = Self { rows: 1, within: std::time::Duration::ZERO };
 
-    fn now(full: bool) -> Self {
-        if !full {
+    /// Whether what a frame with rows built in it takes shows in a scroll.
+    fn shows() -> bool {
+        ROW_FRAME.get() > crate::frame_share::interval().mul_f64(0.6)
+    }
+
+    /// `still`: nothing moves, so a late frame is not seen.
+    fn now(full: bool, still: bool) -> Self {
+        if !full || (still && Self::shows()) {
             Self::FILLING
         } else if ROW_FRAME.get() > std::time::Duration::from_micros(16_667) {
             Self::LATE
@@ -448,6 +457,7 @@ impl AppState {
             }
         });
         let app = self.clone();
+crate::scroll_watch::watch(&self.messages_scroll);
         adjustment.connect_value_changed(move |_| {
             app.queue_players_update();
             app.sync_history_spinner();
@@ -1712,6 +1722,7 @@ impl AppState {
         let app = Rc::downgrade(self);
         // The frame that shows a channel just opened has enough to lay out.
         let opening = std::cell::Cell::new(!go_on);
+        let was_at = std::cell::Cell::new(f64::NAN);
         self.messages_scroll.add_tick_callback(move |_, clock| {
             let Some(app) = app.upgrade() else {
                 return glib::ControlFlow::Break;
@@ -1733,6 +1744,15 @@ impl AppState {
             if full {
                 app.view_is_full();
             }
+            // Where rows make a frame late, they go in while the view stands
+            // still (between two turns of the wheel, too), not in the middle
+            // of a movement, as long as there is enough above to scroll into.
+            // Told by what is below: rows going in above change the rest.
+            let below = adjustment.upper() - adjustment.value();
+            let still = crate::scroll_watch::still(was_at.replace(below), below);
+            if full && !still && Together::shows() && adjustment.value() > ENOUGH_ABOVE * adjustment.page_size() {
+                return glib::ControlFlow::Continue;
+            }
             let budget = if app.chat.borrow().filling.is_some() {
                 ROW_COST.get().filling()
             } else if !full {
@@ -1741,9 +1761,10 @@ impl AppState {
                 ROW_COST.get().budget(clock.refresh_info(clock.frame_time()).0)
             };
             let timing = std::time::Instant::now();
-            let built = app.build_older_slice(channel_id, left.get(), budget, Together::now(full), first.replace(false));
+            let built = app.build_older_slice(channel_id, left.get(), budget, Together::now(full, still), first.replace(false));
             if built > 0 {
                 learn_row_cost(clock, timing, timing.elapsed());
+                crate::scroll_watch::rows_built(built);
             }
             crate::stalls::mark(format!("{built} older rows"), Some(timing.elapsed()));
             if std::env::var_os("KC_TIMING").is_some() {

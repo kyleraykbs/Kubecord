@@ -2855,6 +2855,9 @@ impl AppState {
             // The search boxes over the DMs and friends (`find_demo.rs`).
             "text-viewer" => self.text_viewer_check(&store, GENERAL),
             "name-search" => self.name_search_check(&store),
+            // How smooth a scroll by wheel is while messages load
+            // (`scroll_watch.rs`).
+            "wheel-history" => self.wheel_history(&store),
             // `older-ahead`: a chat opened with its first page, then left
             // alone, then scrolled to its top by wheel. Older pages take
             // KUBECORD_AHEAD_MS (300) to come. Says when each is asked for

@@ -196,6 +196,13 @@ fn a_flick_goes_on_while_rows_come() {
     demo("fling", 60, &[]);
 }
 
+/// Older messages come while the wheel turns, also where each frame with some
+/// of them takes long.
+#[test]
+fn messages_come_while_the_wheel_turns() {
+    demo("wheel-history", 60, &[("KUBECORD_AUDIT_ROWS_LATE", "35")]);
+}
+
 /// Every setting on every page is found by the settings search, and shown
 /// when it is picked.
 #[test]
