@@ -106,6 +106,7 @@
               ./nix/gtk/save-shaders-aside.patch
               ./nix/gtk/popover-outline.patch
               ./nix/gtk/share-styles.patch
+              ./nix/gtk/spaces-let-their-font-go.patch
             ];
             doCheck = false;
           });

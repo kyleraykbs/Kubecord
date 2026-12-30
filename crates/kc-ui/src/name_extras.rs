@@ -346,6 +346,8 @@ impl AppState {
                 "timestamp": "2026-12-28T12:00:00+00:00", "attachments": [], "embeds": [], "mentions": []})));
         }
         store.load_history(id, all);
+        store.apply("CHANNEL_CREATE", &json!({"id": "8800007", "type": 1, "last_message_id": "9100000000000", "recipients": [author(8_800_008, "somebody with rather a long name", 3)]}));
+        store.apply("CHANNEL_CREATE", &json!({"id": "8800009", "type": 1, "last_message_id": "9100000000001", "recipients": [{"id": "8800010", "username": "nobody"}]}));
         if let Some(channel) = store.read(|state| state.channels.get(&id).cloned()) {
             self.open_channel(channel);
         }
@@ -395,6 +397,20 @@ impl AppState {
             }
             crate::steady::wait(500).await;
             check("a click on the tag shows the server", tag.is_some_and(|tag| tag.last_child().is_some_and(|child| child.is::<gtk::Popover>() && child.is_mapped())));
+            // The DM list: the tag beside the name, in a row no taller.
+            app.open_home();
+            crate::steady::wait(900).await;
+            let rows: Vec<(bool, i32)> = crate::rail::descendants(app.channel_box.upcast_ref())
+                .into_iter()
+                .filter(|widget| widget.has_css_class("kc-dm-row") && widget.is_mapped())
+                .map(|row| (find_class(&row, "kc-server-tag").is_some_and(|tag| tag.is_mapped() && tag.width() > 0), row.height()))
+                .collect();
+            if let Ok(path) = std::env::var("KUBECORD_NAMES_DMS") {
+                let _ = crate::app::save_window_png(&app.window, std::path::Path::new(&path));
+            }
+            eprintln!("names: DMs (tag, height) {rows:?}");
+            check("a tag where one is worn, and only there", rows.iter().any(|(tag, _)| *tag) && rows.iter().any(|(tag, _)| !tag));
+            check("all of one height", rows.windows(2).all(|two| two[0].1 == two[1].1));
             let faults = *faults.borrow();
             eprintln!("names: {faults} faults: {}", if faults == 0 { "PASS" } else { "FAULT" });
             app.window.close();

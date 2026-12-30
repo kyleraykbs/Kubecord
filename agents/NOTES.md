@@ -2561,8 +2561,11 @@ time tries again, or measures how long it really took.
   moments, 63 were in Pango's search for a font: `pango_cairo_win32_font_new`
   walks a list of every font of a face, and makes and drops cairo options for
   each. `nix/windows/pango/fonts-found-at-once.patch` looks it up in a table
-  (3000 fonts: 58 to 3.4 µs a search, in Wine). Why his list was long is not
-  known; the memory line in the log now has `fonts=` and `fonts_made=`.
+  (3000 fonts: 58 to 3.4 µs a search, in Wine). The memory line in the log has
+  `fonts=` and `fonts_made=`: 33,000 after three minutes. What grows or shrinks
+  while it is drawn makes a font for each size, and GTK kept a hold on the font
+  of every space it drew (`nix/gtk/spaces-let-their-font-go.patch`, Linux too).
+  With that about 290 stay (Pango keeps the last 256).
 - `leaks.rs` empties a dialog once it is out of the window. One that is only
   out of the way (a profile, while its picture is looked at) carries
   `leaks::COMES_BACK`, or it comes back empty. A check that closes the viewer
@@ -2570,3 +2573,15 @@ time tries again, or measures how long it really took.
 - The list beside the chat is pushed in by a window without room. It is as
   wide as chosen again in the very layout that has room, not from an idle
   handler: that showed it narrow for a frame whenever the window was maximized.
+
+## The crash 0xC00000FF (2026-12-29)
+
+- An animated sticker with a very detailed shape. rlottie leaves its drawing
+  with `longjmp` when a strip of the picture has more edges than it has room
+  for, and was built with `-fno-unwind-tables`, without which Windows cannot
+  follow such a jump. `nix/windows/default.nix` takes the flags out;
+  `draws_a_very_detailed_shape` in `lottie.rs` ended the test program before.
+- Cargo did not link a library built anew: `kc-media/build.rs` now watches
+  `KUBECORD_WINDOWS_PC`.
+- A crash's place in the log is where a call returns to. With the call last in
+  its function that is the start of the *next* one: look one byte before.

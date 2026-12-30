@@ -156,7 +156,11 @@ let
       sed -i 's|^Libs:.*|& -lc++|' $out/lib/pkgconfig/rlottie.pc
     '';
     # Its Windows branches are written for Microsoft's compiler.
+    # And without unwind tables Windows cannot follow the jump (longjmp) out of
+    # drawing a very detailed shape: it ended the program (0xC00000FF).
     postPatch = ''
+      sed -i 's|-fno-asynchronous-unwind-tables||; s|-fno-unwind-tables||' CMakeLists.txt
+      ! grep -n 'unwind' CMakeLists.txt
       sed -i 's|/MT[d]\?||g; s|/EHs-c-||g; s|/GR-||g; s|/W3||g; /add_subdirectory(example)/d' CMakeLists.txt
     '';
     dontFixup = true;
@@ -244,6 +248,7 @@ let
       ../gtk/hover-stays.patch
       ../gtk/popover-outline.patch
       ../gtk/share-styles.patch
+      ../gtk/spaces-let-their-font-go.patch
       ./gtk/tooltip-at-once.patch
       ./gtk/only-what-changed.patch
       ./gtk/drag-where-the-pointer-is.patch

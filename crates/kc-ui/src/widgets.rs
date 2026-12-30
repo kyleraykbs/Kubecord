@@ -551,7 +551,7 @@ pub(crate) fn card_list() -> gtk::ListBox {
 
 /// `name` alone in a card, in the middle of the height that a name over a
 /// caption takes, so cards with and without a status are equally high.
-pub(crate) fn name_alone(name: &gtk::Label) -> gtk::Widget {
+pub(crate) fn name_alone(name: &impl IsA<gtk::Widget>) -> gtk::Widget {
     let two = gtk::Box::new(gtk::Orientation::Vertical, 0);
     for classes in [&["kc-channel-name"][..], &["caption"]] {
         let line = gtk::Label::new(Some(" "));
@@ -705,7 +705,7 @@ pub fn status_line_widget(
 /// so a row never grows for a long status.
 pub fn name_and_status(
     images: &crate::images::ImageCache,
-    name: &gtk::Label,
+    name: &impl IsA<gtk::Widget>,
     line: &kc_state::StatusLine,
     classes: &[&str],
 ) -> gtk::Widget {

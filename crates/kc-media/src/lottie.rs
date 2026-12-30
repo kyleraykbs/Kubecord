@@ -96,6 +96,22 @@ mod tests {
             {"ty":"tr","p":{"a":0,"k":[0,0]},"a":{"a":0,"k":[0,0]},"s":{"a":0,"k":[100,100]},"r":{"a":0,"k":0},"o":{"a":0,"k":100}}
          ]}]}]}"#;
 
+    /// A star of so many points that a strip of it is more than rlottie has
+    /// room for: it jumps back out of its drawing (`longjmp`) and takes
+    /// thinner strips. On Windows that jump once ended the program
+    /// (0xC00000FF), whenever a sticker was this detailed.
+    #[test]
+    fn draws_a_very_detailed_shape() {
+        let star = SQUARE.replace(
+            r#"{"ty":"rc","d":1,"s":{"a":0,"k":[40,40]},"p":{"a":0,"k":[0,0]},"r":{"a":0,"k":0}}"#,
+            r#"{"ty":"sr","sy":1,"d":1,"pt":{"a":0,"k":500},"p":{"a":0,"k":[0,0]},"r":{"a":0,"k":0},"ir":{"a":0,"k":10},"is":{"a":0,"k":0},"or":{"a":0,"k":45},"os":{"a":0,"k":0}}"#,
+        );
+        assert_ne!(star, SQUARE);
+        let mut animation = Animation::from_json(&star, "test-star").expect("loads");
+        let pixels = animation.render(0, 512, 512);
+        assert_eq!(pixels[256 * 512 + 128] >> 24, 0xff, "its middle is filled");
+    }
+
     #[test]
     fn draws_a_lottie_animation() {
         let mut animation = Animation::from_json(SQUARE, "test-square").expect("loads");
