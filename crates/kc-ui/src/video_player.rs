@@ -125,11 +125,29 @@ pub(crate) enum InlineSource {
     Page(String),
 }
 
+/// A video on its way from a message's content to what replaces it.
+pub(crate) struct Leaving {
+    video: crate::video_controls::Player,
+    url: String,
+    size: (i32, i32),
+}
+
+/// Takes the files playing in `row` out of it, before its content goes.
+pub(crate) fn leave(row: &gtk::Widget) -> Vec<Leaving> {
+    let playing = crate::rail::descendants(row).into_iter().filter_map(|widget| widget.downcast::<crate::video_controls::Player>().ok());
+    let playing: Vec<_> = playing.filter(|video| video.has_css_class("kc-inline-video") && video.media_stream().is_some()).collect();
+    let out = playing.into_iter().filter_map(|video| {
+        let frame = video.parent().and_downcast::<gtk::Overlay>()?;
+        let (url, size) = (crate::media_overlay::url_of(frame.upcast_ref())?, (frame.width(), frame.height()));
+        frame.remove_overlay(&video);
+        Some(Leaving { video, url, size })
+    });
+    out.collect()
+}
+
 impl AppState {
     /// Plays a video in its place in the chat, over its poster in `frame`.
-    /// `cover` (the play badge) hides while it plays. The player's controls
-    /// show on hover, with a pop-out button that moves the playing video to a
-    /// window of its own.
+    /// `cover` (the play badge) hides while it plays.
     pub(crate) fn play_inline(
         self: &Rc<Self>,
         frame: &gtk::Overlay,
@@ -199,20 +217,6 @@ impl AppState {
                 };
                 stream.connect_prepared_notify(loaded.clone());
                 stream.connect_error_notify(loaded);
-                let (over, ring) = (frame.downgrade(), Rc::new(RefCell::new(None::<gtk::Widget>)));
-                stream.connect_short(move |short| {
-                    let Some(frame) = over.upgrade() else { return };
-                    if let Some(ring) = ring.take() {
-                        frame.remove_overlay(&ring);
-                    }
-                    if short {
-                        let loader = crate::widgets::loader(48);
-                        loader.add_css_class("kc-loader-over");
-                        loader.set_can_target(false);
-                        frame.add_overlay(&loader);
-                        ring.replace(Some(loader.upcast()));
-                    }
-                });
                 app.show_inline_stream(&frame, cover.clone(), stream, link.clone(), page);
             };
             move |uris: Vec<String>| crate::platform::when_media_ready(move || start(uris))
@@ -268,9 +272,9 @@ impl AppState {
         }
     }
 
-    /// Puts a playing stream over `frame`'s poster, with a pop-out button
-    /// revealed on hover. `page`: `link` is a website's page, which opens in
-    /// the browser if the video does not even start.
+    /// Puts a playing stream over `frame`'s poster. `page`: `link` is a
+    /// website's page, which opens in the browser if the video does not even
+    /// start.
     fn show_inline_stream(
         self: &Rc<Self>,
         frame: &gtk::Overlay,
@@ -280,103 +284,149 @@ impl AppState {
         page: bool,
     ) {
         let video = crate::video_controls::Player::new();
+        video.set_media_stream(Some(&stream));
+        self.seat_inline(frame, cover, &video, &link, (frame.width(), frame.height()));
+        let app = Rc::downgrade(self);
+        stream.connect_error_notify(move |stream| {
+            let (Some(error), Some(app)) = (stream.error(), app.upgrade()) else { return };
+            if page && stream.timestamp() == 0 {
+                app.tell(&format!("Could not play this here ({}): opening it in your browser", error.message()), 6);
+                return open_uri(Some(app.window.upcast_ref()), &link);
+            }
+            app.tell(&format!("Could not play the video: {}", error.message()), 6);
+        });
+        stream.play();
+    }
+
+    /// Puts `video`, playing or not, in its place in the chat: over the poster
+    /// in `frame`, which is of `size`. With its controls come buttons that
+    /// take it into the viewer and into a window, where it carries on.
+    fn seat_inline(
+        self: &Rc<Self>,
+        frame: &gtk::Overlay,
+        cover: Vec<gtk::Widget>,
+        video: &crate::video_controls::Player,
+        link: &str,
+        size: (i32, i32),
+    ) {
+        frame.add_css_class("kc-inline-playing");
+        for widget in &cover {
+            widget.set_visible(false);
+        }
         video.set_halign(gtk::Align::Fill);
         video.set_valign(gtk::Align::Fill);
         video.add_css_class("kc-inline-video");
-        video.set_media_stream(Some(&stream));
-        frame.add_overlay(&video);
-
-        let pop = icon_button("window-new-symbolic", "Pop Out");
-        pop.add_css_class("osd");
-        pop.add_css_class("circular");
-        pop.set_halign(gtk::Align::End);
-        pop.set_valign(gtk::Align::Start);
-        pop.set_margin_top(6);
-        pop.set_margin_end(6);
-        pop.set_visible(false);
-        frame.add_overlay(&pop);
-        let hover = gtk::EventControllerMotion::new();
-        let shown = pop.downgrade();
-        hover.connect_enter(move |_, _, _| {
-            if let Some(pop) = shown.upgrade() {
-                pop.set_visible(true);
-            }
-        });
-        let shown = pop.downgrade();
-        hover.connect_leave(move |_| {
-            if let Some(pop) = shown.upgrade() {
-                pop.set_visible(false);
-            }
-        });
-        frame.add_controller(hover.clone());
-
-        // Back to the poster: popped out (`keep`: the video widget moves on,
-        // still playing), or the stream failed.
-        let close = {
-            let frame = frame.downgrade();
-            let video = video.downgrade();
-            let pop = pop.downgrade();
-            let hover = hover.downgrade();
-            move |keep: bool| {
-                let Some(frame) = frame.upgrade() else {
-                    return;
-                };
-                if let Some(video) = video.upgrade()
-                    && video.parent().as_ref() == Some(frame.upcast_ref())
-                {
-                    if !keep {
-                        video.set_media_stream(gtk::MediaStream::NONE);
-                    }
-                    frame.remove_overlay(&video);
+        video.fit_controls(Some(size));
+        frame.add_overlay(video);
+        // The video holds the buttons: nothing of theirs may hold the video.
+        let (seat, moving) = (frame.downgrade(), video.downgrade());
+        let take = {
+            let cover: Vec<glib::WeakRef<gtk::Widget>> = cover.iter().map(|widget| widget.downgrade()).collect();
+            Rc::new(move || {
+                let (frame, video) = (seat.upgrade()?, moving.upgrade()?);
+                if video.parent().as_ref() != Some(frame.upcast_ref()) {
+                    return None;
                 }
-                if let Some(pop) = pop.upgrade() {
-                    frame.remove_overlay(&pop);
-                }
-                if let Some(hover) = hover.upgrade() {
-                    crate::widgets::remove_controller_later(&frame, &hover);
-                }
+                frame.remove_overlay(&video);
                 frame.remove_css_class("kc-inline-playing");
-                for widget in &cover {
+                for widget in cover.iter().filter_map(|widget| widget.upgrade()) {
                     widget.set_visible(true);
                 }
+                Some((frame, video))
+            })
+        };
+
+        let buttons = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        buttons.add_css_class("kc-web-video-buttons");
+        let button = |icon: &str, tip: &str| {
+            let button = icon_button(icon, tip);
+            button.add_css_class("circular");
+            buttons.append(&button);
+            button
+        };
+        if crate::media_overlay::is_item(frame.upcast_ref()) {
+            let (app, take, link) = (Rc::downgrade(self), take.clone(), link.to_owned());
+            button("system-search-symbolic", "View Larger").connect_clicked(move |_| {
+                if let Some(app) = app.upgrade()
+                    && let Some((frame, video)) = take()
+                    && !app.open_media_overlay_with(frame.upcast_ref(), Some(video.clone()))
+                {
+                    app.pop_out_chat_video(video, &link);
+                }
+            });
+        }
+        let pop = {
+            // The same widget moves, controls and all: a new one would set
+            // its seek bar up afresh and seek the stream while doing it.
+            let (app, take, link) = (Rc::downgrade(self), take.clone(), link.to_owned());
+            move || {
+                let (_, video) = take()?;
+                app.upgrade()?.pop_out_chat_video(video.clone(), &link);
+                Some(video)
             }
         };
-        let close = Rc::new(close);
-
+        let out = pop.clone();
+        button("window-new-symbolic", "Pop Out").connect_clicked(move |_| {
+            out();
+        });
+        video.set_corner(Some(buttons.upcast_ref()));
         // Full screen: in its own window, which stays after.
-        let (app, closer, moving, target) = (Rc::downgrade(self), close.clone(), video.downgrade(), link.clone());
         video.on_full_screen(move || {
-            if let (Some(app), Some(video)) = (app.upgrade(), moving.upgrade()) {
-                closer(true);
-                app.pop_out_chat_video(video.clone(), &target);
+            if let Some(video) = pop() {
                 video.fill_screen();
             }
         });
 
-        let app = self.clone();
-        let closer = close.clone();
-        let moving = video.clone();
-        let target = link.clone();
-        pop.connect_clicked(move |_| {
-            // The same widget moves, controls and all: a new one would set
-            // its seek bar up afresh and seek the stream while doing it.
-            closer(true);
-            app.pop_out_chat_video(moving.clone(), &link);
-        });
-
-        let app = self.clone();
-        let closer = close.clone();
+        let Some(stream) = video.media_stream() else { return };
+        // It failed: the poster is back.
         stream.connect_error_notify(move |stream| {
-            if let Some(error) = stream.error() {
-                closer(false);
-                if page && stream.timestamp() == 0 {
-                    app.tell(&format!("Could not play this here ({}): opening it in your browser", error.message()), 6);
-                    return open_uri(Some(app.window.upcast_ref()), &target);
-                }
-                app.tell(&format!("Could not play the video: {}", error.message()), 6);
+            if stream.error().is_some()
+                && let Some((_, video)) = take()
+            {
+                video.set_media_stream(gtk::MediaStream::NONE);
             }
         });
-        stream.play();
+        if let Some(stream) = stream.downcast_ref::<crate::media_stream::UriStream>() {
+            let (over, ring) = (frame.downgrade(), RefCell::new(None::<gtk::Widget>));
+            stream.connect_short(move |short| {
+                let Some(frame) = over.upgrade() else { return };
+                if let Some(ring) = ring.take() {
+                    frame.remove_overlay(&ring);
+                }
+                if short && frame.has_css_class("kc-inline-playing") {
+                    let loader = crate::widgets::loader(48);
+                    loader.add_css_class("kc-loader-over");
+                    loader.set_can_target(false);
+                    frame.add_overlay(&loader);
+                    ring.replace(Some(loader.upcast()));
+                }
+            });
+        }
+    }
+
+    /// Puts videos taken out of `row` by [`leave`] into its new content,
+    /// where they carry on; one that is not there any more stops.
+    pub(crate) fn enter_inline(self: &Rc<Self>, videos: Vec<Leaving>, row: &gtk::Widget) {
+        for Leaving { video, url, size } in videos {
+            let frame = crate::rail::descendants(row)
+                .into_iter()
+                .filter(|widget| crate::media_overlay::shows(widget, &url))
+                .filter_map(|widget| widget.downcast::<gtk::Overlay>().ok())
+                .find(|frame| !frame.has_css_class("kc-inline-playing"));
+            let Some(frame) = frame else {
+                video.set_media_stream(gtk::MediaStream::NONE);
+                continue;
+            };
+            let mut cover = Vec::new();
+            let mut child = frame.first_child();
+            while let Some(widget) = child {
+                child = widget.next_sibling();
+                if widget.has_css_class("kc-play-badge") {
+                    cover.push(widget);
+                }
+            }
+            self.seat_inline(&frame, cover, &video, &url, size);
+        }
     }
 
     /// A window for a video taken out of the chat, carrying on from where
@@ -385,6 +435,8 @@ impl AppState {
         video.set_hexpand(true);
         video.set_vexpand(true);
         video.remove_css_class("kc-inline-video");
+        video.fit_controls(None);
+        video.set_corner(None);
         let Some(stream) = video.media_stream() else {
             return;
         };

@@ -1517,10 +1517,12 @@ crate::scroll_watch::watch(&self.messages_scroll);
         entry.row.set_child(gtk::Widget::NONE);
         // A website's video playing in it carries on in the new content.
         let video = crate::web_video::leave(row.upcast_ref());
+        let files = crate::video_player::leave(row.upcast_ref());
         row.set_child(content.as_ref());
         if let Some(video) = video {
             crate::web_video::enter(video, row.upcast_ref());
         }
+        self.enter_inline(files, row.upcast_ref());
         // Its toolbar stays with it.
         {
             let mut hover = self.hover.borrow_mut();

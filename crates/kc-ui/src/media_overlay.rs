@@ -100,6 +100,22 @@ pub(crate) fn mark_owner(body: &impl IsA<gtk::Widget>, owner: MediaOwner) {
     }
 }
 
+/// Whether `frame` can be opened in the viewer.
+pub(crate) fn is_item(frame: &gtk::Widget) -> bool {
+    item_of(frame).is_some()
+}
+
+/// What `frame` shows.
+pub(crate) fn url_of(frame: &gtk::Widget) -> Option<String> {
+    item_of(frame).map(|item| item.url.clone())
+}
+
+/// Whether `frame` shows the media at `url`. What follows the `?` is only
+/// the link's signature, which an edited message has anew.
+pub(crate) fn shows(frame: &gtk::Widget, url: &str) -> bool {
+    item_of(frame).is_some_and(|item| item.url.split('?').next() == url.split('?').next())
+}
+
 fn item_of(widget: &gtk::Widget) -> Option<Rc<MediaItem>> {
     // SAFETY: see `mark_item`.
     unsafe {
@@ -192,6 +208,8 @@ struct MediaOverlay {
     fade: RefCell<Option<adw::TimedAnimation>>,
     /// Done once it closes.
     after: RefCell<Option<Box<dyn FnOnce()>>>,
+    /// A video that comes from the chat, for the first item.
+    arriving: RefCell<Option<crate::video_controls::Player>>,
 }
 
 impl AppState {
@@ -204,6 +222,11 @@ impl AppState {
     /// with the rest of its message's media a Left/Right away. False when
     /// `frame` is not marked or the window has no room for it.
     pub(crate) fn open_media_overlay(self: &Rc<Self>, frame: &gtk::Widget) -> bool {
+        self.open_media_overlay_with(frame, None)
+    }
+
+    /// The same, with `video` (out of its place in the chat) carrying on in it.
+    pub(crate) fn open_media_overlay_with(self: &Rc<Self>, frame: &gtk::Widget, video: Option<crate::video_controls::Player>) -> bool {
         let Some(clicked) = item_of(frame) else {
             return false;
         };
@@ -239,7 +262,7 @@ impl AppState {
             index = 0;
         }
 
-        self.present_overlay(page, items, index, owner.as_deref(), None);
+        self.present_overlay(page, items, index, owner.as_deref(), video, None);
         true
     }
 
@@ -249,7 +272,7 @@ impl AppState {
         let Some(page) = self.window.content().and_downcast::<gtk::Overlay>() else {
             return false;
         };
-        self.present_overlay(page, vec![Rc::new(item)], 0, None, Some(Box::new(after)));
+        self.present_overlay(page, vec![Rc::new(item)], 0, None, None, Some(Box::new(after)));
         true
     }
 
@@ -259,11 +282,13 @@ impl AppState {
         items: Vec<Rc<MediaItem>>,
         index: usize,
         owner: Option<&MediaOwner>,
+        video: Option<crate::video_controls::Player>,
         after: Option<Box<dyn FnOnce()>>,
     ) {
         close_now();
         let overlay = MediaOverlay::build(self, page, items, owner);
         overlay.after.replace(after);
+        overlay.arriving.replace(video);
         OPEN.with_borrow_mut(|open| *open = Some(overlay.clone()));
         overlay.show(index);
         overlay.appear();
@@ -409,6 +434,7 @@ impl MediaOverlay {
             linger: RefCell::new(None),
             fade: RefCell::new(None),
             after: RefCell::new(None),
+            arriving: RefCell::new(None),
         });
 
         let weak = Rc::downgrade(&overlay);
@@ -662,7 +688,11 @@ impl MediaOverlay {
         let spinner = crate::widgets::loader(48);
         frame.add_overlay(&spinner);
 
-        let video = crate::video_controls::Player::new();
+        let arrived = self.arriving.take();
+        let video = arrived.clone().unwrap_or_default();
+        video.remove_css_class("kc-inline-video");
+        video.fit_controls(None);
+        video.set_corner(None);
         video.set_halign(gtk::Align::Fill);
         video.set_valign(gtk::Align::Fill);
         frame.add_overlay(&video);
@@ -713,6 +743,25 @@ impl MediaOverlay {
             glib::ControlFlow::Continue
         });
 
+        if let Some(stream) = arrived.and_then(|video| video.media_stream()) {
+            // It has all it needs already, or shows that it waits.
+            spinner.set_visible(!stream.is_prepared() && stream.error().is_none());
+            if let Some(stream) = stream.downcast_ref::<crate::media_stream::UriStream>() {
+                let shown = spinner.downgrade();
+                stream.connect_short(move |short| {
+                    if let Some(spinner) = shown.upgrade() {
+                        spinner.set_visible(short);
+                    }
+                });
+            }
+            let shown = spinner.downgrade();
+            stream.connect_prepared_notify(move |_| {
+                if let Some(spinner) = shown.upgrade() {
+                    spinner.set_visible(false);
+                }
+            });
+            return Stage::Video { frame, video };
+        }
         let (url, app, player) = (item.url.clone(), app.clone(), video.downgrade());
         crate::platform::when_media_ready(move || {
             let Some(video) = player.upgrade() else {

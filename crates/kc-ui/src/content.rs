@@ -1719,11 +1719,13 @@ impl AppState {
                 if hidden.get() {
                     return;
                 }
-                // Over the window, as on Discord, when so set. A video in a
-                // mosaic always: its tile has no room for the controls.
-                let small_video = tile.is_some() && matches!(action, OnClick::Inline(_));
+                // Over the window, as on Discord, when so set. A video plays
+                // where it is, and its buttons take it there; only a small
+                // tile of a mosaic has no room for the controls.
+                let video = matches!(action, OnClick::Inline(_));
+                let small = tile.is_some_and(|(width, height)| width < 260 || height < 150);
                 if in_window
-                    && (app.media_in_window() || small_video)
+                    && (if video { small } else { app.media_in_window() })
                     && let Some(frame) = frame.upgrade()
                     && app.open_media_overlay(frame.upcast_ref())
                 {

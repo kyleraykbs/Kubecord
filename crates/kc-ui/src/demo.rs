@@ -966,9 +966,15 @@ impl AppState {
                     if link.starts_with("file://") {
                         linked["content"] = json!("");
                         linked["embeds"] = json!([]);
+                        // `tall.mp4` and `small.mp4` are what they say.
+                        let (width, height) = match link.rsplit('/').next() {
+                            Some("tall.mp4") => (720, 1280),
+                            Some("small.mp4") => (320, 180),
+                            _ => (1280, 720),
+                        };
                         linked["attachments"] = json!([{
                             "id": "901", "filename": "clip.mp4", "size": 300000, "url": link, "proxy_url": "",
-                            "content_type": "video/mp4", "width": 1280, "height": 720
+                            "content_type": "video/mp4", "width": width, "height": height
                         }]);
                     }
                     store.apply("MESSAGE_CREATE", &linked);
@@ -1033,6 +1039,9 @@ impl AppState {
                             "hover" => {
                                 #[cfg(any(windows, feature = "activities"))]
                                 crate::web_video::demo_hover();
+                                for player in descendants::<crate::video_controls::Player>(&window) {
+                                    player.hover();
+                                }
                             }
                             #[cfg(any(windows, feature = "activities"))]
                             "run" => match with.strip_prefix('@').map(std::fs::read_to_string) {
@@ -1040,6 +1049,11 @@ impl AppState {
                                 Some(Err(error)) => eprintln!("demo: {with}: {error}"),
                                 None => crate::web_video::demo_run(with),
                             },
+                            "fill" => {
+                                for player in descendants::<crate::video_controls::Player>(&window) {
+                                    player.fill_screen();
+                                }
+                            }
                             "channel" => {
                                 let other = store.read(|state| {
                                     state

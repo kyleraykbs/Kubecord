@@ -202,6 +202,8 @@ pub struct Parts {
     extras: gtk::Box,
     full: gtk::Button,
     volume: gtk::Scale,
+    /// Buttons of whoever uses the player, at the top.
+    corner: gtk::Revealer,
 }
 
 mod imp {
@@ -224,6 +226,8 @@ mod imp {
         pub hands_off: Cell<bool>,
         pub full_screen: RefCell<Option<Rc<dyn Fn()>>>,
         pub fills_screen: Cell<bool>,
+        /// How wide and high its place is, where that is little.
+        pub room: Cell<Option<(i32, i32)>>,
     }
 
     #[glib::object_subclass]
@@ -338,10 +342,18 @@ fn build(player: &Player) -> Parts {
     side.set_valign(gtk::Align::Center);
     side.set_margin_end(8);
 
+    let corner = gtk::Revealer::new();
+    corner.set_transition_type(gtk::RevealerTransitionType::Crossfade);
+    corner.set_halign(gtk::Align::End);
+    corner.set_valign(gtk::Align::Start);
+    corner.set_margin_top(6);
+    corner.set_margin_end(6);
+
     let overlay = gtk::Overlay::new();
     overlay.set_child(Some(&picture));
     overlay.add_overlay(&bar);
     overlay.add_overlay(&side);
+    overlay.add_overlay(&corner);
 
     // A click on the picture plays, pauses or replays.
     let click = gtk::GestureClick::new();
@@ -456,7 +468,7 @@ fn build(player: &Player) -> Parts {
     });
     seek.add_controller(held);
 
-    Parts { picture, overlay, bar, side, play, position, seek, length, mute, extras, full, volume }
+    Parts { picture, overlay, bar, side, play, position, seek, length, mute, extras, full, volume, corner }
 }
 
 impl imp::Player {
@@ -485,7 +497,9 @@ impl imp::Player {
         // Nothing to go to and no end: it is live.
         let live = stream.is_prepared() && duration == 0 && !stream.is_seekable();
         parts.length.set_label(&if live { "LIVE".to_owned() } else { clock(duration) });
-        parts.position.set_visible(!live);
+        let (width, height) = self.room.get().unwrap_or((i32::MAX, i32::MAX));
+        parts.position.set_visible(!live && width >= 300);
+        parts.length.set_visible(width >= 300);
         if !self.seeking.get() {
             parts.seek.set_value(stream.timestamp() as f64);
             self.position_label(stream.timestamp());
@@ -501,8 +515,8 @@ impl imp::Player {
         }
         // A prepared stream with no sound has nothing to turn up.
         let sound = !stream.is_prepared() || stream.has_audio();
-        parts.mute.set_visible(sound);
-        parts.side.set_visible(sound);
+        parts.mute.set_visible(sound && width >= 230);
+        parts.side.set_visible(sound && height >= 270);
     }
 }
 
@@ -602,6 +616,7 @@ impl Player {
         let parts = self.imp().parts();
         parts.bar.set_reveal_child(shown);
         parts.side.set_reveal_child(shown);
+        parts.corner.set_reveal_child(shown);
         // Hidden only where it rests on the running video.
         let rests = !shown && self.imp().hovered.get() && !self.imp().hands_off.get();
         parts.picture.set_cursor_from_name(Some(if rests { "none" } else { "pointer" }));
@@ -653,6 +668,18 @@ impl Player {
         } else {
             self.poke();
         }
+    }
+
+    /// Leaves out of the controls what a place this wide and high has no room
+    /// for; the seek bar and the full screen button stay. `None`: all of it.
+    pub(crate) fn fit_controls(&self, room: Option<(i32, i32)>) {
+        self.imp().room.set(room);
+        self.imp().sync();
+    }
+
+    /// `buttons` show at the top with the controls, instead of those before.
+    pub(crate) fn set_corner(&self, buttons: Option<&gtk::Widget>) {
+        self.imp().parts().corner.set_child(buttons);
     }
 
     /// Adds a control ahead of the full screen button.
