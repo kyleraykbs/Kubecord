@@ -1076,7 +1076,9 @@ impl AppState {
             let known = old.remove(&what);
             let cascades = known.is_none() && self.guild_rows_left.get() && at < on_screen;
             let mut looks = looks;
-            if self.guild_rows_left.get() && known.as_ref().is_none_or(|known| known.looks != looks) {
+            // Also in a list that is whole: a category of a hundred that
+            // unfolds, or a change to every row, held the window for 300 ms.
+            if known.as_ref().is_none_or(|known| known.looks != looks) {
                 let most = crate::frame_share::each_frame(if cascades { ROWS_LEAST } else { ROWS_MOST });
                 if made >= most || (made >= crate::frame_share::each_frame(ROWS_LEAST) && turn.is_over()) {
                     left_out = true;

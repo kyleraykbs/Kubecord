@@ -21,6 +21,8 @@ mod imp {
     pub struct Fitted {
         pub(super) child: RefCell<Option<gtk::Widget>>,
         pub(super) size: Cell<(i32, i32)>,
+        /// Never smaller, and says so.
+        pub(super) still: Cell<bool>,
     }
 
     #[glib::object_subclass]
@@ -50,11 +52,15 @@ mod imp {
 
     impl WidgetImpl for Fitted {
         fn request_mode(&self) -> gtk::SizeRequestMode {
-            gtk::SizeRequestMode::HeightForWidth
+            if self.still.get() { gtk::SizeRequestMode::ConstantSize } else { gtk::SizeRequestMode::HeightForWidth }
         }
 
         fn measure(&self, orientation: gtk::Orientation, for_size: i32) -> (i32, i32, i32, i32) {
             let (width, height) = self.size.get();
+            if self.still.get() {
+                let size = if orientation == gtk::Orientation::Horizontal { width } else { height };
+                return (size, size, -1, -1);
+            }
             if orientation == gtk::Orientation::Horizontal {
                 return (LEAST.min(width), width, -1, -1);
             }
@@ -93,6 +99,15 @@ impl Fitted {
         child.set_parent(&this);
         this.imp().child.replace(Some(child.clone().upcast()));
         this.set_size(size);
+        this
+    }
+
+    /// `child` at `size`, whatever the room: beside a text that wraps, which
+    /// is measured many times over next to anything whose size may change
+    /// (`widgets::dear_text`).
+    pub(crate) fn still(child: &impl IsA<gtk::Widget>, size: (i32, i32)) -> Self {
+        let this = Self::new(child, size);
+        this.imp().still.set(true);
         this
     }
 

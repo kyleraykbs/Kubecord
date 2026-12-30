@@ -57,6 +57,9 @@ pub(crate) struct Hover {
 const TOOLBAR_GRACE: std::time::Duration = std::time::Duration::from_millis(150);
 
 /// The rows currently in the message list, oldest first.
+/// How long the rows of a channel just opened may stay out of sight.
+const FILLING_AT_MOST: std::time::Duration = std::time::Duration::from_millis(300);
+
 /// How many messages stay loaded below the place a channel is opened at.
 const ROWS_BELOW_PLACE: usize = 20;
 
@@ -82,6 +85,10 @@ pub(crate) struct ChatView {
     pub(crate) ahead: bool,
     /// Messages of the open channel are on their way (the spinner).
     history_loading: bool,
+    /// Since when a channel just opened has less than a view of rows. They
+    /// are not shown until they fill it: one after another, one could watch
+    /// them come.
+    filling: Option<std::time::Instant>,
     /// Bumped whenever the list is rebuilt: a build of older rows under
     /// way for the list before stops.
     list_epoch: u64,
@@ -137,6 +144,13 @@ impl RowCost {
     fn opening(self) -> std::time::Duration {
         let interval = crate::frame_share::interval().as_micros() as f64;
         std::time::Duration::from_micros((interval * 0.5 / self.0).clamp(500.0, 5_000.0) as u64)
+    }
+
+    /// The same while the rows are not shown yet ([`ChatView::filling`]):
+    /// only the spinner moves, so a frame of 60 Hz will do on any screen, and
+    /// the view is full sooner.
+    fn filling(self) -> std::time::Duration {
+        std::time::Duration::from_micros((16_667.0 * 0.6 / self.0).clamp(1_000.0, 6_000.0) as u64)
     }
 
     /// Rows that took `built` to build cost `whole` once laid out. Dearer
@@ -961,11 +975,43 @@ impl AppState {
         }
         self.update_present();
         self.sync_new_bar();
+        self.hide_until_full(unbuilt);
         if unbuilt {
             self.build_older(channel_id, INITIAL_ROWS.saturating_sub(built), false);
         } else {
             self.fill_view(channel_id);
         }
+    }
+
+    /// Keeps the rows of a channel just opened out of sight, with the spinner
+    /// in their place, until they fill the view, or shows them.
+    fn hide_until_full(self: &Rc<Self>, hide: bool) {
+        let since = hide.then(std::time::Instant::now);
+        self.chat.borrow_mut().filling = since;
+        self.messages_column.set_opacity(if hide { 0.0 } else { 1.0 });
+        self.sync_history_spinner();
+        if !hide {
+            return;
+        }
+        // However slow the computer is: what there is, is shown by then.
+        let app = Rc::downgrade(self);
+        glib::timeout_add_local_once(FILLING_AT_MOST, move || {
+            if let Some(app) = app.upgrade()
+                && app.chat.borrow().filling == since
+            {
+                app.view_is_full();
+            }
+        });
+    }
+
+    /// Shows the rows [`Self::hide_until_full`] hid.
+    fn view_is_full(self: &Rc<Self>) {
+        let Some(since) = self.chat.borrow_mut().filling.take() else {
+            return;
+        };
+        tracing::info!(took = ?since.elapsed(), rows = self.messages_shown(), "a view of messages was filled");
+        self.messages_column.set_opacity(1.0);
+        self.sync_history_spinner();
     }
 
     /// Asks for older messages at once when those there leave a part of the
@@ -1649,7 +1695,13 @@ impl AppState {
             }
             // Nothing to scroll yet: what is missing is missing on screen.
             let adjustment = app.messages_scroll.vadjustment();
-            let budget = if adjustment.upper() <= adjustment.page_size() + 1.0 {
+            let full = adjustment.page_size() > 1.0 && adjustment.upper() > adjustment.page_size() + 1.0;
+            if full {
+                app.view_is_full();
+            }
+            let budget = if app.chat.borrow().filling.is_some() {
+                ROW_COST.get().filling()
+            } else if !full {
                 ROW_COST.get().opening()
             } else {
                 ROW_COST.get().budget(clock.refresh_info(clock.frame_time()).0)
@@ -1673,6 +1725,8 @@ impl AppState {
                 return glib::ControlFlow::Continue;
             }
             app.chat.borrow_mut().building_older = false;
+            // All there are, though they may not fill it.
+            app.view_is_full();
             app.update_present();
             // A quick scroll may be near the top again already; nothing
             // else would ask (only when rows did go in: an empty page asks
@@ -1813,7 +1867,8 @@ impl AppState {
         let at_top = adjustment.value() < 60.0 && !self.chat.borrow().ahead;
         let (loading, over_messages) = {
             let chat = self.chat.borrow();
-            (chat.history_loading, !chat.rows.is_empty())
+            let filling = chat.filling.is_some();
+            (chat.history_loading || filling, !chat.rows.is_empty() && !filling)
         };
         // An empty chat may have no size yet, to be near the top of.
         let show = loading && (at_top || !over_messages);

@@ -207,14 +207,17 @@ impl AppState {
         let camera_dropdown = gtk::DropDown::from_strings(&["Ask Every Time"]);
         // Pages are built when first shown, not all when Settings opens:
         // each starts as an empty placeholder.
-        let build: Rc<dyn Fn(&str) -> gtk::Box> = {
+        // `true`: its sections go in one a frame, after the first two.
+        let rest: Rc<RefCell<std::collections::VecDeque<(gtk::Box, gtk::Widget)>>> = Rc::default();
+        let build: Rc<dyn Fn(&str, bool) -> gtk::Box> = {
+            let rest = rest.clone();
             let app = self.clone();
             let dialog = dialog.clone();
             let panel = panel.clone();
             let camera_frame = camera_frame.clone();
             let screen_frame = screen_frame.clone();
             let camera_dropdown = camera_dropdown.clone();
-            Rc::new(move |name: &str| {
+            Rc::new(move |name: &str, gradual: bool| {
                 let content = match name {
                     "account" => app.account_page(&dialog),
                     "privacy" => app.privacy_page(),
@@ -254,30 +257,67 @@ impl AppState {
                 {
                     page.append(&page_banner(here, from));
                 }
+                refresh_declared_marks(&app.capture.borrow());
+                if gradual {
+                    let sections: Vec<gtk::Widget> =
+                        std::iter::successors(content.first_child(), |section| section.next_sibling()).skip(2).collect();
+                    let first = rest.borrow().is_empty();
+                    for section in sections {
+                        content.remove(&section);
+                        rest.borrow_mut().push_back((content.clone(), section));
+                    }
+                    if first && !rest.borrow().is_empty() {
+                        let rest = rest.clone();
+                        page.add_tick_callback(move |_, _| {
+                            let next = rest.borrow_mut().pop_front();
+                            match next {
+                                Some((content, section)) => content.append(&section),
+                                None => return glib::ControlFlow::Break,
+                            }
+                            glib::ControlFlow::Continue
+                        });
+                    }
+                }
                 let scroll = page_scroll(&content);
                 scroll.set_vexpand(true);
                 page.append(&scroll);
-                refresh_declared_marks(&app.capture.borrow());
                 page
             })
         };
         let built: Rc<RefCell<std::collections::HashSet<String>>> = Rc::default();
         for (name, _, _) in PAGES {
-            pages.add_named(&gtk::Box::new(gtk::Orientation::Vertical, 0), Some(name));
+            // Seen until the page is there; it shows only after a moment.
+            let placeholder = gtk::Box::new(gtk::Orientation::Vertical, 0);
+            let loader = crate::widgets::loader(48);
+            loader.set_vexpand(true);
+            loader.set_valign(gtk::Align::Center);
+            placeholder.append(&loader);
+            pages.add_named(&placeholder, Some(name));
         }
         // Also for the search, which reads what is on them: building one must
         // send nothing and start nothing.
-        let ensure_page: Rc<dyn Fn(&str)> = {
-            let pages = pages.clone();
-            Rc::new(move |name: &str| {
+        let make_page: Rc<dyn Fn(&str, bool)> = {
+            let (pages, built) = (pages.clone(), built.clone());
+            Rc::new(move |name: &str, gradual: bool| {
+                if !gradual {
+                    // Whole, now: also one that is still filling.
+                    let left = rest.take();
+                    for (content, section) in left {
+                        content.append(&section);
+                    }
+                }
                 if !built.borrow_mut().insert(name.to_owned()) {
                     return;
                 }
                 if let Some(placeholder) = pages.child_by_name(name) {
                     pages.remove(&placeholder);
                 }
-                pages.add_named(&build(name), Some(name));
+                pages.add_named(&build(name, gradual), Some(name));
             })
+        };
+        let ensure_page: Rc<dyn Fn(&str)> = {
+            let make_page = make_page.clone();
+            Rc::new(move |name: &str| make_page(name, false))
         };
 
         let content_view = adw::ToolbarView::new();
@@ -371,8 +411,19 @@ impl AppState {
             let Some((name, title, _)) = PAGES.get(row.index() as usize) else {
                 return;
             };
-            ensure_page(name);
+            // The click is seen first, whatever the page takes to make: it is
+            // made in the frame after, if it is still the one wanted.
             pages.set_visible_child_name(name);
+            if !built.borrow().contains(*name) {
+                let (pages_then, make_page) = (pages.downgrade(), make_page.clone());
+                crate::widgets::after_next_paint(&pages, move || {
+                    let Some(pages) = pages_then.upgrade() else { return };
+                    if pages.visible_child_name().as_deref() == Some(*name) {
+                        crate::stalls::step("settings page", || make_page(name, true));
+                        pages.set_visible_child_name(name);
+                    }
+                });
+            }
             content_page.set_title(title);
             if let Some(split) = target_split.upgrade() {
                 split.set_show_content(true);

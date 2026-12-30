@@ -238,6 +238,18 @@ fn a_channel_is_where_it_was_left_even_unloaded() {
     demo("left-places", 60, &[]);
 }
 
+/// Forums with long posts: every row comes, and no text is laid out over and over.
+#[test]
+fn forums_come_a_few_posts_a_frame() {
+    demo("forums", 60, &[]);
+}
+
+/// The lists beside a chat are as wide in every layout, whatever becomes of the window.
+#[test]
+fn the_lists_stay_as_wide_when_the_window_is_maximized() {
+    demo("sidebar-steady", 60, &[]);
+}
+
 /// A video whose channel was left, or whose viewer was closed, is over.
 #[test]
 fn a_video_ends_with_what_showed_it() {

@@ -19,7 +19,6 @@ use crate::shell::AppState;
 
 const GUILD: u64 = 70_000_000;
 const CATEGORIES: u64 = 10;
-const EACH: u64 = 20;
 const PEOPLE: std::ops::Range<u64> = 71_000_000..71_000_012;
 
 /// The category's id; its channels follow it. The last three are for calls.
@@ -61,7 +60,9 @@ fn rows(list: &gtk::Box) -> Vec<gtk::Widget> {
 }
 
 impl AppState {
-    pub(crate) fn demo_channel_list(self: &Rc<Self>, store: &kc_state::Store) {
+    /// `each`: how many channels a category has (95 at most).
+    #[allow(non_snake_case)]
+    pub(crate) fn demo_channel_list(self: &Rc<Self>, store: &kc_state::Store, EACH: u64) {
         let channel = |id: u64, kind: u8, name: String, parent: Option<u64>, position: u64| {
             json!({"id": id.to_string(), "type": kind, "name": name, "position": position,
                 "parent_id": parent.map(|id| id.to_string()), "guild_id": GUILD.to_string(), "permission_overwrites": []})
@@ -76,7 +77,7 @@ impl AppState {
             }
         }
         let user = |id: u64| json!({"id": id.to_string(), "username": format!("person{}", id - PEOPLE.start)});
-        let call = |n: u64| (category(n % CATEGORIES) + EACH).to_string();
+        let call = move |n: u64| (category(n % CATEGORIES) + EACH).to_string();
         store.apply(
             "GUILD_CREATE",
             &json!({"id": GUILD.to_string(), "name": "A large server", "owner_id": "1", "channels": channels,

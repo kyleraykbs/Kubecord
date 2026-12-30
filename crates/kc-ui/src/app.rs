@@ -291,6 +291,7 @@ pub fn run() -> glib::ExitCode {
             });
         }
         if let Ok(mode) = std::env::var("KUBECORD_DEMO") {
+            crate::widgets::dear_text::watch();
             let app_state = state.clone();
             glib::timeout_add_local_once(Duration::from_millis(1000), move || {
                 app_state.show_demo(&mode);

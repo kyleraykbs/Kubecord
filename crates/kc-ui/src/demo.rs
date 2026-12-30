@@ -3533,6 +3533,8 @@ impl AppState {
                 self.open_channel(general.clone());
                 self.demo_menu_holds(Snowflake::new(GENERAL));
             }
+            "forums" => self.demo_forums(&store, GUILD),
+            "sidebar-steady" => self.demo_sidebar_steady(&store),
             "video-ends" => self.demo_video_ends(&store),
             "text-menu" => {
                 self.open_channel(general.clone());
@@ -3609,7 +3611,8 @@ impl AppState {
             // `threads-…`: see there.
             mode if mode.starts_with("threads") => self.demo_threads(&store, mode, (GUILD, GENERAL, DM)),
             // `channel-list`: see `channel_list_audit`.
-            "channel-list" => self.demo_channel_list(&store),
+            "channel-list" => self.demo_channel_list(&store, 20),
+            "channel-list-large" => self.demo_channel_list(&store, 95),
             // `windows`, `heavy`: see `heavy`.
             "windows" => self.demo_windows(),
             "heavy" => self.demo_heavy(account, &store, false),

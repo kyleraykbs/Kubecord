@@ -2532,3 +2532,12 @@ time tries again, or measures how long it really took.
 - On Windows a video without a working sound card waited for its sound for ever. `heard_on` asks `wasapi2sink` to go on without one, as calls do.
 - Wine at 150 % makes a maximized window 5760 wide on a screen of 3840, a plain one too, and restores ours to a wrong size; at 100 % both are right. Do not chase window sizes there.
 - The Windows tests need the computer to themselves: beside a deploy, `frame-*` and `slow-frames` failed and passed alone after.
+
+## Texts laid out twenty times over (2026-12-29)
+
+- A forum froze Windows for up to 1.3 s: a horizontal `GtkBox` asks every child whose size is not fixed how narrow it can be at the box's height, and a wrapping label answers by trying width after width. It does not ask where one child is not fixed, it alone expands, and the others have one size (`gtk_box_layout_allocate`). `widgets::dear_text` finds such places; `KC_DEAR_TEXT=1` with any demo prints them, the demo and test `forums` fails on one.
+- What has to be beside such a text goes into `Fitted::still`. `valign` on what holds it costs one measuring more: `in_the_middle`.
+- A channel's rows stay out of sight, with the spinner, until they fill the view (300 ms at most): `ChatView::filling`. The log says "a view of messages was filled".
+- Settings pages are made in the frame after the click, their sections one a frame. The search makes them whole.
+- Rows of the channel list changed at once are made a few a frame, also in a list that is whole.
+- Open: in a server of 970 channels one row put in costs 13 to 22 ms of layout, one taken out 1 ms (demo `channel-list-large`). Maximizing with DMs and friends: 250 ms of layout and 270 of paint on a friend's computer, 30 here.
