@@ -202,6 +202,23 @@ pub(crate) fn has_more_rows(list: &impl IsA<gtk::Widget>) {
     after_next_paint(&scroll, move || adjustment.emit_by_name::<()>("changed", &[]));
 }
 
+/// Takes `controller` off `widget`, but not now: this may be that controller
+/// being told something, and GTK goes on to the next in the widget's list from
+/// it. Taken off at once, it read freed memory: a crash when the pointer went
+/// from a menu's item with a menu of its own to the one below.
+/// Until then it is told nothing more.
+pub(crate) fn remove_controller_later(widget: &impl IsA<gtk::Widget>, controller: &impl IsA<gtk::EventController>) {
+    let controller = controller.clone().upcast::<gtk::EventController>();
+    controller.set_propagation_phase(gtk::PropagationPhase::None);
+    let widget = widget.clone().upcast::<gtk::Widget>();
+    glib::idle_add_local_full(glib::Priority::HIGH, move || {
+        if controller.widget().as_ref() == Some(&widget) {
+            widget.remove_controller(&controller);
+        }
+        glib::ControlFlow::Break
+    });
+}
+
 /// Asks for a redraw coalesced with any already asked for: true only for
 /// the first ask since the last [`run_queued`], so many asks in a row (a
 /// presence for every friend at login) schedule one redraw.

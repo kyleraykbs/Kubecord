@@ -333,7 +333,7 @@ impl AppState {
                     frame.remove_overlay(&pop);
                 }
                 if let Some(hover) = hover.upgrade() {
-                    frame.remove_controller(&hover);
+                    crate::widgets::remove_controller_later(&frame, &hover);
                 }
                 frame.remove_css_class("kc-inline-playing");
                 for widget in &cover {

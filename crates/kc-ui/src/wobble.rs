@@ -261,7 +261,7 @@ pub(crate) fn carry(source: &gtk::DragSource, drag: &gdk::Drag, card: &impl IsA<
     let (window, motion) = (window.downgrade(), RefCell::new(Some(motion)));
     let stop = move || {
         if let (Some(window), Some(motion)) = (window.upgrade(), motion.take()) {
-            window.remove_controller(&motion);
+            crate::widgets::remove_controller_later(&window, &motion);
         }
     };
     let stop = Rc::new(stop);

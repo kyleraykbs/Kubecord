@@ -158,7 +158,7 @@ fn open(item: &gtk::Button, fill: &Rc<dyn Fn(&gtk::Box)>) {
     popover.connect_closed(move |popover| {
         for (widget, motion) in watched.take() {
             if let Some(widget) = widget.upgrade() {
-                widget.remove_controller(&motion);
+                crate::widgets::remove_controller_later(&widget, &motion);
             }
         }
         if let (Some(menu), Some(handler)) = (menu.upgrade(), with_menu.take()) {

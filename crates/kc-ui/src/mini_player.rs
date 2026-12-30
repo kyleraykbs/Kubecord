@@ -133,7 +133,7 @@ pub(crate) fn show(app: &AppState, what: &impl IsA<gtk::Widget>, shape: f64) -> 
 /// Takes what is in the corner out of it.
 pub(crate) fn hide() {
     if let Some(mini) = SHOWN.take() {
-        mini.page.remove_controller(&mini.drag);
+        crate::widgets::remove_controller_later(&mini.page, &mini.drag);
         while let Some(child) = mini.frame.first_child() {
             mini.frame.remove(&child);
         }

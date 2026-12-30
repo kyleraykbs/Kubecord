@@ -599,9 +599,9 @@ impl AppState {
             source.remove();
         }
         for controller in &share.controllers {
-            self.message_overlay.remove_controller(controller);
+            crate::widgets::remove_controller_later(&self.message_overlay, controller);
         }
-        self.window.remove_controller(&share.key);
+        crate::widgets::remove_controller_later(&self.window, &share.key);
         if let Some(id) = share.position.take() {
             self.message_overlay.disconnect(id);
         }
