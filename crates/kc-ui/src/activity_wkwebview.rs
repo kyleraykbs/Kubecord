@@ -10,10 +10,10 @@ use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject, Sel};
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
-    NSApplication, NSBackingStoreType, NSButton, NSEvent, NSEventModifierFlags, NSLayoutAttribute,
+    NSApplication, NSBackingStoreType, NSButton, NSEvent, NSEventModifierFlags, NSImage, NSLayoutAttribute,
     NSTitlebarAccessoryViewController, NSWindow, NSWindowDelegate, NSWindowStyleMask,
 };
-use objc2_foundation::{NSNotification, NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString, NSURL, ns_string};
+use objc2_foundation::{NSError, NSNotification, NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString, NSURL, ns_string};
 use objc2_web_kit::{
     WKAudiovisualMediaTypes, WKNavigationDelegate, WKScriptMessage, WKScriptMessageHandler, WKUserContentController,
     WKUserScript, WKUserScriptInjectionTime, WKWebView, WKWebViewConfiguration, WKWebsiteDataStore,
@@ -260,6 +260,23 @@ impl Shown {
     pub(super) fn present(&self) {
         self.window.makeKeyAndOrderFront(None);
         NSApplication::sharedApplication(self.window.mtm()).activate();
+    }
+
+    /// Saves what the web view shows (a TIFF, whatever `path` is called) as
+    /// soon as it has made a picture of it.
+    pub(super) fn picture(&self, path: &std::path::Path) -> Result<(), String> {
+        let path = NSString::from_str(path.to_str().ok_or("not a path macOS can take")?);
+        let save = block2::RcBlock::new(move |image: *mut NSImage, error: *mut NSError| {
+            // SAFETY: WebKit hands over one of the two, valid for the call.
+            let (image, error) = unsafe { (image.as_ref(), error.as_ref()) };
+            match image.and_then(NSImage::TIFFRepresentation) {
+                Some(data) => drop(data.writeToFile_atomically(&path, true)),
+                None => tracing::warn!(?error, "no picture of the activity"),
+            }
+        });
+        // SAFETY: on the main thread, as `Shown` is.
+        unsafe { self.view.takeSnapshotWithConfiguration_completionHandler(None, &save) };
+        Ok(())
     }
 
     /// The window dialogs about the Activity belong to: this one can hold

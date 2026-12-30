@@ -61,11 +61,11 @@ wayland-protocols-plasma = { version = "0.3", features = ["client"] }
 [target.'cfg(target_os = "macos")'.dependencies]
 libc.workspace = true
 objc2 = "0.6"
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSObject", "NSProcessInfo", "NSUserDefaults", "NSBundle", "NSString", "NSGeometry", "NSNotification", "NSURL", "NSArray", "NSDictionary", "NSError", "NSSet", "objc2-core-foundation"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSObject", "NSProcessInfo", "NSUserDefaults", "NSBundle", "NSString", "NSGeometry", "NSNotification", "NSURL", "NSData", "NSArray", "NSDictionary", "NSError", "NSSet", "objc2-core-foundation"] }
 objc2-user-notifications = { version = "0.3", default-features = false, features = ["std", "block2", "UNUserNotificationCenter", "UNNotification", "UNNotificationContent", "UNNotificationRequest", "UNNotificationResponse", "UNNotificationAttachment", "UNNotificationSettings", "UNNotificationTrigger"] }
 block2 = "0.6"
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSResponder", "NSWindow", "NSView", "NSGraphics", "NSEvent", "NSButton", "NSControl", "NSViewController", "NSTitlebarAccessoryViewController", "NSLayoutConstraint", "objc2-core-foundation"] }
-objc2-web-kit = { version = "0.3", default-features = false, features = ["std", "objc2-app-kit", "objc2-core-foundation", "WKWebView", "WKWebViewConfiguration", "WKUserContentController", "WKScriptMessage", "WKScriptMessageHandler", "WKWebsiteDataStore", "WKNavigation", "WKNavigationDelegate", "WKFrameInfo", "WKPreferences", "WKUserScript", "block2"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSResponder", "NSWindow", "NSView", "NSGraphics", "NSEvent", "NSButton", "NSImage", "NSControl", "NSViewController", "NSTitlebarAccessoryViewController", "NSLayoutConstraint", "objc2-core-foundation"] }
+objc2-web-kit = { version = "0.3", default-features = false, features = ["std", "objc2-app-kit", "objc2-core-foundation", "WKWebView", "WKWebViewConfiguration", "WKUserContentController", "WKScriptMessage", "WKScriptMessageHandler", "WKWebsiteDataStore", "WKNavigation", "WKNavigationDelegate", "WKFrameInfo", "WKPreferences", "WKUserScript", "WKSnapshotConfiguration", "block2"] }
 
 # Toasts, finding a Kubecord that is already open, and the captcha view.
 [target.'cfg(windows)'.dependencies]

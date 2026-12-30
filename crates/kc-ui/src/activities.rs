@@ -1257,6 +1257,12 @@ mod frame {
     /// Saves a picture of `launch_id`'s window, or says why there is none.
     pub(super) fn picture(app: &Rc<AppState>, launch_id: &str, path: &std::path::Path) -> Result<(), String> {
         let frame = FRAMES.with_borrow(|frames| frames.get(launch_id).cloned()).ok_or("its window is gone")?;
+        #[cfg(target_os = "macos")]
+        {
+            let _ = app;
+            frame.shown.picture(path)
+        }
+        #[cfg(not(target_os = "macos"))]
         crate::app::save_window_png(&frame.shown.parent(app), path)
     }
 
