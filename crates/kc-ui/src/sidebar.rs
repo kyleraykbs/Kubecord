@@ -13,6 +13,7 @@ use kc_core::Snowflake;
 use kc_http::cdn;
 use kc_state::{Channel, ChannelType};
 
+use crate::name_extras::NameLook;
 use crate::session::{AccountId, Command};
 use crate::shell::AppState;
 use crate::voice::is_voice_only;
@@ -134,6 +135,11 @@ struct DmRow {
     title: String,
     subtitle: kc_state::StatusLine,
     icon: Option<String>,
+    look: NameLook,
+    /// What is around their avatar.
+    around: Option<kc_state::Decoration>,
+    /// The tag of the server they wear.
+    tag: Option<kc_state::ServerTag>,
     status: Option<String>,
     unread: bool,
     mentions: u32,
@@ -154,6 +160,10 @@ impl DmRow {
         self.title.hash(&mut hasher);
         self.subtitle.hash(&mut hasher);
         self.icon.hash(&mut hasher);
+        self.look.hash(&mut hasher);
+        self.around.hash(&mut hasher);
+        self.tag.hash(&mut hasher);
+        crate::name_extras::generation().hash(&mut hasher);
         self.status.hash(&mut hasher);
         self.unread.hash(&mut hasher);
         self.mentions.hash(&mut hasher);
@@ -394,6 +404,11 @@ impl AppState {
                             };
                             DmRow {
                                 title: state.channel_title(channel),
+                                look: recipient
+                                    .map(|user| NameLook::of(state, None, state.users.get(&user.id).unwrap_or(user)))
+                                    .unwrap_or_default(),
+                                around: recipient.and_then(|user| state.decoration(None, state.users.get(&user.id).unwrap_or(user))),
+                                tag: recipient.and_then(|user| state.users.get(&user.id).unwrap_or(user).server_tag()),
                                 subtitle,
                                 icon: match recipient {
                                     Some(user) => {
@@ -699,23 +714,35 @@ impl AppState {
         }
         let content = gtk::Box::new(gtk::Orientation::Horizontal, 10);
         let avatar = self.images.avatar(40, &row.title, row.icon.as_deref());
+        let avatar = self.wear(&avatar, row.icon.as_deref(), row.around, false);
+        crate::nitro::plays_over(&avatar, &button);
         match &row.status {
             Some(status) => content.append(&avatar_with_status(&avatar, status)),
             None => content.append(&avatar),
         }
         let name = label(&row.title, &["kc-channel-name"]);
+        if !row.look.plain() {
+            name.set_markup(&self.name_markup(&row.title, &row.look, None, ""));
+        }
+        // The tag beside it, and only the name gives way. A click on it is
+        // one on the row, as in the member list.
+        let line = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        line.append(&name);
+        if let Some(tag) = row.tag.as_ref().and_then(|tag| self.server_tag(tag, false)) {
+            line.append(&tag);
+        }
         let text = if row.subtitle.emoji.is_some() || !row.subtitle.text.is_empty() {
             // A second line when the row has room for it, else "…";
             // hovering shows the full status (the widget's tooltip), its
             // emoji drawn even when it is a server's.
             crate::widgets::name_and_status(
                 &self.images,
-                &name,
+                &line,
                 &row.subtitle,
                 &["caption", "dim-label"],
             )
         } else {
-            crate::widgets::name_alone(&name)
+            crate::widgets::name_alone(&line)
         };
         text.set_hexpand(true);
         content.append(&text);
@@ -1076,7 +1103,9 @@ impl AppState {
             let known = old.remove(&what);
             let cascades = known.is_none() && self.guild_rows_left.get() && at < on_screen;
             let mut looks = looks;
-            if self.guild_rows_left.get() && known.as_ref().is_none_or(|known| known.looks != looks) {
+            // Also in a list that is whole: a category of a hundred that
+            // unfolds, or a change to every row, held the window for 300 ms.
+            if known.as_ref().is_none_or(|known| known.looks != looks) {
                 let most = crate::frame_share::each_frame(if cascades { ROWS_LEAST } else { ROWS_MOST });
                 if made >= most || (made >= crate::frame_share::each_frame(ROWS_LEAST) && turn.is_over()) {
                     left_out = true;
@@ -1590,6 +1619,9 @@ impl AppState {
             row.add_css_class("kc-speaking");
         }
         let avatar = self.images.avatar(22, &user.name, Some(&user.avatar));
+        let avatar = self.wear(&avatar, Some(&user.avatar), self.decoration_of(channel.guild_id, user.id), false);
+        crate::nitro::plays_over(&avatar, &row);
+        crate::nitro::talks(&avatar, self.speaking.borrow().contains(&user.id));
         row.append(&avatar);
         let name = label(&user.name, &["caption", "kc-voice-name"]);
         name.set_hexpand(true);

@@ -857,6 +857,29 @@ button.kc-link-button:hover {
     font-weight: 700;
 }
 
+.kc-name-link:hover {
+    text-decoration-line: underline;
+}
+
+/* A name in a sentence of Discord's own looks as the rest of it. */
+.kc-system link {
+    color: inherit;
+    text-decoration-line: none;
+}
+
+.kc-system link:hover {
+    text-decoration-line: underline;
+}
+
+.kc-channel-start {
+    margin: 32px 16px 8px 16px;
+}
+
+.kc-channel-start-title {
+    font-size: 1.8em;
+    font-weight: 800;
+}
+
 .kc-gutter-time {
     font-size: 0.66em;
     letter-spacing: -0.2px;
@@ -905,6 +928,23 @@ popover.kc-autoscroll.background > contents {
     font-weight: 700;
     color: white;
     background-color: @accent_bg_color;
+}
+
+.kc-server-tag {
+    padding: 0 4px;
+    border-radius: 4px;
+    font-size: 0.75em;
+    font-weight: 700;
+    background-color: alpha(currentColor, 0.1);
+}
+
+button.kc-server-tag {
+    min-height: 0;
+    min-width: 0;
+}
+
+.kc-server-card {
+    padding: 8px;
 }
 
 .kc-embed {
@@ -2083,14 +2123,41 @@ image.kc-server-muted {
 
 /* Profile card: an opaque surface so the ring around the avatar, in the
    same colour, cuts cleanly into the banner. */
+.kc-profile-window {
+    --kc-card: mix(@window_bg_color, @window_fg_color, 0.07);
+    background-color: @window_bg_color;
+    border-radius: 16px;
+    box-shadow: 0 2px 14px alpha(black, 0.4);
+}
+
+/* The window is drawn by what is in it: a frame sticks out of it. */
+dialog.kc-profile sheet {
+    background: none;
+    box-shadow: none;
+    outline: none;
+    border-radius: 0;
+}
+
 .kc-profile-card {
-    background-color: mix(@window_bg_color, @window_fg_color, 0.07);
-    border-radius: 14px;
+    background-color: var(--kc-card);
+    border-radius: 16px 16px 0 0;
+}
+
+/* In the colours its owner picked. */
+.kc-profile-tinted button.suggested-action {
+    background: var(--kc-button);
+    color: white;
+}
+.kc-profile-tinted button.suggested-action:hover {
+    background: color-mix(in srgb, var(--kc-button) 90%, var(--kc-press));
+}
+.kc-profile-tinted button.suggested-action:active {
+    background: color-mix(in srgb, var(--kc-button) 80%, var(--kc-press));
 }
 
 .kc-profile-avatar {
     border-radius: 9999px;
-    box-shadow: 0 0 0 6px mix(@window_bg_color, @window_fg_color, 0.07);
+    box-shadow: 0 0 0 6px var(--kc-card);
 }
 
 .kc-profile-heading {
@@ -2102,11 +2169,11 @@ image.kc-server-muted {
 /* A Discord-sized presence dot on the profile avatar, ringed in the card
    colour where it overlaps the avatar's edge. */
 .kc-profile-status .kc-status-dot {
-    min-width: 22px;
-    min-height: 22px;
+    min-width: 24px;
+    min-height: 24px;
     border-radius: 16px;
-    margin: 0 3px 3px 0;
-    box-shadow: 0 0 0 5px mix(@window_bg_color, @window_fg_color, 0.07);
+    margin: 0 5px 5px 0;
+    box-shadow: 0 0 0 6px var(--kc-card);
 }
 
 /* On a phone: a phone the size of that dot, not a squashed square. */
@@ -2118,11 +2185,11 @@ image.kc-server-muted {
 }
 .kc-profile-status .kc-phone-screen {
     border-radius: 2px;
-    background-color: mix(@window_bg_color, @window_fg_color, 0.07);
+    background-color: var(--kc-card);
 }
 
 .kc-status-bubble {
-    background-color: mix(@window_bg_color, @window_fg_color, 0.14);
+    background-color: color-mix(in srgb, var(--kc-card) 92%, currentColor);
     border-radius: 10px;
     padding: 5px 10px;
     box-shadow: 0 1px 4px alpha(black, 0.35);

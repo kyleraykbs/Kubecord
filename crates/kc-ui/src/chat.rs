@@ -11,10 +11,11 @@ use kc_core::Snowflake;
 use kc_http::cdn;
 use kc_state::{Message, Reaction, SendState, State, permissions};
 
+use crate::name_extras::NameLook;
 use crate::content::{clock_time, day_key, format_time, long_date};
 use crate::rich;
 use crate::shell::AppState;
-use crate::widgets::{clear_box, clear_list, empty_state, hex_color, icon_button, label, snippet};
+use crate::widgets::{clear_box, clear_list, empty_state, icon_button, label, snippet};
 
 /// Consecutive messages from one author within this window share a header.
 const GROUP_WINDOW_MS: u64 = 7 * 60 * 1000;
@@ -57,6 +58,12 @@ pub(crate) struct Hover {
 const TOOLBAR_GRACE: std::time::Duration = std::time::Duration::from_millis(150);
 
 /// The rows currently in the message list, oldest first.
+/// Views of messages above the one shown that are enough for a scroll under
+/// way. More is asked for at three ([`prefetch_distance`]).
+const ENOUGH_ABOVE: f64 = 1.5;
+/// How long the rows of a channel just opened may take more of each frame.
+const FILLING_AT_MOST: std::time::Duration = std::time::Duration::from_millis(300);
+
 /// How many messages stay loaded below the place a channel is opened at.
 const ROWS_BELOW_PLACE: usize = 20;
 
@@ -77,7 +84,7 @@ pub(crate) struct ChatView {
     /// A scroll-back fetch is scheduled for the next idle.
     older_queued: bool,
     /// Rows of older messages are being built, a few each frame.
-    building_older: bool,
+    pub(crate) building_older: bool,
     /// The view was scrolled up near the top while they were built.
     older_wanted: bool,
     /// A page was loaded ahead of any scrolling ([`AppState::look_ahead`]):
@@ -85,6 +92,10 @@ pub(crate) struct ChatView {
     pub(crate) ahead: bool,
     /// Messages of the open channel are on their way (the spinner).
     history_loading: bool,
+    /// Since when a channel just opened has less than a view of rows. More of
+    /// them are built in a frame meanwhile. They are seen as they come: hidden
+    /// behind a spinner they came no sooner.
+    filling: Option<std::time::Instant>,
     /// Bumped whenever the list is rebuilt: a build of older rows under
     /// way for the list before stops.
     list_epoch: u64,
@@ -142,6 +153,13 @@ impl RowCost {
         std::time::Duration::from_micros((interval * 0.5 / self.0).clamp(500.0, 5_000.0) as u64)
     }
 
+    /// The same until they fill the view ([`ChatView::filling`]): nothing
+    /// scrolls yet, so frames of 60 Hz will do on any screen, and the view is
+    /// full sooner.
+    fn filling(self) -> std::time::Duration {
+        std::time::Duration::from_micros((16_667.0 * 0.6 / self.0).clamp(1_000.0, 6_000.0) as u64)
+    }
+
     /// Rows that took `built` to build cost `whole` once laid out. Dearer
     /// than thought counts at once, cheaper little by little.
     fn learn(self, built: std::time::Duration, whole: std::time::Duration) -> Self {
@@ -155,6 +173,49 @@ impl RowCost {
 
 thread_local! {
     static ROW_COST: std::cell::Cell<RowCost> = const { std::cell::Cell::new(RowCost::NEW) };
+    /// What the last frame with rows built in it took, to the end of its layout.
+    static ROW_FRAME: std::cell::Cell<std::time::Duration> = const { std::cell::Cell::new(std::time::Duration::ZERO) };
+}
+
+/// Rows built together, whatever they are thought to cost, as long as
+/// building them stays within a time of its own.
+///
+/// On some computers most of a frame is the window's own layout and drawing:
+/// one row more took 67 ms on one with Windows, and five 59. One a frame, as
+/// their cost seemed to ask, was the slowest there is.
+#[derive(Clone, Copy)]
+struct Together {
+    rows: usize,
+    within: std::time::Duration,
+}
+
+impl Together {
+    /// While the view is not full.
+    const FILLING: Self = Self { rows: 5, within: std::time::Duration::from_millis(10) };
+    /// Once it is, where the frame is late with a single row as well.
+    const LATE: Self = Self { rows: 3, within: std::time::Duration::from_millis(5) };
+    const ONE: Self = Self { rows: 1, within: std::time::Duration::ZERO };
+
+    /// Whether what a frame with rows built in it takes shows in a scroll.
+    fn shows() -> bool {
+        ROW_FRAME.get() > crate::frame_share::interval().mul_f64(0.6)
+    }
+
+    /// `still`: nothing moves, so a late frame is not seen.
+    fn now(full: bool, still: bool) -> Self {
+        if !full || (still && Self::shows()) {
+            Self::FILLING
+        } else if ROW_FRAME.get() > std::time::Duration::from_micros(16_667) {
+            Self::LATE
+        } else {
+            Self::ONE
+        }
+    }
+
+    /// Whether another goes with the `count` that took `took`.
+    fn another(self, took: std::time::Duration, count: usize) -> bool {
+        count < self.rows && !another_is_too_much(took, count, self.within)
+    }
 }
 
 /// Learns what the rows built from `started`, in `built`, cost this frame.
@@ -168,6 +229,7 @@ fn learn_row_cost(clock: &gtk::gdk::FrameClock, started: std::time::Instant, bui
         let whole = started.elapsed();
         let cost = ROW_COST.get().learn(built, whole);
         ROW_COST.set(cost);
+        ROW_FRAME.set(whole);
         if std::env::var_os("KC_TIMING").is_some() {
             eprintln!("timing: rows {:.2} ms built, {:.2} ms in all; now {:.1}", built.as_secs_f64() * 1000.0, whole.as_secs_f64() * 1000.0, cost.0);
         }
@@ -263,7 +325,7 @@ fn link_button(text: &str) -> gtk::Button {
 
 /// Whether `message` continues the group started by `previous`.
 /// The first widget under `widget` (itself included) with `class`.
-fn find_class(widget: &gtk::Widget, class: &str) -> Option<gtk::Widget> {
+pub(crate) fn find_class(widget: &gtk::Widget, class: &str) -> Option<gtk::Widget> {
     if widget.has_css_class(class) {
         return Some(widget.clone());
     }
@@ -399,6 +461,7 @@ impl AppState {
             }
         });
         let app = self.clone();
+crate::scroll_watch::watch(&self.messages_scroll);
         adjustment.connect_value_changed(move |_| {
             app.queue_players_update();
             app.sync_history_spinner();
@@ -929,7 +992,8 @@ impl AppState {
             for index in (messages.len().saturating_sub(first)..messages.len()).rev() {
                 let previous = (index > 0).then(|| &messages[index - 1]);
                 entries.push(self.build_entry(&messages[index], previous, state));
-                if another_is_too_much(started.elapsed(), entries.len(), budget) {
+                let took = started.elapsed();
+                if another_is_too_much(took, entries.len(), budget) && !Together::FILLING.another(took, entries.len()) {
                     break;
                 }
             }
@@ -969,11 +1033,39 @@ impl AppState {
         }
         self.update_present();
         self.sync_new_bar();
+        self.fill_sooner(unbuilt);
+        self.sync_channel_start();
         if unbuilt {
             self.build_older(channel_id, INITIAL_ROWS.saturating_sub(built), false);
         } else {
             self.fill_view(channel_id);
         }
+    }
+
+    /// Has the rows of a channel just opened built with more of each frame,
+    /// until they fill the view or [`FILLING_AT_MOST`] is over.
+    fn fill_sooner(self: &Rc<Self>, unbuilt: bool) {
+        let since = unbuilt.then(std::time::Instant::now);
+        self.chat.borrow_mut().filling = since;
+        if !unbuilt {
+            return;
+        }
+        let app = Rc::downgrade(self);
+        glib::timeout_add_local_once(FILLING_AT_MOST, move || {
+            if let Some(app) = app.upgrade()
+                && app.chat.borrow().filling == since
+            {
+                app.view_is_full();
+            }
+        });
+    }
+
+    /// The end of what [`Self::fill_sooner`] began.
+    fn view_is_full(self: &Rc<Self>) {
+        let Some(since) = self.chat.borrow_mut().filling.take() else {
+            return;
+        };
+        tracing::info!(took = ?since.elapsed(), rows = self.messages_shown(), "a view of messages was filled");
     }
 
     /// Asks for older messages at once when those there leave a part of the
@@ -1642,6 +1734,7 @@ impl AppState {
         let app = Rc::downgrade(self);
         // The frame that shows a channel just opened has enough to lay out.
         let opening = std::cell::Cell::new(!go_on);
+        let was_at = std::cell::Cell::new(f64::NAN);
         self.messages_scroll.add_tick_callback(move |_, clock| {
             let Some(app) = app.upgrade() else {
                 return glib::ControlFlow::Break;
@@ -1659,15 +1752,31 @@ impl AppState {
             }
             // Nothing to scroll yet: what is missing is missing on screen.
             let adjustment = app.messages_scroll.vadjustment();
-            let budget = if adjustment.upper() <= adjustment.page_size() + 1.0 {
+            let full = adjustment.page_size() > 1.0 && adjustment.upper() > adjustment.page_size() + 1.0;
+            if full {
+                app.view_is_full();
+            }
+            // Where rows make a frame late, they go in while the view stands
+            // still (between two turns of the wheel, too), not in the middle
+            // of a movement, as long as there is enough above to scroll into.
+            // Told by what is below: rows going in above change the rest.
+            let below = adjustment.upper() - adjustment.value();
+            let still = crate::scroll_watch::still(was_at.replace(below), below);
+            if full && !still && Together::shows() && adjustment.value() > ENOUGH_ABOVE * adjustment.page_size() {
+                return glib::ControlFlow::Continue;
+            }
+            let budget = if app.chat.borrow().filling.is_some() {
+                ROW_COST.get().filling()
+            } else if !full {
                 ROW_COST.get().opening()
             } else {
                 ROW_COST.get().budget(clock.refresh_info(clock.frame_time()).0)
             };
             let timing = std::time::Instant::now();
-            let built = app.build_older_slice(channel_id, left.get(), budget, first.replace(false));
+            let built = app.build_older_slice(channel_id, left.get(), budget, Together::now(full, still), first.replace(false));
             if built > 0 {
                 learn_row_cost(clock, timing, timing.elapsed());
+                crate::scroll_watch::rows_built(built);
             }
             crate::stalls::mark(format!("{built} older rows"), Some(timing.elapsed()));
             if std::env::var_os("KC_TIMING").is_some() {
@@ -1683,6 +1792,9 @@ impl AppState {
                 return glib::ControlFlow::Continue;
             }
             app.chat.borrow_mut().building_older = false;
+            // All there are, though they may not fill it.
+            app.view_is_full();
+            app.sync_channel_start();
             app.update_present();
             // A quick scroll may be near the top again already; nothing
             // else would ask (only when rows did go in: an empty page asks
@@ -1707,6 +1819,7 @@ impl AppState {
         channel_id: Snowflake,
         most: usize,
         budget: std::time::Duration,
+        together: Together,
         first: bool,
     ) -> usize {
         let Some(oldest_shown) = self.chat.borrow().rows.first().map(|entry| entry.id) else {
@@ -1727,7 +1840,8 @@ impl AppState {
             for index in (end.saturating_sub(most)..end).rev() {
                 let previous = (index > 0).then(|| &messages[index - 1]);
                 built.push(self.build_entry(&messages[index], previous, state));
-                if another_is_too_much(started.elapsed(), built.len(), budget) {
+                let took = started.elapsed();
+                if another_is_too_much(took, built.len(), budget) && !together.another(took, built.len()) {
                     break;
                 }
             }
@@ -1775,7 +1889,7 @@ impl AppState {
         });
         if let Some(missing) = missing {
             // A few above it too, to centre it by.
-            self.build_older_slice(channel_id, missing + NEAR_TOP_ROWS, std::time::Duration::MAX, true);
+            self.build_older_slice(channel_id, missing + NEAR_TOP_ROWS, std::time::Duration::MAX, Together::ONE, true);
         }
     }
 
@@ -2230,6 +2344,9 @@ impl AppState {
         state: &State,
     ) -> gtk::Box {
         let (icon, text) = self.system_text(message, guild, state);
+        // Whoever did it: a click on the name shows their profile.
+        let name = format!("<b>{}</b>", glib::markup_escape_text(&state.display_name(guild, &message.author)));
+        let text = text.replacen(&name, &format!("<a href=\"kubecord://user/{}\">{name}</a>", message.author.id), 1);
         let row = gtk::Box::new(gtk::Orientation::Horizontal, 16);
         row.add_css_class("kc-system");
         let image = gtk::Image::from_icon_name(icon);
@@ -2248,6 +2365,11 @@ impl AppState {
         text_label.set_xalign(0.0);
         text_label.set_wrap(true);
         text_label.set_hexpand(true);
+        let app = self.clone();
+        text_label.connect_activate_link(move |text, uri| {
+            app.activate_link(uri, text.upcast_ref());
+            glib::Propagation::Stop
+        });
         // Someone else joined: a button to greet them with a wave, where
         // the web client shows one - in a server that prompts for it, for
         // people (not bots), when this account may write here. Discord
@@ -2320,33 +2442,26 @@ impl AppState {
                 .unwrap_or_else(|| {
                     cdn::user_avatar(message.author.id, message.author.avatar.as_deref(), 80)
                 });
+            // As known now: a message keeps its author as they were.
+            let known = state.users.get(&message.author.id).unwrap_or(&message.author);
             let avatar = self.images.avatar(40, &name, Some(&avatar_url));
+            let avatar = self.wear(&avatar, Some(&avatar_url), state.decoration(guild, known), false);
+            crate::nitro::plays_over(&avatar, &body);
             avatar.set_valign(gtk::Align::Start);
             avatar.set_margin_top(2);
-            let click = gtk::GestureClick::new();
-            let app = self.clone();
             let user_id = message.author.id;
-            click.connect_released(move |gesture, _, _, _| {
-                if let Some(widget) = gesture.widget() {
-                    app.show_profile(user_id, &widget);
-                }
-            });
-            avatar.add_controller(click);
-            avatar.set_cursor_from_name(Some("pointer"));
+            self.opens_profile(&avatar, user_id);
             self.attach_user_menu(&avatar, user_id);
             row.append(&avatar);
 
             let header = gtk::Box::new(gtk::Orientation::Horizontal, 8);
             let author = gtk::Label::new(None);
             author.add_css_class("kc-author");
-            let escaped = glib::markup_escape_text(&name);
-            match guild.and_then(|guild| state.member_color(guild, message.author.id)) {
-                Some(color) => author.set_markup(&format!(
-                    "<span foreground=\"{}\">{escaped}</span>",
-                    hex_color(color)
-                )),
-                None => author.set_markup(&escaped),
-            }
+            let color = guild.and_then(|guild| state.member_color(guild, user_id));
+            author.set_markup(&self.name_markup(&name, &NameLook::of(state, guild, known), color, ""));
+            author.add_css_class("kc-name-link");
+            self.opens_profile(&author, user_id);
+            self.attach_user_menu(&author, user_id);
             header.append(&author);
             if message.author.bot == Some(true) || message.webhook_id.is_some() {
                 let tag = gtk::Label::new(Some(
@@ -2359,6 +2474,12 @@ impl AppState {
                 tag.add_css_class("kc-tag");
                 tag.set_valign(gtk::Align::Center);
                 header.append(&tag);
+            }
+            if let Some(tag) = known.server_tag().and_then(|tag| self.server_tag(&tag, true)) {
+                header.append(&tag);
+            }
+            if let Some(icon) = guild.and_then(|guild| state.icon_role(guild, user_id)).and_then(|role| self.role_icon(role)) {
+                header.append(&icon);
             }
             header.append(&label(
                 &format_time(&message.timestamp),
@@ -2876,6 +2997,21 @@ impl AppState {
     }
 
     /// The one-line quote above a reply.
+    /// A click on `widget` shows the profile of `user_id`.
+    fn opens_profile(self: &Rc<Self>, widget: &impl IsA<gtk::Widget>, user_id: Snowflake) {
+        let click = gtk::GestureClick::new();
+        let app = self.clone();
+        click.connect_released(move |gesture, _, _, _| {
+            // Not also what is around it: a reply leads to its message.
+            gesture.set_state(gtk::EventSequenceState::Claimed);
+            if let Some(widget) = gesture.widget() {
+                app.show_profile(user_id, &widget);
+            }
+        });
+        widget.add_controller(click);
+        widget.set_cursor_from_name(Some("pointer"));
+    }
+
     fn reply_preview(
         self: &Rc<Self>,
         message: &Message,
@@ -2903,14 +3039,11 @@ impl AppState {
                     )),
                 ));
                 let author = gtk::Label::new(None);
-                let escaped = glib::markup_escape_text(&name);
-                match guild.and_then(|guild| state.member_color(guild, referenced.author.id)) {
-                    Some(color) => author.set_markup(&format!(
-                        "<span foreground=\"{}\" weight=\"bold\">{escaped}</span>",
-                        hex_color(color)
-                    )),
-                    None => author.set_markup(&format!("<b>{escaped}</b>")),
-                }
+                let known = state.users.get(&referenced.author.id).unwrap_or(&referenced.author);
+                let color = guild.and_then(|guild| state.member_color(guild, known.id));
+                author.set_markup(&self.name_markup(&name, &NameLook::of(state, guild, known), color, "bold"));
+                author.add_css_class("kc-name-link");
+                self.opens_profile(&author, referenced.author.id);
                 row.append(&author);
                 let pieces = rich::parse(&referenced.content);
                 let resolver = crate::content::StateResolver { state, guild };
@@ -4070,6 +4203,20 @@ pub(crate) fn recipient_change_text(kind: u8, author: &str, target: Option<&str>
 
 #[cfg(test)]
 mod recipient_change_tests {
+    /// However dear a row is thought to be, a view that is not full gets a
+    /// few a frame, but not of rows that take long to build.
+    #[test]
+    fn a_view_is_filled_by_a_few_rows_a_frame() {
+        use std::time::Duration;
+        let ms = Duration::from_millis;
+        let count = |together: super::Together, each: Duration| (1..=20).find(|n| !together.another(each * *n as u32, *n)).unwrap();
+        assert_eq!(count(super::Together::FILLING, Duration::from_micros(500)), 5);
+        assert_eq!(count(super::Together::FILLING, ms(2)), 5);
+        assert_eq!(count(super::Together::FILLING, ms(8)), 1);
+        assert_eq!(count(super::Together::LATE, ms(1)), 3);
+        assert_eq!(count(super::Together::ONE, Duration::from_micros(10)), 1);
+    }
+
     use super::*;
 
     fn notice(kind: u8, author: &str, mentioned: &[&str]) -> String {

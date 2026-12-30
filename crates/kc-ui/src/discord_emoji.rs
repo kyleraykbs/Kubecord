@@ -451,7 +451,7 @@ impl AppState {
     }
 
     /// Re-renders what shows emoji: the open channel and the people lists.
-    fn redraw_for_emoji(self: &Rc<Self>) {
+    pub(crate) fn redraw_for_emoji(self: &Rc<Self>) {
         GENERATION.set(GENERATION.get().wrapping_add(1));
         // Not under someone reading further up or scrolling: that would end
         // it, and lose their place. New rows have the new emoji.

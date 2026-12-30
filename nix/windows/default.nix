@@ -156,7 +156,11 @@ let
       sed -i 's|^Libs:.*|& -lc++|' $out/lib/pkgconfig/rlottie.pc
     '';
     # Its Windows branches are written for Microsoft's compiler.
+    # And without unwind tables Windows cannot follow the jump (longjmp) out of
+    # drawing a very detailed shape: it ended the program (0xC00000FF).
     postPatch = ''
+      sed -i 's|-fno-asynchronous-unwind-tables||; s|-fno-unwind-tables||' CMakeLists.txt
+      ! grep -n 'unwind' CMakeLists.txt
       sed -i 's|/MT[d]\?||g; s|/EHs-c-||g; s|/GR-||g; s|/W3||g; /add_subdirectory(example)/d' CMakeLists.txt
     '';
     dontFixup = true;
@@ -186,6 +190,37 @@ let
     cpp_args = ['-I${pkgs.vulkan-headers}/include', '-I${sysroot}/include/freetype2']
   '';
 
+  # MSYS2's Pango (which has no patches of its own) with ours: only the two
+  # DLLs that find fonts are taken from here (bundle.py). Same version as the
+  # package in the sysroot.
+  pango = pkgs.stdenvNoCC.mkDerivation {
+    pname = "pango-windows";
+    version = "1.59.0";
+    src = pkgs.fetchurl {
+      url = "https://download.gnome.org/sources/pango/1.59/pango-1.59.0.tar.xz";
+      sha256 = "83e24a8cb7fa42c7a679789bd9793179c9f1777524f25e301b77efd7d1f2bbc0";
+    };
+    patches = [ ./pango/fonts-found-at-once.patch ];
+    nativeBuildInputs = [
+      pkgs.meson
+      pkgs.ninja
+      pkgs.python3
+      pkgs.glib.dev
+      tools
+    ];
+    postPatch = "patchShebangs .";
+    dontUseMesonConfigure = true;
+    buildPhase = ''
+      meson setup build --cross-file ${mesonCross} --prefix=$out --buildtype=release \
+        --default-library=shared --wrap-mode=nodownload --auto-features=enabled \
+        -Dxft=disabled -Dintrospection=disabled -Ddocumentation=false -Dman-pages=false \
+        -Dbuild-testsuite=false -Dbuild-examples=false || { tail -60 build/meson-logs/meson-log.txt; exit 1; }
+      ninja -C build -j4 pango/libpangowin32-1.0-0.dll pango/libpangocairo-1.0-0.dll
+    '';
+    installPhase = "install -Dm644 -t $out/bin build/pango/libpangowin32-1.0-0.dll build/pango/libpangocairo-1.0-0.dll";
+    dontFixup = true;
+  };
+
   # MSYS2's GTK with our patches: only its DLL is taken from here
   # (bundle.py). Same version and options as the package in the sysroot.
   gtk = pkgs.stdenvNoCC.mkDerivation {
@@ -213,6 +248,7 @@ let
       ../gtk/hover-stays.patch
       ../gtk/popover-outline.patch
       ../gtk/share-styles.patch
+      ../gtk/spaces-let-their-font-go.patch
       ./gtk/tooltip-at-once.patch
       ./gtk/only-what-changed.patch
       ./gtk/drag-where-the-pointer-is.patch
@@ -250,6 +286,7 @@ in
 {
   inherit
     gtk
+    pango
     sysroot
     rlottie
     tools
@@ -286,6 +323,7 @@ in
     "BINDGEN_EXTRA_CLANG_ARGS_${target_}" = flags;
     WINDOWS_SYSROOT = "${sysroot}";
     WINDOWS_GTK = "${gtk}";
+    WINDOWS_PANGO = "${pango}";
 
     # The compilers write source paths into the program (panic messages,
     # __FILE__). These would name whoever builds it, so they are shortened;

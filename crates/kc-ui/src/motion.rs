@@ -131,6 +131,11 @@ pub(crate) fn apply(prefs: &CapturePreferences) {
     });
 }
 
+/// Whether motion is off.
+pub(crate) fn still() -> bool {
+    !gtk::Settings::default().is_some_and(|settings| settings.is_gtk_enable_animations())
+}
+
 /// How long motion takes at the chosen speed, 1.0 being normal.
 pub(crate) fn pace() -> f64 {
     factor(MOTION.get().map_or(MotionSpeed::Normal, |motion| motion.speed))

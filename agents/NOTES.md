@@ -2525,3 +2525,70 @@ time tries again, or measures how long it really took.
 - A picture nothing shows is let go after three minutes (`Kept::drop_unused`), besides the limit of 96 MB. One held by a widget stays, or it would be loaded a second time beside itself.
 - Tests are not heard: `scripts/headless` and `scripts/windows-tests` hide the sound server (`KC_SOUND=1` for `headless` undoes it). A hidden display does not hide sound.
 - A video that is closed stops being fetched at once, not after the piece it waits for (`a_closed_video_is_over`).
+
+## Videos end with what showed them (2026-12-29)
+
+- Demo and test `video-ends`: five clicks on a video make one player; its channel left, or the viewer closed (while it plays, right after the click, while it loads), there is none 2.5 s later.
+- On Windows a video without a working sound card waited for its sound for ever. `heard_on` asks `wasapi2sink` to go on without one, as calls do.
+- Wine at 150 % makes a maximized window 5760 wide on a screen of 3840, a plain one too, and restores ours to a wrong size; at 100 % both are right. Do not chase window sizes there.
+- The Windows tests need the computer to themselves: beside a deploy, `frame-*` and `slow-frames` failed and passed alone after.
+
+## Texts laid out twenty times over (2026-12-29)
+
+- A forum froze Windows for up to 1.3 s: a horizontal `GtkBox` asks every child whose size is not fixed how narrow it can be at the box's height, and a wrapping label answers by trying width after width. It does not ask where one child is not fixed, it alone expands, and the others have one size (`gtk_box_layout_allocate`). `widgets::dear_text` finds such places; `KC_DEAR_TEXT=1` with any demo prints them, the demo and test `forums` fails on one.
+- What has to be beside such a text goes into `Fitted::still`. `valign` on what holds it costs one measuring more: `in_the_middle`.
+- A channel's rows get more of each frame until they fill the view (300 ms at most): `ChatView::filling`. They are seen as they come: hiding them behind a spinner until then was no faster, and Kyle would rather see them. The log says "a view of messages was filled".
+- Settings pages are made in the frame after the click, their sections one a frame. The search makes them whole.
+- Rows of the channel list changed at once are made a few a frame, also in a list that is whole.
+- Open: in a server of 970 channels one row put in costs 13 to 22 ms of layout, one taken out 1 ms (demo `channel-list-large`). Maximizing with DMs and friends: 250 ms of layout and 270 of paint on a friend's computer, 30 here.
+- Stopping a player can be refused (`set_state(Null)` gives an error, about one in 800 closed while loading on a busy computer), and the pipeline then stays as it was with nobody left to stop it. `media_stream::stop` tries again until it has stopped. The log says "a closed video did not stop". It may have been the sound of closed videos heard on the desktop; that is not proven.
+- Tried without effect: having GTK only check, not restyle, the rows after one put in (`gtk_css_node_reposition`). The cost in a large channel list is elsewhere.
+- A player with a `gtk4paintablesink` is never stopped, paused or started from the main thread while it loads: a thread of GStreamer's starts the sink, holding its lock, and waits for the main thread. Leaving a channel just then froze the window for good (4 of 10 runs of `video-ends` side by side). `media_stream::stop` for videos and GIFs; `LoopingVideo::ready`.
+- Messages come in groups (`chat.rs`, `Together`): 5 a frame until the view is full, 3 after where frames are late anyway. On the friend's Windows a frame with 1 row took 67 ms, with 5 59, with 10 95: the window's own layout and drawing. `RowCost` took that for the row's cost and built one a frame. Measured with `KUBECORD_DEMO=wander KUBECORD_WANDER=varied KUBECORD_AUDIT_BUSY=60` and rows made 1.5 ms slower to build: 3 rows shown after 0.3 s before, 9 or 10 since. Why Windows is slow at layout and drawing is not known.
+- Where a frame with rows built in it is late (`Together::shows`), rows go in while the view stands still or nearly (`scroll_watch::still`), not in the middle of a movement, as long as 1.5 views of messages are above. Demo `wheel-history` with `KUBECORD_AUDIT_ROWS_LATE=35`: 43 late frames with rows while moving before, 10 since. The log has a line "messages were scrolled" for each scroll: frames, late ones, those with rows built, the worst.
+- The Windows build in Wine lays a frame with new rows out in 3 ms, as on Linux; the friend's takes 25 to 40. So it is something of that computer, not the build. Not known what.
+- `platform/windows/stuck.rs`: while a turn of the main loop is over 20 ms, a thread takes samples of where it is, and 16 a minute go to the log ("the window is held here", `what` is the part of the frame). `kc-sampler` suspends the main thread only to copy its stack. Made because the friend's Kubecord slows as he opens channels (a view filled in 105 ms at first, in 359 after 8 minutes; layout and the preparing of a paint both three times slower, building rows not) and Wine shows nothing of it.
+- **Beside names** (`kc-ui/src/name_extras.rs`): the Nitro font of a name, the server tag, the role icon; one switch each
+  (Theming → Beside Names). In a server Discord uses only the *font* of a name style, the role's colour stays; colours
+  and effects are for DMs (not done). The 12 fonts are faces of the web app's main stylesheet, all 1.33 high, so rows
+  keep their height; font 17 is "Pricedown For Discord" inside. The app names its first stylesheets `id.hash.css`, the
+  rest `hash.css` alone. Demo `names`; `KUBECORD_NAME_FONTS=1` makes it really download them.
+- The start of a channel (`channel_start.rs`): a header always in the chat's column, above `messages_history`, shown once `History::reached_top` and the oldest row is that message. A click on a name (over a message, in a reply, in a sentence of Discord's) shows the profile (`opens_profile`). A mention has its person's role colour (`Resolver::user_colour`). Demo `channel-start` checks all but the colour, which has a test in `rich.rs`.
+
+## Fonts found at once, dialogs that come back, the list's width (2026-12-29)
+
+- A tester's Windows got slower the longer it ran. Of 80 samples of slow
+  moments, 63 were in Pango's search for a font: `pango_cairo_win32_font_new`
+  walks a list of every font of a face, and makes and drops cairo options for
+  each. `nix/windows/pango/fonts-found-at-once.patch` looks it up in a table
+  (3000 fonts: 58 to 3.4 µs a search, in Wine). The memory line in the log has
+  `fonts=` and `fonts_made=`: 33,000 after three minutes. What grows or shrinks
+  while it is drawn makes a font for each size, and GTK kept a hold on the font
+  of every space it drew (`nix/gtk/spaces-let-their-font-go.patch`, Linux too).
+  With that about 290 stay (Pango keeps the last 256).
+- `leaks.rs` empties a dialog once it is out of the window. One that is only
+  out of the way (a profile, while its picture is looked at) carries
+  `leaks::COMES_BACK`, or it comes back empty. A check that closes the viewer
+  at once does not see that: `profile-avatar` looks at it for up to 1.5 s.
+- The list beside the chat is pushed in by a window without room. It is as
+  wide as chosen again in the very layout that has room, not from an idle
+  handler: that showed it narrow for a frame whenever the window was maximized.
+
+## The crash 0xC00000FF (2026-12-29)
+
+- An animated sticker with a very detailed shape. rlottie leaves its drawing
+  with `longjmp` when a strip of the picture has more edges than it has room
+  for, and was built with `-fno-unwind-tables`, without which Windows cannot
+  follow such a jump. `nix/windows/default.nix` takes the flags out;
+  `draws_a_very_detailed_shape` in `lottie.rs` ended the test program before.
+- Cargo did not link a library built anew: `kc-media/build.rs` now watches
+  `KUBECORD_WINDOWS_PC`.
+- A crash's place in the log is where a call returns to. With the call last in
+  its function that is the start of the *next* one: look one byte before.
+
+## Nitro (profiles, avatars, names)
+
+- `moving.rs` draws pictures that move (`Scene`): one decoding thread per picture, two frames ahead, all let go of when hidden, closed or not asked to play. `nitro.rs` knows the shop's products (effects, frames), `nitro_colors.rs` Discord's colour rules, `fancy_name.rs` the moving name in the profile. Lists and the chat use coloured letters, which cost nothing.
+- `KUBECORD_DEMO=nitro` checks it with made-up pictures and no requests; `KUBECORD_NITRO_LOOK=1` leaves the profile open, `KUBECORD_NITRO_EFFECT=2..8` picks the name's effect, `KUBECORD_NITRO_TIMES=1` prints frame times. Measure those with `KC_HZ=120 KC_RENDERER=gl` and a release build: the hidden display draws with the processor otherwise (641 ms for a frame that takes 11 on a card).
+- A first opening that stutters is a shader being compiled: `GSK_DEBUG=shaders` prints each one, and `shader_warmup.rs` should have made it at the start. Its samples must be clear of the window's round corners and overlap what they are faded with, or GTK compiles other variants than the interface uses.
+- Fontconfig drops fonts added by the program when it reads its folders again. `theme::keep_added_fonts` pins Pango's font map to its first setup (Linux).

@@ -1316,6 +1316,9 @@ impl AppState {
                     Role::Mini => grow_with_tile(&tile, &avatar, mini_avatar),
                     _ => grow_with_tile(&tile, &avatar, tile_avatar),
                 }
+                let avatar = self.wear(&avatar, Some(&person.avatar), self.decoration_of(None, user_id), false);
+                crate::nitro::plays_over(&avatar, &tile);
+                crate::nitro::talks(&avatar, call.speaking.contains(&user_id));
                 if person.ringing {
                     // Round it, as the picture itself is grayed.
                     let pulse = gtk::Box::new(gtk::Orientation::Horizontal, 0);
@@ -2093,6 +2096,7 @@ impl AppState {
             .into_iter()
             .flatten()
         {
+            crate::nitro::talks(widget, speaking);
             if speaking {
                 widget.add_css_class("kc-speaking");
             } else {

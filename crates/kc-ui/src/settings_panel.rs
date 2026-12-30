@@ -37,7 +37,7 @@ const METER_BLOCKS: f64 = 40.0;
 
 /// The pages, in order: name, title, icon. Each one is a tab in the list
 /// on the left.
-const PAGES: [(&str, &str, &str); 13] = [
+const PAGES: [(&str, &str, &str); 14] = [
     ("account", "My Account", "avatar-default-symbolic"),
     ("privacy", "Privacy", "security-high-symbolic"),
     ("voice", "Voice", "audio-input-microphone-symbolic"),
@@ -53,6 +53,7 @@ const PAGES: [(&str, &str, &str); 13] = [
     ("features", "Features", "application-x-addon-symbolic"),
     ("logger", "Message Logger", "document-open-recent-symbolic"),
     ("theming", "Theming", "applications-graphics-symbolic"),
+    ("nitro", "Nitro", "starred-symbolic"),
     ("mods", "Activity Mods", "applications-games-symbolic"),
     ("advanced", "Advanced", "utilities-terminal-symbolic"),
 ];
@@ -207,14 +208,17 @@ impl AppState {
         let camera_dropdown = gtk::DropDown::from_strings(&["Ask Every Time"]);
         // Pages are built when first shown, not all when Settings opens:
         // each starts as an empty placeholder.
-        let build: Rc<dyn Fn(&str) -> gtk::Box> = {
+        // `true`: its sections go in one a frame, after the first two.
+        let rest: Rc<RefCell<std::collections::VecDeque<(gtk::Box, gtk::Widget)>>> = Rc::default();
+        let build: Rc<dyn Fn(&str, bool) -> gtk::Box> = {
+            let rest = rest.clone();
             let app = self.clone();
             let dialog = dialog.clone();
             let panel = panel.clone();
             let camera_frame = camera_frame.clone();
             let screen_frame = screen_frame.clone();
             let camera_dropdown = camera_dropdown.clone();
-            Rc::new(move |name: &str| {
+            Rc::new(move |name: &str, gradual: bool| {
                 let content = match name {
                     "account" => app.account_page(&dialog),
                     "privacy" => app.privacy_page(),
@@ -226,6 +230,7 @@ impl AppState {
                     "notifications" => app.notifications_page(),
                     "sounds" => app.sounds_page(),
                     "theming" => app.theming_page(),
+                    "nitro" => app.nitro_page(),
                     "logger" => app.logger_page(),
                     "mods" => app.activity_mods_page(),
                     _ => app.advanced_page(),
@@ -254,30 +259,67 @@ impl AppState {
                 {
                     page.append(&page_banner(here, from));
                 }
+                refresh_declared_marks(&app.capture.borrow());
+                if gradual {
+                    let sections: Vec<gtk::Widget> =
+                        std::iter::successors(content.first_child(), |section| section.next_sibling()).skip(2).collect();
+                    let first = rest.borrow().is_empty();
+                    for section in sections {
+                        content.remove(&section);
+                        rest.borrow_mut().push_back((content.clone(), section));
+                    }
+                    if first && !rest.borrow().is_empty() {
+                        let rest = rest.clone();
+                        page.add_tick_callback(move |_, _| {
+                            let next = rest.borrow_mut().pop_front();
+                            match next {
+                                Some((content, section)) => content.append(&section),
+                                None => return glib::ControlFlow::Break,
+                            }
+                            glib::ControlFlow::Continue
+                        });
+                    }
+                }
                 let scroll = page_scroll(&content);
                 scroll.set_vexpand(true);
                 page.append(&scroll);
-                refresh_declared_marks(&app.capture.borrow());
                 page
             })
         };
         let built: Rc<RefCell<std::collections::HashSet<String>>> = Rc::default();
         for (name, _, _) in PAGES {
-            pages.add_named(&gtk::Box::new(gtk::Orientation::Vertical, 0), Some(name));
+            // Seen until the page is there; it shows only after a moment.
+            let placeholder = gtk::Box::new(gtk::Orientation::Vertical, 0);
+            let loader = crate::widgets::loader(48);
+            loader.set_vexpand(true);
+            loader.set_valign(gtk::Align::Center);
+            placeholder.append(&loader);
+            pages.add_named(&placeholder, Some(name));
         }
         // Also for the search, which reads what is on them: building one must
         // send nothing and start nothing.
-        let ensure_page: Rc<dyn Fn(&str)> = {
-            let pages = pages.clone();
-            Rc::new(move |name: &str| {
+        let make_page: Rc<dyn Fn(&str, bool)> = {
+            let (pages, built) = (pages.clone(), built.clone());
+            Rc::new(move |name: &str, gradual: bool| {
+                if !gradual {
+                    // Whole, now: also one that is still filling.
+                    let left = rest.take();
+                    for (content, section) in left {
+                        content.append(&section);
+                    }
+                }
                 if !built.borrow_mut().insert(name.to_owned()) {
                     return;
                 }
                 if let Some(placeholder) = pages.child_by_name(name) {
                     pages.remove(&placeholder);
                 }
-                pages.add_named(&build(name), Some(name));
+                pages.add_named(&build(name, gradual), Some(name));
             })
+        };
+        let ensure_page: Rc<dyn Fn(&str)> = {
+            let make_page = make_page.clone();
+            Rc::new(move |name: &str| make_page(name, false))
         };
 
         let content_view = adw::ToolbarView::new();
@@ -371,8 +413,19 @@ impl AppState {
             let Some((name, title, _)) = PAGES.get(row.index() as usize) else {
                 return;
             };
-            ensure_page(name);
+            // The click is seen first, whatever the page takes to make: it is
+            // made in the frame after, if it is still the one wanted.
             pages.set_visible_child_name(name);
+            if !built.borrow().contains(*name) {
+                let (pages_then, make_page) = (pages.downgrade(), make_page.clone());
+                crate::widgets::after_next_paint(&pages, move || {
+                    let Some(pages) = pages_then.upgrade() else { return };
+                    if pages.visible_child_name().as_deref() == Some(*name) {
+                        crate::stalls::step("settings page", || make_page(name, true));
+                        pages.set_visible_child_name(name);
+                    }
+                });
+            }
             content_page.set_title(title);
             if let Some(split) = target_split.upgrade() {
                 split.set_show_content(true);
@@ -1727,6 +1780,58 @@ impl AppState {
             mods.add(&row);
         }
         page.append(&mods);
+        page
+    }
+
+    /// What other people's Nitro shows of them, each with its switch.
+    fn nitro_page(self: &Rc<Self>) -> gtk::Box {
+        type Get = fn(&CapturePreferences) -> bool;
+        type Set = fn(&mut CapturePreferences, bool);
+        let page = page_box();
+        page.append(&section_title("Nitro"));
+        let about = crate::widgets::label("How people with Nitro look in Kubecord. You do not need Nitro yourself to see any of it.", &["dim-label"]);
+        about.set_ellipsize(gtk::pango::EllipsizeMode::None);
+        about.set_wrap(true);
+        page.append(&about);
+        let groups: [(&str, &[(&str, &str, Get, Set, &str)]); 3] = [
+            (
+                "Profiles",
+                &[
+                    ("Profile Colors", "Profiles in the two colors their owner picked, the Message button too.", |prefs| prefs.profile_colors, |prefs, on| prefs.profile_colors = on, "profile_colors"),
+                    ("Profile Effects", "What plays over a profile when it opens, and goes on while it is open.", |prefs| prefs.profile_effects, |prefs, on| prefs.profile_effects = on, "profile_effects"),
+                    ("Profile Frames", "The frame around a profile, which can stick out of it.", |prefs| prefs.profile_frames, |prefs, on| prefs.profile_frames = on, "profile_frames"),
+                    ("Animated Banners", "Banners that move. Off, they show their first picture.", |prefs| prefs.moving_banners, |prefs, on| prefs.moving_banners = on, "moving_banners"),
+                    ("Banner Behind Profiles", "The banner again, faded, behind the whole profile.", |prefs| prefs.profile_backdrop, |prefs, on| prefs.profile_backdrop = on, "profile_backdrop"),
+                ],
+            ),
+            (
+                "Avatars",
+                &[
+                    ("Animated Avatars", "Avatars that move do so while you point at someone and while they talk.", |prefs| prefs.moving_avatars, |prefs, on| prefs.moving_avatars = on, "moving_avatars"),
+                    ("Avatar Decorations", "The frames and ornaments around avatars.", |prefs| prefs.avatar_decorations, |prefs, on| prefs.avatar_decorations = on, "avatar_decorations"),
+                ],
+            ),
+            (
+                "Names",
+                &[
+                    ("Name Fonts", "Names in the font their owner picked with Nitro. The fonts are fetched once from discord.com's public web app (no account details are sent).", |prefs| prefs.name_fonts, |prefs, on| prefs.name_fonts = on, "name_fonts"),
+                    ("Name Colors and Effects", "Names that go through several colors. In a server they are the role's; the full effect plays in the profile.", |prefs| prefs.name_effects, |prefs, on| prefs.name_effects = on, "name_effects"),
+                    ("Server Tags", "The tag of the server someone represents, after their name. Click one to see the server.", |prefs| prefs.server_tags, |prefs, on| prefs.server_tags = on, "server_tags"),
+                    ("Role Icons", "The picture or emoji of someone's highest role that has one, after their name in chat.", |prefs| prefs.role_icons, |prefs, on| prefs.role_icons = on, "role_icons"),
+                ],
+            ),
+        ];
+        for (title, rows) in groups {
+            let group = adw::PreferencesGroup::new();
+            group.set_title(title);
+            for (title, subtitle, get, set, key) in rows {
+                let row = self.pref_switch(title, subtitle, *get, *set, key);
+                let app = self.clone();
+                row.connect_active_notify(move |_| app.names_changed());
+                group.add(&row);
+            }
+            page.append(&group);
+        }
         page
     }
 

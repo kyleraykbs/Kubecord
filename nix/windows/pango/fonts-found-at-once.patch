@@ -1,0 +1,197 @@
+diff -ru a/pango/pangocairo-win32font.c b/pango/pangocairo-win32font.c
+--- a/pango/pangocairo-win32font.c	2026-12-29 22:58:40.173038249 -0800
++++ b/pango/pangocairo-win32font.c	2026-12-29 23:00:36.872110755 -0800
+@@ -59,6 +59,9 @@
+   PangoWin32Font        font;
+   PangoCairoFontPrivate cf_priv;
+   PangoMatrix           matrix;
++  /* As they were asked for. The scaled font may answer with others, and
++   * then no font was ever found again: each time made one more. */
++  cairo_font_options_t *options;
+ };
+ 
+ struct _PangoCairoWin32FontClass
+@@ -157,10 +160,31 @@
+   return metrics;
+ }
+ 
++/* For Kubecord's log: the fonts there are, and all that were ever made. */
++static gint fonts_now, fonts_made;
++
++__declspec (dllexport) void
++kubecord_count_fonts (gint *now, gint *made);
++
++__declspec (dllexport) void
++kubecord_count_fonts (gint *now, gint *made)
++{
++  *now = g_atomic_int_get (&fonts_now);
++  *made = g_atomic_int_get (&fonts_made);
++}
++
+ static void
+ pango_cairo_win32_font_finalize (GObject *object)
+ {
+   PangoCairoWin32Font *cwfont = (PangoCairoWin32Font *) object;
++  PangoWin32Face *face = cwfont->font.win32face;
++
++  if (face && face->cairo_fonts && cwfont->options &&
++      g_hash_table_lookup (face->cairo_fonts, cwfont) == cwfont)
++    g_hash_table_remove (face->cairo_fonts, cwfont);
++  if (cwfont->options)
++    g_atomic_int_add (&fonts_now, -1);
++  g_clear_pointer (&cwfont->options, cairo_font_options_destroy);
+ 
+   _pango_cairo_font_private_finalize (&cwfont->cf_priv);
+ 
+@@ -233,6 +257,28 @@
+  *    Private API   *
+  ********************/
+ 
++static guint
++asked_for_hash (gconstpointer data)
++{
++  const PangoCairoWin32Font *font = data;
++
++  return cairo_font_options_hash (font->options) ^ ((guint) font->font.size * 2654435761u);
++}
++
++static gboolean
++asked_for_equal (gconstpointer one, gconstpointer other)
++{
++  const PangoCairoWin32Font *a = one, *b = other;
++
++  return a->font.size == b->font.size &&
++         a->matrix.xx == b->matrix.xx &&
++         a->matrix.xy == b->matrix.xy &&
++         a->matrix.yx == b->matrix.yx &&
++         a->matrix.yy == b->matrix.yy &&
++         a->cf_priv.gravity == b->cf_priv.gravity &&
++         cairo_font_options_equal (a->options, b->options);
++}
++
+ PangoFont *
+ _pango_cairo_win32_font_new (PangoCairoWin32FontMap     *cwfontmap,
+ 			     PangoContext               *context,
+@@ -244,7 +290,7 @@
+   PangoWin32Font *win32font;
+   double size;
+   double dpi;
+-  GSList *tmp_list;
++  PangoCairoWin32Font asked;
+   cairo_matrix_t font_matrix;
+   cairo_font_options_t *options;
+   const char *variations;
+@@ -282,37 +328,26 @@
+ 
+   win32fontmap = PANGO_WIN32_FONT_MAP (cwfontmap);
+ 
+-  tmp_list = face->cached_fonts;
+-  while (tmp_list)
+-    {
+-      cairo_font_options_t *options2;
++  /* Every measuring and drawing of text comes by here, several times. */
++  asked.font.size = size * PANGO_SCALE;
++  asked.matrix = matrix;
++  asked.cf_priv.gravity = pango_font_description_get_gravity (desc);
++  asked.options = options;
+ 
+-      win32font = tmp_list->data;
+-      cwfont = PANGO_CAIRO_WIN32_FONT (win32font);
++  if (face->cairo_fonts == NULL)
++    face->cairo_fonts = g_hash_table_new (asked_for_hash, asked_for_equal);
+ 
+-      options2 = cairo_font_options_create ();
+-      pango_cairo_font_get_font_options ((PangoCairoFont *) cwfont, options2);
+-
+-      if (ABS (win32font->size - size * PANGO_SCALE) < 2 &&
+-          cwfont->matrix.xx == matrix.xx &&
+-          cwfont->matrix.xy == matrix.xy &&
+-          cwfont->matrix.yx == matrix.yx &&
+-          cwfont->matrix.yy == matrix.yy &&
+-          cwfont->cf_priv.gravity == pango_font_description_get_gravity (desc) &&
+-          cairo_font_options_equal (options, options2))
+-        {
+-          g_object_ref (win32font);
+-          if (win32font->in_cache)
+-            _pango_win32_fontmap_cache_remove (PANGO_FONT_MAP (win32fontmap), win32font);
+-
+-          cairo_font_options_destroy (options);
+-          cairo_font_options_destroy (options2);
++  cwfont = g_hash_table_lookup (face->cairo_fonts, &asked);
++  if (cwfont)
++    {
++      win32font = PANGO_WIN32_FONT (cwfont);
++      g_object_ref (win32font);
++      if (win32font->in_cache)
++        _pango_win32_fontmap_cache_remove (PANGO_FONT_MAP (win32fontmap), win32font);
+ 
+-          return PANGO_FONT (win32font);
+-        }
++      cairo_font_options_destroy (options);
+ 
+-      cairo_font_options_destroy (options2);
+-      tmp_list = tmp_list->next;
++      return PANGO_FONT (win32font);
+     }
+ 
+   cwfont = g_object_new (PANGO_TYPE_CAIRO_WIN32_FONT, NULL);
+@@ -328,7 +363,6 @@
+     }
+ 
+   win32font->win32face = g_object_ref (face);
+-  face->cached_fonts = g_slist_prepend (face->cached_fonts, win32font);
+ 
+   /* FIXME: This is a pixel size, so not really what we want for describe(),
+    * but it's what we need when computing the scale factor.
+@@ -354,7 +388,11 @@
+                                         context_matrix,
+ 					&font_matrix);
+ 
+-  cairo_font_options_destroy (options);
++  /* It keeps the options. */
++  cwfont->options = options;
++  g_hash_table_add (face->cairo_fonts, cwfont);
++  g_atomic_int_inc (&fonts_now);
++  g_atomic_int_inc (&fonts_made);
+ 
+   return PANGO_FONT (cwfont);
+ }
+diff -ru a/pango/pangowin32-fontmap.c b/pango/pangowin32-fontmap.c
+--- a/pango/pangowin32-fontmap.c	2026-12-29 22:58:40.173670888 -0800
++++ b/pango/pangowin32-fontmap.c	2026-12-29 23:00:36.860778855 -0800
+@@ -583,6 +583,7 @@
+               new_face->is_synthetic = TRUE;
+ 
+               new_face->cached_fonts = NULL;
++              new_face->cairo_fonts = NULL;
+ 
+               new_face->family = new_family;
+ 
+@@ -1310,6 +1311,7 @@
+   win32face->is_synthetic = is_synthetic;
+ 
+   win32face->cached_fonts = NULL;
++  win32face->cairo_fonts = NULL;
+ 
+   win32face->family = win32family =
+     pango_win32_get_font_family (win32fontmap,
+@@ -1418,6 +1420,7 @@
+   g_free (win32face->face_name);
+ 
+   g_assert (win32face->cached_fonts == NULL);
++  g_clear_pointer (&win32face->cairo_fonts, g_hash_table_unref);
+ 
+   G_OBJECT_CLASS (pango_win32_family_parent_class)->finalize (object);
+ }
+diff -ru a/pango/pangowin32-private.h b/pango/pangowin32-private.h
+--- a/pango/pangowin32-private.h	2026-12-29 22:58:40.173704361 -0800
++++ b/pango/pangowin32-private.h	2026-12-29 23:00:36.860921114 -0800
+@@ -172,6 +172,8 @@
+   gboolean is_synthetic;
+ 
+   GSList *cached_fonts;
++  /* PangoCairoWin32Font: those there are, by what was asked for. */
++  GHashTable *cairo_fonts;
+ };
+ 
+ struct _PangoWin32GlyphInfo

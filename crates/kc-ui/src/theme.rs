@@ -497,6 +497,11 @@ avatar, .kc-rail-face, .kc-rail-card-face, .kc-redacted-avatar, .kc-ringing, .kc
 ";
 
 /// Settings → Theming → Square Icons.
+pub(crate) fn square_icons() -> bool {
+    SQUARE_CSS.with_borrow(Option::is_some)
+}
+
+/// Settings → Theming → Square Icons.
 pub(crate) fn apply_square_icons(on: bool) {
     set_css(&SQUARE_CSS, on.then_some(SQUARE_ICONS), 2);
 }
@@ -561,6 +566,11 @@ pub(crate) fn stylesheet_urls(html: &str) -> Vec<String> {
 
 /// gg sans's faces in a stylesheet (other families are ignored).
 pub(crate) fn font_faces(css: &str) -> Vec<Face> {
+    faces_of(css, FAMILY)
+}
+
+/// The faces of `family` in a stylesheet.
+pub(crate) fn faces_of(css: &str, family: &str) -> Vec<Face> {
     let property = |block: &str, name: &str| -> Option<String> {
         block.split(';').find_map(|declaration| {
             let (key, value) = declaration.split_once(':')?;
@@ -571,7 +581,7 @@ pub(crate) fn font_faces(css: &str) -> Vec<Face> {
         .captures_iter(css)
         .filter_map(|capture| {
             let block = &capture[1];
-            if property(block, "font-family")? != FAMILY {
+            if property(block, "font-family")? != family {
                 return None;
             }
             let weight = property(block, "font-weight")?.parse().ok()?;
@@ -596,7 +606,7 @@ pub(crate) fn font_faces(css: &str) -> Vec<Face> {
         .collect()
 }
 
-fn font_dir() -> Option<PathBuf> {
+pub(crate) fn font_dir() -> Option<PathBuf> {
     kc_core::paths::cache_dir().ok().map(|dir| dir.join("fonts"))
 }
 
@@ -620,44 +630,85 @@ fn cached_files(dir: &Path) -> Vec<PathBuf> {
 
 /// Downloads gg sans into `dir`, returning the files.
 async fn download(dir: PathBuf) -> Result<Vec<PathBuf>, String> {
+    let faces = find_faces(|css| Some(font_faces(css)).filter(|faces| !faces.is_empty())).await?;
+    let mut files = Vec::new();
+    for face in faces {
+        let path = dir.join(face.file_name());
+        fetch_face(&face.url, &path).await?;
+        files.push(path);
+    }
+    Ok(files)
+}
+
+/// What `find` makes of the first of the web app's stylesheets it knows.
+pub(crate) async fn find_faces<T>(find: impl Fn(&str) -> Option<T>) -> Result<T, String> {
     let html = kc_http::cdn::fetch(WEB_APP)
         .await
         .map_err(|error| format!("could not load Discord's web app: {error}"))?;
     let html = String::from_utf8_lossy(&html);
-    let mut faces = Vec::new();
     for url in stylesheet_urls(&html).into_iter().take(MAX_STYLESHEETS) {
         let Ok(css) = kc_http::cdn::fetch(&url).await else {
             continue;
         };
-        faces = font_faces(&String::from_utf8_lossy(&css));
-        if !faces.is_empty() {
-            break;
+        if let Some(found) = find(&String::from_utf8_lossy(&css)) {
+            return Ok(found);
         }
     }
-    if faces.is_empty() {
-        return Err("Discord's web app no longer lists the font where expected".to_owned());
-    }
-    tokio::fs::create_dir_all(&dir)
+    Err("Discord's web app no longer lists the font where expected".to_owned())
+}
+
+/// Downloads the font at `url` to `path`, in the form Pango takes.
+pub(crate) async fn fetch_face(url: &str, path: &Path) -> Result<(), String> {
+    let bytes = kc_http::cdn::fetch(url)
         .await
-        .map_err(|error| format!("could not create {}: {error}", dir.display()))?;
-    let mut files = Vec::new();
-    for face in faces {
-        let bytes = kc_http::cdn::fetch(&face.url)
-            .await
-            .map_err(|error| format!("could not download the font: {error}"))?;
-        // Pango will not use a font inside a WOFF wrapper: unwrap it.
-        let bytes = woff2_patched::convert_woff2_to_ttf(&mut bytes.as_slice())
-            .map_err(|error| format!("could not unpack the font: {error}"))?;
-        let path = dir.join(face.file_name());
-        // Write under a temporary name so a half-written file is never used.
-        let partial = path.with_extension("part");
-        tokio::fs::write(&partial, &bytes)
-            .await
-            .and(tokio::fs::rename(&partial, &path).await)
-            .map_err(|error| format!("could not save the font: {error}"))?;
-        files.push(path);
+        .map_err(|error| format!("could not download the font: {error}"))?;
+    // Pango will not use a font inside a WOFF wrapper: unwrap it.
+    let bytes = woff2_patched::convert_woff2_to_ttf(&mut bytes.as_slice())
+        .map_err(|error| format!("could not unpack the font: {error}"))?;
+    // Write under a temporary name so a half-written file is never used.
+    let partial = path.with_extension("part");
+    let folder = path.parent().unwrap_or(path);
+    let written = async {
+        tokio::fs::create_dir_all(folder).await?;
+        tokio::fs::write(&partial, &bytes).await?;
+        tokio::fs::rename(&partial, path).await
+    };
+    written.await.map_err(|error| format!("could not save the font: {error}"))
+}
+
+/// Has `map` keep the fonts it is given. Whenever a font folder of the system
+/// changes (or a build of Kubecord is installed), fontconfig reads its setup
+/// again and starts from nothing: the fonts added here were gone until the
+/// next start. A map with a setup of its own is left as it is.
+pub(crate) fn keep_added_fonts(map: &pango::FontMap) {
+    #[cfg(target_os = "linux")]
+    {
+        use glib::translate::ToGlibPtr;
+        type Current = unsafe extern "C" fn() -> *mut std::ffi::c_void;
+        type Use = unsafe extern "C" fn(*mut pango::ffi::PangoFontMap, *mut std::ffi::c_void);
+        thread_local! {
+            static KEPT: Cell<bool> = const { Cell::new(false) };
+        }
+        if KEPT.replace(true) || !map.type_().name().contains("Fc") {
+            return;
+        }
+        // Both are in libraries GTK itself is linked with.
+        // SAFETY: the two functions as their headers have them; the map is
+        // one of fontconfig's, and takes a hold of its own on the setup.
+        unsafe {
+            let current = libc::dlsym(libc::RTLD_DEFAULT, c"FcConfigGetCurrent".as_ptr());
+            let take = libc::dlsym(libc::RTLD_DEFAULT, c"pango_fc_font_map_set_config".as_ptr());
+            if current.is_null() || take.is_null() {
+                tracing::warn!("the fonts added may be lost when the system's change");
+                return;
+            }
+            let current: Current = std::mem::transmute(current);
+            let take: Use = std::mem::transmute(take);
+            take(map.to_glib_none().0, current());
+        }
     }
-    Ok(files)
+    #[cfg(not(target_os = "linux"))]
+    let _ = map;
 }
 
 impl AppState {
@@ -707,6 +758,7 @@ impl AppState {
         let Some(font_map) = self.window.pango_context().font_map() else {
             return;
         };
+        keep_added_fonts(&font_map);
         for file in files {
             if let Err(error) = font_map.add_font_file(file) {
                 tracing::debug!(%error, file = %file.display(), "could not add a font file");

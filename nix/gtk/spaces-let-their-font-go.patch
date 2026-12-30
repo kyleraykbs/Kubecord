@@ -1,0 +1,19 @@
+A glyph with nothing to draw (every space) kept a hold on its font each time
+it was drawn, and was looked for again in every frame. What is drawn while it
+grows or shrinks makes a font for each size, and none of those was ever let
+go: a tester had 33,000 after three minutes.
+
+--- a/gsk/gpu/gskgpucachedglyph.c
++++ b/gsk/gpu/gskgpucachedglyph.c
+@@ -191,7 +191,10 @@
+   pango_font_get_glyph_extents (scaled_font, glyph, &ink_rect, NULL);
+ 
+   if (ink_rect.width == 0 || ink_rect.height == 0)
+-    return NULL;
++    {
++      g_object_unref (scaled_font);
++      return NULL;
++    }
+ 
+   origin.x = floor (ink_rect.x * 1.0 / PANGO_SCALE + subpixel_x);
+   origin.y = floor (ink_rect.y * 1.0 / PANGO_SCALE + subpixel_y);

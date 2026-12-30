@@ -172,7 +172,8 @@ impl AppState {
             let pages = open.pages.pages();
             (0..pages.n_items())
                 .filter_map(|at| pages.item(at).and_downcast::<gtk::StackPage>())
-                .filter(|page| page.child().first_child().is_some())
+                // One not made yet holds a spinner alone.
+                .filter(|page| page.child().first_child().is_some_and(|first| !first.is::<adw::Spinner>()))
                 .count()
         };
         check(built(&open) == 1, format!("{} pages are built with nothing searched for", built(&open)));

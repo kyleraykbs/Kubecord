@@ -148,7 +148,7 @@ unsafe fn look_back(mut state: State) {
 }
 
 /// The library an address is in, and where in it.
-fn place(address: u64) -> String {
+pub(super) fn place(address: u64) -> String {
     let mut module = HMODULE::default();
     let mut name = [0u16; 260];
     // SAFETY: the address is only looked up, and the buffers are ours.

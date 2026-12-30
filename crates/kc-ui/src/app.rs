@@ -164,6 +164,7 @@ pub fn run() -> glib::ExitCode {
         // GTK is up now: the Animations setting can take effect.
         crate::motion::apply(&state.capture.borrow());
         crate::theme::apply_square_icons(state.capture.borrow().square_icons);
+        state.use_name_fonts();
         crate::interface_size::apply(state.capture.borrow().interface_size);
         crate::smooth_scroll::set(state.capture.borrow().smooth_scrolling);
         let keeps = Rc::downgrade(&state);
@@ -296,6 +297,7 @@ pub fn run() -> glib::ExitCode {
             });
         }
         if let Ok(mode) = std::env::var("KUBECORD_DEMO") {
+            crate::widgets::dear_text::watch();
             let app_state = state.clone();
             glib::timeout_add_local_once(Duration::from_millis(1000), move || {
                 app_state.show_demo(&mode);
@@ -976,8 +978,19 @@ impl AppState {
         });
         // ...and as wide as chosen again once there is room.
         let app = Rc::downgrade(self);
-        self.sidebar_paned.connect_max_position_notify(move |_| {
+        self.sidebar_paned.connect_max_position_notify(move |paned| {
             let app = app.clone();
+            // In this very layout, or the list shows narrow for a frame...
+            if let Some(app) = app.upgrade() {
+                let chosen = app.capture.borrow().sidebar_width;
+                if paned.position() < chosen {
+                    tracing::info!(window = app.window.width(), list = paned.position(), chosen, most = paned.max_position(), "the list was narrower than chosen");
+                    if paned.max_position() >= chosen {
+                        paned.set_position(chosen);
+                    }
+                }
+            }
+            // ...and once more after it, should the layout have undone it.
             // Out of the layout this comes from.
             glib::idle_add_local_once(move || {
                 let Some(app) = app.upgrade() else { return };

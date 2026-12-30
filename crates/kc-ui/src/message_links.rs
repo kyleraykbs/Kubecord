@@ -29,7 +29,7 @@ use crate::content::format_time;
 use crate::fitted::Fitted;
 use crate::session::AccountId;
 use crate::shell::AppState;
-use crate::widgets::{hex_color, label, max_width};
+use crate::widgets::{label, max_width};
 
 /// At most this many previews under one message.
 const MOST: usize = 3;
@@ -253,14 +253,8 @@ impl AppState {
             .unwrap_or_else(|| cdn::user_avatar(linked.author.id, linked.author.avatar.as_deref(), 40));
         header.append(&self.images.avatar(20, &name, Some(&avatar_url)));
         let author = gtk::Label::new(None);
-        let escaped = glib::markup_escape_text(&name);
-        match guild.and_then(|guild| state.member_color(guild, linked.author.id)) {
-            Some(color) => author.set_markup(&format!(
-                "<span foreground=\"{}\" weight=\"bold\">{escaped}</span>",
-                hex_color(color)
-            )),
-            None => author.set_markup(&format!("<b>{escaped}</b>")),
-        }
+        let color = guild.and_then(|guild| state.member_color(guild, linked.author.id));
+        author.set_markup(&self.name_markup(&name, &crate::name_extras::NameLook::of(state, guild, &linked.author), color, "bold"));
         author.set_ellipsize(gtk::pango::EllipsizeMode::End);
         header.append(&author);
         header.append(&label(&format_time(&linked.timestamp), &["caption", "dim-label"]));

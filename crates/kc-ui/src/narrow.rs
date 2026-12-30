@@ -231,6 +231,100 @@ impl AppState {
     }
 }
 
+/// Demo `sidebar-steady`: the window maximized, brought back and minimized
+/// with the DMs open. The list beside them must be as wide in every layout.
+impl AppState {
+    pub(crate) fn demo_sidebar_steady(self: &Rc<Self>, store: &kc_state::Store) {
+        for n in 0..200_u64 {
+            let user = serde_json::json!({"id": (8_100_000 + n).to_string(), "username": format!("friend{n}"), "global_name": format!("Friend number {n}")});
+            store.apply("CHANNEL_CREATE", &serde_json::json!({"id": (8_200_000 + n).to_string(), "type": 1, "recipients": [user],
+                "last_message_id": ((8_300_000 + n) << 22).to_string()}));
+            store.apply("RELATIONSHIP_ADD", &serde_json::json!({"id": user["id"], "type": 1, "user": user}));
+            store.apply("PRESENCE_UPDATE", &serde_json::json!({"user": {"id": user["id"]}, "status": "online",
+                "activities": [{"type": 4, "name": "Custom Status", "state": "Playing the second portal game again, with commentary this time"}]}));
+        }
+        self.open_home();
+        let app = self.clone();
+        glib::spawn_future_local(async move {
+            crate::steady::wait(2500).await;
+            let seen: Rc<std::cell::RefCell<Vec<(i32, i32, i32)>>> = Rc::default();
+            let Some(clock) = app.window.frame_clock() else { return };
+            // The longest layout and paint of each step.
+            let took = Rc::new(Cell::new((std::time::Instant::now(), 0.0_f64, 0.0_f64)));
+            let t = took.clone();
+            clock.connect_before_paint(move |_| t.set((std::time::Instant::now(), t.get().1, t.get().2)));
+            let t = took.clone();
+            clock.connect_after_paint(move |_| t.set((t.get().0, t.get().1, t.get().2.max(t.get().0.elapsed().as_secs_f64() * 1000.0))));
+            let t = took.clone();
+            clock.connect_layout(move |_| t.set((t.get().0, t.get().1.max(t.get().0.elapsed().as_secs_f64() * 1000.0), t.get().2)));
+            let (watched, at) = (seen.clone(), Rc::downgrade(&app));
+            clock.connect_layout(move |_| {
+                let Some(app) = at.upgrade() else { return };
+                let paned = &app.sidebar_paned;
+                let now = (app.window.width(), paned.start_child().map_or(0, |list| list.width()), paned.max_position());
+                if watched.borrow().last() != Some(&now) {
+                    watched.borrow_mut().push(now);
+                }
+            });
+            let mut faults = 0;
+            for round in 0..3 {
+                for what in ["maximize", "unmaximize", "maximize", "minimize", "present", "unmaximize"] {
+                    let before = app.sidebar_paned.start_child().map_or(0, |list| list.width());
+                    seen.borrow_mut().clear();
+                    took.set((took.get().0, 0.0, 0.0));
+                    match what {
+                        "maximize" => app.window.maximize(),
+                        "unmaximize" => app.window.unmaximize(),
+                        "minimize" => app.window.minimize(),
+                        _ => app.window.present(),
+                    }
+                    crate::steady::wait(900).await;
+                    let seen = seen.take();
+                    let steady = seen.iter().all(|(_, list, _)| *list == before);
+                    faults += u32::from(!steady);
+                    eprintln!("sidebar-steady: {}{round} {what}: from {before}; layout {:.1} ms, frame {:.1}; window, list, most: {seen:?}", if steady { "" } else { "FAULT " }, took.get().1, took.get().2);
+                }
+            }
+            // Restored it has no room for lists this wide; maximized it has.
+            // Minimizing must not lay it out as if restored.
+            app.window.set_default_size(880, 700);
+            crate::steady::wait(900).await;
+            app.window.maximize();
+            crate::steady::wait(900).await;
+            app.sidebar_paned.set_position(crate::settings::SIDEBAR_MAX);
+            crate::steady::wait(300).await;
+            for round in 0..3 {
+                for what in ["minimize", "present"] {
+                    let before = app.sidebar_paned.start_child().map_or(0, |list| list.width());
+                    seen.borrow_mut().clear();
+                    if what == "minimize" { app.window.minimize() } else { app.window.present() }
+                    crate::steady::wait(900).await;
+                    let seen = seen.take();
+                    let steady = seen.iter().all(|(_, list, _)| *list == before);
+                    faults += u32::from(!steady);
+                    eprintln!("sidebar-steady: {}wide {round} {what}: from {before}: {seen:?}", if steady { "" } else { "FAULT " });
+                }
+            }
+            // From where it has no room to where it has: at once, not a
+            // frame later.
+            for round in 0..3 {
+                app.window.unmaximize();
+                crate::steady::wait(900).await;
+                let narrow = app.sidebar_paned.start_child().map_or(0, |list| list.width());
+                seen.borrow_mut().clear();
+                app.window.maximize();
+                crate::steady::wait(900).await;
+                let seen = seen.take();
+                let late = seen.iter().any(|(_, list, most)| *most >= crate::settings::SIDEBAR_MAX && *list < crate::settings::SIDEBAR_MAX);
+                faults += u32::from(late);
+                eprintln!("sidebar-steady: {}wide {round} maximize: from {narrow}: {seen:?}", if late { "FAULT " } else { "" });
+            }
+            eprintln!("sidebar-steady: {}", if faults == 0 { "PASS" } else { "FAIL" });
+            app.window.close();
+        });
+    }
+}
+
 /// Demo `narrow`: the window made narrower and wider, in a channel and a DM,
 /// with members and search results. Prints FAULT for what is wrong, then PASS
 /// or FAIL.

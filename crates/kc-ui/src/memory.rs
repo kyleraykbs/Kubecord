@@ -163,14 +163,32 @@ fn parts() -> Option<String> {
         at = next;
     }
     Some(format!(
-        "heaps={heaps} heap_used_mb={} heap_held_mb={} private_mb={} large_mb={} large={large_count} files_mb={} mapped_mb={}",
+        "heaps={heaps} heap_used_mb={} heap_held_mb={} private_mb={} large_mb={} large={large_count} files_mb={} mapped_mb={}{}",
         used / MB,
         held / MB,
         private / MB,
         large / MB,
         files / MB,
         mapped / MB,
+        fonts().map(|(now, made)| format!(" fonts={now} fonts_made={made}")).unwrap_or_default(),
     ))
+}
+
+/// How many fonts text is drawn with now, and how many were ever made: our
+/// Pango counts them (`fonts-found-at-once.patch`). Many more than there are
+/// sizes and faces is a leak, which once made everything slow.
+#[cfg(target_os = "windows")]
+fn fonts() -> Option<(i32, i32)> {
+    use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
+    let (mut now, mut made) = (0, 0);
+    // SAFETY: the function is ours and fills the two numbers.
+    unsafe {
+        let pango = GetModuleHandleW(windows::core::w!("libpangocairo-1.0-0.dll")).ok()?;
+        let count = GetProcAddress(pango, windows::core::s!("kubecord_count_fonts"))?;
+        let count: unsafe extern "C" fn(*mut i32, *mut i32) = std::mem::transmute(count);
+        count(&mut now, &mut made);
+    }
+    Some((now, made))
 }
 
 /// What the program's own memory is made of, for the log.
@@ -542,6 +560,14 @@ impl AppState {
                 self.open_channel(channel);
             }
         };
+        // `KUBECORD_AUDIT_BUSY`: every frame takes that many ms more, as where
+        // the window's own layout and drawing are slow.
+        if let Some(busy) = std::env::var("KUBECORD_AUDIT_BUSY").ok().and_then(|ms| ms.parse::<u64>().ok())
+            && let Some(clock) = self.window.frame_clock()
+        {
+            clock.connect_layout(move |_| std::thread::sleep(Duration::from_millis(busy * 2 / 5)));
+            clock.connect_paint(move |_| std::thread::sleep(Duration::from_millis(busy * 3 / 5)));
+        }
         let mut shown_ms = Vec::new();
         for n in 0..count {
             if varied {

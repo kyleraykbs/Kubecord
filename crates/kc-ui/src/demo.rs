@@ -2855,12 +2855,22 @@ impl AppState {
             // The search boxes over the DMs and friends (`find_demo.rs`).
             "text-viewer" => self.text_viewer_check(&store, GENERAL),
             "name-search" => self.name_search_check(&store),
+            // The start of a channel, names that lead to profiles, and
+            // mentions in their person's colour (`channel_start.rs`).
+            // Fonts, tags and role icons beside names (`name_extras.rs`).
+            "nitro" => self.nitro_demo(&store, GUILD, ADA),
+            "names" => self.names_demo(&store, GUILD, ADA),
+            "channel-start" => self.channel_start_demo(&store, GUILD, ADA),
+            // How smooth a scroll by wheel is while messages load
+            // (`scroll_watch.rs`).
+            "wheel-history" => self.wheel_history(&store),
             // `older-ahead`: a chat opened with its first page, then left
             // alone, then scrolled to its top by wheel. Older pages take
             // KUBECORD_AHEAD_MS (300) to come. Says when each is asked for
             // and when the spinner shows. Checks that one page, no more, is
-            // asked for unscrolled and shows no spinner; and that nothing in
-            // view moves as it comes.
+            // asked for unscrolled and shows no spinner (there is one before,
+            // until the first page fills the view); and that nothing in view
+            // moves as it comes.
             "older-ahead" => {
                 let channel = Snowflake::new(8_800_002);
                 store.apply("CHANNEL_CREATE", &json!({"id": channel.to_string(), "type": 1, "recipients": [{"id": "2", "username": "ada"}]}));
@@ -2901,8 +2911,8 @@ impl AppState {
                 glib::spawn_future_local(async move {
                     let at = app.messages_scroll.vadjustment();
                     let shown = std::rc::Rc::new(std::cell::Cell::new(false));
-                    let seen = shown.clone();
-                    app.history_spinner.connect_visible_notify(move |spinner| seen.set(seen.get() || spinner.is_visible()));
+                    let (seen, asks) = (shown.clone(), asked.clone());
+                    app.history_spinner.connect_visible_notify(move |spinner| seen.set(seen.get() || (spinner.is_visible() && asks.get() > 0)));
                     let came = crate::steady::until(|| asked.get() == 1 && at.value() > at.page_size()).await;
                     // Time for a second one, if it asked for that.
                     crate::steady::wait(1500).await;
@@ -3533,6 +3543,9 @@ impl AppState {
                 self.open_channel(general.clone());
                 self.demo_menu_holds(Snowflake::new(GENERAL));
             }
+            "forums" => self.demo_forums(&store, GUILD),
+            "sidebar-steady" => self.demo_sidebar_steady(&store),
+            "video-ends" => self.demo_video_ends(&store),
             "text-menu" => {
                 self.open_channel(general.clone());
                 self.demo_text_menu(Snowflake::new(GENERAL));
@@ -3608,7 +3621,8 @@ impl AppState {
             // `threads-…`: see there.
             mode if mode.starts_with("threads") => self.demo_threads(&store, mode, (GUILD, GENERAL, DM)),
             // `channel-list`: see `channel_list_audit`.
-            "channel-list" => self.demo_channel_list(&store),
+            "channel-list" => self.demo_channel_list(&store, 20),
+            "channel-list-large" => self.demo_channel_list(&store, 95),
             // `windows`, `heavy`: see `heavy`.
             "windows" => self.demo_windows(),
             "heavy" => self.demo_heavy(account, &store, false),

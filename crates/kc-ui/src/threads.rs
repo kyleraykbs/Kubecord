@@ -26,6 +26,8 @@ use crate::widgets::{clear_box, first_icon, icon_button, label, paragraph, snipp
 /// Posts are drawn this many at a time, as many as one request for their
 /// first messages takes.
 const STEP: usize = 10;
+/// How long a frame may spend making rows (at 60 Hz).
+const ROWS_BUDGET: Duration = Duration::from_millis(4);
 
 /// How long the search waits for the next letter, as the web client's does.
 const SEARCH_DELAY: u32 = 350;
@@ -96,6 +98,10 @@ pub(crate) struct ThreadList {
     /// Posts whose first message was asked for.
     asked: RefCell<HashSet<Snowflake>>,
     built: RefCell<HashMap<Snowflake, (Card, gtk::Widget)>>,
+    /// Rows are still to be made, in the next frames.
+    unfinished: Cell<bool>,
+    /// In place of the rows until they fill the view.
+    loader: gtk::Widget,
     /// The tags drawn as filters.
     tags_shown: RefCell<Vec<ForumTag>>,
     dialog: glib::WeakRef<adw::Dialog>,
@@ -217,13 +223,19 @@ impl AppState {
             let list = self.thread_list(account, forum, None);
             if let Some(old) = self.message_stack.child_by_name("posts") {
                 self.message_stack.remove(&old);
+                crate::widgets::drop_later(vec![old]);
             }
             self.message_stack.add_named(&list.root, Some("posts"));
-            PAGE.set(Some(list.clone()));
+            // Its rows go a few a frame, like those of a channel.
+            if let Some(old) = PAGE.replace(Some(list.clone())) {
+                let rows = old.built.take().into_values().map(|(_, row)| row);
+                crate::widgets::drop_later(rows.collect());
+            }
             list
         });
-        self.fill_threads(&list);
+        // Shown first: rows are only made for a page that is.
         self.message_stack.set_visible_child_name("posts");
+        crate::stalls::step("posts", || self.fill_threads(&list));
     }
 
     /// The threads of a text channel, in a dialog.
@@ -328,7 +340,15 @@ impl AppState {
         scroll.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
         scroll.set_vexpand(true);
         scroll.set_child(Some(&clamp));
-        root.append(&scroll);
+        let loader = crate::widgets::loader(48);
+        loader.set_can_target(false);
+        loader.set_halign(gtk::Align::Center);
+        loader.set_valign(gtk::Align::Center);
+        loader.set_visible(false);
+        let over = gtk::Overlay::new();
+        over.set_child(Some(&scroll));
+        over.add_overlay(&loader);
+        root.append(&over);
 
         let closed_heading = label(if forum { "Older Posts" } else { "Closed Threads" }, &["kc-category"]);
         closed_heading.set_margin_top(10);
@@ -359,6 +379,8 @@ impl AppState {
             epoch: Cell::new(0),
             asked: RefCell::default(),
             built: RefCell::default(),
+            unfinished: Cell::new(false),
+            loader: loader.upcast(),
             tags_shown: RefCell::default(),
             dialog: dialog.map(|dialog| dialog.downgrade()).unwrap_or_default(),
         });
@@ -436,7 +458,7 @@ impl AppState {
 
     /// The end of the rows is near: more of them, or a page of closed ones.
     fn more_threads(self: &Rc<Self>, list: &Rc<ThreadList>) {
-        if !list.root.is_mapped() {
+        if !list.root.is_mapped() || list.unfinished.get() {
             return;
         }
         if list.total.get() > list.limit.get() {
@@ -524,22 +546,57 @@ impl AppState {
         let mut kept = HashMap::with_capacity(cards.len());
         let searching = list.found.borrow().is_some();
         let mut headed = searching;
+        // A few a frame, those at the top first: every row and tag of a forum
+        // in one frame held the window at each change between forums.
+        let turn = crate::frame_share::turn(ROWS_BUDGET);
+        let (mut made, mut left) = (0, false);
         for card in &cards {
+            let known = built.remove(&card.id);
+            if known.as_ref().is_none_or(|(old, _)| old != card) {
+                if made > 0 && turn.is_over() {
+                    left = true;
+                    // One that is there stays as it is until its turn comes.
+                    if known.is_none() {
+                        continue;
+                    }
+                } else {
+                    made += 1;
+                }
+            }
             if card.closed && !headed {
                 headed = true;
                 wanted.push(list.closed_heading.clone().upcast());
             }
-            let widget = match built.remove(&card.id) {
-                Some((old, widget)) if old == *card => widget,
-                _ => self.thread_card(card, list.forum),
+            let (shown, widget) = match known {
+                Some((old, widget)) if old == *card || (left && made > 0) => (old, widget),
+                _ => (card.clone(), self.thread_card(card, list.forum)),
             };
             wanted.push(widget.clone());
-            kept.insert(card.id, (card.clone(), widget));
+            kept.insert(card.id, (shown, widget));
         }
         *built = kept;
         drop(built);
+        drop(turn);
         put_in_order(&list.cards, &wanted);
         self.fill_foot(list);
+        list.unfinished.set(left);
+        // Out of sight until they fill the view, or are all there.
+        let page = list.scroll.vadjustment().page_size();
+        let height = f64::from(list.cards.measure(gtk::Orientation::Vertical, -1).1);
+        let hidden = left && (list.loader.is_visible() || made == wanted.len()) && height < page.max(600.0);
+        list.loader.set_visible(hidden);
+        list.cards.set_opacity(if hidden { 0.0 } else { 1.0 });
+        if left {
+            let (app, target) = (Rc::downgrade(self), Rc::downgrade(list));
+            crate::widgets::after_next_paint(&list.root, move || {
+                if let (Some(app), Some(list)) = (app.upgrade(), target.upgrade())
+                    && list.unfinished.get()
+                    && list.root.is_mapped()
+                {
+                    crate::stalls::step("posts", || app.fill_threads(&list));
+                }
+            });
+        }
 
         if list.forum {
             let ids: Vec<Snowflake> = {
@@ -555,7 +612,7 @@ impl AppState {
                 });
             }
         }
-        if total > list.limit.get() || (list.more.get() && !searching) {
+        if !left && (total > list.limit.get() || (list.more.get() && !searching)) {
             crate::widgets::has_more_rows(&list.cards);
         }
     }
@@ -678,7 +735,6 @@ impl AppState {
         let row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
         let column = gtk::Box::new(gtk::Orientation::Vertical, 4);
         column.set_hexpand(true);
-        column.set_valign(gtk::Align::Center);
 
         if !card.tags.is_empty() {
             let tags = adw::WrapBox::new();
@@ -703,6 +759,7 @@ impl AppState {
         }
         let title = paragraph(&card.title, &["heading"]);
         title.set_lines(2);
+        title.set_hexpand(true);
         title.set_ellipsize(gtk::pango::EllipsizeMode::End);
         head.append(&title);
         column.append(&head);
@@ -728,7 +785,7 @@ impl AppState {
             foot.append(&crate::widgets::badge(card.mentions));
         }
         column.append(&foot);
-        row.append(&column);
+        row.append(&crate::widgets::in_the_middle(&column));
         if let Some(url) = card.picture.as_ref().filter(|_| forum) {
             let picture = gtk::Picture::new();
             picture.set_content_fit(gtk::ContentFit::Cover);
@@ -745,6 +802,11 @@ impl AppState {
             frame.set_overflow(gtk::Overflow::Hidden);
             frame.add_css_class("kc-post-picture");
             frame.set_halign(gtk::Align::End);
+            frame.set_valign(gtk::Align::Center);
+            // Of one size whatever comes: a picture that says it could be
+            // another has the text beside it measured over and over
+            // (`dear_text`).
+            let frame = crate::fitted::Fitted::still(&frame, (76, 76));
             frame.set_valign(gtk::Align::Center);
             row.append(&frame);
         }
@@ -1017,6 +1079,111 @@ impl AppState {
     /// closed ones cannot be had offline. `threads-post`: a closed post.
     /// `threads-locked`: a locked one. `threads-new-post`, `threads-list`,
     /// `threads-new`: the dialogs. `threads-chip`: a message with a thread.
+    /// Demo `forums`: two forums of 60 posts with tags, pictures and long
+    /// texts, opened in turn and scrolled. Says what the longest frame of each
+    /// took. Ends with PASS once every row that should be there is.
+    pub(crate) fn demo_forums(self: &Rc<Self>, store: &Store, guild: u64) {
+        use serde_json::json;
+        const FORUMS: [u64; 2] = [641, 642];
+        let now = kc_state::time::unix_millis_now();
+        let tags: Vec<_> = (1..=14)
+            .map(|n| json!({"id": n.to_string(), "name": format!("Tag number {n}"), "emoji_name": (["\u{2705}", "\u{1F427}", "\u{2753}"][n % 3])}))
+            .collect();
+        // As a real one: most start with a long text and a picture.
+        let plain = std::env::var_os("KUBECORD_FORUM_PLAIN").is_some();
+        let long = if plain { 4 } else { 24 };
+        let file = std::env::temp_dir().join("kc-forum-picture.png");
+        let _ = gtk::gdk::MemoryTexture::new(1200, 800, gtk::gdk::MemoryFormat::R8g8b8, &glib::Bytes::from_owned(vec![90_u8; 1200 * 800 * 3]), 3600).save_to_png(&file);
+        let at = format!("file://{}", file.display().to_string().replace('\\', "/"));
+        let pictures = |post: u64| if plain || post % 4 == 3 { json!([]) } else {
+            json!([{"id": "1", "filename": "shot.png", "content_type": "image/png", "width": 1200, "height": 800,
+                "url": format!("{at}?{post}"), "proxy_url": format!("{at}?{post}")}])
+        };
+        for (which, forum) in FORUMS.into_iter().enumerate() {
+            store.apply("CHANNEL_CREATE", &json!({"id": forum.to_string(), "guild_id": guild.to_string(), "type": 15, "name": format!("forum-{which}"),
+                "position": 5 + which, "topic": "Say what you tried.", "available_tags": tags,
+                "permission_overwrites": [{"id": guild.to_string(), "type": 0, "allow": "68608", "deny": "0"}]}));
+            let mut answer = json!({"threads": {}});
+            let mut asked = Vec::new();
+            for post in 0..60_u64 {
+                let id = ((now - (post + 1) * 3_600_000 - 1_420_070_400_000) << 22) + which as u64;
+                asked.push(Snowflake::new(id));
+                store.apply("THREAD_CREATE", &json!({"id": id.to_string(), "guild_id": guild.to_string(), "parent_id": forum.to_string(), "type": 11,
+                    "name": format!("\u{1F9F1} Post {post}: how do I make the second portal open when the cube falls?"), "owner_id": "3", "message_count": post,
+                    "applied_tags": [(1 + post % 14).to_string(), (1 + (post + 5) % 14).to_string(), (1 + (post + 9) % 14).to_string()],
+                    "last_message_id": id.to_string(), "thread_metadata": {"archived": false, "auto_archive_duration": 4320}}));
+                answer["threads"][id.to_string()] = json!({"first_message": {"id": id.to_string(), "channel_id": id.to_string(), "type": 0,
+                    "timestamp": kc_state::time::millis_to_iso(now - post * 60_000), "attachments": pictures(post),
+                    "content": "I have a button and a cube dropper, and the door should open once both are there. \u{1F600} ".repeat(long),
+                    "author": {"id": "2", "username": "ada"}}});
+            }
+            store.first_messages_answer(Snowflake::new(forum), &asked, &answer);
+        }
+        let (app, store) = (self.clone(), store.clone());
+        glib::spawn_future_local(async move {
+            use std::time::Instant;
+            let wait = |ms| glib::timeout_future(Duration::from_millis(ms));
+            wait(2000).await;
+            // How long layout, and all of a frame, took at most.
+            let seen = Rc::new(Cell::new((Instant::now(), Duration::ZERO, Duration::ZERO)));
+            let Some(clock) = app.window.frame_clock() else { return };
+            let s = seen.clone();
+            clock.connect_before_paint(move |_| s.set((Instant::now(), s.get().1, s.get().2)));
+            let s = seen.clone();
+            clock.connect_layout(move |_| s.set((s.get().0, s.get().1.max(s.get().0.elapsed()), s.get().2)));
+            let s = seen.clone();
+            clock.connect_after_paint(move |_| s.set((s.get().0, s.get().1, s.get().2.max(s.get().0.elapsed()))));
+            let ms = |took: Duration| took.as_secs_f64() * 1000.0;
+            let mut faults = 0;
+            for round in 0..3 {
+                for forum in FORUMS {
+                    let Some(channel) = store.read(|state| state.channels.get(&Snowflake::new(forum)).cloned()) else { return };
+                    seen.set((Instant::now(), Duration::ZERO, Duration::ZERO));
+                    let began = Instant::now();
+                    app.open_channel(channel);
+                    let click = began.elapsed();
+                    // It is shown in a frame after the click.
+                    let page = || PAGE.with_borrow(Clone::clone).filter(|page| page.parent == Snowflake::new(forum));
+                    crate::steady::until(|| page().is_some()).await;
+                    let Some(list) = page() else { return eprintln!("forums: FAULT: no page") };
+                    crate::steady::until(|| !list.loader.is_visible() && list.cards.first_child().is_some()).await;
+                    let full = began.elapsed();
+                    wait(400).await;
+                    eprintln!("forums: round {round}, {forum}: the click {:.1} ms, a view of posts after {:.0}; longest layout {:.1}, frame {:.1}",
+                        ms(click), ms(full), ms(seen.get().1), ms(seen.get().2));
+                    if round == 0 {
+                        for _ in 0..8 {
+                            seen.set((Instant::now(), Duration::ZERO, Duration::ZERO));
+                            let adjustment = list.scroll.vadjustment();
+                            adjustment.set_value(adjustment.upper());
+                            wait(250).await;
+                            eprintln!("forums:   scrolled with {} posts: longest layout {:.1}, frame {:.1}", list.built.borrow().len(), ms(seen.get().1), ms(seen.get().2));
+                        }
+                        // A few come with each frame, and a busy computer draws
+                        // few: on to the end, however long that takes.
+                        let adjustment = list.scroll.vadjustment();
+                        crate::steady::until(|| {
+                            adjustment.set_value(adjustment.upper());
+                            list.built.borrow().len() == 60
+                        })
+                        .await;
+                        for dear in crate::widgets::dear_text::find(&list.root) {
+                            faults += 1;
+                            eprintln!("forums: FAULT: a text is laid out many times over: {dear}");
+                        }
+                        let built = list.built.borrow().len();
+                        if built != 60 {
+                            faults += 1;
+                            eprintln!("forums: FAULT: {built} posts of 60");
+                        }
+                    }
+                }
+            }
+            eprintln!("forums: {faults} faults: {}", if faults == 0 { "PASS" } else { "FAULT" });
+            app.window.close();
+        });
+    }
+
     /// `threads-seen`, `threads-friends`: when people were last seen.
     /// `threads-check`: see [`AppState::check_threads`].
     pub(crate) fn demo_threads(self: &Rc<Self>, store: &Store, mode: &str, (guild, general, dm): (u64, u64, u64)) {

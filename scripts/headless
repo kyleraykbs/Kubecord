@@ -19,7 +19,7 @@ if [ -n "$KC_ON_DESKTOP" ] || { [ -n "$as_runner" ] && [[ "$1" != */deps/* ]]; }
 fi
 unset DISPLAY WAYLAND_DISPLAY
 if [ -z "$KC_SOUND" ]; then
-    export PULSE_SERVER=unix:/nonexistent PIPEWIRE_REMOTE=kc-no-sound ALSA_CONFIG_PATH=/dev/null
+    export KUBECORD_TEST_SILENT=1 PULSE_SERVER=unix:/nonexistent PIPEWIRE_REMOTE=kc-no-sound ALSA_CONFIG_PATH="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/silent-alsa.conf"
 fi
 if [ -z "$XDG_RUNTIME_DIR" ] || ! command -v weston > /dev/null; then
     [ -n "$as_runner" ] && exec "$@"

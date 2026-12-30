@@ -113,6 +113,10 @@ impl rich::Resolver for StateResolver<'_> {
         Some(self.state.display_name(self.guild, user))
     }
 
+    fn user_colour(&self, id: Snowflake) -> Option<u32> {
+        self.state.member_color(self.guild?, id)
+    }
+
     fn role(&self, id: Snowflake) -> Option<(String, u32)> {
         let role = self.state.role(self.guild?, id)?;
         Some((role.name.clone(), role.color))

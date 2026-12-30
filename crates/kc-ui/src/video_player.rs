@@ -8,6 +8,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use gtk::glib;
+use kc_core::Snowflake;
 use gtk::prelude::*;
 use libadwaita as adw;
 
@@ -428,6 +429,125 @@ impl AppState {
 }
 
 /// Gives the video its window's keys, and the full screen.
+/// Demo `video-ends`: a video is over once its channel is left or its viewer
+/// is closed, also while it loads, and clicks upon clicks start one.
+impl AppState {
+    pub(crate) fn demo_video_ends(self: &Rc<Self>, store: &kc_state::Store) {
+        const WITH: u64 = 7_900_001;
+        const WITHOUT: u64 = 7_900_002;
+        let app = self.clone();
+        let store = store.clone();
+        glib::spawn_future_local(async move {
+            let wait = |ms| glib::timeout_future(std::time::Duration::from_millis(ms));
+            let window = app.window.clone();
+            // It ends whatever is wrong: a test waits for it.
+            let over = move |how: &str| {
+                eprintln!("video-ends: {how}");
+                window.close();
+            };
+            let file = std::env::temp_dir().join(format!("kc-video-ends-{}.mkv", std::process::id()));
+            let at = file.display().to_string().replace('\\', "/");
+            let made = gtk::gio::spawn_blocking({
+                let at = at.clone();
+                move || {
+                    use gstreamer as gst;
+                    use gstreamer::prelude::*;
+                    kc_media::init().ok()?;
+                    let made = gst::parse::launch(&format!(
+                        "matroskamux name=m ! filesink location=\"{at}\" \
+                         videotestsrc num-buffers=600 ! video/x-raw,format=I420,width=160,height=90,framerate=30/1 ! jpegenc ! queue ! m. \
+                         audiotestsrc num-buffers=870 wave=silence ! audio/x-raw,rate=44100,channels=1 ! queue ! m."
+                    ))
+                    .ok()?;
+                    made.set_state(gst::State::Playing).ok()?;
+                    let end = made.bus()?.timed_pop_filtered(gst::ClockTime::from_seconds(60), &[gst::MessageType::Eos]);
+                    made.set_state(gst::State::Null).ok()?;
+                    end.map(|_| ())
+                }
+            })
+            .await;
+            if !matches!(made, Ok(Some(()))) {
+                return over("FAULT: no video was made");
+            }
+            let uri = format!("file://{at}");
+            for channel in [WITH, WITHOUT] {
+                store.apply(
+                    "CHANNEL_CREATE",
+                    &serde_json::json!({"id": channel.to_string(), "type": 0, "guild_id": crate::demo::GUILD.to_string(), "name": format!("c{channel}"), "position": 90}),
+                );
+                let mut message = serde_json::json!({"id": ((channel * 100) << 22).to_string(), "channel_id": channel.to_string(), "content": "here",
+                    "timestamp": "2026-12-12T19:08:00+00:00", "author": {"id": "2", "username": "ada"}});
+                if channel == WITH {
+                    message["attachments"] = serde_json::json!([{"id": "7900009", "filename": "v.mp4", "size": 900_000, "url": uri, "proxy_url": "",
+                        "content_type": "video/mp4", "width": 640, "height": 360}]);
+                }
+                store.load_history(Snowflake::new(channel), serde_json::from_value(message).into_iter().collect());
+                app.with_session_mut(|session| session.fetched.insert(Snowflake::new(channel)));
+            }
+            let open = |id: u64| {
+                if let Some(channel) = store.read(|state| state.channels.get(&Snowflake::new(id)).cloned()) {
+                    app.open_channel(channel);
+                }
+            };
+            let frame = || {
+                crate::rail::descendants(app.window.upcast_ref())
+                    .into_iter()
+                    .filter_map(|widget| widget.downcast::<gtk::Overlay>().ok())
+                    .find(|frame| frame.has_css_class("kc-video-frame"))
+            };
+            let live = crate::media_stream::live;
+            let mut faults = 0;
+            let mut say = |what: &str, got: usize, right: usize| {
+                let fault = if got == right { "ok" } else { "FAULT" };
+                faults += usize::from(got != right);
+                eprintln!("video-ends: {fault}: {what}: {got} players, {right} expected");
+            };
+            wait(1500).await;
+            // Left while it plays, and right after the click.
+            for (what, plays_for) in [("playing", 1500u64), ("just clicked", 0), ("playing again", 1500)] {
+                open(WITH);
+                crate::steady::until(|| frame().is_some()).await;
+                wait(300).await;
+                let Some(frame) = frame() else { return over("FAULT: no video in the chat") };
+                for _ in 0..5 {
+                    app.play_inline(&frame, Vec::new(), InlineSource::Direct(uri.clone()), uri.clone());
+                }
+                drop(frame);
+                wait(plays_for).await;
+                if plays_for > 0 {
+                    say(&format!("{what}, five clicks"), live(), 1);
+                }
+                open(WITHOUT);
+                wait(2500).await;
+                say(&format!("channel left, {what}"), live(), 0);
+            }
+            // The viewer, closed while it loads and while it plays.
+            for shown_for in [0u64, 60, 1500] {
+                open(WITH);
+                crate::steady::until(|| frame().is_some()).await;
+                wait(300).await;
+                let Some(frame) = frame() else { return over("FAULT: no video in the chat") };
+                if !app.open_media_overlay(frame.upcast_ref()) {
+                    return over("FAULT: no viewer");
+                }
+                drop(frame);
+                wait(shown_for).await;
+                if shown_for > 1000 {
+                    say("in the viewer", live(), 1);
+                }
+                crate::media_overlay::close_open();
+                wait(2500).await;
+                say(&format!("viewer closed after {shown_for} ms"), live(), 0);
+                open(WITHOUT);
+                wait(600).await;
+            }
+            let _ = std::fs::remove_file(&file);
+            eprintln!("video-ends: {faults} faults: {}", if faults == 0 { "PASS" } else { "FAULT" });
+            app.window.close();
+        });
+    }
+}
+
 fn fills_window(video: &crate::video_controls::Player, window: &adw::Window, view: &adw::ToolbarView) {
     // Black around a picture of another shape than the window's.
     video.add_css_class("kc-video-alone");

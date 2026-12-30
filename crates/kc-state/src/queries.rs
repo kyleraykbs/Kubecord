@@ -479,6 +479,10 @@ impl State {
 
     /// The colour of the member's highest role that has one.
     pub fn member_color(&self, guild_id: Snowflake, user_id: Snowflake) -> Option<u32> {
+        self.color_role(guild_id, user_id).map(|role| role.color)
+    }
+
+    fn color_role(&self, guild_id: Snowflake, user_id: Snowflake) -> Option<&crate::Role> {
         let member = self.member(guild_id, user_id)?;
         let guild = self.guilds.get(&guild_id)?;
         guild
@@ -486,7 +490,50 @@ impl State {
             .iter()
             .filter(|role| role.color != 0 && member.roles.contains(&role.id))
             .max_by_key(|role| (role.position, std::cmp::Reverse(role.id)))
-            .map(|role| role.color)
+    }
+
+    /// The font `user` has for their name, there or everywhere.
+    pub fn name_font(&self, guild_id: Option<Snowflake>, user: &User) -> Option<u32> {
+        self.name_style(guild_id, user).map(|style| style.font_id)
+    }
+
+    /// How `user`'s name is drawn, there or everywhere.
+    pub fn name_style<'a>(&'a self, guild_id: Option<Snowflake>, user: &'a User) -> Option<&'a crate::NameStyle> {
+        let there = guild_id.and_then(|guild| self.member(guild, user.id)?.display_name_styles.as_ref());
+        there.or(user.display_name_styles.as_ref())
+    }
+
+    /// The colours `user`'s name goes through in a list or the chat, when it
+    /// has more than one: in a server their role's, elsewhere their own.
+    pub fn name_colors(&self, guild_id: Option<Snowflake>, user: &User) -> Option<crate::NameColors> {
+        /// A role's colours start over every 100 pixels.
+        const LETTERS: u32 = 13;
+        let Some(guild_id) = guild_id else {
+            return self.name_style(None, user)?.letter_colors();
+        };
+        let colors = self.color_role(guild_id, user.id)?.colors.as_ref()?;
+        let mut stops = vec![colors.primary_color, colors.secondary_color?];
+        stops.extend(colors.tertiary_color);
+        stops.push(colors.primary_color);
+        Some(crate::NameColors { stops, every: Some(LETTERS) })
+    }
+
+    /// What `user` has around their avatar, there or everywhere.
+    pub fn decoration(&self, guild_id: Option<Snowflake>, user: &User) -> Option<crate::Decoration> {
+        let there = guild_id.and_then(|guild| self.member(guild, user.id)?.avatar_decoration_data);
+        there.or(user.avatar_decoration_data)
+    }
+
+    /// The member's highest role that has a picture or an emoji.
+    pub fn icon_role(&self, guild_id: Snowflake, user_id: Snowflake) -> Option<&crate::Role> {
+        let member = self.member(guild_id, user_id)?;
+        let given = |text: &Option<String>| text.as_deref().is_some_and(|text| !text.is_empty());
+        self.guilds
+            .get(&guild_id)?
+            .roles
+            .iter()
+            .filter(|role| (given(&role.icon) || given(&role.unicode_emoji)) && member.roles.contains(&role.id))
+            .max_by_key(|role| (role.position, std::cmp::Reverse(role.id)))
     }
 
     /// The title of a channel: its name, or the recipients of a DM.

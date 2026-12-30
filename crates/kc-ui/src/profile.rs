@@ -18,16 +18,34 @@ use kc_state::{Relationship, permissions};
 
 use crate::content::StateResolver;
 use crate::members::friendly_date_ms;
+use crate::moving::{Layer, Place, Scene};
+use crate::nitro::{Backdrop, Shade};
+use crate::nitro_colors::ProfileColors;
 use crate::rich;
 use crate::shell::AppState;
 use crate::video_setup::spawn_local;
 use crate::widgets::{avatar_with_status, clear_box, hex_color, status_label};
 
-const BANNER_HEIGHT: i32 = 120;
-const AVATAR_SIZE: i32 = 92;
-const CARD_WIDTH: i32 = 400;
-/// Least height of the status bubble, centred on the banner's lower edge.
+// The sizes of Discord's own window, in pixels.
+const WINDOW_WIDTH: i32 = 962;
+const WINDOW_HEIGHT: i32 = 800;
+/// Around what is in the window; the card goes down to its lower edge.
+const AROUND: i32 = 48;
+const BETWEEN: i32 = 32;
+const CORNERS: f32 = 16.0;
+const BANNER_HEIGHT: i32 = 140;
+const AVATAR_SIZE: i32 = 120;
+/// Beside what is in the card.
+const INSIDE: i32 = 32;
+/// The banner, the lower half of the avatar, and room under it.
+const HEADER_HEIGHT: i32 = BANNER_HEIGHT + AVATAR_SIZE / 2 + 20;
+/// Left free around the window: a frame sticks out this far above it.
+const ROOM_ABOVE: i32 = 54;
+const ROOM_BESIDE: i32 = 24;
+/// Least height of the status bubble, which starts just above the banner's
+/// lower edge.
 const STATUS_HEIGHT: i32 = 30;
+const STATUS_TOP: i32 = BANNER_HEIGHT - 8;
 /// The status wraps to at most this many lines before it is shortened.
 const STATUS_MAX_LINES: i32 = 6;
 
@@ -45,6 +63,12 @@ struct Look {
     color: Option<u32>,
     bio: String,
     pronouns: String,
+    /// The two colours they picked for it.
+    theme: Option<[u32; 2]>,
+    /// What is around the avatar, plays over the card, and is around it.
+    around: Option<kc_state::Decoration>,
+    effect: Option<Snowflake>,
+    frame: Option<Snowflake>,
 }
 
 struct Model {
@@ -57,6 +81,10 @@ struct Model {
     username: String,
     /// The global display name: `global_name`, else the username.
     global_name: String,
+    /// How their name is drawn, and the tag they wear.
+    name_look: crate::name_extras::NameLook,
+    name_style: Option<kc_state::NameStyle>,
+    tag: Option<kc_state::ServerTag>,
     server_nick: Option<String>,
     friend_nick: Option<String>,
     status: String,
@@ -205,11 +233,138 @@ struct Mutual {
 struct Profile {
     app: Rc<AppState>,
     dialog: adw::Dialog,
-    card: gtk::Box,
+    parts: Parts,
     view: Cell<View>,
     model: RefCell<Model>,
     /// Closed for the avatar's viewer, and back once that closes.
     away: Cell<bool>,
+}
+
+/// What of the window stays while the rest is made anew (it is, up to three
+/// times while a profile opens), so that nothing that moves starts again.
+struct Parts {
+    /// The window with its colours, and the card with its own.
+    window: gtk::Overlay,
+    window_back: Backdrop,
+    window_styles: gtk::CssProvider,
+    /// Holds the card, and its frame behind and before it.
+    place: gtk::Overlay,
+    card: gtk::Overlay,
+    card_back: Backdrop,
+    card_styles: gtk::CssProvider,
+    header: gtk::Overlay,
+    banner: gtk::Overlay,
+    plain: gtk::DrawingArea,
+    plain_color: Rc<Cell<u32>>,
+    /// The part that scrolls.
+    scroll: gtk::ScrolledWindow,
+    /// What is shown now, each with what it was made from.
+    picture: Shown<String>,
+    face: Shown<(String, Option<Snowflake>, String, String)>,
+    effect: Shown<Snowflake>,
+    frame: Shown<Snowflake>,
+    bubble: RefCell<Option<gtk::Box>>,
+    colors: Cell<Option<ProfileColors>>,
+}
+
+/// Widgets, and what they were made from.
+struct Shown<Of>(RefCell<Option<Of>>, RefCell<Vec<gtk::Widget>>);
+
+impl<Of: PartialEq> Shown<Of> {
+    fn nothing() -> Self {
+        Self(RefCell::new(None), RefCell::new(Vec::new()))
+    }
+
+    /// Whether what is there is not made from `of`. It is taken out of `from`
+    /// then.
+    fn change(&self, of: Option<Of>, from: &gtk::Overlay) -> bool {
+        if *self.0.borrow() == of {
+            return false;
+        }
+        self.0.replace(of);
+        for old in self.1.take() {
+            from.remove_overlay(&old);
+        }
+        true
+    }
+
+    fn is(&self, of: &Of) -> bool {
+        self.0.borrow().as_ref() == Some(of)
+    }
+
+    fn put(&self, widget: impl IsA<gtk::Widget>) {
+        self.1.borrow_mut().push(widget.upcast());
+    }
+}
+
+impl Parts {
+    fn new(card_width: i32) -> Self {
+        let plain_color = Rc::new(Cell::new(0));
+        let plain = gtk::DrawingArea::new();
+        plain.set_content_height(BANNER_HEIGHT);
+        let color = plain_color.clone();
+        plain.set_draw_func(move |_, cairo, _, _| {
+            let [red, green, blue] = crate::nitro_colors::rgb(color.get()).map(f64::from);
+            cairo.set_source_rgb(red, green, blue);
+            let _ = cairo.paint();
+        });
+        let banner = gtk::Overlay::new();
+        banner.add_css_class("kc-profile-top");
+        banner.set_child(Some(&plain));
+        let room = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        room.set_size_request(-1, HEADER_HEIGHT);
+        banner.set_valign(gtk::Align::Start);
+        room.append(&banner);
+        let header = gtk::Overlay::new();
+        header.set_child(Some(&room));
+        Profile::place_bubble(&header);
+
+        let scroll = gtk::ScrolledWindow::new();
+        scroll.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
+        scroll.set_vexpand(true);
+        crate::smooth_scroll::attach(&scroll);
+        let column = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        column.append(&header);
+        column.append(&scroll);
+
+        let card = gtk::Overlay::new();
+        card.add_css_class("kc-profile-card");
+        card.set_overflow(gtk::Overflow::Hidden);
+        let card_back = Backdrop::new(0.0);
+        card.set_child(Some(&card_back));
+        card.add_overlay(&column);
+        card.set_measure_overlay(&column, true);
+
+        let place = gtk::Overlay::new();
+        place.set_size_request(card_width, -1);
+        place.set_child(Some(&card));
+
+        let window = gtk::Overlay::new();
+        window.add_css_class("kc-profile-window");
+        let window_back = Backdrop::new(CORNERS);
+        window.set_child(Some(&window_back));
+
+        Self {
+            window_styles: crate::nitro::own_styles(&window),
+            card_styles: crate::nitro::own_styles(&card),
+            window,
+            window_back,
+            place,
+            card,
+            card_back,
+            header,
+            banner,
+            plain,
+            plain_color,
+            scroll,
+            picture: Shown::nothing(),
+            face: Shown::nothing(),
+            effect: Shown::nothing(),
+            frame: Shown::nothing(),
+            bubble: RefCell::new(None),
+            colors: Cell::new(None),
+        }
+    }
 }
 
 impl AppState {
@@ -248,15 +403,13 @@ impl AppState {
         let dialog = adw::Dialog::new();
         dialog.set_title("Profile");
         dialog.add_css_class("kc-profile");
-        let card = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        card.add_css_class("kc-profile-card");
-        card.set_overflow(gtk::Overflow::Hidden);
-        card.set_valign(gtk::Align::Start);
-        card.set_size_request(CARD_WIDTH, -1);
+        let width = WINDOW_WIDTH.min(self.window.width() - 2 * ROOM_BESIDE).max(400);
+        // As wide as in Discord's window of that width.
+        let card_width = ((0.455 * f64::from(width) - 43.68) as i32).clamp(300, 400);
         let profile = Rc::new(Profile {
             app: self.clone(),
             dialog: dialog.clone(),
-            card: card.clone(),
+            parts: Parts::new(card_width),
             view: Cell::new(if guild.is_some() {
                 View::Server
             } else {
@@ -266,12 +419,6 @@ impl AppState {
             away: Cell::new(false),
         });
         profile.render();
-
-        let card_scroll = gtk::ScrolledWindow::new();
-        card_scroll.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
-        card_scroll.set_child(Some(&card));
-        crate::smooth_scroll::attach(&card_scroll);
-        card_scroll.set_size_request(CARD_WIDTH, -1);
 
         // Activity and mutuals; your own profile has no mutuals.
         let stack = adw::ViewStack::new();
@@ -310,22 +457,20 @@ impl AppState {
         switcher.add_css_class("kc-profile-tabs");
         switcher.add_css_class("kc-mutual-tabs");
         // Clear of the close button in the corner.
-        switcher.set_margin_end(24);
         // Each tab as wide as its title, so none is cut short.
         switcher.set_homogeneous(false);
         switcher.set_halign(gtk::Align::Start);
         let side = gtk::Box::new(gtk::Orientation::Vertical, 10);
         side.set_hexpand(true);
-        side.set_margin_top(8);
+        side.set_margin_bottom(BETWEEN);
         side.append(&switcher);
         side.append(&stack);
 
-        let body = gtk::Box::new(gtk::Orientation::Horizontal, 20);
-        body.set_margin_top(16);
-        body.set_margin_bottom(16);
-        body.set_margin_start(16);
-        body.set_margin_end(16);
-        body.append(&card_scroll);
+        let body = gtk::Box::new(gtk::Orientation::Horizontal, BETWEEN);
+        body.set_margin_top(AROUND);
+        body.set_margin_start(AROUND);
+        body.set_margin_end(AROUND);
+        body.append(&profile.parts.place);
         if has_side {
             body.append(&side);
         }
@@ -335,19 +480,27 @@ impl AppState {
         close.set_tooltip_text(Some("Close"));
         close.set_halign(gtk::Align::End);
         close.set_valign(gtk::Align::Start);
-        close.set_margin_top(10);
-        close.set_margin_end(10);
+        close.set_margin_top(8);
+        close.set_margin_end(8);
         let target = dialog.clone();
         close.connect_clicked(move |_| {
             target.close();
         });
+        let window = &profile.parts.window;
+        window.add_overlay(&body);
+        window.set_measure_overlay(&body, true);
+        window.add_overlay(&close);
+        window.set_margin_top(ROOM_ABOVE);
+        window.set_margin_bottom(ROOM_ABOVE);
+        window.set_margin_start(ROOM_BESIDE);
+        window.set_margin_end(ROOM_BESIDE);
         let overlay = gtk::Overlay::new();
-        overlay.set_child(Some(&body));
-        overlay.add_overlay(&close);
+        overlay.set_child(Some(window));
         dialog.set_child(Some(&overlay));
-        close_on_blank(&overlay, &card, &dialog);
-        dialog.set_content_width(if has_side { 1040 } else { CARD_WIDTH + 32 });
-        dialog.set_content_height(640);
+        close_on_blank(&overlay, &profile.parts.card, &dialog);
+        let width = if has_side { width } else { card_width + 2 * AROUND };
+        dialog.set_content_width(width + 2 * ROOM_BESIDE);
+        dialog.set_content_height(WINDOW_HEIGHT + 2 * ROOM_ABOVE);
 
         // The widgets hold the profile weakly; this keeps it until closed.
         let holder = RefCell::new(Some(profile.clone()));
@@ -519,6 +672,9 @@ impl AppState {
                 }),
                 username: user.username.clone(),
                 global_name: user.display_name().to_owned(),
+                name_look: crate::name_extras::NameLook::of(state, guild, user),
+                name_style: state.name_style(guild, user).cloned(),
+                tag: user.server_tag(),
                 server_nick: member.and_then(|member| member.nick.clone()),
                 friend_nick: relationship.and_then(|relationship| relationship.nickname.clone()),
                 status: state.dot_status(user_id),
@@ -547,10 +703,12 @@ impl AppState {
                 can_server_nick,
                 global: Look {
                     avatar: global_avatar,
+                    around: state.decoration(None, user),
                     ..Look::default()
                 },
                 server: Look {
                     avatar: server_avatar,
+                    around: state.decoration(guild, user),
                     ..Look::default()
                 },
                 note: String::new(),
@@ -636,6 +794,45 @@ impl AppState {
             app.demo_media_overlay("close");
             check("closed, the profile is back", crate::steady::until(|| under("kc-media-viewer").is_none() && open()).await);
             check("and its avatar", crate::steady::until(|| under("kc-profile-status").is_some()).await);
+            // Looked at for so long: from less than the profile takes to go,
+            // to well after it is gone and could have been emptied.
+            for delay in [0_u64, 1, 30, 60, 100, 150, 200, 250, 300, 400, 1500] {
+                let click = under("kc-profile-status").and_then(|ring| {
+                    let all = ring.observe_controllers();
+                    (0..all.n_items()).filter_map(|n| all.item(n).and_downcast::<gtk::GestureClick>()).find(|click| click.button() == 1)
+                });
+                let Some(click) = click else {
+                    check(&format!("{delay} ms: an avatar to click"), false);
+                    break;
+                };
+                click.emit_by_name::<()>("released", &[&1i32, &5.0f64, &5.0f64]);
+                if delay > 0 {
+                    crate::steady::wait(delay).await;
+                }
+                app.demo_media_overlay("close");
+                crate::steady::wait(900).await;
+                let avatar = under("kc-profile-status");
+                // Every widget on the way up shown, and of some size.
+                let mut at = avatar.clone();
+                let mut hidden = None;
+                while let Some(widget) = at {
+                    if !widget.is_child_visible() || widget.opacity() < 1.0 || widget.width() == 0 {
+                        hidden = Some(widget.type_().to_string());
+                    }
+                    at = widget.parent();
+                }
+                check(&format!("{delay} ms: the profile is back ({}, hidden by {hidden:?}, animations {})", avatar.is_some(), adw::is_animations_enabled(&app.window)), open() && avatar.is_some() && hidden.is_none());
+            }
+            if std::env::var_os("KUBECORD_PROFILE_HOLD").is_some() {
+                crate::steady::wait(1500).await;
+                let mut at = under("kc-profile-status");
+                while let Some(widget) = at {
+                    let size = widget.compute_bounds(&app.window).map(|b| (b.x() as i32, b.y() as i32, b.width() as i32, b.height() as i32));
+                    eprintln!("profile-avatar: {} opacity {} child {} at {size:?}", widget.type_(), widget.opacity(), widget.is_child_visible());
+                    at = widget.parent();
+                }
+                return;
+            }
             if let Some(dialog) = app.window.visible_dialog() {
                 dialog.close();
             }
@@ -649,57 +846,120 @@ impl AppState {
 impl Profile {
     /// Rebuilds the card for the current view.
     fn render(self: &Rc<Self>) {
-        clear_box(&self.card);
         let model = self.model.borrow();
         let view = self.view.get();
-        self.card.append(&self.header(&model, view));
-        self.card.append(&self.body(&model, view));
+        self.colour(model.look(view));
+        self.header(&model, view);
+        let body = self.body(&model, view);
+        self.parts.scroll.set_child(Some(&body));
+        self.ornaments(model.look(view));
     }
 
-    fn header(self: &Rc<Self>, model: &Model, view: View) -> gtk::Overlay {
-        let look = model.look(view);
-        let banner = gtk::Overlay::new();
-        let fill = gtk::DrawingArea::new();
-        fill.set_content_height(BANNER_HEIGHT);
-        let (red, green, blue) = rgb(look.color.unwrap_or_else(|| fallback_color(model.user_id)));
-        fill.set_draw_func(move |_, cairo, _, _| {
-            cairo.set_source_rgb(red, green, blue);
-            let _ = cairo.paint();
-        });
-        banner.set_child(Some(&fill));
-        if let Some(url) = &look.banner {
-            let picture = gtk::Picture::new();
-            picture.set_content_fit(gtk::ContentFit::Cover);
-            picture.set_can_shrink(true);
-            self.app.images.set_picture(&picture, url);
-            banner.add_overlay(&picture);
+    /// The colours of the window and the card.
+    fn colour(&self, look: &Look) {
+        let parts = &self.parts;
+        let (themed, backdrop) = {
+            let prefs = self.app.capture.borrow();
+            (prefs.profile_colors, prefs.profile_backdrop)
+        };
+        let colors = look.theme.filter(|_| themed).map(|[primary, secondary]| ProfileColors::of(primary, secondary));
+        let behind = look.banner.as_deref().filter(|_| backdrop).map(|banner| cdn::in_size(banner, 1024));
+        parts.window_back.set_picture(&self.app.images, behind.as_deref());
+        if parts.colors.replace(colors) == colors {
+            return;
         }
-        let column = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        column.append(&banner);
-        // Room under the banner for the lower half of the avatar.
-        let room = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-        room.set_size_request(-1, AVATAR_SIZE / 2 + 8);
-        column.append(&room);
+        let Some(colors) = colors else {
+            parts.window.remove_css_class("kc-profile-tinted");
+            parts.window_back.set_shade(None);
+            parts.card_back.set_shade(None);
+            parts.window_styles.load_from_string("");
+            parts.card_styles.load_from_string("");
+            return;
+        };
+        parts.window.add_css_class("kc-profile-tinted");
+        parts.window_back.set_shade(Some(Shade { colors: colors.window, from: 0.0, to: Some(300.0) }));
+        parts.card_back.set_shade(Some(Shade { colors: colors.card, from: BANNER_HEIGHT as f32, to: None }));
+        let hex = |color| hex_color(crate::nitro_colors::number(color));
+        let (text, press) = if colors.light { ("black", "white") } else { ("white", "black") };
+        let plate = if colors.light { "rgb(255 255 255 / 72%)" } else { "rgb(255 255 255 / 8%)" };
+        parts.window_styles.load_from_string(&format!(
+            "* {{ color: {text}; --window-fg-color: {text}; --view-fg-color: {text}; --card-fg-color: {text}; \
+             --card-bg-color: {plate}; --kc-button: {}; --kc-press: {press}; --kc-card: {}; }}",
+            hex(colors.button),
+            hex(colors.card[0]),
+        ));
+    }
 
-        let header = gtk::Overlay::new();
-        header.set_child(Some(&column));
-        let avatar =
-            self.app
-                .images
-                .avatar(AVATAR_SIZE, &model.shown_name(view), Some(&look.avatar));
-        avatar.add_css_class("kc-profile-avatar");
-        let ring = avatar_with_status(&avatar, &model.status);
-        ring.add_css_class("kc-profile-status");
-        self.avatar_opens(&ring, &look.avatar);
-        ring.set_halign(gtk::Align::Start);
-        ring.set_valign(gtk::Align::Start);
-        ring.set_margin_start(16);
-        ring.set_margin_top(BANNER_HEIGHT - AVATAR_SIZE / 2);
-        header.add_overlay(&ring);
+    /// The effect that plays over the card, and the frame around it.
+    fn ornaments(self: &Rc<Self>, look: &Look) {
+        let parts = &self.parts;
+        let (effects, frames) = {
+            let prefs = self.app.capture.borrow();
+            (prefs.profile_effects, prefs.profile_frames)
+        };
+        let effect = look.effect.filter(|_| effects);
+        if parts.effect.change(effect, &parts.card)
+            && let Some(sku) = effect
+        {
+            let weak = Rc::downgrade(self);
+            self.app.profile_effect(sku, move |scene| {
+                let Some(profile) = weak.upgrade().filter(|profile| profile.parts.effect.is(&sku)) else { return };
+                profile.parts.card.add_overlay(&scene);
+                profile.parts.effect.put(scene);
+            });
+        }
+        let frame = look.frame.filter(|_| frames);
+        if parts.frame.change(frame, &parts.place)
+            && let Some(sku) = frame
+        {
+            let weak = Rc::downgrade(self);
+            self.app.profile_frame(sku, move |behind, before| {
+                let Some(profile) = weak.upgrade().filter(|profile| profile.parts.frame.is(&sku)) else { return };
+                let parts = &profile.parts;
+                parts.place.add_overlay(&behind);
+                parts.place.add_overlay(&before);
+                // Under the card, which is drawn first otherwise.
+                behind.insert_before(&parts.place, Some(&parts.card));
+                parts.frame.put(behind);
+                parts.frame.put(before);
+            });
+        }
+    }
 
-        // The status in a bubble beside the avatar. It wraps and grows up
-        // and down alike, so it stays centred on the line between the
-        // banner and the content.
+    fn header(self: &Rc<Self>, model: &Model, view: View) {
+        let look = model.look(view);
+        let parts = &self.parts;
+        parts.plain_color.set(look.color.unwrap_or_else(|| fallback_color(model.user_id)));
+        parts.plain.queue_draw();
+        if parts.picture.change(look.banner.clone(), &parts.banner)
+            && let Some(url) = &look.banner
+        {
+            let moving = cdn::moving(url, 600).filter(|_| self.app.capture.borrow().moving_banners);
+            let layer = Layer { moving, still: Some(url.clone()), place: Place::Fill, timing: None };
+            let picture = Scene::new(&self.app.images, vec![layer], true);
+            parts.banner.add_overlay(&picture);
+            parts.picture.put(picture);
+        }
+
+        let name = model.shown_name(view);
+        let made_from = (look.avatar.clone(), look.around.map(|around| around.sku_id), model.status.clone(), name.clone());
+        if parts.face.change(Some(made_from), &parts.header) {
+            let avatar = self.app.images.avatar(AVATAR_SIZE, &name, Some(&look.avatar));
+            avatar.add_css_class("kc-profile-avatar");
+            let worn = self.app.wear(&avatar, Some(&look.avatar), look.around, true);
+            let ring = avatar_with_status(&worn, &model.status);
+            ring.add_css_class("kc-profile-status");
+            self.avatar_opens(&ring, &look.avatar);
+            ring.set_halign(gtk::Align::Start);
+            ring.set_valign(gtk::Align::Start);
+            ring.set_margin_start(INSIDE);
+            ring.set_margin_top(BANNER_HEIGHT - AVATAR_SIZE / 2);
+            parts.header.add_overlay(&ring);
+            parts.face.put(ring);
+        }
+
+        // The status in a bubble beside the avatar. It wraps and grows
+        // downwards, and upwards once there is no more room.
         let status = gtk::Label::new(Some(&model.status_text));
         status.set_xalign(0.0);
         status.set_wrap(true);
@@ -715,28 +975,27 @@ impl Profile {
             bubble.append(&crate::widgets::status_emoji_widget(&self.app.images, emoji, 16));
         }
         bubble.append(&status);
-        header.add_overlay(&bubble);
-        let target = bubble.downgrade();
-        header.connect_get_child_position(move |overlay, widget| {
-            let bubble = target.upgrade()?;
-            if widget != bubble.upcast_ref::<gtk::Widget>() {
+        if let Some(old) = parts.bubble.replace(Some(bubble.clone())) {
+            parts.header.remove_overlay(&old);
+        }
+        parts.header.add_overlay(&bubble);
+    }
+
+    /// Where the status bubble goes.
+    fn place_bubble(header: &gtk::Overlay) {
+        header.connect_get_child_position(|header, widget| {
+            if !widget.has_css_class("kc-status-bubble") {
                 return None;
             }
-            let x = 16 + AVATAR_SIZE + 10;
-            let card = if overlay.width() > 0 {
-                overlay.width()
-            } else {
-                CARD_WIDTH
-            };
-            let room = (card - x - 14).max(40);
+            let x = INSIDE + AVATAR_SIZE + 20;
+            let room = (header.width() - x - 16).max(40);
             let (least, natural, _, _) = widget.measure(gtk::Orientation::Horizontal, -1);
             let width = natural.min(room).max(least);
             let (least, natural, _, _) = widget.measure(gtk::Orientation::Vertical, width);
             let height = natural.max(least);
-            let y = (BANNER_HEIGHT - height / 2).max(4);
+            let y = STATUS_TOP.min(HEADER_HEIGHT - 8 - height).max(4);
             Some(gtk::gdk::Rectangle::new(x, y, width, height))
         });
-        header
     }
 
     /// A click on the avatar shows it at its full size, as media in the
@@ -779,10 +1038,12 @@ impl Profile {
         let profile = self.clone();
         let opened = self.app.open_picture_overlay(item, move || {
             profile.away.set(false);
+            profile.dialog.remove_css_class(crate::leaks::COMES_BACK);
             profile.dialog.present(Some(&profile.app.window));
         });
         if opened {
             self.away.set(true);
+            self.dialog.add_css_class(crate::leaks::COMES_BACK);
             self.dialog.force_close();
         } else {
             self.app.show_image(url, preview);
@@ -792,15 +1053,22 @@ impl Profile {
     fn body(self: &Rc<Self>, model: &Model, view: View) -> gtk::Box {
         let look = model.look(view);
         let body = gtk::Box::new(gtk::Orientation::Vertical, 8);
-        body.set_margin_start(18);
-        body.set_margin_end(18);
-        body.set_margin_bottom(18);
+        body.set_margin_start(INSIDE);
+        body.set_margin_end(INSIDE);
+        body.set_margin_bottom(INSIDE);
 
         // The name shown, then the original names so they are never lost.
         let shown = model.shown_name(view);
-        let title = wrapped(&shown, &["title-2"]);
-        title.set_selectable(true);
-        body.append(&title);
+        let dark = self.parts.colors.get().map_or_else(|| adw::StyleManager::default().is_dark(), |colors| !colors.light);
+        if let Some(name) = model.name_style.as_ref().and_then(|style| self.app.fancy_name(&shown, style, dark)) {
+            name.add_css_class("title-2");
+            body.append(&name);
+        } else {
+            let title = wrapped(&shown, &["title-2"]);
+            title.set_markup(&self.app.name_markup(&shown, &model.name_look, None, ""));
+            title.set_selectable(true);
+            body.append(&title);
+        }
         // The username line below already covers a display name that is
         // just the username.
         if shown != model.global_name && model.global_name != model.username {
@@ -816,7 +1084,15 @@ impl Profile {
         }
         let handle = wrapped(&handle, &["caption"]);
         handle.set_selectable(true);
-        body.append(&handle);
+        match model.tag.as_ref().and_then(|tag| self.app.server_tag(tag, true)) {
+            Some(tag) => {
+                let line = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+                line.append(&handle);
+                line.append(&tag);
+                body.append(&line);
+            }
+            None => body.append(&handle),
+        }
         if let Some(seen) = &model.last_seen {
             let seen = wrapped(seen, &["caption", "dim-label"]);
             seen.set_tooltip_text(Some(crate::last_seen::NOTE));
@@ -1460,6 +1736,10 @@ impl Profile {
                 pronouns: text_at(data, "/user_profile/pronouns")
                     .unwrap_or("")
                     .to_owned(),
+                theme: theme_at(data, "/user_profile"),
+                around: worn_at(data, "/user").or(model.global.around),
+                effect: collected(data, "/user_profile", EFFECT),
+                frame: collected(data, "/user_profile", FRAME),
             };
             if let Some(guild) = model.guild {
                 model.server = Look {
@@ -1477,6 +1757,10 @@ impl Profile {
                     pronouns: text_at(data, "/guild_member_profile/pronouns")
                         .map(str::to_owned)
                         .unwrap_or_else(|| global.pronouns.clone()),
+                    theme: theme_at(data, "/guild_member_profile").or(global.theme),
+                    around: worn_at(data, "/guild_member").or(global.around),
+                    effect: collected(data, "/guild_member_profile", EFFECT).or(global.effect),
+                    frame: collected(data, "/guild_member_profile", FRAME).or(global.frame),
                 };
                 if data
                     .get("guild_member")
@@ -1849,7 +2133,7 @@ impl Profile {
 /// Closes `dialog` on a left click in the blank space of its `content`
 /// (clicks outside it close it in `app.rs`): pressed and let go of there,
 /// without moving, so not the end of a drag or of selecting text.
-fn close_on_blank(content: &gtk::Overlay, card: &gtk::Box, dialog: &adw::Dialog) {
+fn close_on_blank(content: &gtk::Overlay, card: &gtk::Overlay, dialog: &adw::Dialog) {
     let pressed = Rc::new(Cell::new(None::<(f64, f64)>));
     let click = gtk::GestureClick::new();
     click.set_button(gtk::gdk::BUTTON_PRIMARY);
@@ -1895,6 +2179,7 @@ fn blank_at(content: &gtk::Widget, card: &gtk::Widget, x: f64, y: f64) -> bool {
             widget != *card
                 && !widget.has_css_class("card")
                 && (widget.is::<gtk::Box>()
+                    || widget.has_css_class("kc-profile-window")
                     || widget.is::<gtk::ScrolledWindow>()
                     || widget.is::<gtk::Viewport>()
                     || widget.is::<adw::ViewStack>())
@@ -1996,12 +2281,25 @@ fn color_at(data: &Value, profile: &str) -> Option<u32> {
         .or_else(|| number_at(data, &format!("{profile}/accent_color")))
 }
 
-fn rgb(color: u32) -> (f64, f64, f64) {
-    (
-        f64::from((color >> 16) & 0xff) / 255.0,
-        f64::from((color >> 8) & 0xff) / 255.0,
-        f64::from(color & 0xff) / 255.0,
-    )
+/// Both colours of a profile's theme.
+fn theme_at(data: &Value, profile: &str) -> Option<[u32; 2]> {
+    let color = |n: u32| number_at(data, &format!("{profile}/theme_colors/{n}"));
+    Some([color(0)?, color(1)?])
+}
+
+/// What is around the avatar of a user or a member.
+fn worn_at(data: &Value, whose: &str) -> Option<kc_state::Decoration> {
+    let sku_id = text_at(data, &format!("{whose}/avatar_decoration_data/sku_id"))?.parse().ok()?;
+    Some(kc_state::Decoration { sku_id })
+}
+
+/// The kinds of things from the shop on a profile.
+const EFFECT: u64 = 1;
+const FRAME: u64 = 3;
+
+fn collected(data: &Value, profile: &str, kind: u64) -> Option<Snowflake> {
+    let all = data.pointer(&format!("{profile}/collectibles"))?.as_array()?;
+    all.iter().find(|one| one["type"].as_u64() == Some(kind))?["sku_id"].as_str()?.parse().ok()
 }
 
 /// A muted colour picked from the user id, for profiles without a banner
@@ -2035,7 +2333,16 @@ mod tests {
         assert_eq!(color_at(&data, "/user_profile"), Some(0x445566));
         assert_eq!(color_at(&data, "/guild_member_profile"), None);
         assert_eq!(number_at(&data, "/user/accent_color"), Some(0x112233));
-        assert_eq!(rgb(0xff8000), (1.0, 128.0 / 255.0, 0.0));
+        assert_eq!(theme_at(&data, "/user_profile"), Some([0x445566, 1]));
+        assert_eq!(theme_at(&data, "/guild_member_profile"), None);
+        let nitro = json!({
+            "user": {"avatar_decoration_data": {"asset": "a_1", "sku_id": "7"}},
+            "user_profile": {"collectibles": [{"sku_id": "8", "type": 1}, {"sku_id": "9", "type": 3}]},
+        });
+        assert_eq!(worn_at(&nitro, "/user").map(|around| around.sku_id), Some(Snowflake::new(7)));
+        assert_eq!(collected(&nitro, "/user_profile", EFFECT), Some(Snowflake::new(8)));
+        assert_eq!(collected(&nitro, "/user_profile", FRAME), Some(Snowflake::new(9)));
+        assert_eq!(collected(&data, "/user_profile", FRAME), None);
     }
 
     /// Blank space in the window closes it; the card, tabs, rows, buttons

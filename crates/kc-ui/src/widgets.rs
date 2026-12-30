@@ -500,6 +500,25 @@ pub fn paragraph(text: &str, classes: &[&str]) -> gtk::Label {
     paragraph
 }
 
+/// `child`, with text that wraps in it, in the middle of the height it gets.
+///
+/// Not by `valign`: whatever is not to fill its room is measured once more.
+pub(crate) fn in_the_middle(child: &impl IsA<gtk::Widget>) -> gtk::Box {
+    let holder = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    let room = || {
+        let room = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        room.set_vexpand(true);
+        room
+    };
+    holder.append(&room());
+    holder.append(child);
+    holder.append(&room());
+    holder.set_hexpand(true);
+    // The rooms ask only within it.
+    holder.set_vexpand(false);
+    holder
+}
+
 /// Something loading: a turning arc in the accent color, `size` across, in
 /// the middle of the room it is given. It fades in after a moment, so what
 /// loads at once shows none.
@@ -532,7 +551,7 @@ pub(crate) fn card_list() -> gtk::ListBox {
 
 /// `name` alone in a card, in the middle of the height that a name over a
 /// caption takes, so cards with and without a status are equally high.
-pub(crate) fn name_alone(name: &gtk::Label) -> gtk::Widget {
+pub(crate) fn name_alone(name: &impl IsA<gtk::Widget>) -> gtk::Widget {
     let two = gtk::Box::new(gtk::Orientation::Vertical, 0);
     for classes in [&["kc-channel-name"][..], &["caption"]] {
         let line = gtk::Label::new(Some(" "));
@@ -606,7 +625,7 @@ pub fn status_label(status: &str) -> &'static str {
 }
 
 /// Wraps an avatar with a presence dot in its corner.
-pub fn avatar_with_status(avatar: &adw::Avatar, status: &str) -> gtk::Overlay {
+pub fn avatar_with_status(avatar: &impl IsA<gtk::Widget>, status: &str) -> gtk::Overlay {
     let overlay = gtk::Overlay::new();
     overlay.set_child(Some(avatar));
     overlay.add_overlay(&status_dot(status));
@@ -686,7 +705,7 @@ pub fn status_line_widget(
 /// so a row never grows for a long status.
 pub fn name_and_status(
     images: &crate::images::ImageCache,
-    name: &gtk::Label,
+    name: &impl IsA<gtk::Widget>,
     line: &kc_state::StatusLine,
     classes: &[&str],
 ) -> gtk::Widget {
@@ -879,5 +898,97 @@ mod click_feedback_tests {
             assert!((least..=most).contains(&count), "{count} of {total} rows");
             window.destroy();
         }
+    }
+}
+
+/// Finds wrapping texts that GTK lays out some twenty times for one layout.
+///
+/// Asked how narrow it can be at a given height, a wrapping label tries one
+/// width after another (`get_width_for_height` in gtklabel.c). A horizontal
+/// box asks that of all in it whose size is not fixed, except where there is
+/// one such, it alone expands, and the others have one size
+/// (`gtk_box_layout_allocate`). So does what fills its height but not its
+/// width. The posts of a forum froze Windows for a second that way.
+pub(crate) mod dear_text {
+    use super::*;
+
+    fn wraps(widget: &gtk::Widget) -> Option<String> {
+        if !widget.is_visible() {
+            return None;
+        }
+        if let Some(label) = widget.downcast_ref::<gtk::Label>() {
+            return label.wraps().then(|| label.text().chars().take(30).collect());
+        }
+        // Never asks by height.
+        if widget.is::<crate::max_width::MaxWidth>() {
+            return None;
+        }
+        std::iter::successors(widget.first_child(), |child| child.next_sibling()).find_map(|child| wraps(&child))
+    }
+
+    fn fixed(widget: &gtk::Widget) -> bool {
+        widget.request_mode() == gtk::SizeRequestMode::ConstantSize
+    }
+
+    fn name(widget: &gtk::Widget) -> String {
+        let classes: Vec<String> = widget.css_classes().iter().map(ToString::to_string).collect();
+        format!("{}{}", widget.type_().name(), classes.iter().map(|class| format!(".{class}")).collect::<String>())
+    }
+
+    fn look(widget: &gtk::Widget, found: &mut Vec<String>) {
+        if !widget.is_mapped() {
+            return;
+        }
+        let children: Vec<gtk::Widget> =
+            std::iter::successors(widget.first_child(), |child| child.next_sibling()).filter(|child| child.is_visible()).collect();
+        let place = || {
+            let above: Vec<String> = std::iter::successors(Some(widget.clone()), |widget| widget.parent()).take(5).map(|widget| name(&widget)).collect();
+            above.join(" < ")
+        };
+        if widget.downcast_ref::<gtk::Box>().is_some_and(|holder| holder.orientation() == gtk::Orientation::Horizontal) {
+            let loose: Vec<&gtk::Widget> = children.iter().filter(|child| !fixed(child)).collect();
+            let expanding = children.iter().filter(|child| child.compute_expand(gtk::Orientation::Horizontal)).count();
+            let one_size = children.iter().filter(|child| fixed(child)).all(|child| {
+                let (least, wanted, ..) = child.measure(gtk::Orientation::Horizontal, -1);
+                least == wanted
+            });
+            let fine = loose.len() == 1 && expanding == 1 && one_size && loose[0].compute_expand(gtk::Orientation::Horizontal);
+            if !fine && let Some(text) = loose.iter().find_map(|child| wraps(child)) {
+                found.push(format!("{} loose, {expanding} expanding, one size {one_size}: {} \"{text}\"", loose.len(), place()));
+            }
+        }
+        if widget.halign() != gtk::Align::Fill
+            && widget.valign() == gtk::Align::Fill
+            && !fixed(widget)
+            && let Some(text) = wraps(widget)
+        {
+            found.push(format!("fills its height only: {} \"{text}\"", place()));
+        }
+        children.iter().for_each(|child| look(child, found));
+    }
+
+    pub(crate) fn find(root: &impl IsA<gtk::Widget>) -> Vec<String> {
+        let mut found = Vec::new();
+        look(root.upcast_ref(), &mut found);
+        found
+    }
+
+    /// With `KC_DEAR_TEXT`: says each once, whatever is shown.
+    pub(crate) fn watch() {
+        if std::env::var_os("KC_DEAR_TEXT").is_none() {
+            return;
+        }
+        let known = std::cell::RefCell::new(std::collections::HashSet::new());
+        glib::timeout_add_local(std::time::Duration::from_millis(400), move || {
+            for window in gtk::Window::list_toplevels() {
+                for place in find(&window) {
+                    let kind = place.split('"').next().unwrap_or_default().to_owned();
+                    if known.borrow_mut().insert(kind) {
+                        eprintln!("dear text: {place}");
+                    }
+                }
+            }
+            glib::ControlFlow::Continue
+        });
     }
 }

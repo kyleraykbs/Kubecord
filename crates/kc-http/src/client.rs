@@ -1161,6 +1161,13 @@ impl HttpClient {
         self.get(&format!("/guilds/{guild_id}/{tail}")).await
     }
 
+    /// A product of Discord's shop, by its number: what a profile's effect
+    /// or frame is made of. The web client asks for each once, when a
+    /// profile with it opens.
+    pub async fn shop_product(&self, sku: Snowflake) -> Result<Value> {
+        self.get(&format!("/collectibles-products/{sku}?locale={}", self.locale)).await
+    }
+
     /// A server's profile (name, description, traits and the like), which
     /// the web client reads before renaming the server.
     pub async fn guild_profile(&self, guild_id: Snowflake) -> Result<Value> {

@@ -196,6 +196,26 @@ fn a_flick_goes_on_while_rows_come() {
     demo("fling", 60, &[]);
 }
 
+/// Older messages come while the wheel turns, also where each frame with some
+/// of them takes long.
+#[test]
+fn messages_come_while_the_wheel_turns() {
+    demo("wheel-history", 60, &[("KUBECORD_AUDIT_ROWS_LATE", "35")]);
+}
+
+/// Names have their fonts, server tags and role icons, and the settings take
+/// each away.
+#[test]
+fn names_come_with_fonts_tags_and_icons() {
+    demo("names", 60, &[]);
+}
+
+/// The start of a channel says so, once it is reached, and moves nothing.
+#[test]
+fn a_channel_says_where_it_starts() {
+    demo("channel-start", 60, &[]);
+}
+
 /// Every setting on every page is found by the settings search, and shown
 /// when it is picked.
 #[test]
@@ -236,6 +256,30 @@ fn dms_and_friends_are_found_by_name() {
 #[test]
 fn a_channel_is_where_it_was_left_even_unloaded() {
     demo("left-places", 60, &[]);
+}
+
+/// Forums with long posts: every row comes, and no text is laid out over and over.
+#[test]
+fn forums_come_a_few_posts_a_frame() {
+    demo("forums", 60, &[]);
+}
+
+/// The lists beside a chat are as wide in every layout, whatever becomes of the window.
+#[test]
+fn the_lists_stay_as_wide_when_the_window_is_maximized() {
+    demo("sidebar-steady", 60, &[]);
+}
+
+/// A video whose channel was left, or whose viewer was closed, is over.
+#[test]
+fn a_video_ends_with_what_showed_it() {
+    demo("video-ends", 90, &[]);
+}
+
+/// A profile with all that Nitro has plays, and leaves nothing behind.
+#[test]
+fn a_profile_with_nitro_plays_and_goes() {
+    demo("nitro", 60, &[]);
 }
 
 #[test]
