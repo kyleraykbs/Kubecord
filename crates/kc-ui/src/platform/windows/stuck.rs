@@ -3,13 +3,14 @@
 //!
 //! The thread stands still only while its registers and its stack are copied,
 //! with nothing called that could wait for it. The way back up the calls is
-//! then found in the copy, whose own addresses are moved along.
+//! then found in the copy. Not by Windows' own `RtlVirtualUnwind`: it believes
+//! what it reads, and a thread stopped between two instructions that belong
+//! together has registers that lead nowhere. That ended the program.
 
-use std::ffi::c_void;
 use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::HANDLE;
-use windows::Win32::System::Diagnostics::Debug::{CONTEXT, CONTEXT_FULL_AMD64, GetThreadContext, RtlLookupFunctionEntry, RtlVirtualUnwind, UNW_FLAG_NHANDLER};
+use windows::Win32::System::Diagnostics::Debug::{CONTEXT, CONTEXT_FULL_AMD64, GetThreadContext, RtlLookupFunctionEntry};
 use windows::Win32::System::Threading::{
     GetCurrentThreadId, GetCurrentThreadStackLimits, OpenThread, ResumeThread, SuspendThread, THREAD_GET_CONTEXT, THREAD_SUSPEND_RESUME,
 };
@@ -69,40 +70,140 @@ impl Main {
         if words == 0 {
             return Vec::new();
         }
-        let at = &mut state.0;
-        let (from, here) = (at.Rsp, self.copy.as_ptr() as u64);
-        let end = from + words as u64 * 8;
-        let moved = |word: u64| if (from..end).contains(&word) { word - from + here } else { word };
-        for word in &mut self.copy[..words] {
-            *word = moved(*word);
-        }
-        for register in [&mut at.Rsp, &mut at.Rbp, &mut at.Rbx, &mut at.Rsi, &mut at.Rdi, &mut at.R12, &mut at.R13, &mut at.R14, &mut at.R15] {
-            *register = moved(*register);
-        }
-        // Room for what unwinding a call reads past where it stands.
-        let inside = here..here + (words as u64).saturating_sub(64) * 8;
+        let at = &state.0;
+        let stack = Stack { from: at.Rsp, words: &self.copy[..words] };
+        let registers = [
+            at.Rax, at.Rcx, at.Rdx, at.Rbx, at.Rsp, at.Rbp, at.Rsi, at.Rdi, at.R8, at.R9, at.R10, at.R11, at.R12, at.R13, at.R14, at.R15,
+        ];
+        let mut call = Call { at: at.Rip, registers };
         let mut calls = Vec::with_capacity(DEPTH);
-        while calls.len() < DEPTH && at.Rip != 0 && inside.contains(&at.Rsp) {
-            calls.push(at.Rip);
-            // SAFETY: reads the copy, which `at` points into, and tables of
-            // the libraries.
-            unsafe {
-                let mut base = 0;
-                let function = RtlLookupFunctionEntry(at.Rip, &mut base, None);
-                if function.is_null() {
-                    // Calls nothing, so its caller is on top of the stack.
-                    if at.Rsp % 8 != 0 {
-                        break;
-                    }
-                    at.Rip = *(at.Rsp as *const u64);
-                    at.Rsp += 8;
-                } else {
-                    let (mut data, mut frame): (*mut c_void, u64) = (std::ptr::null_mut(), 0);
-                    RtlVirtualUnwind(UNW_FLAG_NHANDLER, base, at.Rip, function, at, &mut data, &mut frame, None);
-                }
+        while calls.len() < DEPTH && call.at != 0 {
+            calls.push(call.at);
+            let below = call.registers[RSP];
+            // Always further up: whatever it reads, this ends.
+            match call.caller(&stack) {
+                Some(caller) if caller.registers[RSP] > below => call = caller,
+                _ => break,
             }
         }
         calls
+    }
+}
+
+/// What was copied of a stack that began at `from`.
+struct Stack<'a> {
+    from: u64,
+    words: &'a [u64],
+}
+
+impl Stack<'_> {
+    /// What stood at `address`, if that was copied.
+    fn read(&self, address: u64) -> Option<u64> {
+        let away = address.checked_sub(self.from)?;
+        (away % 8 == 0).then(|| self.words.get((away / 8) as usize).copied()).flatten()
+    }
+}
+
+const RSP: usize = 4;
+
+/// Where a call is, and what its registers hold.
+struct Call {
+    at: u64,
+    registers: [u64; 16],
+}
+
+impl Call {
+    /// The one it returns to, by what the library's table says of how the
+    /// function sets up its stack ("x64 exception handling", UNWIND_INFO).
+    fn caller(self, stack: &Stack) -> Option<Self> {
+        let mut base = 0;
+        // SAFETY: only looks the address up.
+        let function = unsafe { RtlLookupFunctionEntry(self.at, &mut base, None) };
+        if function.is_null() {
+            // Calls nothing, so its caller is on top of the stack.
+            return self.returned(stack);
+        }
+        // SAFETY: an entry of a library's table, which stays as it is. Three
+        // numbers: where the function begins and ends, and what tells of it.
+        let [begins, _, told] = unsafe { std::ptr::read_unaligned(function.cast::<[u32; 3]>()) };
+        let offset = self.at.saturating_sub(base + u64::from(begins));
+        // SAFETY: as above.
+        unsafe { self.undone(stack, base, told, offset) }
+    }
+
+    fn returned(mut self, stack: &Stack) -> Option<Self> {
+        self.at = stack.read(self.registers[RSP])?;
+        self.registers[RSP] += 8;
+        Some(self)
+    }
+
+    /// Undoes what the function did up to `offset` in it, and returns.
+    ///
+    /// # Safety
+    /// `told` leads from `base` to an UNWIND_INFO of a loaded library.
+    unsafe fn undone(mut self, stack: &Stack, base: u64, mut told: u32, mut offset: u64) -> Option<Self> {
+        // A function in parts names the part before: a few at most.
+        for _ in 0..32 {
+            // SAFETY: as the caller promises, as far as it says it goes.
+            let byte = |at: u64| unsafe { *((base + u64::from(told) + at) as *const u8) };
+            let slot = |index: u64| u64::from(byte(4 + index * 2)) | u64::from(byte(5 + index * 2)) << 8;
+            let (flags, prologue, count) = (byte(0) >> 3, u64::from(byte(1)), u64::from(byte(2)));
+            let (frame, frame_offset) = (usize::from(byte(3) & 15), u64::from(byte(3) >> 4) * 16);
+            let mut index = 0;
+            let mut framed = false;
+            while index < count {
+                let (when, what) = (slot(index) & 0xFF, slot(index) >> 8);
+                let (what, with) = (what & 15, what >> 4);
+                let far = || slot(index + 1) | slot(index + 2) << 16;
+                let slots = match what {
+                    1 if with == 0 => 2,
+                    1 | 5 | 7 | 9 => 3,
+                    4 | 6 | 8 => 2,
+                    _ => 1,
+                };
+                if index + slots > count && what != 6 {
+                    return None;
+                }
+                // Not done yet where it was stopped.
+                if offset >= prologue || when <= offset {
+                    // Where its fixed part of the stack begins.
+                    let fixed = if frame != 0 && !framed { self.registers[frame].wrapping_sub(frame_offset) } else { self.registers[RSP] };
+                    match what {
+                        0 => {
+                            self.registers[with as usize] = stack.read(self.registers[RSP])?;
+                            self.registers[RSP] += 8;
+                        }
+                        1 if with == 0 => self.registers[RSP] = self.registers[RSP].checked_add(slot(index + 1) * 8)?,
+                        1 => self.registers[RSP] = self.registers[RSP].checked_add(far())?,
+                        2 => self.registers[RSP] = self.registers[RSP].checked_add(with * 8 + 8)?,
+                        3 => {
+                            self.registers[RSP] = self.registers[frame].wrapping_sub(frame_offset);
+                            framed = true;
+                        }
+                        4 => self.registers[with as usize] = stack.read(fixed.checked_add(slot(index + 1) * 8)?)?,
+                        5 => self.registers[with as usize] = stack.read(fixed.checked_add(far())?)?,
+                        // Windows itself called in between.
+                        10 => {
+                            let top = self.registers[RSP].checked_add(with * 8)?;
+                            self.at = stack.read(top)?;
+                            self.registers[RSP] = stack.read(top.checked_add(24)?)?;
+                            return Some(self);
+                        }
+                        _ => {}
+                    }
+                }
+                index += slots;
+            }
+            const CHAINED: u8 = 4;
+            if flags & CHAINED == 0 {
+                return self.returned(stack);
+            }
+            let next = 4 + (count + 1) / 2 * 4;
+            let number = |at: u64| u32::from_le_bytes([byte(at), byte(at + 1), byte(at + 2), byte(at + 3)]);
+            told = number(next + 8);
+            offset = u64::MAX;
+        }
+        None
     }
 }
 
@@ -179,5 +280,36 @@ mod tests {
             }
         }
         panic!("{:x?}", main.calls());
+    }
+
+    /// Stopped anywhere at all, thousands of times, it neither ends the
+    /// program nor harms what is stopped.
+    #[test]
+    fn a_busy_thread_can_be_stopped_anywhere() {
+        fn work(left: u32, words: &mut Vec<String>) -> usize {
+            if left == 0 {
+                words.sort();
+                return words.iter().map(String::len).sum();
+            }
+            words.push(format!("{left:?} {:.3}", f64::from(left).sqrt()));
+            let sum = work(left - 1, words);
+            words.pop();
+            sum + 1
+        }
+        let (tell, told) = std::sync::mpsc::channel();
+        let over = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stop = over.clone();
+        let working = std::thread::spawn(move || {
+            tell.send(Main::this().unwrap()).unwrap();
+            let first = work(60, &mut Vec::new());
+            while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                assert_eq!(work(60, &mut Vec::new()), first);
+            }
+        });
+        let mut main = told.recv().unwrap();
+        let deep = (0..20_000).filter(|_| main.calls().len() > 5).count();
+        over.store(true, std::sync::atomic::Ordering::Relaxed);
+        working.join().unwrap();
+        assert!(deep > 10_000, "{deep}");
     }
 }
