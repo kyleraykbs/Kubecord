@@ -682,6 +682,31 @@ class AppModel(
         }
     }
 
+    /** What another app shared to this one, until it is said where it goes. */
+    var received by mutableStateOf<Received?>(null)
+        private set
+
+    fun receive(shared: Received?) {
+        received = shared
+    }
+
+    /** Puts what was shared into the message box of [to] and goes there.
+     * Nothing is sent before the user does. */
+    fun placeReceived(context: Context, shared: Received, to: String) {
+        scope.launch {
+            val chat = read<Chat>("chat", "channel" to to, "width" to chatWidth, "scale" to chatScale)
+                ?: return@launch noticeQueue.send("That chat could not be opened. Try again in a moment.")
+            if (shared.files.isNotEmpty() && !chat.canAttach) return@launch noticeQueue.send("You cannot send files there")
+            received = null
+            if (shared.text.isNotEmpty()) {
+                drafts[to] = listOf(drafts[to].orEmpty(), shared.text).filter { it.isNotBlank() }.joinToString("\n")
+                keepDraft(to)
+            }
+            openFromOutside(to)
+            attach(context, shared.files, to, chat.uploadLimit)
+        }
+    }
+
     /** What to do with the first of [tooLarge] is decided: [fitted] goes
      * with the message in its place. */
     fun answerTooLarge(large: TooLarge, fitted: Upload? = null) {

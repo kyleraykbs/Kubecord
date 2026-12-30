@@ -49,7 +49,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -354,7 +353,7 @@ internal fun RoundButton(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun PersonSheet(calls: CallModel, call: Call, person: CallPerson, close: () -> Unit) {
-    ModalBottomSheet(close) {
+    RestingSheet(close) {
         Column(Modifier.fillMaxWidth().padding(start = 24.dp, end = 24.dp, bottom = 24.dp), Arrangement.spacedBy(12.dp)) {
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
                 WornFace(person.avatar, person.name, person.looks, Modifier.size(44.dp))
@@ -405,7 +404,7 @@ fun SoundSheet(calls: CallModel, choice: CallSoundChoice, close: () -> Unit) {
         choice.choose(true, choice.input)
         CallService.running?.update()
     }
-    ModalBottomSheet(close) {
+    RestingSheet(close) {
         SoundChoices(calls.sound, { choice.choose(true, it) }, { choice.choose(false, it) }) {
             allow.launch(Manifest.permission.RECORD_AUDIO)
         }
@@ -607,7 +606,7 @@ fun CallOverlay(model: AppModel) {
     // Outlives the sheet, as its questions come after it.
     val join = rememberJoin(calls)
     calls.preview?.let { call ->
-        ModalBottomSheet({ calls.look(null) }) {
+        RestingSheet({ calls.look(null) }) {
             VoicePreview(call, calls.isIn(call.channel), model.calls.call != null) {
                 calls.look(null)
                 join(call.channel, false, true)

@@ -160,6 +160,7 @@ private fun Home(model: AppModel) {
         PeopleOverlays(model)
         // Files are also picked in a sheet: it is asked over that.
         model.tooLarge.firstOrNull()?.let { TooLargeDialog(model, it) }
+        model.received?.let { ReceivedSheet(model, it) { model.receive(null) } }
     }
 }
 
@@ -331,14 +332,16 @@ fun Badge(count: Int, modifier: Modifier = Modifier) {
 /** An icon, or the name's first letters until (or unless) there is one. */
 @Composable
 fun Face(url: String?, name: String, modifier: Modifier = Modifier, letters: Int = 14) {
+    // Not under it: they would show through where it is transparent.
+    var arrived by remember(url) { mutableStateOf(url != null && Media.ready(url) != null) }
     Box(modifier.background(MaterialTheme.colorScheme.secondaryContainer), Alignment.Center) {
         // Its name is beside it, or said for it.
-        Text(
+        if (!arrived) Text(
             name.split(' ').filter { it.isNotEmpty() }.take(2).joinToString("") { it.take(1) },
             Modifier.clearAndSetSemantics {},
             color = MaterialTheme.colorScheme.onSecondaryContainer, fontSize = letters.sp, lineHeight = letters.sp, maxLines = 1,
         )
-        if (url != null) RemotePicture(url, null, Modifier.fillMaxSize())
+        if (url != null) RemotePicture(url, null, Modifier.fillMaxSize()) { arrived = true }
     }
 }
 

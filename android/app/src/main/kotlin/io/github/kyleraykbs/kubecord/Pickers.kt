@@ -28,7 +28,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.PrimaryTabRow
 import androidx.compose.material3.Tab
@@ -64,7 +63,7 @@ import kotlinx.coroutines.launch
 @Composable
 fun PickerSheet(model: AppModel, sending: Boolean, close: () -> Unit, emoji: (EmojiChoice) -> Unit) {
     var tab by rememberSaveable { mutableIntStateOf(0) }
-    ModalBottomSheet(close, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+    RestingSheet(close, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
         Column(Modifier.fillMaxWidth().height(560.dp)) {
             if (sending) PrimaryTabRow(tab, containerColor = Color.Transparent) {
                 listOf("Emoji", "GIFs", "Stickers").forEachIndexed { index, name ->

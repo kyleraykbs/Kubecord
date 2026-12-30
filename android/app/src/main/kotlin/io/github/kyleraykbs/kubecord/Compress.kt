@@ -28,7 +28,6 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -216,7 +215,7 @@ private fun CompressSheet(large: TooLarge, add: suspend (Compressor.Encoded) -> 
         delay(150)
         value = withContext(Dispatchers.Default) { from.encode(if (side == 0) from.longest else side, quality.roundToInt()) }
     }
-    ModalBottomSheet(close, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+    RestingSheet(close, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
         Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 24.dp), Arrangement.spacedBy(10.dp)) {
             Text("Compress ${large.name}", style = MaterialTheme.typography.titleMedium, maxLines = 1)
             Box(Modifier.fillMaxWidth().height(240.dp), Alignment.Center) {

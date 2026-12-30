@@ -25,7 +25,6 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -119,7 +118,7 @@ private val DURATIONS = listOf("1 Hour" to 1, "4 Hours" to 4, "8 Hours" to 8, "2
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun NewPollSheet(model: AppModel, close: () -> Unit) {
-    ModalBottomSheet(close, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) { NewPoll(model, close) }
+    RestingSheet(close, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) { NewPoll(model, close) }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
