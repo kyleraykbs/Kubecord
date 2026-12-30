@@ -44,6 +44,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LocalContentColor
@@ -190,14 +191,14 @@ private fun InCall(calls: CallModel, sound: CallSoundChoice, call: Call, stage: 
     if (stage.small) return SmallTile(call, stage.forWindow(call, calls.speaking.keys), false)
 
     val controls: @Composable () -> Unit = {
-        RoundButton(if (call.muted) R.drawable.mic_off else R.drawable.mic, if (call.muted) "Unmute" else "Mute", call.muted) {
+        if (!call.listening) RoundButton(if (call.muted) R.drawable.mic_off else R.drawable.mic, if (call.muted) "Unmute" else "Mute", call.muted) {
             // While deafened the microphone is off anyway.
             if (call.deafened) calls.deafen(false) else calls.mute(!call.muted)
         }
         RoundButton(
             if (call.deafened) R.drawable.headphones_off else R.drawable.headphones, if (call.deafened) "Undeafen" else "Deafen", call.deafened,
         ) { calls.deafen(!call.deafened) }
-        if (capture != null) {
+        if (capture != null && !call.listening) {
             CameraButton(capture, call, calls::trouble)
             ShareButton(capture, call, calls::trouble)
         }
@@ -225,13 +226,19 @@ private fun InCall(calls: CallModel, sound: CallSoundChoice, call: Call, stage: 
                     }
                 }
             }
-            val grid: @Composable (Modifier) -> Unit = { TileGrid(calls, call, stage, mirrorMe, it) { person -> chosen = person.id } }
+            val grid: @Composable (Modifier) -> Unit = {
+                // A stage with a video or a stream on it shows as a call.
+                val faces = call.stage != null && tiles(call).none { it.stream || it.video != null }
+                if (faces) StageGrid(calls, call, it) { person -> chosen = person.id }
+                else TileGrid(calls, call, stage, mirrorMe, it) { person -> chosen = person.id }
+            }
             if (maxWidth > maxHeight && maxHeight < 500.dp) {
                 // On its side a phone has no height to spare.
                 Row(Modifier.fillMaxSize().systemBarsPadding().displayCutoutPadding()) {
                     Column(Modifier.weight(1f)) {
                         header()
                         grid(Modifier.weight(1f).fillMaxWidth())
+                        StageActions(calls, call)
                     }
                     Column(Modifier.fillMaxHeight().padding(horizontal = 12.dp), Arrangement.SpaceEvenly, Alignment.CenterHorizontally) { controls() }
                 }
@@ -239,6 +246,7 @@ private fun InCall(calls: CallModel, sound: CallSoundChoice, call: Call, stage: 
                 Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
                     header()
                     grid(Modifier.weight(1f).fillMaxWidth())
+                    StageActions(calls, call)
                     row()
                 }
             }
@@ -247,7 +255,7 @@ private fun InCall(calls: CallModel, sound: CallSoundChoice, call: Call, stage: 
     }
     if (picking) SoundSheet(calls, sound) { picking = false }
     if (sounding) SoundboardSheet(calls) { sounding = false }
-    call.people.find { it.id == chosen }?.let { person -> PersonSheet(calls, person) { chosen = null } }
+    call.people.find { it.id == chosen }?.let { person -> PersonSheet(calls, call, person) { chosen = null } }
 }
 
 /** Something about the call did not work: said here for a moment. */
@@ -319,13 +327,17 @@ internal fun RoundButton(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun PersonSheet(calls: CallModel, person: CallPerson, close: () -> Unit) {
+private fun PersonSheet(calls: CallModel, call: Call, person: CallPerson, close: () -> Unit) {
     ModalBottomSheet(close) {
         Column(Modifier.fillMaxWidth().padding(start = 24.dp, end = 24.dp, bottom = 24.dp), Arrangement.spacedBy(12.dp)) {
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
                 WornFace(person.avatar, person.name, person.looks, Modifier.size(44.dp))
                 PersonName(person.name, person.looks, style = MaterialTheme.typography.titleLarge)
             }
+            if (call.stage?.moderator == true) FilledTonalButton({
+                calls.stageSpeaker(call.channel, person.id, !person.listening)
+                close()
+            }) { Text(if (person.listening) "Invite to Speak" else "Move to Audience") }
             VolumeSlider("Volume", person.volume) { calls.setVolume(person.id, it) }
             if (person.streaming) VolumeSlider("Stream Volume", person.streamVolume) { calls.setStreamVolume(person.id, it) }
             VolumeSlider("Soundboard Volume", person.soundboardVolume) { calls.setSoundboardVolume(person.id, it) }
@@ -587,19 +599,20 @@ fun VoicePreview(call: Call, joined: Boolean, elsewhere: Boolean, join: () -> Un
             Icon(painterResource(R.drawable.voice_channel), null)
             Text(call.title, style = MaterialTheme.typography.titleLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
+        call.stage?.let { Text(it.topic ?: "Nothing is live on this stage", fontWeight = FontWeight.Medium) }
         if (call.people.isEmpty()) Text("Nobody is here yet", color = MaterialTheme.colorScheme.onSurfaceVariant)
         Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()), Arrangement.spacedBy(10.dp)) {
             for (person in call.people) {
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
                     WornFace(person.avatar, person.name, person.looks, Modifier.size(36.dp))
                     PersonName(person.name, person.looks, Modifier.weight(1f))
-                    Switches(person)
+                    if (person.listening) Dim("Listening") else Switches(person)
                 }
             }
         }
         call.refusal?.let { Text(it, color = MaterialTheme.colorScheme.onSurfaceVariant) }
         Button(join, Modifier.fillMaxWidth().height(48.dp), enabled = call.canJoin && !joined) {
-            Text(if (joined) "Joined" else if (elsewhere) "Switch to This Channel" else "Join Voice", fontWeight = FontWeight.SemiBold)
+            Text(if (joined) "Joined" else if (elsewhere) "Switch to This Channel" else if (call.stage != null) "Join Stage" else "Join Voice", fontWeight = FontWeight.SemiBold)
         }
     }
 }

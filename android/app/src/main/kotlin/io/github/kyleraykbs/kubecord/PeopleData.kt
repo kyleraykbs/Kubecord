@@ -152,7 +152,17 @@ data class DoingBadge(val sign: String, val text: String)
 data class BoardPart(val title: String, val lines: Boolean = false, val games: List<BoardGame> = emptyList())
 
 @Immutable @Serializable
-data class BoardGame(val name: String, val cover: String? = null, val comment: String? = null, val tags: List<String> = emptyList())
+data class BoardGame(
+    val name: String,
+    val cover: String? = null,
+    /** Only an icon: shown whole, not stretched over the tile. */
+    val small: Boolean = false,
+    val made: String? = null,
+    val about: String? = null,
+    val themes: String? = null,
+    val comment: String? = null,
+    val tags: List<String> = emptyList(),
+)
 
 /** The safety limits want a yes first. */
 @Immutable @Serializable

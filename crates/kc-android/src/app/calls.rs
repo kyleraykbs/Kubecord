@@ -152,6 +152,8 @@ pub(super) struct Calls {
     pub(super) sounds: Sounds,
     /// A picture of our stream is being sent, and the one to send after it.
     still: Option<Option<Vec<u8>>>,
+    /// What the connection was last told about a stage's audience.
+    pub(super) suppressed: bool,
     /// The interface is about to be told of a change.
     telling: bool,
 }
@@ -220,6 +222,11 @@ struct Person {
     volume: f64,
     /// How loud the sounds they play are.
     soundboard_volume: f64,
+    /// In a stage's audience, and there with a hand up.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    listening: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    hand: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -256,6 +263,8 @@ struct CallView {
     watching: Option<String>,
     /// Whether the account may send video here.
     can_share: bool,
+    /// In a stage channel only.
+    stage: Option<super::stage::Stage>,
     people: Vec<Person>,
 }
 
@@ -273,6 +282,7 @@ fn people(state: &State, channel: &Channel, own: Option<&VoiceUiState>, calls: &
     let video = |user, stream| calls.videos.get(&(user, stream)).filter(|_| here).map(|video| video.id);
     let me = state.my_id();
     let guild = channel.guild_id;
+    let stage = channel.kind == ChannelType::GuildStageVoice;
     let mut people: Vec<Person> = state
         .voice_states
         .values()
@@ -305,6 +315,8 @@ fn people(state: &State, channel: &Channel, own: Option<&VoiceUiState>, calls: &
                 volume: slider(&calls.volumes, user.id),
                 stream_volume: slider(&calls.stream_volumes, user.id),
                 soundboard_volume: slider(&calls.soundboard_volumes, user.id),
+                listening: stage && voice.suppress,
+                hand: stage && voice.suppress && voice.request_to_speak_timestamp.is_some(),
             })
         })
         .collect();
@@ -317,8 +329,8 @@ fn refusal(state: &State, channel: &Channel, people: usize) -> Option<&'static s
     if channel.is_private() {
         return None;
     }
-    if channel.kind != ChannelType::GuildVoice {
-        return Some("Stages are not on the phone yet");
+    if !matches!(channel.kind, ChannelType::GuildVoice | ChannelType::GuildStageVoice) {
+        return Some("This is not a voice channel");
     }
     if !state.can(channel.id, permissions::CONNECT) {
         return Some("You do not have permission to join");
@@ -383,6 +395,7 @@ fn view(inner: &mut Inner, id: Snowflake, named: Option<String>) -> Value {
             share,
             watching: here.and_then(|voice| voice.watching).map(|user| user.to_string()),
             can_share: may_share(state, channel),
+            stage: super::stage::stage(state, channel),
             people,
         })
     })
@@ -807,8 +820,8 @@ impl Shared {
         };
         match event {
             UiEvent::VoiceJoined { account, channel_id } if current == Some(account) => {
-                let mut inner = self.call_side();
-                let inner = &mut *inner;
+                let mut guard = self.call_side();
+                let inner = &mut *guard;
                 let Some(session) = &mut inner.session else { return };
                 let voice = session.voice.as_ref().map(|voice| voice.channel_id);
                 if !inner.calls.joined(voice, channel_id) {
@@ -848,6 +861,8 @@ impl Shared {
                         });
                     }
                 }
+                drop(guard);
+                self.sync_suppressed(true);
             }
             UiEvent::VoiceLeft { account, lost } if current == Some(account) => {
                 let mut inner = self.call_side();
@@ -1001,8 +1016,8 @@ impl Shared {
         };
         match event {
             StoreEvent::VoiceStateUpdated { .. } | StoreEvent::VoiceStatesReplaced if mine => {
-                let mut inner = self.call_side();
-                let inner = &mut *inner;
+                let mut guard = self.call_side();
+                let inner = &mut *guard;
                 if let (Some(session), Some((channel, _))) = (&inner.session, inner.calls.calling)
                     && session.store.read(|state| others_in(state, channel))
                 {
@@ -1014,6 +1029,8 @@ impl Shared {
                 {
                     self.hear(&mut inner.calls, sound);
                 }
+                drop(guard);
+                self.sync_suppressed(false);
             }
             StoreEvent::StreamUpdated(key) if mine => {
                 let mut inner = self.call_side();
@@ -1176,6 +1193,7 @@ pub(super) fn told_to(command: &Command) -> Option<(AccountId, &'static str)> {
         Command::LeaveVoice { account } => (*account, "leave"),
         Command::SetMute { account, .. } => (*account, "mute"),
         Command::SetDeafen { account, .. } => (*account, "deafen"),
+        Command::SetSuppressed { account, suppressed } => (*account, if *suppressed { "listen" } else { "speak" }),
         Command::SetUserVolume { account, .. } => (*account, "volume"),
         Command::SetStreamVolume { account, .. } => (*account, "stream volume"),
         Command::SetCameraDevice { account, .. } => (*account, "camera"),
@@ -1437,6 +1455,37 @@ mod tests {
         assert!((ann["streamVolume"].as_f64().unwrap() - 0.25).abs() < 0.001 && (ann["volume"].as_f64().unwrap() - 0.5).abs() < 0.001);
         let saved = kc_app::volumes::Volumes::load();
         assert_eq!((saved.users().len(), saved.streams().len()), (1, 1));
+    }
+
+    #[test]
+    fn a_stages_audience_listens_until_it_is_asked_up() {
+        let phone = Phone::new();
+        let store = phone.app.shared.lock().session.as_ref().unwrap().store.clone();
+        store.apply("CHANNEL_CREATE", &json!({"id": "22", "type": 13, "name": "Hall", "guild_id": "5"}));
+        let state = |user: &str, suppress: bool, hand: Value| {
+            store.apply("VOICE_STATE_UPDATE", &json!({"user_id": user, "guild_id": "5", "channel_id": "22", "session_id": "x",
+                "suppress": suppress, "request_to_speak_timestamp": hand}));
+            let event = StoreEvent::VoiceStatesReplaced;
+            phone.app.shared.call_store_event(ME, &event);
+        };
+        let told = || phone.app.shared.lock().calls.suppressed;
+        phone.ask(json!({"do": "joinCall", "channel": "22"}));
+        assert_eq!(phone.state(), "connecting");
+        phone.joined(Snowflake(22));
+        assert!(told(), "a newcomer listens");
+        state("1", true, json!("2026-01-01T00:00:00Z"));
+        state("2", false, Value::Null);
+        let call = phone.ask(json!({"do": "call"}));
+        assert_eq!(call["stage"], json!({"topic": null, "moderator": true}));
+        let person = |id: &str| call["people"].as_array().unwrap().iter().find(|person| person["id"] == id).unwrap().clone();
+        assert_eq!((&person("1")["listening"], &person("1")["hand"], &person("2")["listening"]), (&json!(true), &json!(true), &Value::Null));
+        store.apply("STAGE_INSTANCE_CREATE", &json!({"id": "90", "guild_id": "5", "channel_id": "22", "topic": "Roses"}));
+        assert_eq!(phone.ask(json!({"do": "call"}))["stage"]["topic"], "Roses");
+        state("1", false, Value::Null);
+        assert!(!told());
+        // Elsewhere nobody is an audience.
+        phone.joined(VOICE);
+        assert_eq!((told(), &phone.ask(json!({"do": "call"}))["stage"]), (false, &Value::Null));
     }
 
     #[test]

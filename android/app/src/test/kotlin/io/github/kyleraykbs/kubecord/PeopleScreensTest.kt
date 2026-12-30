@@ -144,7 +144,7 @@ class PeopleScreensTest {
         answers["profile"] = """{"id": "2", "username": "ann", "globalName": "Ann", "global": {"name": "Ann", $LOOK}, "status": "online", "line": {"text": "Playing Celeste"},
             "relation": "friend", "created": 1500000000000, "friends": [{"id": "3", "name": "sam", "status": "idle"}], "servers": [],
             "board": [{"title": "Favorite game", "lines": true, "games": [{"name": "Risk of Rain 2", "comment": "A thousand hours and still not bored of it.", "tags": ["Obsessed", "Open to teach"]}]},
-                {"title": "Games I like", "games": [{"name": "Deadlock"}, {"name": "Chess"}, {"name": "A Game With a Very Long Name Indeed"}, {"name": "Go"}]}],
+                {"title": "Games I like", "games": [{"name": "Deadlock", "cover": "icon", "small": true}, {"name": "Chess", "made": "Somebody · 1475", "about": "Two armies on sixty-four squares.", "themes": "War, Board"}, {"name": "A Game With a Very Long Name Indeed"}, {"name": "Go"}]}],
             "doing": [{"title": "Celeste", "subtitle": "Chapter 7", "badges": [{"sign": "game", "text": "Playing"}], "since": $since}],
             "recent": [{"title": "Pay & Display", "subtitle": "Lovejoy", "badges": [{"sign": "music", "text": "3h ago"}]},
                 {"title": "Risk of Rain 2", "badges": [{"sign": "game", "text": "2d ago"}, {"sign": "streak", "text": "6x Streak"}]},
@@ -156,6 +156,10 @@ class PeopleScreensTest {
         compose.waitUntilAtLeastOneExists(hasText("Games I like"))
         compose.onNodeWithContentDescription("Go").performScrollTo()
         picture("profile-board")
+        compose.onNodeWithContentDescription("Chess").performClick()
+        compose.onNodeWithText("Two armies on sixty-four squares.").assertExists()
+        picture("board-game")
+        compose.onNodeWithText("Close").performClick()
         compose.onNodeWithText("Activity").performClick()
         compose.waitUntilAtLeastOneExists(hasText("1:02:0", substring = true))
         compose.onNodeWithText("39h this week").performScrollTo()

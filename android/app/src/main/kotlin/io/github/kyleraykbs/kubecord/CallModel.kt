@@ -34,7 +34,14 @@ data class CallPerson(
     val volume: Float = 1f,
     val streamVolume: Float = 1f,
     val soundboardVolume: Float = 1f,
+    /** In a stage's audience, and there with a hand up. */
+    val listening: Boolean = false,
+    val hand: Boolean = false,
 )
+
+/** Of a stage channel: [topic] is none while nothing is live. */
+@Immutable @Serializable
+data class Stage(val topic: String? = null, val moderator: Boolean = false)
 
 @Immutable @Serializable
 data class Call(
@@ -61,8 +68,12 @@ data class Call(
     /** Whose stream is open. */
     val watching: String? = null,
     val canShare: Boolean = true,
+    val stage: Stage? = null,
     val people: List<CallPerson> = emptyList(),
 ) {
+    /** We are in a stage's audience: nothing of ours is sent. */
+    val listening get() = stage != null && people.find { it.me }?.listening != false
+
     /** What a notification or the call screen opens its chat by. */
     val place get() = if (account.isEmpty()) channel else "$account/$channel"
 }
@@ -326,6 +337,15 @@ class CallModel(private val scope: CoroutineScope, private val order: CoroutineD
         if (call?.watching != null) tell("stopWatching")
     }
     fun setStreamVolume(person: String, volume: Float) = tell("streamVolume", "user" to person, "volume" to volume.toDouble())
+
+    fun stageSelf(channel: String, listen: Boolean? = null, hand: Boolean? = null) =
+        tell("stageSelf", "channel" to channel, "listen" to listen, "hand" to hand)
+    fun stageSpeaker(channel: String, person: String, listen: Boolean) =
+        tell("stageSpeaker", "channel" to channel, "user" to person, "listen" to listen)
+    fun startStage(channel: String, topic: String, notify: Boolean) =
+        tell("startStage", "channel" to channel, "topic" to topic, "notify" to notify)
+    fun stageTopic(channel: String, topic: String) = tell("stageTopic", "channel" to channel, "topic" to topic)
+    fun endStage(channel: String) = tell("endStage", "channel" to channel)
 
     fun decline(channel: String) {
         stopped(channel)

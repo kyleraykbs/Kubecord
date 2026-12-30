@@ -314,6 +314,29 @@ class ScreensTest {
     }
 
     @Test
+    fun aStageHasSpeakersHandsAndAnAudience() {
+        val model = model()
+        call = """{"channel": "14", "title": "Hall", "server": "Garden Club", "state": "connected", "stage": {"topic": "Roses in winter", "moderator": true},
+            "people": [{"id": "2", "name": "Ann"}, {"id": "5", "name": "Mo", "muted": true}, {"id": "1", "name": "Robin", "me": true, "listening": true},
+                {"id": "3", "name": "Sam", "listening": true, "hand": true}, {"id": "4", "name": "Kit", "listening": true}]}"""
+        model.onEvent("""{"type": "callsChanged"}""")
+        val sound = CallSoundChoice(RuntimeEnvironment.getApplication())
+        compose.setContent { KubecordTheme { Surface { CallScreen(model.calls, sound, {}, {}) } } }
+        compose.waitUntilAtLeastOneExists(hasText("Roses in winter"))
+        picture("stage")
+        compose.onNodeWithContentDescription("Mute").assertDoesNotExist()
+        compose.onNodeWithText("Invite to Speak").performClick()
+        compose.waitUntil { asked("stageSpeaker").size == 1 }
+        assertEquals("3 false", asked("stageSpeaker").single().run { getString("user") + " " + getBoolean("listen") })
+        compose.onNodeWithText("Request to Speak").performClick()
+        compose.waitUntil { asked("stageSelf").size == 1 }
+        assertTrue(asked("stageSelf").single().run { getBoolean("hand") && isNull("listen") })
+        compose.onNodeWithText("End Stage").performClick()
+        compose.onNodeWithText("Everyone stays in the channel", substring = true).assertExists()
+        assertEquals(0, asked("endStage").size)
+    }
+
+    @Test
     fun theCallScreenSaysWhyItEnded() {
         val model = model()
         val sound = CallSoundChoice(RuntimeEnvironment.getApplication())

@@ -13,13 +13,17 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.PrimaryScrollableTabRow
 import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -183,12 +187,14 @@ private fun Clock(since: Long) {
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun BoardView(part: BoardPart) {
+    var open by remember { mutableStateOf<BoardGame?>(null) }
+    open?.let { GameAbout(it) { open = null } }
     Heading(part.title, Modifier.padding(start = 4.dp))
     if (!part.lines) return FlowRow(
         Modifier.padding(horizontal = 20.dp), Arrangement.spacedBy(8.dp), Arrangement.spacedBy(8.dp),
-    ) { for (game in part.games) Cover(game, 92.dp) }
+    ) { for (game in part.games) Cover(game, 92.dp, Modifier.pressable { open = game }) }
     Column(Modifier.padding(horizontal = 20.dp), Arrangement.spacedBy(6.dp)) {
-        for (game in part.games) Row(Modifier.card(), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
+        for (game in part.games) Row(Modifier.pressable(sink = 0.98f) { open = game }.card(), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
             Cover(game, 66.dp)
             Column(Modifier.weight(1f), Arrangement.spacedBy(6.dp)) {
                 Text(game.name, fontWeight = FontWeight.Medium)
@@ -206,8 +212,8 @@ private fun BoardView(part: BoardPart) {
 
 /** A game's cover; its name where there is none. */
 @Composable
-private fun Cover(game: BoardGame, width: Dp) = Box(
-    Modifier.width(width).aspectRatio(3f / 4).clip(RoundedCornerShape(10.dp)).background(MaterialTheme.colorScheme.surfaceContainerHighest)
+private fun Cover(game: BoardGame, width: Dp, modifier: Modifier = Modifier) = Box(
+    modifier.width(width).aspectRatio(3f / 4).clip(RoundedCornerShape(10.dp)).background(MaterialTheme.colorScheme.surfaceContainerHighest)
         .clearAndSetSemantics { contentDescription = game.name },
     Alignment.Center,
 ) {
@@ -215,5 +221,23 @@ private fun Cover(game: BoardGame, width: Dp) = Box(
         game.name, Modifier.padding(6.dp), style = MaterialTheme.typography.labelMedium, textAlign = TextAlign.Center,
         maxLines = 4, overflow = TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.onSurfaceVariant,
     )
-    if (game.cover != null) RemotePicture(game.cover, null, Modifier.fillMaxSize(), ContentScale.Crop, still = true)
+    if (game.cover != null) RemotePicture(
+        game.cover, null, if (game.small) Modifier.size(minOf(64.dp, width * 2 / 3)) else Modifier.fillMaxSize(), ContentScale.Crop, still = true,
+    )
 }
+
+/** What is known of a game. */
+@Composable
+private fun GameAbout(game: BoardGame, close: () -> Unit) = AlertDialog(
+    close,
+    title = { Text(game.name) },
+    text = {
+        Column(Modifier.verticalScroll(rememberScrollState()), Arrangement.spacedBy(8.dp)) {
+            game.made?.let { Dim(it) }
+            game.about?.let { Text(it) }
+            game.themes?.let { Dim(it) }
+            if (game.made == null && game.about == null && game.themes == null) Text("Discord has nothing more to say about it.")
+        }
+    },
+    confirmButton = { TextButton(close) { Text("Close") } },
+)

@@ -76,6 +76,11 @@ fn drawn(widgets: &[Widget], games: &Known) -> Value {
                 json!({
                     "name": info.map_or("Unknown game", |info| &info.name),
                     "cover": info.and_then(|info| info.cover.clone().or_else(|| icon(info))),
+                    // Only an icon: not to be stretched over the tile.
+                    "small": info.is_some_and(|info| info.cover.is_none()),
+                    "made": info.and_then(|info| info.made.as_deref()),
+                    "about": info.and_then(|info| info.about.as_deref()),
+                    "themes": info.map(|info| info.themes.join(", ")).filter(|themes| !themes.is_empty()),
                     "comment": game.comment,
                     "tags": game.tags,
                 })
@@ -104,8 +109,8 @@ fn apps(answer: &Value) -> Vec<GameInfo> {
         Some(GameInfo {
             id: app["id"].as_str()?.parse().ok()?,
             name: app["name"].as_str().unwrap_or_default().to_owned(),
-            cover: None,
             icon: app["icon"].as_str().map(str::to_owned),
+            ..GameInfo::default()
         })
     };
     answer.as_array().into_iter().flatten().filter_map(read).collect()
@@ -194,7 +199,7 @@ mod tests {
                 {"id": id(3), "content_type": 1, "traits": [{"type": 1, "first_time": true}], "extra": {"game_name": "Celeste", "application_id": "61"}},
                 {"id": id(30), "content_type": 1, "traits": [], "extra": {"game_name": "Tetris", "application_id": "62"}}]})),
             ("GET /applications/public", json!([{"id": "61", "name": "Celeste", "icon": "ab"}, {"id": "62", "name": "Tetris", "icon": null}])),
-            ("GET /games", json!([{"id": "71", "name": "Chess", "media": {"cover_url": "https://x/cover"}}, {"id": "72", "name": "Go", "icon_hash": "cd"}])),
+            ("GET /games", json!([{"id": "71", "name": "Chess", "description": "Two armies.", "first_release_date": "1475-01-01", "themes": ["War", "Board"], "media": {"cover_url": "https://x/cover"}}, {"id": "72", "name": "Go", "icon_hash": "cd"}])),
         ]);
         let whole = || phone.ask(json!({"do": "profile"}));
         phone.ask(json!({"do": "openProfile", "user": "2", "server": null}));
@@ -208,8 +213,9 @@ mod tests {
         assert_eq!((&whole["recent"][1]["title"], &whole["recent"][1]["picture"]), (&json!("Tetris"), &Value::Null));
         let board = &whole["board"];
         assert_eq!((&board[0]["title"], &board[0]["lines"], &board[1]["lines"]), (&json!("Favorite game"), &json!(true), &json!(false)));
-        assert_eq!(board[0]["games"][0], json!({"name": "Chess", "cover": "https://x/cover", "comment": "Never bored", "tags": ["Obsessed"]}));
+        assert_eq!(board[0]["games"][0], json!({"name": "Chess", "cover": "https://x/cover", "small": false, "made": "1475", "about": "Two armies.", "themes": "War, Board", "comment": "Never bored", "tags": ["Obsessed"]}));
         assert!(board[1]["games"][1]["cover"].as_str().unwrap().contains("/app-icons/72/cd"));
+        assert_eq!((&board[1]["games"][1]["small"], &board[1]["games"][1]["about"]), (&json!(true), &Value::Null));
         // Each thing once, and all that were missing together.
         let asked = phone.asked.lock().unwrap().clone();
         let of = |start: &str| asked.iter().filter(|asked| asked.starts_with(start)).cloned().collect::<Vec<_>>();

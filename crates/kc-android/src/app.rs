@@ -46,6 +46,7 @@ mod servers;
 mod privacy;
 mod share;
 mod soundboard;
+mod stage;
 mod threads;
 #[cfg(test)]
 mod admin_tests;
@@ -232,6 +233,8 @@ enum Request {
     Admin(admin::Request),
     #[serde(untagged)]
     Call(calls::Request),
+    #[serde(untagged)]
+    Stage(stage::Request),
     #[serde(untagged)]
     Privacy(privacy::Request),
     #[serde(untagged)]
@@ -709,6 +712,7 @@ impl Shared {
                 Err(_) => return Value::Null,
             },
             Request::LogFile { path } => return Value::Bool(crate::logging::both(&path).is_ok()),
+            Request::Stage(request) => return self.stage_request(request),
             Request::Privacy(request) => return self.privacy_request(request),
             Request::Soundboard(request) => return self.soundboard_request(request),
             Request::Thread(request) => return self.thread_request(request),
