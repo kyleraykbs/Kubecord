@@ -108,6 +108,16 @@ class UpdatesTest {
         // In Settings and over it.
         compose.onAllNodesWithText("Android refused it", substring = true).assertCountEquals(2)
         assertFalse(Updates.installing)
+        // Later: in Settings there is a button to it, and one to look again.
+        compose.onNodeWithText("Later").performClick()
+        compose.onNodeWithText("Update to 9.0.0").assertExists()
+        compose.onNodeWithText("Check Now").assertExists()
+        picture("update-settings")
+        compose.onNodeWithText("Update to 9.0.0").performClick()
+        assertTrue(Updates.shown)
+        // Not there any more, it is not offered.
+        hear("""{"type": "update"}""")
+        compose.onNodeWithText("Update to 9.0.0").assertDoesNotExist()
     }
 
     @Test fun laterIsLaterAndEndsADownload() {
@@ -128,6 +138,115 @@ class UpdatesTest {
         // A newer one is.
         hear(update.replace("9.1.0", "9.2.0"))
         assertTrue(Updates.shown)
+    }
+
+    @Test fun aQuestionLeftOpenIsANo() {
+        begin()
+        compose.setContent { KubecordTheme { UpdateDialog(inCall = false) } }
+        fun handed() {
+            compose.onNodeWithText("Update").performClick()
+            val path = File(asked.last { it.getString("do") == "fetchUpdate" }.getString("path"))
+            path.writeBytes(ByteArray(5000) { 7 })
+            hear("""{"type": "updateReady"}""")
+            val until = System.currentTimeMillis() + 60_000
+            while (path.exists() && System.currentTimeMillis() < until) Thread.sleep(20)
+            assertTrue(Updates.installing)
+        }
+        hear("""{"type": "update", "version": "9.3.0", "notes": "", "size": 5000000}""")
+        handed()
+        // Android puts it on without asking: coming back changes nothing.
+        Updates.inFront(true)
+        pass(5)
+        assertTrue(Updates.installing)
+        // It asks, and the user comes back; then to the question once more.
+        Updates.inFront(false)
+        Updates.asking()
+        Updates.inFront(true)
+        pass(1)
+        Updates.inFront(false)
+        pass(5)
+        assertTrue(Updates.installing)
+        // Back for good.
+        Updates.inFront(true)
+        pass(3)
+        assertFalse(Updates.installing)
+        compose.onNodeWithText("The update was not installed.").assertExists()
+        // And again, with nothing left of the first.
+        handed()
+        assertEquals(1, app.packageManager.packageInstaller.mySessions.size)
+    }
+
+    /** As Android has it once an update was put on by hand. */
+    private fun mayReplaceItself(wifi: Boolean = true) {
+        shadowOf(app.packageManager).setCanRequestPackageInstalls(true)
+        shadowOf(app.packageManager).setInstallSourceInfo(app.packageName, app.packageName, app.packageName)
+        val network = app.getSystemService(android.net.ConnectivityManager::class.java)
+        shadowOf(network).setActiveNetworkInfo(network.getNetworkInfo(if (wifi) android.net.ConnectivityManager.TYPE_WIFI else android.net.ConnectivityManager.TYPE_MOBILE))
+    }
+
+    private fun pass(seconds: Long) {
+        shadowOf(Looper.getMainLooper()).idleFor(seconds, java.util.concurrent.TimeUnit.SECONDS)
+        compose.waitForIdle()
+    }
+
+    @Test fun byItselfOnlyOutOfSightOnWifiAndWithoutACall() {
+        Prefs.autoUpdate = true
+        var call = false
+        try {
+            begin()
+            Updates.inCall = { call }
+            fun update(version: String) = hear("""{"type": "update", "version": "$version", "notes": "", "size": 5000000}""")
+            // Android would ask: the user is told, as without it.
+            Updates.inFront(true)
+            update("9.4.0")
+            assertTrue(Updates.shown)
+            Updates.later()
+
+            mayReplaceItself(wifi = false)
+            update("9.5.0")
+            assertFalse(Updates.shown)
+            pass(600)
+            assertEquals("in front", 0, said("fetchUpdate"))
+            Updates.inFront(false)
+            pass(70)
+            assertEquals("not on Wi-Fi", 0, said("fetchUpdate"))
+            mayReplaceItself()
+            call = true
+            pass(601)
+            assertEquals("in a call", 0, said("fetchUpdate"))
+            call = false
+            pass(601)
+            assertEquals(1, said("fetchUpdate"))
+            // Opened just then: not under the user's hands.
+            Updates.inFront(true)
+            hear("""{"type": "updateReady"}""")
+            assertFalse(Updates.installing)
+            Updates.inFront(false)
+            pass(61)
+            assertEquals(2, said("fetchUpdate"))
+            File(asked.last { it.getString("do") == "fetchUpdate" }.getString("path")).writeBytes(ByteArray(5000) { 7 })
+            hear("""{"type": "updateReady"}""")
+            assertTrue(Updates.installing)
+            // It did not work: the user is asked, and it is not tried again.
+            Updates.failed("No")
+            assertTrue(Updates.shown)
+            Updates.later()
+            pass(3600)
+            assertEquals(2, said("fetchUpdate"))
+        } finally {
+            Prefs.autoUpdate = false
+            Updates.inCall = { false }
+        }
+    }
+
+    @Test fun releaseNotes() {
+        Updates.watch(app) { if ("releaseNotes" in it) JSONObject.quote("## New\n- **Nitro** \"things\"") else "null" }
+        compose.setContent { KubecordTheme { Surface { androidx.compose.foundation.layout.Column { UpdatesPage() } } } }
+        picture("updates-page")
+        compose.onNodeWithText("Release Notes").performClick()
+        compose.onNodeWithText("Nitro \"things\"").assertExists()
+        compose.onNodeWithText("Close").performClick()
+        compose.onNodeWithText("Nitro \"things\"").assertDoesNotExist()
     }
 
     @Test fun boldWords() {

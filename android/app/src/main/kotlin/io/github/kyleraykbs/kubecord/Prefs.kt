@@ -52,6 +52,8 @@ object Prefs {
 
     /** Whether newer versions are looked for. */
     var checkUpdates by switch("check-updates", true)
+    /** Whether they are also put on without asking, see `Updates`. */
+    var autoUpdate by switch("auto-update", false)
 
     var callSounds by switch("call-sounds", true)
     var joinSounds by switch("join-sounds", true)
