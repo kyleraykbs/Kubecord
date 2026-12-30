@@ -91,7 +91,7 @@
   <releases>
     <release version="3.0.0" date="2026-12-30">
       <description>
-        <p>Kubecord on Windows and macOS, and updates it tells you about.</p>
+        <p>Kubecord on Windows, and updates it tells you about.</p>
         <ul>
           <li>Nitro profiles: animated banners and avatars, decorations, effects, colors and name styles, each with a switch</li>
           <li>YouTube and Twitch videos, audio files and text files open in the app</li>

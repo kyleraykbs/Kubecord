@@ -468,8 +468,8 @@ Packaging lives in `flatpak/` (the Flatpak manifest; run
 Flatpak repository's files). Pushing a `v*` tag runs
 `.github/workflows/release.yml`, which builds the .deb, AppImage and Flatpak,
 publishes the Flatpak repository on GitHub Pages and makes a release.
-`scripts/release-files <version>` then adds the Windows installer and the Mac
-app from `target/`. Before the tag, set the version in `Cargo.toml` and
+`scripts/release-files <version>` then adds the Windows installer from
+`target/` (the Mac app only with `--mac`). Before the tag, set the version in `Cargo.toml` and
 write `docs/releases/<version>.md`: Kubecord shows it to people when it offers
 them the update.
 

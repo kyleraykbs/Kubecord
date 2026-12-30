@@ -2,9 +2,8 @@
 # (Ubuntu 26.04),
 # builds the Flatpak into a signed repository published on GitHub Pages (with
 # a .flatpak bundle), and makes a GitHub release carrying all three. The
-# Windows installer and the Mac app are built and tested before, on a computer
-# that has the Mac key, and added with scripts/release-files; until then
-# Kubecord does not offer the version there.
+# Windows installer is built and tested before and added with
+# scripts/release-files; until then Kubecord does not offer the version there.
 #
 # The release says what docs/releases/<version>.md says: Kubecord shows that
 # to people when it offers them the update. A version without one fails.
