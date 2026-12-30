@@ -489,14 +489,38 @@ impl AppState {
                 let all = crate::rail::descendants(app.messages_scroll.upcast_ref());
                 all.into_iter().filter_map(|widget| widget.downcast::<gtk::Picture>().ok()).filter(|picture| picture.paintable().is_some()).count()
             };
+            // Up to the top and back in steps of most of a view: whatever is
+            // on screen has to have its picture again, and what is far off none.
+            let blank = |app: &Self| {
+                let all = crate::rail::descendants(app.messages_scroll.upcast_ref());
+                all.into_iter()
+                    .filter_map(|widget| widget.downcast::<gtk::Picture>().ok())
+                    .filter(|picture| crate::player::on_screen(picture.upcast_ref()) && picture.paintable().is_none())
+                    .count()
+            };
             let before = shown(self);
             let adjustment = self.messages_scroll.vadjustment();
-            adjustment.set_value(0.0);
-            glib::timeout_future(Duration::from_millis(900)).await;
-            let up = shown(self);
-            adjustment.set_value(adjustment.upper());
-            glib::timeout_future(Duration::from_millis(900)).await;
-            eprintln!("wander: pictures held: {before} at the end, {up} at the top, {} back at the end", shown(self));
+            let step = adjustment.page_size() * 0.8;
+            let (mut stops, mut blanks, mut fewest) = (0, 0, before);
+            for direction in [-1.0, 1.0] {
+                for _ in 0..40 {
+                    let was = adjustment.value();
+                    adjustment.set_value(was + direction * step);
+                    if (adjustment.value() - was).abs() < 1.0 {
+                        break;
+                    }
+                    glib::timeout_future(Duration::from_millis(500)).await;
+                    stops += 1;
+                    blanks += blank(self);
+                    eprintln!("wander: at {:.0} of {:.0}: {}", adjustment.value(), adjustment.upper(), self.far_pictures_line());
+                    fewest = fewest.min(shown(self));
+                }
+            }
+            eprintln!(
+                "wander: {}pictures: {before} loaded at first, {fewest} at the fewest, {} at the end again; {blanks} blank on screen in {stops} stops",
+                if blanks > 0 { "FAULT " } else { "" },
+                shown(self)
+            );
             let mut times = times.take();
             times.sort_by(f64::total_cmp);
             let widgets = crate::rail::descendants(self.window.upcast_ref()).len();

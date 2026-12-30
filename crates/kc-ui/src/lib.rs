@@ -98,6 +98,7 @@ mod max_width;
 mod media_menu;
 mod media_overlay;
 mod media_proxy;
+mod video_cache;
 mod media_stream;
 #[cfg(any(windows, feature = "activities"))]
 mod mini_player;

@@ -217,6 +217,7 @@ let
       ./gtk/only-what-changed.patch
       ./gtk/drag-where-the-pointer-is.patch
       ./gtk/say-when-a-popup-jumps.patch
+      ./gtk/read-clicks-again.patch
     ];
     nativeBuildInputs = [
       pkgs.meson

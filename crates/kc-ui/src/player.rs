@@ -270,6 +270,19 @@ impl AppState {
         });
     }
 
+    /// For the demo `wander`: how many views away each picture of a message
+    /// is, `-` for one let go of, `?` for one that shows nothing though it
+    /// was not.
+    pub(crate) fn far_pictures_line(&self) -> String {
+        let pictures = self.far_pictures.borrow();
+        let each = pictures.iter().filter_map(std::rc::Weak::upgrade).filter_map(|far| {
+            let picture = far.picture.upgrade()?;
+            let mark = if far.gone.get() { "-" } else if picture.paintable().is_none() { "?" } else { "" };
+            Some(screens_away(picture.upcast_ref()).map_or_else(|| format!("{mark}unmapped"), |away| format!("{mark}{away:.1}")))
+        });
+        each.collect::<Vec<_>>().join(" ")
+    }
+
     fn update_pictures(self: &Rc<Self>) {
         if self.far_pictures.borrow().is_empty() || self.pictures_looked_at.replace(true) {
             return;

@@ -221,6 +221,12 @@ fn one_page_is_loaded_ahead_of_scrolling() {
     demo("older-ahead", 60, &[]);
 }
 
+/// Short messages in a tall window: more are asked for until it is full.
+#[test]
+fn a_tall_window_is_filled_with_messages() {
+    demo("fill-view", 60, &[]);
+}
+
 /// The search boxes over the DMs and on the Friends page.
 #[test]
 fn dms_and_friends_are_found_by_name() {

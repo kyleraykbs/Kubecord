@@ -2922,6 +2922,55 @@ impl AppState {
                     std::process::exit(i32::from(!good));
                 });
             }
+            // `fill-view`: a chat whose messages are so short that its first
+            // pages leave a part of the window empty. More have to come at
+            // once until it is full, and then no more.
+            "fill-view" => {
+                let channel = Snowflake::new(8_800_003);
+                store.apply("CHANNEL_CREATE", &json!({"id": channel.to_string(), "type": 1, "recipients": [{"id": "2", "username": "ada"}]}));
+                self.with_session_mut(|session| session.fetched.insert(channel));
+                let page = move |before: u64, count: u64| -> Vec<kc_state::Message> {
+                    (before.saturating_sub(count)..before)
+                        .filter_map(|n| {
+                            serde_json::from_value(json!({"id": n.to_string(), "channel_id": channel.to_string(), "type": 0, "content": format!("{n}"),
+                                "author": {"id": "2", "username": "ada"}, "timestamp": "2026-12-28T12:00:00+00:00", "attachments": [], "embeds": [], "mentions": []}))
+                            .ok()
+                        })
+                        .collect()
+                };
+                let asked = std::rc::Rc::new(std::cell::Cell::new(0));
+                let count = asked.clone();
+                crate::chat::set_history_source(Some(std::rc::Rc::new(move |_, before: Snowflake, limit| {
+                    count.set(count.get() + 1);
+                    (page(before.get(), limit.into()), 100)
+                })));
+                if let Some(channel) = store.read(|state| state.channels.get(&channel).cloned()) {
+                    self.open_channel(channel);
+                }
+                // As from Discord: the channel is open for a moment first.
+                self.with_session_mut(|session| session.history.entry(channel).or_default().loading = true);
+                self.render_messages();
+                let (app, store) = (self.clone(), store.clone());
+                glib::spawn_future_local(async move {
+                    crate::steady::wait(1500).await;
+                    let began = std::time::Instant::now();
+                    store.load_history(channel, page(9_000_000_000, 6));
+                    let at = app.messages_scroll.vadjustment();
+                    // The page ahead of scrolling, a second later, is not
+                    // what fills it.
+                    crate::steady::wait(50).await;
+                    app.chat.borrow_mut().ahead = true;
+                    let full = || app.chat.borrow().rows.len() > 6 && at.upper() > at.page_size() + 1.0;
+                    let good = crate::steady::until(full).await;
+                    let (took, needed) = (began.elapsed(), asked.get());
+                    crate::steady::wait(1500).await;
+                    let good = good && asked.get() == needed && (at.upper() - at.page_size() - at.value()).abs() < 1.0;
+                    eprintln!("fill-view: full after {:.2} s and {needed} pages, {} later; {:.0} of {:.0} high, {} rows",
+                        took.as_secs_f64(), asked.get(), at.upper(), at.page_size(), app.chat.borrow().rows.len());
+                    eprintln!("fill-view: {}", if good { "PASS" } else { "FAIL" });
+                    std::process::exit(i32::from(!good));
+                });
+            }
             // `older-loading`: where the spinner is while a chat has nothing
             // to show, then while older messages load above what it shows,
             // without and with the bar of what is new. Checks itself.

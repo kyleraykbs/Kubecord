@@ -2507,3 +2507,12 @@ time tries again, or measures how long it really took.
 
 - A click on the avatar in a profile opens it in the media viewer (`Profile::view_avatar`, `cdn::full_size`); the profile is back when that closes, without asking anew. Demo `profile-avatar`.
 - "Last seen 57 years ago": Discord sends `processed_at_timestamp: 0`. Times before Discord began count as now, and saved ones are dropped.
+
+## Videos fetched into a file, tall windows, clicks nobody read (2026-12-29)
+
+- `video_cache.rs`: a video sent in a chat is fetched from front to back into a temporary file, and GStreamer reads that from `media_proxy`. A read far off (a fragmented MP4 has its sound tens of MB behind the picture) gets a request of its own. A tester's 95 Mbit/s film, 25 s and 298 MB, was a slide show at 7 MB/s (83 pictures in 40 s) and took 5 s to begin on Linux at any speed. `UriStream::wait_for_more` holds a video whose next picture is not there until 3 s of it have come. Measure with `KC_VIDEO_URL=… KC_VIDEO_SECS=48 cargo test -p kc-ui a_video_from_an_address -- --ignored --nocapture`.
+- `souphttpsrc` gives up after 15 s without data, with "Internal data stream error".
+- `fill_view`: messages that leave a part of the window empty do not change the scroll adjustment, so nothing asked for more until the page a second later. Demo `fill-view`.
+- `read-clicks-again.patch`: `native-frame.patch` reads no messages while Windows moves the window. A tester's window took no clicks any more and got Windows' own title bar, as one that hangs does. Not reproduced; `GetGUIThreadInfo` now says whether a move is still on, and the log tells ("A move of the window had ended without a word"). `DisableProcessWindowsGhosting`: Windows never puts that bar over us.
+- A text file's name is a link as before; the magnifier beside it opens the viewer.
+- The Windows demos `slow-frames` and `slow-driver` run `kubecord.exe`, which `scripts/windows-tests build` does not build.

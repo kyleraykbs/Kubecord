@@ -27,6 +27,15 @@ glib::wrapper! {
 
 /// Names of the elements the stream looks up again.
 const VOLUME: &str = "kc-volume";
+const PICTURES: &str = "kc-pictures";
+
+/// How often it is looked whether enough has come; the time shown moves
+/// every other time.
+const LOOK: Duration = Duration::from_millis(125);
+/// A video that ran out goes on with this much of it more, and no sooner
+/// than after [`HOLD_FOR`]: not for a moment, only to stop again.
+const GO_ON_WITH: Duration = Duration::from_secs(3);
+const HOLD_FOR: Duration = Duration::from_millis(700);
 
 impl UriStream {
     /// A stream of `uris` (one, or a video and an audio one), loading at
@@ -37,6 +46,23 @@ impl UriStream {
         *stream.imp().uris.borrow_mut() = uris.to_vec();
         stream.imp().build(&stream)?;
         Some(stream)
+    }
+
+    /// The video sent in a chat at `url`: fetched into a file while it plays.
+    pub fn fetched(runtime: &tokio::runtime::Runtime, url: &str) -> Option<Self> {
+        let Some(kept) = url.starts_with("http").then(|| crate::media_proxy::keep(runtime, url)).flatten() else {
+            return Self::new(&[url.to_owned()]);
+        };
+        let stream: Self = glib::Object::new();
+        *stream.imp().uris.borrow_mut() = vec![kept.uri.clone()];
+        stream.imp().kept.replace(Some(kept));
+        stream.imp().build(&stream)?;
+        Some(stream)
+    }
+
+    /// Hears when the video has to wait for more of it, and when it goes on.
+    pub fn connect_short(&self, tell: impl Fn(bool) + 'static) {
+        self.imp().on_short.borrow_mut().push(Box::new(tell));
     }
 
     /// How many times louder than the stream's own volume, which GTK keeps
@@ -80,6 +106,13 @@ mod imp {
         pub has_audio: Arc<Mutex<bool>>,
         pub has_video: Arc<Mutex<bool>>,
         pub uris: RefCell<Vec<String>>,
+        /// The file it is fetched into, for one sent in a chat.
+        pub kept: RefCell<Option<crate::media_proxy::KeptVideo>>,
+        /// Held until enough has come: since when, and how much had come.
+        pub short: Cell<Option<(Instant, u64)>>,
+        /// In how many looks in a row there was no picture to show next.
+        pub starved: Cell<u32>,
+        pub on_short: RefCell<Vec<Box<dyn Fn(bool)>>>,
         /// The graphics card's decoder failed: the processor decodes.
         pub on_processor: Cell<bool>,
         /// Where to go on, once the processor has taken over.
@@ -105,6 +138,8 @@ mod imp {
                 ticker.remove();
             }
             self.watch.take();
+            // First: a source waiting for what does not come is let go.
+            self.kept.take();
             if let Some(pipeline) = self.pipeline.take() {
                 let _ = pipeline.set_state(gst::State::Null);
             }
@@ -156,6 +191,10 @@ mod imp {
                 let replay = pipeline.seek_simple(gst::SeekFlags::FLUSH | gst::SeekFlags::KEY_UNIT, gst::ClockTime::ZERO);
                 tracing::debug!(ok = replay.is_ok(), "video replay");
                 obj.update(0);
+            }
+            // Goes on by itself.
+            if self.short.get().is_some() {
+                return true;
             }
             pipeline.set_state(gst::State::Playing).is_ok()
         }
@@ -232,7 +271,7 @@ mod imp {
                 // be seeked without; YouTube has a web view there.
                 let decode = gst::ElementFactory::make("uridecodebin")
                     .property("uri", uri)
-                    .property("download", uri.starts_with("http") && !cfg!(windows))
+                    .property("download", uri.starts_with("http") && !cfg!(windows) && self.kept.borrow().is_none())
                     .property("force-sw-decoders", self.on_processor.get())
                     // Only a window of it is kept (not the whole video).
                     .property("ring-buffer-max-size", 64u64 * 1024 * 1024)
@@ -241,8 +280,15 @@ mod imp {
                 // A lost connection is made anew where it was, over about a
                 // minute. As it comes, all tries are used up at once, and the
                 // video ends with "Internal data stream error".
-                decode.connect("source-setup", false, |values| {
+                // A file being fetched has no limit to how long a part of it
+                // takes (15 s are the source's own): it tries again itself.
+                let kept = self.kept.borrow().is_some();
+                decode.connect("source-setup", false, move |values| {
                     let source = values.get(1)?.get::<gst::Element>().ok()?;
+                    if kept && source.has_property("timeout") {
+                        source.set_property("timeout", 0u32);
+                        return None;
+                    }
                     if source.has_property("retry-backoff-factor") {
                         source.set_property("retries", 12i32);
                         source.set_property("retry-backoff-factor", 0.1f64);
@@ -266,7 +312,8 @@ mod imp {
                     let caps = pad.current_caps().unwrap_or_else(|| pad.query_caps(None));
                     let kind = caps.structure(0).map(|s| s.name().to_string()).unwrap_or_default();
                     let linked = if kind.starts_with("video/") && !std::mem::replace(&mut *has_video.lock().unwrap(), true) {
-                        link_branch(&pipeline, pad, &["queue", "videoconvert"], Some(sink.clone()))
+                        let ready = gst::ElementFactory::make("queue").name(PICTURES).build().ok();
+                        link_chain(&pipeline, pad, vec![ready, make("videoconvert"), Some(sink.clone())])
                     } else if kind.starts_with("audio/") && !std::mem::replace(&mut *has_audio.lock().unwrap(), true) {
                         let Level { muted, volume, boost } = *audio.lock().unwrap();
                         let level = gst::ElementFactory::make("volume")
@@ -320,12 +367,14 @@ mod imp {
 
             // The position, for the seek bar, while the stream lives.
             let weak = obj.downgrade();
-            let ticker = glib::timeout_add_local(Duration::from_millis(250), move || {
+            let shown = Cell::new(false);
+            let ticker = glib::timeout_add_local(LOOK, move || {
                 let Some(obj) = weak.upgrade() else {
                     return glib::ControlFlow::Break;
                 };
                 let imp = obj.imp();
-                if imp.prepared.get() && !imp.seeking.get() && obj.is_playing() {
+                imp.wait_for_more(&obj);
+                if imp.prepared.get() && !imp.seeking.get() && obj.is_playing() && imp.short.get().is_none() && !shown.replace(!shown.get()) {
                     let position = imp.pipeline.borrow().as_ref().and_then(|p| p.query_position::<gst::ClockTime>());
                     if let Some(position) = position {
                         obj.update(position.useconds() as i64);
@@ -368,6 +417,7 @@ mod imp {
                         );
                         obj.invalidate_contents();
                         if obj.is_playing()
+                            && self.short.get().is_none()
                             && let Some(pipeline) = self.pipeline.borrow().clone()
                         {
                             let _ = pipeline.set_state(gst::State::Playing);
@@ -397,6 +447,49 @@ mod imp {
     }
 
     impl UriStream {
+        /// Holds a video whose next picture has not come yet, until there is
+        /// enough to go on for a while, as browsers do. Without this each
+        /// picture was shown as it came: a slide show.
+        fn wait_for_more(&self, obj: &super::UriStream) {
+            let kept = self.kept.borrow();
+            let (Some(kept), Some(pipeline)) = (kept.as_ref(), self.pipeline.borrow().clone()) else { return };
+            let (fetched, total, no_more) = kept.cache.progress();
+            if let Some((since, had)) = self.short.get() {
+                // As much as it uses in the time given here, at least.
+                let seconds = obj.duration() as f64 / 1_000_000.0;
+                let a_second = total.map_or(0.0, |total| total as f64) / seconds.max(1.0);
+                let enough = (fetched - had) as f64 >= a_second * GO_ON_WITH.as_secs_f64();
+                if (enough && since.elapsed() >= HOLD_FOR) || no_more {
+                    self.short.set(None);
+                    self.starved.set(0);
+                    if obj.is_playing() {
+                        let _ = pipeline.set_state(gst::State::Playing);
+                    }
+                    self.tell_short(false);
+                    tracing::info!(waited_ms = since.elapsed().as_millis() as u64, fetched_mb = fetched >> 20, "the video goes on");
+                }
+                return;
+            }
+            let empty = pipeline.by_name(PICTURES).is_some_and(|queue| queue.property::<u32>("current-level-buffers") == 0);
+            if !self.prepared.get() || self.seeking.get() || !obj.is_playing() || obj.is_ended() || no_more || !empty {
+                self.starved.set(0);
+                return;
+            }
+            self.starved.set(self.starved.get() + 1);
+            if self.starved.get() >= 2 {
+                self.short.set(Some((Instant::now(), fetched)));
+                let _ = pipeline.set_state(gst::State::Paused);
+                self.tell_short(true);
+                tracing::info!(fetched_mb = fetched >> 20, of_mb = total.unwrap_or(0) >> 20, "the video waits for more to come");
+            }
+        }
+
+        fn tell_short(&self, short: bool) {
+            for tell in self.on_short.borrow().iter() {
+                tell(short);
+            }
+        }
+
         /// Starts over with the processor's decoders from where the video is,
         /// if the graphics card's were in use.
         fn try_processor(&self, obj: &super::UriStream) -> bool {
@@ -705,6 +798,41 @@ mod tests {
         drop(stream);
         let _ = std::fs::remove_file(file);
         assert!(shown > 500_000 && ahead < 200_000, "it shows {shown} µs; it was {ahead} µs ahead");
+    }
+
+    /// Plays `KC_VIDEO_URL` for `KC_VIDEO_SECS` and says how it went:
+    /// pictures shown in each two seconds, and when it waited.
+    #[gtk::test]
+    #[ignore = "plays an address"]
+    fn a_video_from_an_address() {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let seconds: u64 = std::env::var("KC_VIDEO_SECS").ok().and_then(|n| n.parse().ok()).unwrap_or(40);
+        let stream = UriStream::fetched(&runtime, &std::env::var("KC_VIDEO_URL").unwrap()).unwrap();
+        let began = Instant::now();
+        let shown = std::rc::Rc::new(Cell::new(0));
+        let count = shown.clone();
+        stream.connect_invalidate_contents(move |_| count.set(count.get() + 1));
+        stream.connect_prepared_notify(move |_| eprintln!("{:.1} s: first picture", began.elapsed().as_secs_f64()));
+        let waits = std::rc::Rc::new(Cell::new(0));
+        let all = waits.clone();
+        stream.connect_short(move |short| {
+            all.set(all.get() + i32::from(short));
+            eprintln!("{:.1} s: {}", began.elapsed().as_secs_f64(), if short { "waits" } else { "goes on" });
+        });
+        stream.connect_error_notify(move |stream| eprintln!("{:.1} s: ERROR {:?}", began.elapsed().as_secs_f64(), stream.error()));
+        stream.play();
+        let (mut each, mut last, mut next) = (Vec::new(), 0, 2);
+        while began.elapsed() < Duration::from_secs(seconds) && !stream.is_ended() && stream.error().is_none() {
+            glib::MainContext::default().iteration(false);
+            std::thread::sleep(Duration::from_millis(1));
+            if began.elapsed() >= Duration::from_secs(next) {
+                each.push(shown.get() - last);
+                (last, next) = (shown.get(), next + 2);
+            }
+        }
+        eprintln!("{:.1} s: over, ended {}, at {:.1} s of {:.1}; {} pictures, every 2 s {each:?}; {} waits", began.elapsed().as_secs_f64(),
+            stream.is_ended(), stream.timestamp() as f64 / 1e6, stream.duration() as f64 / 1e6, shown.get(), waits.get());
+        assert!(shown.get() > 0 && stream.error().is_none());
     }
 
     #[test]

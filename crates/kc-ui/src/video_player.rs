@@ -4,6 +4,7 @@
 //! the shared media cache first (so it reuses the on-disk cache and the download
 //! queue), then played locally.
 
+use std::cell::RefCell;
 use std::rc::Rc;
 
 use gtk::glib;
@@ -171,10 +172,15 @@ impl AppState {
             let link = link.clone();
             let page = matches!(source, InlineSource::Page(_));
             let start = move |uris: Vec<String>| {
+                let one = (!page).then(|| uris.first().cloned()).flatten();
                 let Some(frame) = frame.upgrade() else {
                     return;
                 };
-                let Some(stream) = crate::media_stream::UriStream::new(&uris) else {
+                let stream = match one {
+                    Some(url) => crate::media_stream::UriStream::fetched(&app.runtime, &url),
+                    None => crate::media_stream::UriStream::new(&uris),
+                };
+                let Some(stream) = stream else {
                     restore();
                     app.tell("This video cannot be played here.", 5);
                     return;
@@ -192,6 +198,20 @@ impl AppState {
                 };
                 stream.connect_prepared_notify(loaded.clone());
                 stream.connect_error_notify(loaded);
+                let (over, ring) = (frame.downgrade(), Rc::new(RefCell::new(None::<gtk::Widget>)));
+                stream.connect_short(move |short| {
+                    let Some(frame) = over.upgrade() else { return };
+                    if let Some(ring) = ring.take() {
+                        frame.remove_overlay(&ring);
+                    }
+                    if short {
+                        let loader = crate::widgets::loader(48);
+                        loader.add_css_class("kc-loader-over");
+                        loader.set_can_target(false);
+                        frame.add_overlay(&loader);
+                        ring.replace(Some(loader.upcast()));
+                    }
+                });
                 app.show_inline_stream(&frame, cover.clone(), stream, link.clone(), page);
             };
             move |uris: Vec<String>| crate::platform::when_media_ready(move || start(uris))

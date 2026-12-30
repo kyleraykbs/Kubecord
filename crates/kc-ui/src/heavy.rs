@@ -258,7 +258,7 @@ impl AppState {
 
     async fn open_and_see(self: &Rc<Self>, store: &kc_state::Store, id: u64, part: &str) {
         // Unloaded since (`Session::visit`): nobody answers here.
-        if store.read(|state| state.messages(Snowflake::new(id)).is_empty()) {
+        if !self.with_session(|session| session.fetched.contains(&Snowflake::new(id))).unwrap_or(false) {
             self.load_as_discord_would(store, id);
         }
         let id = Snowflake::new(id);

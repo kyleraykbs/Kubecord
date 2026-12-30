@@ -79,7 +79,7 @@ pub(crate) struct ChatView {
     older_wanted: bool,
     /// A page was loaded ahead of any scrolling ([`AppState::look_ahead`]):
     /// one is enough until there is some.
-    ahead: bool,
+    pub(crate) ahead: bool,
     /// Messages of the open channel are on their way (the spinner).
     history_loading: bool,
     /// Bumped whenever the list is rebuilt: a build of older rows under
@@ -963,7 +963,39 @@ impl AppState {
         self.sync_new_bar();
         if unbuilt {
             self.build_older(channel_id, INITIAL_ROWS.saturating_sub(built), false);
+        } else {
+            self.fill_view(channel_id);
         }
+    }
+
+    /// Asks for older messages at once when those there leave a part of the
+    /// view empty (a tall window, short messages). Its scroll adjustment does
+    /// not change then, whatever goes in, so nothing else would ask.
+    fn fill_view(self: &Rc<Self>, channel_id: Snowflake) {
+        let epoch = self.chat.borrow().list_epoch;
+        let app = Rc::downgrade(self);
+        // The rows just added have their heights after the next layout.
+        let frames = std::cell::Cell::new(2);
+        self.messages_scroll.add_tick_callback(move |scroll, _| {
+            let Some(app) = app.upgrade() else {
+                return glib::ControlFlow::Break;
+            };
+            {
+                let chat = app.chat.borrow();
+                if chat.list_epoch != epoch || chat.channel != Some(channel_id) {
+                    return glib::ControlFlow::Break;
+                }
+            }
+            if frames.get() > 0 {
+                frames.set(frames.get() - 1);
+                return glib::ControlFlow::Continue;
+            }
+            let adjustment = scroll.vadjustment();
+            if adjustment.page_size() > 1.0 && adjustment.upper() <= adjustment.page_size() + 1.0 {
+                app.queue_load_older();
+            }
+            glib::ControlFlow::Break
+        });
     }
 
     /// Whether the open channel's window stops short of the present.
@@ -1650,6 +1682,8 @@ impl AppState {
             let unscrolled = app.chat.borrow().ahead;
             if (wanted || (go_on && any.get() && !unscrolled)) && adjustment.value() < prefetch_distance(adjustment.page_size()) {
                 app.queue_load_older();
+            } else if any.get() || !go_on {
+                app.fill_view(channel_id);
             }
             glib::ControlFlow::Break
         });

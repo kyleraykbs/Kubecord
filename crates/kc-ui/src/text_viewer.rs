@@ -381,8 +381,8 @@ impl AppState {
         let app = self.clone();
         glib::spawn_future_local(async move {
             let under = |widget: &gtk::Widget| crate::rail::descendants(widget);
-            let names = || -> Vec<gtk::LinkButton> {
-                under(app.messages_scroll.upcast_ref()).into_iter().filter_map(|widget| widget.downcast::<gtk::LinkButton>().ok()).collect()
+            let names = || -> Vec<gtk::Button> {
+                under(app.messages_scroll.upcast_ref()).into_iter().filter(|widget| widget.has_css_class("kc-view-text")).filter_map(|widget| widget.downcast().ok()).collect()
             };
             let dialog = || app.window.visible_dialog();
             let view = |class: &str| {

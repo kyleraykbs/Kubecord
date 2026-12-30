@@ -9,6 +9,7 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
 
+use crate::video_cache::VideoCache;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
@@ -24,8 +25,12 @@ struct Target {
     content_type: Option<String>,
 }
 
+/// Videos kept in a file while they play.
+type Kept = Arc<Mutex<HashMap<String, Arc<VideoCache>>>>;
+
 struct Proxy {
     port: u16,
+    kept: Kept,
     targets: Arc<Mutex<HashMap<String, Target>>>,
 }
 
@@ -34,29 +39,7 @@ static PROXY: OnceLock<Option<Proxy>> = OnceLock::new();
 /// A local address GStreamer can read `url` from, fetched with `headers`.
 /// `None` when the server could not start.
 pub fn local_uri(runtime: &tokio::runtime::Runtime, url: &str, headers: Vec<(String, String)>) -> Option<String> {
-    let proxy = PROXY
-        .get_or_init(|| {
-            let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).ok()?;
-            listener.set_nonblocking(true).ok()?;
-            let port = listener.local_addr().ok()?.port();
-            let targets: Arc<Mutex<HashMap<String, Target>>> = Arc::default();
-            let served = targets.clone();
-            let _guard = runtime.enter();
-            let listener = TcpListener::from_std(listener).ok()?;
-            runtime.spawn(async move {
-                while let Ok((socket, _)) = listener.accept().await {
-                    let targets = served.clone();
-                    tokio::spawn(async move {
-                        if let Err(error) = serve(socket, targets).await {
-                            tracing::debug!(%error, "media proxy connection ended");
-                        }
-                    });
-                }
-            });
-            tracing::info!(port, "media proxy listening");
-            Some(Proxy { port, targets })
-        })
-        .as_ref()?;
+    let proxy = proxy(runtime)?;
     let token = token();
     proxy.targets.lock().ok()?.insert(
         token.clone(),
@@ -68,6 +51,62 @@ pub fn local_uri(runtime: &tokio::runtime::Runtime, url: &str, headers: Vec<(Str
         },
     );
     Some(format!("http://127.0.0.1:{}/{token}", proxy.port))
+}
+
+/// A video being played from its [`VideoCache`]. Dropped, that ends.
+pub(crate) struct KeptVideo {
+    token: String,
+    pub uri: String,
+    pub cache: Arc<VideoCache>,
+}
+
+impl Drop for KeptVideo {
+    fn drop(&mut self) {
+        self.cache.close();
+        if let Some(Some(proxy)) = PROXY.get()
+            && let Ok(mut kept) = proxy.kept.lock()
+        {
+            kept.remove(&self.token);
+        }
+    }
+}
+
+/// Begins to fetch the video at `url`, to be played from here.
+pub(crate) fn keep(runtime: &tokio::runtime::Runtime, url: &str) -> Option<KeptVideo> {
+    let proxy = proxy(runtime)?;
+    let token = token();
+    let cache = VideoCache::start(runtime, url, &token)
+        .inspect_err(|error| tracing::warn!(%error, "no file to keep a video in"))
+        .ok()?;
+    proxy.kept.lock().ok()?.insert(token.clone(), cache.clone());
+    Some(KeptVideo { uri: format!("http://127.0.0.1:{}/{token}", proxy.port), token, cache })
+}
+
+fn proxy(runtime: &tokio::runtime::Runtime) -> Option<&'static Proxy> {
+    PROXY
+        .get_or_init(|| {
+            let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).ok()?;
+            listener.set_nonblocking(true).ok()?;
+            let port = listener.local_addr().ok()?.port();
+            let targets: Arc<Mutex<HashMap<String, Target>>> = Arc::default();
+            let kept = Kept::default();
+            let (served, files) = (targets.clone(), kept.clone());
+            let _guard = runtime.enter();
+            let listener = TcpListener::from_std(listener).ok()?;
+            runtime.spawn(async move {
+                while let Ok((socket, _)) = listener.accept().await {
+                    let (targets, kept) = (served.clone(), files.clone());
+                    tokio::spawn(async move {
+                        if let Err(error) = serve(socket, targets, kept).await {
+                            tracing::debug!(%error, "media proxy connection ended");
+                        }
+                    });
+                }
+            });
+            tracing::info!(port, "media proxy listening");
+            Some(Proxy { port, kept, targets })
+        })
+        .as_ref()
 }
 
 /// An unguessable path, so other programs on the machine cannot use the
@@ -95,7 +134,7 @@ fn requested_range(request: &str) -> Option<(u64, Option<u64>)> {
     Some((start.trim().parse().ok()?, end.trim().parse().ok()))
 }
 
-async fn serve(mut socket: TcpStream, targets: Arc<Mutex<HashMap<String, Target>>>) -> std::io::Result<()> {
+async fn serve(mut socket: TcpStream, targets: Arc<Mutex<HashMap<String, Target>>>, kept: Kept) -> std::io::Result<()> {
     // The request head (GStreamer sends a small one).
     let mut head = Vec::new();
     let mut buffer = [0u8; 4096];
@@ -110,6 +149,10 @@ async fn serve(mut socket: TcpStream, targets: Arc<Mutex<HashMap<String, Target>
     let mut first = request.lines().next().unwrap_or_default().split_whitespace();
     let (method, path) = (first.next().unwrap_or_default(), first.next().unwrap_or_default());
     let token = path.trim_start_matches('/');
+    let cache = kept.lock().ok().and_then(|kept| kept.get(token).cloned());
+    if let Some(cache) = cache {
+        return serve_kept(socket, &cache, requested_range(&request), method.eq_ignore_ascii_case("HEAD")).await;
+    }
     let known = targets
         .lock()
         .ok()
@@ -204,6 +247,45 @@ async fn serve(mut socket: TcpStream, targets: Arc<Mutex<HashMap<String, Target>
             .await
             .map_err(std::io::Error::other)?;
     }
+}
+
+async fn serve_kept(mut socket: TcpStream, cache: &Arc<VideoCache>, range: Option<(u64, Option<u64>)>, head: bool) -> std::io::Result<()> {
+    let Some((total, kind)) = cache.about().await else {
+        return socket.write_all(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await;
+    };
+    let start = range.map_or(0, |(start, _)| start);
+    if start >= total {
+        let answer = format!("HTTP/1.1 416 Range Not Satisfiable\r\nContent-Range: bytes */{total}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+        return socket.write_all(answer.as_bytes()).await;
+    }
+    let end = range.and_then(|(_, end)| end).unwrap_or(total - 1).clamp(start, total - 1);
+    let status = if range.is_some() { "206 Partial Content" } else { "200 OK" };
+    let answer = format!(
+        "HTTP/1.1 {status}\r\nContent-Type: {}\r\nContent-Length: {}\r\nAccept-Ranges: bytes\r\nContent-Range: bytes {start}-{end}/{total}\r\nConnection: close\r\n\r\n",
+        kind.as_deref().unwrap_or("application/octet-stream"),
+        end - start + 1,
+    );
+    socket.write_all(answer.as_bytes()).await?;
+    let mut at = start;
+    while !head && at <= end {
+        // GStreamer hangs up when it goes elsewhere: what it no longer waits
+        // for need not come.
+        let bytes = tokio::select! {
+            bytes = cache.read(at) => bytes,
+            _ = socket.readable() => {
+                let mut byte = [0];
+                match socket.try_read(&mut byte) {
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => continue,
+                    _ => return Ok(()),
+                }
+            }
+        };
+        let Some(bytes) = bytes else { return Err(std::io::Error::other("the video does not come")) };
+        let bytes = &bytes[..bytes.len().min((end - at + 1) as usize)];
+        socket.write_all(bytes).await?;
+        at += bytes.len() as u64;
+    }
+    Ok(())
 }
 
 #[cfg(test)]

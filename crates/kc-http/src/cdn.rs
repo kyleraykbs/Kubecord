@@ -33,7 +33,8 @@ async fn answered<T>(step: impl Future<Output = wreq::Result<T>>) -> Result<T> {
 
 static CLIENT: LazyLock<wreq::Client> = LazyLock::new(|| {
     crate::browser::client_builder()
-        .https_only(true)
+        // Tests have servers of their own on this computer.
+        .https_only(!cfg!(debug_assertions))
         // wreq follows no redirects unless told to (reqwest followed ten).
         // Media hosts redirect often: YouTube's video servers hand a request
         // to another server, embed images move. Nothing here carries
@@ -260,7 +261,12 @@ impl RangePiece {
 /// Starts fetching bytes `start..=end` of `url` with these request
 /// headers (a site's own, as yt-dlp reports them). No credentials.
 pub async fn fetch_range(url: &str, headers: &[(String, String)], start: u64, end: u64) -> Result<RangePiece> {
-    fetch_range_with(&CLIENT, url, headers, start, end).await
+    fetch_range_with(&CLIENT, url, headers, start, Some(end)).await
+}
+
+/// Starts fetching `url` from byte `start` on, as a browser's player does.
+pub async fn fetch_onward(url: &str, start: u64) -> Result<RangePiece> {
+    fetch_range_with(&CLIENT, url, &[], start, None).await
 }
 
 async fn fetch_range_with(
@@ -268,8 +274,9 @@ async fn fetch_range_with(
     url: &str,
     headers: &[(String, String)],
     start: u64,
-    end: u64,
+    end: Option<u64>,
 ) -> Result<RangePiece> {
+    let end = end.map(|end| end.to_string()).unwrap_or_default();
     let mut request = client.get(url).header("range", format!("bytes={start}-{end}"));
     for (name, value) in headers {
         request = request.header(name.as_str(), value.as_str());
@@ -277,6 +284,9 @@ async fn fetch_range_with(
     let response = answered(request.send()).await?.error_for_status()?;
     // Anything else (a redirect not followed, say) has no bytes of the file.
     let status = response.status().as_u16();
+    if status == 200 && start > 0 {
+        return Err(Error::Other("the site sent the whole video instead of a part".to_owned()));
+    }
     if status != 200 && status != 206 {
         return Err(Error::Other(format!("the site answered {} instead of the video", response.status())));
     }

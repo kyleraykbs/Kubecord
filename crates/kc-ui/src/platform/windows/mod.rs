@@ -86,6 +86,10 @@ pub(crate) fn when_media_ready(play: impl FnOnce() + 'static) {
 
 /// Sets up what needs the window.
 pub(crate) fn install(app: &Rc<AppState>) {
+    // A window that is busy for a few seconds stays as it is: Windows would
+    // put one of its own over it, with an old title bar and "Not Responding".
+    // SAFETY: takes nothing.
+    unsafe { windows::Win32::UI::WindowsAndMessaging::DisableProcessWindowsGhosting() };
     picker::install(app);
     instance::present_when_asked(app);
     toasts::register(app);

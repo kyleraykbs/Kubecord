@@ -711,9 +711,15 @@ impl MediaOverlay {
             let Some(video) = player.upgrade() else {
                 return;
             };
-            match crate::media_stream::UriStream::new(&[url]) {
+            match crate::media_stream::UriStream::fetched(&app.runtime, &url) {
                 Some(stream) => {
                     video.set_media_stream(Some(&stream));
+                    let shown = spinner.downgrade();
+                    stream.connect_short(move |short| {
+                        if let Some(spinner) = shown.upgrade() {
+                            spinner.set_visible(short);
+                        }
+                    });
                     let shown = spinner.downgrade();
                     stream.connect_prepared_notify(move |stream| {
                         if stream.is_prepared()

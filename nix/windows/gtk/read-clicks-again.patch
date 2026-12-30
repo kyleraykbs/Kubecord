@@ -1,0 +1,108 @@
+A tester's window heard no more clicks, though it went on drawing, and
+Windows put its own title bar over it. We read no messages while Windows moves
+or sizes the window; had we missed the end of that, we never would again.
+Windows is asked whether it still does. And a drag whose button is up by the
+time it would begin does not.
+
+diff --git a/gdk/win32/gdkevents-win32.c b/gdk/win32/gdkevents-win32.c
+index fa44afa..368451d 100644
+--- a/gdk/win32/gdkevents-win32.c
++++ b/gdk/win32/gdkevents-win32.c
+@@ -1426,7 +1426,10 @@ _gdk_win32_begin_modal_call (GdkSurface          *surface,
+ {
+   GdkWin32Display *display = GDK_WIN32_DISPLAY (gdk_surface_get_display (surface));
+   GdkWin32ModalOpKind was = display->display_surface_record->modal_operation_in_progress;
+-  g_assert (!(was & kind));
++
++  /* The end of the last one was missed */
++  if (was & kind)
++    return;
+ 
+   display->display_surface_record->modal_operation_in_progress |= kind;
+ 
+@@ -1459,6 +1462,23 @@ _gdk_win32_end_modal_call (GdkSurface          *surface,
+     }
+ }
+ 
++/* It was not told to us, see gdkwin32messagesource.c */
++void
++_gdk_win32_move_has_ended (GdkDisplay *display)
++{
++  GdkWin32Display *win32_display = GDK_WIN32_DISPLAY (display);
++
++  win32_display->display_surface_record->modal_move_resize_hwnd = NULL;
++  win32_display->display_surface_record->modal_operation_in_progress &= ~GDK_WIN32_MODAL_OP_SIZEMOVE_MASK;
++
++  if (win32_display->display_surface_record->modal_operation_in_progress == GDK_WIN32_MODAL_OP_NONE &&
++      win32_display->display_surface_record->modal_timer != 0)
++    {
++      API_CALL (KillTimer, (NULL, win32_display->display_surface_record->modal_timer));
++      win32_display->display_surface_record->modal_timer = 0;
++    }
++}
++
+ /* A snapped window has no shadow, where it is sized otherwise. So it is at
+  * its edges, but for those at the edge of the screen.
+  */
+@@ -2979,6 +2999,17 @@ gdk_event_translate (MSG *msg,
+        * the button is released.
+        */
+       impl->native_drag.hit = 0;
++
++      /* Released since: Windows would move the window without a button, and
++       * swallow the next click.
++       */
++      if (!(GetAsyncKeyState (GetSystemMetrics (SM_SWAPBUTTON) ? VK_RBUTTON : VK_LBUTTON) & 0x8000))
++        {
++          *ret_valp = 0;
++          return_val = TRUE;
++          break;
++        }
++
+       impl->native_drag.active = TRUE;
+       DefWindowProcW (msg->hwnd, msg->message, msg->wParam, msg->lParam);
+       impl->native_drag.active = FALSE;
+diff --git a/gdk/win32/gdksurface-win32.h b/gdk/win32/gdksurface-win32.h
+index 6e391ee..7eb3bad 100644
+--- a/gdk/win32/gdksurface-win32.h
++++ b/gdk/win32/gdksurface-win32.h
+@@ -264,6 +264,8 @@ struct _GdkWin32SurfaceClass
+ 
+ void  _gdk_win32_surface_update_style_bits   (GdkSurface *surface);
+ 
++void  _gdk_win32_move_has_ended              (GdkDisplay *display);
++
+ gboolean gdk_win32_surface_is_snapped        (GdkSurface *surface);
+ void     gdk_win32_surface_calc_client_area  (GdkSurface *surface,
+                                               RECT       *rect);
+diff --git a/gdk/win32/gdkwin32messagesource.c b/gdk/win32/gdkwin32messagesource.c
+index a1db7c7..99dddf9 100644
+--- a/gdk/win32/gdkwin32messagesource.c
++++ b/gdk/win32/gdkwin32messagesource.c
+@@ -25,10 +25,23 @@ static gboolean
+ windows_reads_messages (void)
+ {
+   GdkDisplay *display = gdk_display_get_default ();
++  GUITHREADINFO info = { .cbSize = sizeof (info) };
+ 
+-  return display != NULL &&
+-         (GDK_WIN32_DISPLAY (display)->display_surface_record->modal_operation_in_progress &
+-          GDK_WIN32_MODAL_OP_SIZEMOVE_MASK) != 0;
++  if (display == NULL ||
++      (GDK_WIN32_DISPLAY (display)->display_surface_record->modal_operation_in_progress &
++       GDK_WIN32_MODAL_OP_SIZEMOVE_MASK) == 0)
++    return FALSE;
++
++  /* Windows knows best. Had we missed the end of it, no click would ever
++   * reach the window again.
++   */
++  if (!GetGUIThreadInfo (GetCurrentThreadId (), &info) || (info.flags & GUI_INMOVESIZE) != 0)
++    return TRUE;
++
++  g_message ("A move of the window had ended without a word: reading clicks again");
++  _gdk_win32_move_has_ended (display);
++
++  return FALSE;
+ }
+ 
+ static gboolean
