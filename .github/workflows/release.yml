@@ -1,7 +1,11 @@
 # On a version tag (v0.1.0, ...): builds the .deb (Debian 13) and AppImage
 # (Ubuntu 26.04),
 # builds the Flatpak into a signed repository published on GitHub Pages (with
-# a .flatpak bundle), and makes a GitHub release carrying all three.
+# a .flatpak bundle), and makes a GitHub release carrying all three. The
+# Windows installer follows once it is built (it takes far longer).
+#
+# The release says what docs/releases/<version>.md says: Kubecord shows that
+# to people when it offers them the update. A version without one fails.
 #
 # Needs the repository secret FLATPAK_GPG_PRIVATE_KEY (the ASCII-armoured
 # private half of packaging/flatpak-repo/kubecord-repo.gpg) and Pages set to
@@ -23,7 +27,19 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  notes:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: The version has notes, and is the program's
+        if: startsWith(github.ref, 'refs/tags/')
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          grep -qx "version = \"$version\"" Cargo.toml || { echo "Cargo.toml has another version"; exit 1; }
+          test -s "docs/releases/$version.md" || { echo "write docs/releases/$version.md"; exit 1; }
+
   deb:
+    needs: notes
     runs-on: ubuntu-24.04
     container: docker.io/library/rust:1-trixie
     steps:
@@ -36,6 +52,7 @@ jobs:
           path: target/debian/*.deb
 
   appimage:
+    needs: notes
     runs-on: ubuntu-24.04
     # Ubuntu 26.04: Debian 13's GTK crashes on niri-style compositors.
     container: docker.io/library/ubuntu:26.04
@@ -49,6 +66,7 @@ jobs:
           path: target/appimage/Kubecord-x86_64.AppImage
 
   flatpak:
+    needs: notes
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -113,14 +131,37 @@ jobs:
     if: startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-24.04
     steps:
+      - uses: actions/checkout@v4
+      - id: notes
+        run: echo "file=docs/releases/${GITHUB_REF_NAME#v}.md" >> "$GITHUB_OUTPUT"
       - uses: actions/download-artifact@v4
         with:
           path: artifacts
           merge-multiple: true
       - uses: softprops/action-gh-release@v2
         with:
-          generate_release_notes: true
+          body_path: ${{ steps.notes.outputs.file }}
           files: |
             artifacts/*.deb
             artifacts/*.AppImage
             artifacts/*.flatpak
+
+  # After the release: until its installer is there, Kubecord on Windows does
+  # not offer the version.
+  windows:
+    needs: release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v4
+      - name: Make room
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc
+      - uses: cachix/install-nix-action@v31
+      - name: Build the installer
+        run: |
+          nix develop .#windows -c cargo build --locked --release -p kubecord --no-default-features
+          nix develop .#windows -c python3 packaging/windows/bundle.py \
+            target/x86_64-pc-windows-gnullvm/release/kubecord.exe target/windows --installer
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: target/windows/Kubecord-Setup.exe

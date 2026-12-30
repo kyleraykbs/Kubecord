@@ -2858,6 +2858,8 @@ impl AppState {
             // The start of a channel, names that lead to profiles, and
             // mentions in their person's colour (`channel_start.rs`).
             // Fonts, tags and role icons beside names (`name_extras.rs`).
+            // A newer version, and updating to it (`updates.rs`).
+            "update" => self.update_demo(),
             "nitro" => self.nitro_demo(&store, GUILD, ADA),
             "names" => self.names_demo(&store, GUILD, ADA),
             "channel-start" => self.channel_start_demo(&store, GUILD, ADA),

@@ -467,7 +467,10 @@ Packaging lives in `flatpak/` (the Flatpak manifest; run
 `packaging/` (the AUR PKGBUILD, the .deb and AppImage build scripts, and the
 Flatpak repository's files). Pushing a `v*` tag runs
 `.github/workflows/release.yml`, which builds the .deb, AppImage and Flatpak,
-publishes the Flatpak repository on GitHub Pages and makes a release.
+publishes the Flatpak repository on GitHub Pages and makes a release, then adds
+the Windows installer to it. Before the tag, set the version in `Cargo.toml` and
+write `docs/releases/<version>.md`: Kubecord shows it to people when it offers
+them the update.
 
 ### For Windows
 

@@ -171,7 +171,7 @@
             // {
               inherit cargoArtifacts;
               pname = "kubecord";
-              version = "2.1.1";
+              version = "3.0.0";
               # It must build on any computer, however slow: no test decides
               # whether it does. They are `checks.tests`.
               doCheck = false;

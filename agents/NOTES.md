@@ -2596,3 +2596,11 @@ time tries again, or measures how long it really took.
 ## Mono and stereo microphone
 
 - Settings → Voice → Mono Audio (on by default; `audio::Sending::mono`). On: both channels are mixed before any processing and a mono Opus encoder sends them. Off: a stereo encoder, and WebRTC's processing and RNNoise work on left and right apart. Opus says mono or stereo in each packet, so nothing changes in the call's setup.
+
+## Updates (2026-12-30)
+
+- `kc_http::updates` asks GitHub's releases with a plain client of its own (no Chrome looks, no cookies): 10 s after the start, every 3 hours, and from Settings, Advanced. `kc_ui::updates::Kind` says how this Kubecord was installed, and with that whether it looks by default and what the button does. NixOS, the AUR and own builds: off by default.
+- A release is offered only once the file for that kind is attached, with the SHA-256 GitHub gives for it. The notes of all versions skipped are shown.
+- Windows: the installer started with `/UPDATE` asks nothing, waits for Kubecord to end and opens it again. `scripts/windows-tests install` updates a running one. An AppImage is replaced in place.
+- Debug builds ask `KUBECORD_UPDATES_FROM` instead of GitHub; demo `update` has a GitHub of its own (`KUBECORD_UPDATE_KIND=flatpak`, `KUBECORD_UPDATE_FETCH=1` for pictures).
+- A release: the version in `Cargo.toml`, `flake.nix`, the AUR files and the metainfo; `docs/releases/<version>.md`; `flatpak/cargo-sources.py` in the dev shell; then the tag.

@@ -29,7 +29,7 @@ default-members = [
 ]
 
 [workspace.package]
-version = "2.1.1"
+version = "3.0.0"
 edition = "2024"
 rust-version = "1.98"
 license = "GPL-3.0-only"
@@ -73,6 +73,7 @@ wreq-util = { git = "https://github.com/0x676e67/wreq-util", rev = "917d2581d676
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 thiserror = "2"
+sha2 = "0.10"
 tokio = { version = "1", features = ["full"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }

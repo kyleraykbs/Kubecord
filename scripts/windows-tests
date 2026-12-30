@@ -175,6 +175,19 @@ install() {
             timeout 60 wine ./kubecord.exe) >> "$log" 2>&1
         [ -s "$log.png" ] || echo "it did not start"
         grep -rqs --include=kubecord.log panicked "$WINEPREFIX/drive_c/users" && echo "it panicked"
+        # An update as Kubecord does it, while it runs: the installer waits for
+        # it to end, and opens the new one (which makes a picture as well).
+        rm -f "$log.png"
+        (cd "$(dirname "$program")" && KUBECORD_DEMO=dm timeout 15 wine ./kubecord.exe) >> "$log" 2>&1 &
+        sleep 8
+        touch "$log.before"
+        KUBECORD_DEMO=dm KUBECORD_SCREENSHOT_DELAY=6 KUBECORD_SCREENSHOT=$picture timeout 120 wine "$setup" /UPDATE >> "$log" 2>&1
+        for _ in $(seq 60); do [ -s "$log.png" ] && break; sleep 1; done
+        [ -s "$log.png" ] || echo "it did not open again after an update"
+        [ -n "$(find "$program" -cnewer "$log.before")" ] || echo "the update replaced nothing"
+        wait
+        wineserver -w 2> /dev/null &
+        sleep 3
         folder=$(dirname "$(dirname "$program")")
         wine "$folder/uninstall.exe" /S "_?=$(winepath -w "$folder" 2> /dev/null | tr -d '\r')"
         [ -e "$program" ] && echo "the uninstaller left the program"

@@ -2224,7 +2224,7 @@ dependencies = [
 
 [[package]]
 name = "kc-android"
-version = "2.1.1"
+version = "3.0.0"
 dependencies = [
  "async-channel",
  "emojis",
@@ -2243,7 +2243,7 @@ dependencies = [
 
 [[package]]
 name = "kc-app"
-version = "2.1.1"
+version = "3.0.0"
 dependencies = [
  "async-channel",
  "kc-core",
@@ -2261,7 +2261,7 @@ dependencies = [
 
 [[package]]
 name = "kc-core"
-version = "2.1.1"
+version = "3.0.0"
 dependencies = [
  "base64 0.22.1",
  "dirs",
@@ -2276,7 +2276,7 @@ dependencies = [
 
 [[package]]
 name = "kc-gateway"
-version = "2.1.1"
+version = "3.0.0"
 dependencies = [
  "base64 0.22.1",
  "flate2",
@@ -2296,7 +2296,7 @@ dependencies = [
 
 [[package]]
 name = "kc-http"
-version = "2.1.1"
+version = "3.0.0"
 dependencies = [
  "base64 0.22.1",
  "futures-util",
@@ -2305,6 +2305,7 @@ dependencies = [
  "parking_lot 0.12.5",
  "serde",
  "serde_json",
+ "sha2",
  "thiserror 2.0.21",
  "tokio",
  "tracing",
@@ -2315,7 +2316,7 @@ dependencies = [
 
 [[package]]
 name = "kc-media"
-version = "2.1.1"
+version = "3.0.0"
 dependencies = [
  "ashpd",
  "glib",
@@ -2339,7 +2340,7 @@ dependencies = [
 
 [[package]]
 name = "kc-probe"
-version = "2.1.1"
+version = "3.0.0"
 dependencies = [
  "anyhow",
  "kc-core",
@@ -2356,7 +2357,7 @@ dependencies = [
 
 [[package]]
 name = "kc-state"
-version = "2.1.1"
+version = "3.0.0"
 dependencies = [
  "base64 0.22.1",
  "kc-core",
@@ -2370,7 +2371,7 @@ dependencies = [
 
 [[package]]
 name = "kc-ui"
-version = "2.1.1"
+version = "3.0.0"
 dependencies = [
  "anyhow",
  "ashpd",
@@ -2418,7 +2419,7 @@ dependencies = [
 
 [[package]]
 name = "kc-voice"
-version = "2.1.1"
+version = "3.0.0"
 dependencies = [
  "aes-gcm",
  "bytes",
@@ -2449,7 +2450,7 @@ dependencies = [
 
 [[package]]
 name = "kubecord"
-version = "2.1.1"
+version = "3.0.0"
 dependencies = [
  "glib",
  "gtk4",

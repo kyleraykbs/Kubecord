@@ -210,6 +210,7 @@ pub fn run() -> glib::ExitCode {
             || std::env::var_os("KUBECORD_VIDEO_DEMO").is_some();
         if !demo {
             state.start_existing();
+            state.watch_for_updates();
         }
         state.keep_sounds_ready();
         state.window.present();

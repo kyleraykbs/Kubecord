@@ -45,6 +45,27 @@ const PAGES: [&str; 2] = ["source", "formatted"];
 const EDGE: i32 = 18;
 
 impl AppState {
+    /// Markdown as the viewer shows it, for as long as `dialog` is open.
+    pub(crate) fn formatted_text(self: &Rc<Self>, dialog: &adw::Dialog, text: &str) -> gtk::Stack {
+        let viewer = Rc::new(Viewer {
+            app: Rc::downgrade(self),
+            dialog: dialog.clone(),
+            title: adw::WindowTitle::new("", ""),
+            stack: gtk::Stack::new(),
+            name: String::new(),
+            text: RefCell::new(Some(text.into())),
+            filled: Default::default(),
+            dark: adw::StyleManager::default().is_dark(),
+            link_color: crate::chat_select::accent().with_alpha(1.0),
+            step: Cell::new(26),
+        });
+        viewer.show(1);
+        let stack = viewer.stack.clone();
+        let kept = RefCell::new(Some(viewer));
+        dialog.connect_closed(move |_| _ = kept.take());
+        stack
+    }
+
     /// Opens `file` to be read.
     pub(crate) fn open_text_file(self: &Rc<Self>, file: &Attachment) {
         let url = if file.url.is_empty() { file.proxy_url.clone() } else { file.url.clone() };

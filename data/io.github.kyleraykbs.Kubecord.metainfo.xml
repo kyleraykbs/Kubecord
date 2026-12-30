@@ -89,6 +89,18 @@
   </keywords>
 
   <releases>
+    <release version="3.0.0" date="2026-12-30">
+      <description>
+        <p>Kubecord on Windows, and updates it tells you about.</p>
+        <ul>
+          <li>Nitro profiles: animated banners and avatars, decorations, effects, colors and name styles, each with a switch</li>
+          <li>YouTube and Twitch videos, audio files and text files open in the app</li>
+          <li>Forums and threads, and text selection across messages</li>
+          <li>Mono or stereo microphone, and volume up to 150 %</li>
+          <li>Smoother scrolling and loading, with far less memory used</li>
+        </ul>
+      </description>
+    </release>
     <release version="2.1.1" date="2026-12-12">
       <description>
         <p>Fixed:</p>

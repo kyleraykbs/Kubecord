@@ -1,0 +1,559 @@
+//! Telling of newer versions, and updating to them (`kc_http::updates`).
+//!
+//! Asked shortly after the start and every few hours from then on, unless
+//! switched off. On Windows the new installer is fetched and started, which
+//! waits for Kubecord to end and opens it again; an AppImage puts the new file
+//! in its own place. Where something else sees to updates (NixOS, the AUR) it
+//! is off unless wanted, and only shows where to go. See [`Kind`].
+
+use std::cell::{Cell, RefCell};
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
+
+use gtk::glib;
+use gtk::prelude::*;
+use kc_http::updates::{self, Update};
+use libadwaita as adw;
+use libadwaita::prelude::*;
+
+use crate::shell::AppState;
+
+pub(crate) const VERSION: &str = env!("CARGO_PKG_VERSION");
+/// How this Kubecord got here, which says how it is updated.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Kind {
+    /// Windows, by the installer.
+    Setup,
+    /// Windows, unpacked from the zip by hand.
+    Unpacked,
+    Mac,
+    AppImage,
+    Flatpak,
+    /// The .deb: from no repository, so nothing else tells of a new one.
+    Deb,
+    /// NixOS, the AUR, built by hand: updated by whoever does that.
+    Packaged,
+}
+
+/// What [`Kind`] tells the kinds on Linux apart by.
+fn kind_on_linux(program: &Path, exists: impl Fn(&str) -> bool, appimage: bool) -> Kind {
+    if exists("/.flatpak-info") {
+        Kind::Flatpak
+    } else if program.starts_with("/nix/store") {
+        Kind::Packaged
+    } else if appimage {
+        Kind::AppImage
+    } else if program.starts_with("/usr") && exists("/var/lib/dpkg/info/kubecord.list") {
+        Kind::Deb
+    } else {
+        Kind::Packaged
+    }
+}
+
+fn kind() -> Kind {
+    if let Some(kind) = TESTED.get() {
+        return kind;
+    }
+    let program = std::env::current_exe().unwrap_or_default();
+    if cfg!(windows) {
+        let folder = program.parent().and_then(Path::parent);
+        return if folder.is_some_and(|folder| folder.join("uninstall.exe").exists()) { Kind::Setup } else { Kind::Unpacked };
+    }
+    if cfg!(target_os = "macos") {
+        return Kind::Mac;
+    }
+    kind_on_linux(&program, |file| Path::new(file).exists(), std::env::var_os("APPIMAGE").is_some())
+}
+
+impl Kind {
+    /// The file of a release that says it is out for this one.
+    fn file(self) -> &'static str {
+        match self {
+            Self::Setup | Self::Unpacked => "Kubecord-Setup.exe",
+            Self::Mac => "Kubecord-macOS.zip",
+            Self::Flatpak => "Kubecord.flatpak",
+            Self::AppImage | Self::Deb | Self::Packaged => "Kubecord-x86_64.AppImage",
+        }
+    }
+
+    /// Whether Kubecord can put the new version in its own place.
+    fn installs(self) -> bool {
+        matches!(self, Self::Setup | Self::AppImage)
+    }
+
+    /// What the dialog says of the way there, and its button.
+    fn way(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Setup | Self::AppImage => ("Kubecord closes, updates and opens again.", "Update"),
+            Self::Flatpak => ("Update it in your software app, or copy the command for a terminal.", "Copy Update Command"),
+            Self::Packaged => ("Update it the way you installed it.", "Open Download Page"),
+            Self::Unpacked | Self::Mac | Self::Deb => ("Download it and install it over this one.", "Open Download Page"),
+        }
+    }
+}
+
+const FLATPAK: &str = "flatpak update io.github.kyleraykbs.Kubecord";
+
+/// Whether it looks for updates unless told otherwise.
+pub(crate) fn usually() -> bool {
+    kind() != Kind::Packaged
+}
+
+/// The start has enough to do of its own.
+const AFTER_START: Duration = Duration::from_secs(10);
+const EVERY: Duration = Duration::from_secs(3 * 60 * 60);
+
+thread_local! {
+    /// The version last told of: said once a run, not every few hours.
+    static TOLD: RefCell<Option<String>> = const { RefCell::new(None) };
+    /// The dialog is up.
+    static OPEN: Cell<bool> = const { Cell::new(false) };
+    /// For the demo: as if this Kubecord were one of these.
+    static TESTED: Cell<Option<Kind>> = const { Cell::new(None) };
+}
+
+fn folder() -> PathBuf {
+    glib::user_cache_dir().join("kubecord").join("update")
+}
+
+/// Puts `new` where the program `own` is, whole or not at all.
+fn replace(new: &Path, own: &Path) -> std::io::Result<()> {
+    let own = own.canonicalize()?;
+    let mut beside = own.clone().into_os_string();
+    beside.push(".new");
+    let beside = PathBuf::from(beside);
+    let done = std::fs::copy(new, &beside)
+        .and_then(|_| std::fs::set_permissions(&beside, std::fs::metadata(&own)?.permissions()))
+        .and_then(|()| std::fs::rename(&beside, &own));
+    if done.is_err() {
+        let _ = std::fs::remove_file(&beside);
+    }
+    done
+}
+
+impl AppState {
+    /// Asks now and then for as long as Kubecord runs.
+    pub(crate) fn watch_for_updates(self: &Rc<Self>) {
+        let app = Rc::downgrade(self);
+        glib::spawn_future_local(async move {
+            glib::timeout_future(AFTER_START).await;
+            // The installer of the last update.
+            drop(gtk::gio::spawn_blocking(|| std::fs::remove_dir_all(folder())));
+            loop {
+                let Some(app) = app.upgrade() else { return };
+                if app.capture.borrow().check_updates {
+                    app.look_for_update(|app, found| match found {
+                        Ok(Some(update)) if TOLD.with_borrow(|told| told.as_ref() != Some(&update.version)) => app.tell_of_update_soon(update),
+                        Ok(_) => {}
+                        Err(error) => tracing::info!(%error, "could not ask for updates"),
+                    });
+                }
+                drop(app);
+                glib::timeout_future(EVERY).await;
+            }
+        });
+    }
+
+    /// Asks once; what is found goes to `done`.
+    pub(crate) fn look_for_update(self: &Rc<Self>, done: impl FnOnce(&Rc<AppState>, Result<Option<Update>, String>) + Send + 'static) {
+        let file = kind().file();
+        self.spawn(async move { updates::check(VERSION, file).await.map_err(|error| error.to_string()) }, done);
+    }
+
+    /// Shows it once it is in nobody's way: the window is in front, and no
+    /// other dialog is open.
+    fn tell_of_update_soon(self: &Rc<Self>, update: Update) {
+        TOLD.set(Some(update.version.clone()));
+        let app = Rc::downgrade(self);
+        glib::spawn_future_local(async move {
+            loop {
+                let Some(app) = app.upgrade() else { return };
+                if !app.capture.borrow().check_updates || OPEN.get() {
+                    return;
+                }
+                // On the demo's hidden display no window is in front.
+                let in_front = app.window.is_active() || TESTED.get().is_some();
+                if in_front && app.window.visible_dialog().is_none() {
+                    app.show_update(update);
+                    return;
+                }
+                drop(app);
+                glib::timeout_future(Duration::from_secs(2)).await;
+            }
+        });
+    }
+
+    /// The version there is, what is new in it, and a button to get it.
+    pub(crate) fn show_update(self: &Rc<Self>, update: Update) {
+        if OPEN.replace(true) {
+            return;
+        }
+        TOLD.set(Some(update.version.clone()));
+        let dialog = adw::Dialog::new();
+        dialog.set_title("Update Available");
+        dialog.set_content_width(560);
+        dialog.set_content_height(600);
+        let header = adw::HeaderBar::new();
+        let title = adw::WindowTitle::new("Update Available", &format!("Kubecord {} · you have {VERSION}", update.version));
+        title.set_margin_top(4);
+        title.set_margin_bottom(4);
+        header.set_title_widget(Some(&title));
+
+        let notes = if update.notes.is_empty() { "No patch notes were written for this version." } else { &update.notes };
+        let notes = self.formatted_text(&dialog, notes);
+        notes.set_vexpand(true);
+
+        let bar = gtk::ProgressBar::new();
+        bar.set_visible(false);
+        let words = gtk::Label::new(None);
+        words.set_wrap(true);
+        words.set_xalign(0.0);
+        words.add_css_class("dim-label");
+        let kind = kind();
+        let (way, does) = kind.way();
+        words.set_label(&if kind.installs() {
+            let call = self.with_session(|session| session.voice.is_some()).unwrap_or(false);
+            let call = if call { " This ends your call." } else { "" };
+            format!("{}. {way}{call}", crate::markdown::format_size(update.size))
+        } else {
+            way.to_owned()
+        });
+        let later = gtk::Button::with_label("Later");
+        let go = gtk::Button::with_label(does);
+        go.add_css_class("suggested-action");
+        let buttons = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        buttons.set_halign(gtk::Align::End);
+        buttons.append(&later);
+        buttons.append(&go);
+        let foot = gtk::Box::new(gtk::Orientation::Vertical, 10);
+        for set in [gtk::Widget::set_margin_top, gtk::Widget::set_margin_bottom, gtk::Widget::set_margin_start, gtk::Widget::set_margin_end] {
+            set(foot.upcast_ref(), 14);
+        }
+        foot.append(&words);
+        foot.append(&bar);
+        foot.append(&buttons);
+
+        let view = adw::ToolbarView::new();
+        view.add_top_bar(&header);
+        view.set_content(Some(&notes));
+        view.add_bottom_bar(&foot);
+        dialog.set_child(Some(&view));
+        // It comes up by itself, maybe while someone types: Space and Enter
+        // are to do nothing until a button is chosen.
+        dialog.set_focus(Some(&notes));
+
+        // Closing it (or Later, or Escape) also ends a download.
+        let fetching: Rc<RefCell<Option<tokio::task::AbortHandle>>> = Rc::default();
+        let of = fetching.clone();
+        dialog.connect_closed(move |_| {
+            OPEN.set(false);
+            if let Some(fetching) = of.take() {
+                fetching.abort();
+            }
+        });
+        let of = dialog.downgrade();
+        later.connect_clicked(move |_| {
+            if let Some(dialog) = of.upgrade() {
+                dialog.close();
+            }
+        });
+        let (app, of) = (Rc::downgrade(self), dialog.downgrade());
+        go.connect_clicked(move |go| {
+            let (Some(app), Some(dialog)) = (app.upgrade(), of.upgrade()) else { return };
+            if !kind.installs() {
+                if kind == Kind::Flatpak {
+                    go.clipboard().set_text(FLATPAK);
+                    app.tell("Copied. Paste it into a terminal.", 5);
+                } else {
+                    app.activate_link(updates::PAGE, go.upcast_ref());
+                }
+                dialog.close();
+                return;
+            }
+            go.set_sensitive(false);
+            later.set_label("Cancel");
+            bar.set_fraction(0.0);
+            bar.set_visible(true);
+            words.set_label("Downloading…");
+            // How far it is, the newest only; then how it went.
+            let (sender, parts) = async_channel::unbounded::<Result<u64, Result<PathBuf, String>>>();
+            let (update, size) = (update.clone(), update.size.max(1));
+            let task = app.runtime.spawn(async move {
+                let file = folder().join(kind.file());
+                let done = async {
+                    std::fs::create_dir_all(folder()).map_err(|error| error.to_string())?;
+                    let percent = AtomicU64::new(0);
+                    updates::download(&update, &file, |here| {
+                        let now = here * 100 / size;
+                        if percent.swap(now, Ordering::Relaxed) != now {
+                            let _ = sender.try_send(Ok(here));
+                        }
+                    })
+                    .await
+                    .map_err(|error| error.to_string())
+                };
+                let done = done.await.map(|()| file.clone());
+                let _ = sender.try_send(Err(done));
+            });
+            fetching.replace(Some(task.abort_handle()));
+            let (bar, words, go, later) = (bar.clone(), words.clone(), go.clone(), later.clone());
+            glib::spawn_future_local(async move {
+                while let Ok(part) = parts.recv().await {
+                    let failed = match part {
+                        Ok(here) => {
+                            bar.set_fraction(here as f64 / size as f64);
+                            let format = crate::markdown::format_size;
+                            words.set_label(&format!("Downloading… {} of {}", format(here), format(size)));
+                            continue;
+                        }
+                        Err(Ok(file)) => {
+                            words.set_label("Installing. Kubecord opens again by itself.");
+                            match app.install_update(kind, &file).await {
+                                Ok(()) => return,
+                                Err(error) => error,
+                            }
+                        }
+                        Err(Err(error)) => error,
+                    };
+                    tracing::warn!(error = %failed, "could not update");
+                    bar.set_visible(false);
+                    words.set_label(&format!("Could not update: {failed}."));
+                    later.set_label("Later");
+                    go.set_label("Try Again");
+                    go.set_sensitive(true);
+                }
+            });
+        });
+        dialog.present(Some(&self.window));
+    }
+
+    /// Starts the new version's installer (or puts the new AppImage in this
+    /// one's place), which waits for Kubecord to end; and ends it.
+    async fn install_update(&self, kind: Kind, file: &Path) -> Result<(), String> {
+        tracing::info!(file = %file.display(), "updating");
+        if kind == Kind::AppImage {
+            let own = std::env::var_os("APPIMAGE").map(PathBuf::from).ok_or("this is no AppImage")?;
+            let file = file.to_owned();
+            // Its new process may only start once this one is gone, or it
+            // would bring this one's window up and end.
+            let wait = "while kill -0 \"$1\" 2>/dev/null; do sleep 0.2; done; exec \"$0\"";
+            let begin = move || {
+                replace(&file, &own).map_err(|error| format!("{} could not be replaced ({error})", own.display()))?;
+                let mut next = std::process::Command::new("sh");
+                next.args(["-c", wait]).arg(&own).arg(std::process::id().to_string());
+                next.spawn().map_err(|error| error.to_string())
+            };
+            gtk::gio::spawn_blocking(begin).await.map_err(|_| "it stopped")??;
+        } else {
+            std::process::Command::new(file).arg("/UPDATE").spawn().map_err(|error| format!("the installer did not start ({error})"))?;
+        }
+        crate::drafts::save_now();
+        crate::window_size::remember(&self.window);
+        if let Some(application) = self.window.application() {
+            application.quit();
+        }
+        Ok(())
+    }
+
+    /// Settings → Advanced → Updates.
+    pub(crate) fn updates_group(self: &Rc<Self>) -> adw::PreferencesGroup {
+        let group = adw::PreferencesGroup::new();
+        group.set_title("Updates");
+        group.add(&self.pref_switch(
+            "Check for Updates",
+            if kind() == Kind::Packaged {
+                "Looks on GitHub at the start and every few hours, and only tells you: this Kubecord is updated the way it was installed."
+            } else {
+                "Looks on GitHub at the start and every few hours, and tells you what is new before it changes anything."
+            },
+            |prefs| prefs.check_updates,
+            |prefs, on| prefs.check_updates = on,
+            "check_updates",
+        ));
+        let row = adw::ActionRow::builder().title(format!("Kubecord {VERSION}")).build();
+        let check = gtk::Button::with_label("Check Now");
+        check.set_valign(gtk::Align::Center);
+        let app = Rc::downgrade(self);
+        let of = row.downgrade();
+        check.connect_clicked(move |button| {
+            let Some(app) = app.upgrade() else { return };
+            button.set_sensitive(false);
+            if let Some(row) = of.upgrade() {
+                row.set_subtitle("Looking…");
+            }
+            let (row, button) = (glib::SendWeakRef::from(of.clone()), glib::SendWeakRef::from(button.downgrade()));
+            app.look_for_update(move |app, found| {
+                if let Some(button) = button.upgrade() {
+                    button.set_sensitive(true);
+                }
+                let say = |text: &str| {
+                    if let Some(row) = row.upgrade() {
+                        row.set_subtitle(text);
+                    }
+                };
+                match found {
+                    Ok(Some(update)) => {
+                        say(&format!("{} is available", update.version));
+                        app.show_update(update);
+                    }
+                    Ok(None) => say("You have the newest version"),
+                    Err(error) => {
+                        tracing::info!(%error, "could not ask for updates");
+                        say("Could not reach GitHub");
+                    }
+                }
+            });
+        });
+        row.add_suffix(&check);
+        group.add(&row);
+        group
+    }
+}
+
+/// GitHub, for the demo: a release with a file, slowly sent; its second
+/// download is damaged.
+fn pretend_github() -> Option<String> {
+    use std::io::{Read as _, Write as _};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").ok()?;
+    let place = format!("http://{}", listener.local_addr().ok()?);
+    let (mut content, name) = (vec![b'k'; 4_000_000], [Kind::Setup.file(), Kind::Flatpak.file()]);
+    let url = format!("{place}/file");
+    let notes = "## New\n\n- **Animated banners** and avatars\n- A *Mono Audio* switch, on by default\n\n## Fixed\n\n1. Names keep their fonts\n2. `Esc` closes the profile\n\n**Full Changelog**: https://example.com";
+    let release = |version: &str, body: &str| {
+        serde_json::json!({"tag_name": version, "body": body, "assets": name.map(|name| serde_json::json!({"name": name, "size": 4_000_000, "browser_download_url": url,
+            "digest": "sha256:d1da0387fb42fae85972832a7e116c15caa1dda11db894d51284d10f22d9e472"}))})
+    };
+    let releases = serde_json::json!([release("v99.1.0", notes), release("v99.0.0", "Scrolls faster with the middle button.")]).to_string();
+    let slow = if std::env::var_os("KUBECORD_UPDATE_FETCH").is_some() { 500 } else { 20 };
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let mut stream = stream;
+            let mut asked = [0; 4096];
+            let read = stream.read(&mut asked).unwrap_or(0);
+            let body = if asked[..read].starts_with(b"GET /releases") { releases.as_bytes().to_vec() } else { std::mem::replace(&mut content, vec![b'x'; 4_000_000]) };
+            let _ = write!(stream, "HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n", body.len());
+            for part in body.chunks(100_000) {
+                if stream.write_all(part).is_err() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(if body.len() > 100_000 { slow } else { 0 }));
+            }
+        }
+    });
+    Some(place)
+}
+
+impl AppState {
+    /// Demo `update`: the dialog, against a GitHub made up here. With
+    /// `KUBECORD_SCREENSHOT` it stops with the dialog open.
+    pub(crate) fn update_demo(self: &Rc<Self>) {
+        use crate::rail::descendants;
+        use crate::steady::{until, wait};
+        let app = self.clone();
+        glib::spawn_future_local(async move {
+            let mut faults = 0;
+            let mut check = |what: &str, right: bool| {
+                eprintln!("update: {what}: {}", if right { "ok" } else { "FAULT" });
+                faults += u32::from(!right);
+            };
+            check("off by default where something else updates it", !crate::settings::CapturePreferences::default().check_updates);
+            if !cfg!(debug_assertions) {
+                eprintln!("update: needs a debug build");
+                std::process::exit(2);
+            }
+            let Some(place) = pretend_github() else { std::process::exit(2) };
+            // SAFETY: read by this demo's own requests alone, all later.
+            unsafe { std::env::set_var("KUBECORD_UPDATES_FROM", place) };
+            TESTED.set(Some(match std::env::var("KUBECORD_UPDATE_KIND").as_deref() {
+                Ok("flatpak") => Kind::Flatpak,
+                _ => Kind::Setup,
+            }));
+            app.render_all();
+            app.update_prefs(|prefs| prefs.check_updates = true);
+            let other = adw::AlertDialog::new(Some("Another dialog"), None);
+            other.present(Some(&app.window));
+            app.look_for_update(|app, found| {
+                if let Ok(Some(update)) = found {
+                    app.tell_of_update_soon(update);
+                }
+            });
+            check("a newer version is found", until(|| TOLD.with_borrow(Option::is_some)).await);
+            wait(2500).await;
+            check("it waits for another dialog", !OPEN.get());
+            other.force_close();
+            check("and comes up then", until(|| OPEN.get()).await);
+            let widgets = || app.window.visible_dialog().map(|dialog| descendants(dialog.upcast_ref())).unwrap_or_default();
+            let text = || {
+                widgets().into_iter().filter_map(|widget| widget.downcast::<gtk::TextView>().ok()).next().map(|view| {
+                    let buffer = view.buffer();
+                    buffer.text(&buffer.start_iter(), &buffer.end_iter(), false).to_string()
+                })
+            };
+            check("with all that is new", until(|| text().is_some_and(|text| text.contains("Animated banners and avatars") && text.contains("Scrolls faster"))).await);
+            check("and no line about commits", text().is_some_and(|text| !text.contains("Changelog")));
+            if std::env::var_os("KUBECORD_SCREENSHOT").is_some() {
+                if std::env::var_os("KUBECORD_UPDATE_FETCH").is_some() {
+                    widgets().into_iter().filter_map(|widget| widget.downcast::<gtk::Button>().ok()).filter(|button| button.label().as_deref() == Some("Update")).for_each(|button| button.emit_clicked());
+                }
+                return;
+            }
+            let button = |name: &str| widgets().into_iter().filter_map(|widget| widget.downcast::<gtk::Button>().ok()).find(|button| button.label().as_deref() == Some(name));
+            let says = |what: &str| widgets().into_iter().filter_map(|widget| widget.downcast::<gtk::Label>().ok()).any(|label| label.label().contains(what));
+            let focused = gtk::prelude::GtkWindowExt::focus(&app.window);
+            check("no button has the keyboard", focused.is_none_or(|widget| !widget.is::<gtk::Button>()));
+            button("Update").inspect(|button| button.emit_clicked());
+            check("it tells how far it is", until(|| says(" of ")).await);
+            button("Cancel").inspect(|button| button.emit_clicked());
+            check("cancelled, it closes", until(|| !OPEN.get()).await);
+            app.look_for_update(|app, found| {
+                if let Ok(Some(update)) = found {
+                    app.show_update(update);
+                }
+            });
+            check("asked for again, it opens again", until(|| OPEN.get()).await);
+            button("Update").inspect(|button| button.emit_clicked());
+            check("a damaged download is not installed", until(|| says("damaged")).await && button("Try Again").is_some());
+            check("nor kept", !folder().join(Kind::Setup.file()).exists());
+            eprintln!("update: {}", if faults == 0 { "PASS" } else { "FAIL" });
+            std::process::exit(i32::from(faults > 0));
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn it_looks_by_itself_only_where_nothing_else_updates_it() {
+        let kind = |program: &str, there: &[&str], appimage| kind_on_linux(Path::new(program), |file| there.contains(&file), appimage);
+        assert_eq!(kind("/app/bin/kubecord", &["/.flatpak-info"], false), Kind::Flatpak);
+        assert_eq!(kind("/tmp/.mount_Kube/usr/bin/kubecord", &[], true), Kind::AppImage);
+        assert_eq!(kind("/usr/bin/kubecord", &["/var/lib/dpkg/info/kubecord.list"], false), Kind::Deb);
+        assert_eq!(kind("/usr/bin/kubecord", &[], false), Kind::Packaged);
+        assert_eq!(kind("/home/a/target/release/kubecord", &[], false), Kind::Packaged);
+        // Started from an AppImage of another program.
+        assert_eq!(kind("/nix/store/abc-kubecord/bin/kubecord", &[], true), Kind::Packaged);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_appimage_is_replaced_whole_and_can_still_be_started() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let folder = std::env::temp_dir().join(format!("kubecord-replace-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let (new, own) = (folder.join("new"), folder.join("Kubecord.AppImage"));
+        std::fs::write(&new, "new").unwrap();
+        std::fs::write(&own, "old").unwrap();
+        std::fs::set_permissions(&own, std::fs::Permissions::from_mode(0o755)).unwrap();
+        replace(&new, &own).unwrap();
+        assert_eq!(std::fs::read_to_string(&own).unwrap(), "new");
+        assert_eq!(std::fs::metadata(&own).unwrap().permissions().mode() & 0o777, 0o755);
+        assert!(replace(&folder.join("missing"), &own).is_err());
+        assert_eq!(std::fs::read_to_string(&own).unwrap(), "new");
+        assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 2);
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+}

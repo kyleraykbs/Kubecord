@@ -510,7 +510,7 @@ impl AppState {
     // -- notifications -------------------------------------------------------
 
     /// A switch row bound to one boolean preference.
-    fn pref_switch(
+    pub(crate) fn pref_switch(
         self: &Rc<Self>,
         title: &str,
         subtitle: &str,
@@ -2187,6 +2187,8 @@ impl AppState {
         test_row.add_suffix(&test);
         group.add(&test_row);
         page.append(&group);
+
+        page.append(&self.updates_group());
 
         #[cfg(windows)]
         {

@@ -11,6 +11,7 @@ pub mod error;
 mod favorites;
 mod rate_limit;
 pub mod threads;
+pub mod updates;
 pub mod search;
 
 pub use client::{

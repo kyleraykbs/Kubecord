@@ -109,6 +109,12 @@ fn middle_click_scrolling_through_history_is_perfect_with_everything_slow() {
     audit_by("slow", 60, true);
 }
 
+/// Against a GitHub of its own.
+#[test]
+fn a_newer_version_is_told_of_and_fetched() {
+    demo("update", 60, &[]);
+}
+
 /// As fast as the setting goes.
 #[test]
 fn middle_click_scrolling_through_history_is_perfect_at_its_fastest() {

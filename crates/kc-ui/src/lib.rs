@@ -179,6 +179,7 @@ mod site_stream;
 mod web_picture;
 mod web_video;
 mod widgets;
+mod updates;
 mod windows;
 
 pub use app::{build_app, run};

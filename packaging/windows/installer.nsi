@@ -1,6 +1,10 @@
 ; The installer: for the current user only, so it asks for no administrator.
 ; Made by bundle.py --installer.
 Unicode true
+!include FileFunc.nsh
+; Started by Kubecord to update itself (/UPDATE): it asks nothing, waits for
+; Kubecord to end, and opens it again.
+Var Updating
 Name "Kubecord"
 OutFile "${OUT}"
 InstallDir "$LOCALAPPDATA\Programs\Kubecord"
@@ -11,10 +15,42 @@ Icon "kubecord.ico"
 UninstallIcon "kubecord.ico"
 !define UNINSTALL "Software\Microsoft\Windows\CurrentVersion\Uninstall\Kubecord"
 
-Page directory
+Page directory skipIfUpdating
 Page instfiles
 UninstPage uninstConfirm
 UninstPage instfiles
+
+Function .onInit
+  StrCpy $Updating 0
+  ${GetParameters} $0
+  ClearErrors
+  ${GetOptions} $0 "/UPDATE" $1
+  IfErrors +3
+  StrCpy $Updating 1
+  SetAutoClose true
+FunctionEnd
+
+Function skipIfUpdating
+  StrCmp $Updating 1 0 +2
+  Abort
+FunctionEnd
+
+; Kubecord takes a moment to end: up to a minute here, then it asks.
+Function WaitClosed
+  StrCpy $1 0
+  again:
+  IfFileExists "$INSTDIR\bin\kubecord.exe" 0 done
+  ClearErrors
+  FileOpen $0 "$INSTDIR\bin\kubecord.exe" a
+  IfErrors 0 closed
+  IntOp $1 $1 + 1
+  IntCmp $1 240 done
+  Sleep 250
+  Goto again
+  closed:
+  FileClose $0
+  done:
+FunctionEnd
 
 ; Files in use cannot be replaced.
 !macro CheckClosed un
@@ -45,6 +81,8 @@ FunctionEnd
 !macroend
 
 Section
+  StrCmp $Updating 1 0 +2
+  Call WaitClosed
   Call CheckClosed
   ; Clears an older version, known by its uninstaller; a folder that
   ; something else made is left alone.
@@ -63,6 +101,7 @@ Section
   WriteRegDWORD HKCU "${UNINSTALL}" "NoModify" 1
   WriteRegDWORD HKCU "${UNINSTALL}" "NoRepair" 1
 
+  StrCmp $Updating 1 webview
   ; Captchas and Activities need WebView2: with Windows 11, and with most
   ; of Windows 10.
   !define WEBVIEW "Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"
@@ -78,8 +117,10 @@ Section
 SectionEnd
 
 Function .onInstSuccess
+  StrCmp $Updating 1 open
   IfSilent end
   MessageBox MB_YESNO|MB_ICONQUESTION "Kubecord is installed, and is in the Start menu. Open it now?" IDNO end
+  open:
   Exec '"$INSTDIR\bin\kubecord.exe"'
   end:
 FunctionEnd
