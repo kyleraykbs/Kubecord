@@ -106,8 +106,9 @@
               ./nix/gtk/save-shaders-aside.patch
               ./nix/gtk/popover-outline.patch
               ./nix/gtk/share-styles.patch
-              ./nix/gtk/spaces-let-their-font-go.patch
-            ];
+            ]
+            # The leak came with 4.24; a system may build with an older one.
+            ++ pkgs.lib.optional (pkgs.lib.versionAtLeast old.version "4.23") ./nix/gtk/spaces-let-their-font-go.patch;
             doCheck = false;
           });
 
