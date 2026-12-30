@@ -200,8 +200,12 @@ impl AppState {
         let made = std::fs::create_dir_all(&folder).is_ok() && self.nitro_pictures(&folder, user).is_some();
         let hash = "a_0123456789abcdef0123456789abcdef";
         let effect = std::env::var("KUBECORD_NITRO_EFFECT").ok().and_then(|effect| effect.parse().ok()).unwrap_or(2);
-        let names = json!({"font_id": 0, "effect_id": effect, "colors": [0x5bcefa, 0xf5a9b8, 0xffffff, 0xf5a9b8, 0x5bcefa]});
-        let who = json!({"id": person.to_string(), "username": "ada", "global_name": "Ada Lovelace", "avatar": hash,
+        // `KUBECORD_NITRO_NAME=<font>:<name>`: somebody else's name.
+        let own = std::env::var("KUBECORD_NITRO_NAME").unwrap_or_else(|_| "0:Ada Lovelace".to_owned());
+        let (font, called) = own.split_once(':').unwrap_or(("0", &own));
+        let font: u32 = font.parse().unwrap_or(0);
+        let names = json!({"font_id": font, "effect_id": effect, "colors": [0x5bcefa, 0xf5a9b8, 0xffffff, 0xf5a9b8, 0x5bcefa]});
+        let who = json!({"id": person.to_string(), "username": "ada", "global_name": called, "avatar": hash,
             "avatar_decoration_data": {"asset": "a_1", "sku_id": "71"}, "display_name_styles": names,
             "primary_guild": {"identity_guild_id": guild.to_string(), "identity_enabled": true, "tag": "DRAW", "badge": null}});
         store.apply("GUILD_MEMBER_UPDATE", &json!({"guild_id": guild.to_string(), "user": who, "roles": []}));

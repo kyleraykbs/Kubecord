@@ -399,9 +399,9 @@ mod tests {
         }
         let style = NameStyle { font_id: 3, effect_id: NameStyle::GRADIENT, colors: vec![0x5bcefa, 0xb080ff] };
         for spacing in [0, 117, 235, 353, 471] {
-            for n in 0..120 {
+            for n in 0..121 {
                 let around = (format!("<span letter_spacing=\"{spacing}\">"), "</span>".to_owned());
-                let name = FancyName::new(&format!("★ | na{}", "i1w".repeat(n % 7) + &n.to_string()), &style, around, true);
+                let name = FancyName::new(&if n == 120 { "★ | rodeo".to_owned() } else { format!("★ | na{}", "i1w".repeat(n % 7) + &n.to_string()) }, &style, around, true);
                 let width = name.measure(gtk::Orientation::Horizontal, -1).1;
                 let (_, wide, ..) = name.measure(gtk::Orientation::Vertical, 2000);
                 let (_, given, ..) = name.measure(gtk::Orientation::Vertical, width);
