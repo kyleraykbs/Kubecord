@@ -164,6 +164,14 @@ pub fn run() -> glib::ExitCode {
         // GTK is up now: the Animations setting can take effect.
         crate::motion::apply(&state.capture.borrow());
         crate::theme::apply_square_icons(state.capture.borrow().square_icons);
+        if let Some(map) = state.window.pango_context().font_map() {
+            let weak = Rc::downgrade(&state);
+            crate::theme::watch_fonts(&map, move || {
+                if let Some(app) = weak.upgrade() {
+                    app.names_changed();
+                }
+            });
+        }
         state.use_name_fonts();
         crate::interface_size::apply(state.capture.borrow().interface_size);
         crate::smooth_scroll::set(state.capture.borrow().smooth_scrolling);

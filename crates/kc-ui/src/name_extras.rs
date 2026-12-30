@@ -200,14 +200,13 @@ impl AppState {
         let (Some(dir), Some(map)) = (crate::theme::font_dir(), self.window.pango_context().font_map()) else {
             return false;
         };
-        crate::theme::keep_added_fonts(&map);
         let (before, began) = (LOADED.get(), Instant::now());
         for font in FONTS.iter().filter(|font| before & (1 << font.id) == 0) {
             let file = file_of(&dir, font);
             if !file.exists() {
                 continue;
             }
-            match crate::platform::add_font_file(&map, &file) {
+            match crate::theme::add_font(&map, &file, font.family) {
                 Ok(()) => LOADED.set(LOADED.get() | 1 << font.id),
                 Err(error) => tracing::warn!(%error, font = font.listed, "could not add a name font"),
             }
@@ -452,6 +451,37 @@ impl AppState {
                     let there = there();
                     eprintln!("names: {there:?} fonts after the system's were read again");
                     check("and stay when the system's fonts change", there == Some(FONTS.len()));
+                    // As GTK does itself, which has Pango read its list anew.
+                    let changed = unsafe { libc::dlsym(libc::RTLD_DEFAULT, c"pango_fc_font_map_config_changed".as_ptr()) };
+                    if let Some(map) = app.window.pango_context().font_map().filter(|_| !changed.is_null()) {
+                        use glib::translate::ToGlibPtr;
+                        // SAFETY: Pango's own function, given its own map.
+                        let changed: unsafe extern "C" fn(*mut pango::ffi::PangoFontMap) = unsafe { std::mem::transmute(changed) };
+                        unsafe { changed(map.to_glib_none().0) };
+                        let families = map.list_families();
+                        let there = FONTS.iter().filter(|font| families.iter().any(|family| family.name() == font.family)).count();
+                        eprintln!("names: {there} fonts after Pango read its list again");
+                        check("and stay when Pango reads its list again", there == FONTS.len());
+                    }
+                    // Whatever else may lose them: here Pango is given a setup
+                    // that never had them.
+                    let take = unsafe { libc::dlsym(libc::RTLD_DEFAULT, c"pango_fc_font_map_set_config".as_ptr()) };
+                    if let Some(map) = app.window.pango_context().font_map().filter(|_| !take.is_null()) {
+                        use glib::translate::ToGlibPtr;
+                        let count = || {
+                            let families = map.list_families();
+                            FONTS.iter().filter(|font| families.iter().any(|family| family.name() == font.family)).count()
+                        };
+                        // SAFETY: Pango's own function; null is its default setup.
+                        let take: unsafe extern "C" fn(*mut pango::ffi::PangoFontMap, *mut std::ffi::c_void) = unsafe { std::mem::transmute(take) };
+                        let drawn = generation();
+                        unsafe { take(map.to_glib_none().0, std::ptr::null_mut()) };
+                        let lost = count();
+                        crate::steady::wait(600).await;
+                        eprintln!("names: {lost} fonts with another setup, {} a moment later", count());
+                        check("and come back when they are lost", lost == 0 && count() == FONTS.len());
+                        check("and the names are drawn again", generation() != drawn);
+                    }
                 }
             } else {
                 // Without the files: as if they were there.

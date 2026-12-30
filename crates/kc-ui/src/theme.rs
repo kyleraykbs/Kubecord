@@ -676,21 +676,118 @@ pub(crate) async fn fetch_face(url: &str, path: &Path) -> Result<(), String> {
     written.await.map_err(|error| format!("could not save the font: {error}"))
 }
 
-/// Has `map` keep the fonts it is given. Whenever a font folder of the system
-/// changes (or a build of Kubecord is installed), fontconfig reads its setup
-/// again and starts from nothing: the fonts added here were gone until the
-/// next start. A map with a setup of its own is left as it is.
-pub(crate) fn keep_added_fonts(map: &pango::FontMap) {
+thread_local! {
+    /// The font files added, each with the family it is of.
+    static ADDED: RefCell<Vec<(PathBuf, String)>> = const { RefCell::new(Vec::new()) };
+    /// Told when fonts were lost and are back.
+    static ON_BACK: RefCell<Option<Rc<dyn Fn()>>> = const { RefCell::new(None) };
+    static LOOKING: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Makes the fonts in `file`, which are of `family`, known to `map` for good.
+///
+/// Pango starts from nothing whenever it reads its list again (a font folder
+/// of the system changed, a build of Kubecord was installed, the size of
+/// text changed), and takes what fontconfig's setup has. So they go in there
+/// too, and [`bring_fonts_back`] looks whether they are still there each time
+/// the list changes.
+pub(crate) fn add_font(map: &pango::FontMap, file: &Path, family: &str) -> Result<(), String> {
+    let setup = kept_setup(map);
+    crate::platform::add_font_file(map, file)?;
+    setup.add(file);
+    ADDED.with_borrow_mut(|added| {
+        if !added.iter().any(|(known, _)| known == file) {
+            added.push((file.to_owned(), family.to_owned()));
+        }
+    });
+    Ok(())
+}
+
+/// Calls `done` whenever added fonts were gone from `map` and are back.
+pub(crate) fn watch_fonts(map: &pango::FontMap, done: impl Fn() + 'static) {
+    ON_BACK.set(Some(Rc::new(done)));
+    let Some(list) = map.dynamic_cast_ref::<gtk::gio::ListModel>() else { return };
+    list.connect_items_changed(|list, _, _, _| {
+        // It is in the middle of changing, and changes once per font added.
+        if LOOKING.replace(true) {
+            return;
+        }
+        let weak = list.downgrade();
+        glib::idle_add_local_once(move || {
+            LOOKING.set(false);
+            if let Some(map) = weak.upgrade().and_downcast::<pango::FontMap>() {
+                bring_fonts_back(&map);
+            }
+        });
+    });
+}
+
+/// Adds the fonts again that `map` no longer has. Says how many.
+pub(crate) fn bring_fonts_back(map: &pango::FontMap) -> usize {
+    use pango::prelude::*;
+    let there: std::collections::HashSet<String> = map.list_families().iter().map(|family| family.name().to_lowercase()).collect();
+    let gone: Vec<PathBuf> = ADDED.with_borrow(|added| {
+        added.iter().filter(|(_, family)| !there.contains(&family.to_lowercase())).map(|(file, _)| file.clone()).collect()
+    });
+    let mut back = 0;
+    for file in &gone {
+        match crate::platform::add_font_file(map, file) {
+            Ok(()) => back += 1,
+            Err(error) => tracing::warn!(%error, file = %file.display(), "a font that was lost did not come back"),
+        }
+    }
+    if back > 0 {
+        tracing::info!(fonts = back, "fonts were lost, and are back");
+        map.changed();
+        if let Some(done) = ON_BACK.with_borrow(Clone::clone) {
+            done();
+        }
+    }
+    back
+}
+
+/// Fontconfig's setup as `map` uses it; null where there is none.
+struct Setup(#[cfg_attr(not(target_os = "linux"), allow(dead_code))] *mut std::ffi::c_void);
+
+impl Setup {
+    #[cfg(target_os = "linux")]
+    fn add(&self, file: &Path) {
+        use std::os::unix::ffi::OsStrExt;
+        type Add = unsafe extern "C" fn(*mut std::ffi::c_void, *const libc::c_char) -> i32;
+        let Ok(name) = std::ffi::CString::new(file.as_os_str().as_bytes()) else { return };
+        // SAFETY: the function as fontconfig's header has it, and a setup
+        // the font map holds on to.
+        unsafe {
+            let add = libc::dlsym(libc::RTLD_DEFAULT, c"FcConfigAppFontAddFile".as_ptr());
+            if self.0.is_null() || add.is_null() {
+                return;
+            }
+            let add: Add = std::mem::transmute(add);
+            add(self.0, name.as_ptr());
+        }
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn add(&self, _: &Path) {}
+}
+
+/// Has `map` keep to the setup it has now, and gives that. Fontconfig makes a
+/// new one when the system's fonts change, without what was added.
+fn kept_setup(map: &pango::FontMap) -> Setup {
     #[cfg(target_os = "linux")]
     {
         use glib::translate::ToGlibPtr;
         type Current = unsafe extern "C" fn() -> *mut std::ffi::c_void;
         type Use = unsafe extern "C" fn(*mut pango::ffi::PangoFontMap, *mut std::ffi::c_void);
         thread_local! {
-            static KEPT: Cell<bool> = const { Cell::new(false) };
+            static KEPT: Cell<Option<*mut std::ffi::c_void>> = const { Cell::new(None) };
         }
-        if KEPT.replace(true) || !map.type_().name().contains("Fc") {
-            return;
+        if let Some(kept) = KEPT.get() {
+            return Setup(kept);
+        }
+        KEPT.set(Some(std::ptr::null_mut()));
+        if !map.type_().name().contains("Fc") {
+            return Setup(std::ptr::null_mut());
         }
         // Both are in libraries GTK itself is linked with.
         // SAFETY: the two functions as their headers have them; the map is
@@ -700,15 +797,21 @@ pub(crate) fn keep_added_fonts(map: &pango::FontMap) {
             let take = libc::dlsym(libc::RTLD_DEFAULT, c"pango_fc_font_map_set_config".as_ptr());
             if current.is_null() || take.is_null() {
                 tracing::warn!("the fonts added may be lost when the system's change");
-                return;
+                return Setup(std::ptr::null_mut());
             }
             let current: Current = std::mem::transmute(current);
             let take: Use = std::mem::transmute(take);
-            take(map.to_glib_none().0, current());
+            let setup = current();
+            take(map.to_glib_none().0, setup);
+            KEPT.set(Some(setup));
+            Setup(setup)
         }
     }
     #[cfg(not(target_os = "linux"))]
-    let _ = map;
+    {
+        let _ = map;
+        Setup(std::ptr::null_mut())
+    }
 }
 
 impl AppState {
@@ -758,9 +861,8 @@ impl AppState {
         let Some(font_map) = self.window.pango_context().font_map() else {
             return;
         };
-        keep_added_fonts(&font_map);
         for file in files {
-            if let Err(error) = crate::platform::add_font_file(&font_map, file) {
+            if let Err(error) = add_font(&font_map, file, FAMILY) {
                 tracing::debug!(%error, file = %file.display(), "could not add a font file");
             }
         }
