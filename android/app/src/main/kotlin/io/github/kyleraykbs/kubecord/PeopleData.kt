@@ -211,6 +211,10 @@ data class ServerMenu(
     val canInvite: Boolean = false,
     val unread: Boolean = false,
     val muted: Boolean = false,
+    /** When that ends, if it does. */
+    val mutedUntil: Long? = null,
+    /** What notifies: 0 all, 1 mentions, 2 nothing. */
+    val level: Int = 0,
     val suppressEveryone: Boolean = false,
     val suppressRoles: Boolean = false,
     val muteEvents: Boolean = false,
@@ -229,6 +233,8 @@ data class ChannelMenu(
     val category: Boolean = false,
     val unread: Boolean = false,
     val muted: Boolean = false,
+    /** When that ends, if it does. */
+    val mutedUntil: Long? = null,
     val level: Int = 3,
     val canInvite: Boolean = false,
     val server: String? = null,

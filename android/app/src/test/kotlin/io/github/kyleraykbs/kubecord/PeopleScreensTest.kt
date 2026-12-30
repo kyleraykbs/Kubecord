@@ -13,7 +13,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -262,8 +265,16 @@ class PeopleScreensTest {
         compose.waitUntilAtLeastOneExists(hasText("Leave Server"))
         picture("server-menu")
         compose.onNodeWithText("Mute Server").performClick()
-        val set = wait("setServer")
-        assertEquals("muted true", set.getString("setting") + " " + set.getBoolean("on"))
+        compose.waitUntilAtLeastOneExists(hasText("For 3 Hours"))
+        picture("server-mute")
+        compose.onNodeWithText("For 1 Hour").performClick()
+        val set = wait("muteFor")
+        assertEquals("5 3600", set.getString("server") + " " + set.getInt("seconds"))
+        answers["serverMenu"] = """{"id": "5", "name": "Garden", "muted": true, "mutedUntil": 1766390000000}"""
+        changed("servers")
+        compose.waitUntilAtLeastOneExists(hasText("Muted until", substring = true))
+        compose.onNodeWithText("Unmute Server").performClick()
+        compose.waitUntil { asked.last { it.getString("do") == "muteFor" }.isNull("seconds") }
         compose.onNodeWithText("Leave Server").performClick()
         compose.waitUntilAtLeastOneExists(hasText("Leave Garden?"))
         assertTrue("leaving asks first", asked.none { it.getString("do") == "leaveServer" })
@@ -279,10 +290,14 @@ class PeopleScreensTest {
             model.people.show(Sheet.ServerNotifications("5"))
             model.people.show(Sheet.OfChannel("20"))
         }
-        compose.waitUntilAtLeastOneExists(hasText("Only @mentions"))
+        compose.waitUntilAtLeastOneExists(hasText("Use Server Default"))
         compose.waitUntilAtLeastOneExists(hasText("Hide Muted Channels"))
         picture("server-notifications")
-        compose.onNodeWithText("Only @mentions").performClick()
+        // The server's own, and under it the channel's.
+        compose.onAllNodesWithText("Only @mentions").assertCountEquals(2)
+        compose.onAllNodesWithText("Only @mentions")[0].performClick()
+        assertEquals("5 1", wait("serverLevel").let { it.getString("server") + " " + it.getInt("level") })
+        compose.onAllNodesWithText("Only @mentions")[1].performScrollTo().performClick()
         assertEquals(1, wait("channelLevel").getInt("level"))
     }
 

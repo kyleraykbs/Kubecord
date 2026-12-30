@@ -208,7 +208,10 @@ fun DmMenu(model: AppModel, dm: DmRow) {
         if (dm.user != null) SheetRow("Profile") { people.openProfile(dm.user, null) }
         if (group) SheetRow("Members") { people.open(Page.MemberList(dm.id)) }
         SheetRow(if (dm.pinned) "Unpin" else "Pin", click = pick { people.pinDm(dm.id) })
-        SheetRow(if (dm.muted) "Unmute" else "Mute", click = pick { people.muteChannel(dm.id, !dm.muted) })
+        MuteRow("", dm.muted, dm.mutedUntil) {
+            people.closeSheet()
+            people.muteChannel(dm.id, it)
+        }
         if (group) {
             SheetRow("Add Friends") { people.open(Page.Pick(group = dm.id)) }
             SheetRow("Rename Group") { asking = "rename" }

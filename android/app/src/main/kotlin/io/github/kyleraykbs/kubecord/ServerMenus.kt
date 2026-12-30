@@ -2,6 +2,7 @@ package io.github.kyleraykbs.kubecord
 
 import android.content.ClipData
 import android.content.Intent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -57,9 +58,7 @@ fun ServerMenuView(model: AppModel) {
             people.readServers(listOf(server.id))
         }
         if (server.canInvite) SheetRow("Invite People") { people.show(Sheet.Invite(server.id, null)) }
-        SwitchRow("Mute Server", server.muted, "No unread marks or notifications unless you're mentioned.") {
-            people.setServer(server.id, "muted", it)
-        }
+        MuteRow("Server", server.muted, server.mutedUntil) { people.muteServer(server.id, it) }
         SheetRow("Notification Settings") { people.show(Sheet.ServerNotifications(server.id)) }
         if (server.settings) SheetRow("Server Settings") { people.open(Page.Admin(place("server", "server" to server.id))) }
         if (server.channels) {
@@ -86,12 +85,37 @@ fun ServerNotificationsView(people: PeopleModel) {
         val row: @Composable (String, String, Boolean, String?) -> Unit = { text, setting, on, detail ->
             SwitchRow(text, on, detail) { people.setServer(server.id, setting, it) }
         }
-        row("Mute Server", "muted", server.muted, "No unread marks or notifications unless you're mentioned.")
+        MuteRow("Server", server.muted, server.mutedUntil) { people.muteServer(server.id, it) }
+        Heading("What Notifies You", Modifier.padding(start = 8.dp))
+        for ((name, level) in LEVELS.drop(1)) RadioRow(name, server.level == level) { people.serverLevel(server.id, level) }
         row("Suppress @everyone and @here", "suppressEveryone", server.suppressEveryone, null)
         row("Suppress All Role @mentions", "suppressRoles", server.suppressRoles, null)
         row("Mute New Events", "muteEvents", server.muteEvents, null)
         row("Mobile Push Notifications", "mobilePush", server.mobilePush, null)
         row("Hide Muted Channels", "hideMuted", server.hideMuted, null)
+    }
+}
+
+/** From `kc_http::client::MUTE_TIMES`, in seconds. */
+private val MUTE_TIMES = listOf(
+    "For 15 Minutes" to 900, "For 1 Hour" to 3600, "For 3 Hours" to 3 * 3600, "For 8 Hours" to 8 * 3600, "For 24 Hours" to 24 * 3600,
+    "Until I Turn It Back On" to -1,
+)
+
+/** "Mute Server", with how long, or "Unmute Server", and until when. */
+@Composable
+fun MuteRow(what: String, muted: Boolean, until: Long?, mute: (Int?) -> Unit) {
+    var open by remember(muted) { mutableStateOf(false) }
+    val name = if (what.isEmpty()) "" else " $what"
+    if (muted) return SheetRow("Unmute$name", detail = until?.let { "Muted until ${dayAndClock(it)}" } ?: "Muted") { mute(null) }
+    SheetRow("Mute$name", detail = "No unread marks or notifications unless you're mentioned") { open = !open }
+    AnimatedVisibility(open) {
+        Column(Modifier.padding(start = 20.dp)) {
+            for ((time, seconds) in MUTE_TIMES) SheetRow(time) {
+                open = false
+                mute(seconds)
+            }
+        }
     }
 }
 
@@ -120,9 +144,7 @@ fun ChannelMenuView(model: AppModel) {
             people.show(Sheet.Invite(channel.server, channel.id))
         }
         val kind = if (channel.category) "Category" else if (channel.thread == null) "Channel" else if (channel.thread.post) "Post" else "Thread"
-        SwitchRow("Mute $kind", channel.muted) {
-            people.muteChannel(channel.id, it)
-        }
+        MuteRow(kind, channel.muted, channel.mutedUntil) { people.muteChannel(channel.id, it) }
         Heading("Notifications", Modifier.padding(start = 8.dp))
         for ((name, level) in LEVELS) {
             RadioRow(name, channel.level == level) { people.channelLevel(channel.id, level) }

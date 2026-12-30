@@ -166,6 +166,9 @@ pub struct DmRow {
     pub looks: Option<crate::looks::Looks>,
     pub pinned: bool,
     pub muted: bool,
+    /// When that ends (Unix ms), if it does.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub muted_until: Option<u64>,
 }
 
 /// The DMs: those in `pins` first, in that order, then the most recent.
@@ -194,6 +197,9 @@ pub fn dms(state: &State, pins: &[Snowflake]) -> Vec<DmRow> {
                 looks: person.and_then(|user| crate::looks::looks(state, None, user)),
                 pinned: pins.contains(&channel.id),
                 muted: state.is_muted(channel.id),
+                muted_until: state
+                    .mute_of(None, Some(channel.id))
+                    .and_then(|mute| kc_state::time::iso_to_unix_millis(mute.end_time.as_deref()?)),
             }
         })
         .collect()

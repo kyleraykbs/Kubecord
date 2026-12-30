@@ -580,7 +580,10 @@ impl Shared {
             Request::Login => return self.login_state(),
 
             Request::Session => return self.session_state(),
-            Request::Servers => return self.draw(|session| to_json(session.store.read(view::servers))),
+            Request::Servers => {
+                self.watch_mutes();
+                return self.draw(|session| to_json(session.store.read(view::servers)));
+            }
             Request::Channels { server } => {
                 let hidden = self.lock().admin.show_hidden;
                 return self.draw(|session| {

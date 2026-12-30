@@ -88,6 +88,7 @@ data class DmRow(
     val looks: Looks? = null,
     val pinned: Boolean = false,
     val muted: Boolean = false,
+    val mutedUntil: Long? = null,
 )
 
 @Immutable @Serializable

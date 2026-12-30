@@ -341,10 +341,29 @@ fn a_server_is_muted_read_and_its_invite_made() {
     ]);
     let menu = phone.ask(json!({"do": "serverMenu", "server": "5"}));
     assert_eq!((&menu["muted"], &menu["owner"], &menu["unread"]), (&json!(false), &json!(false), &json!(true)));
-    phone.ask(json!({"do": "setServer", "server": "5", "setting": "muted", "on": true}));
+    phone.ask(json!({"do": "muteFor", "server": "5", "channel": null, "seconds": -1}));
     let asked = phone.asked("PATCH /users/@me/guilds/settings");
     assert!(asked.contains(r#""selected_time_window":-1"#), "{asked}");
     Phone::wait("muted", || phone.ask(json!({"do": "serverMenu", "server": "5"}))["muted"] == true);
+
+    assert_eq!(phone.ask(json!({"do": "serverMenu", "server": "5"}))["mutedUntil"], Value::Null);
+    phone.asked.lock().unwrap().clear();
+    // One channel for an hour; it ends by itself.
+    phone.ask(json!({"do": "muteFor", "server": null, "channel": "20", "seconds": 3600}));
+    let asked = phone.asked("PATCH /users/@me/guilds/settings");
+    assert!(asked.contains(r#""channel_overrides":{"20":{"#) && asked.contains(r#""end_time":"2"#) && asked.contains(r#""selected_time_window":3600"#), "{asked}");
+    let soon = kc_state::time::unix_millis_now() + 1500;
+    phone.store().apply("USER_GUILD_SETTINGS_UPDATE", &json!({"guild_id": "5", "muted": true, "mute_config": null, "channel_overrides": [
+        {"channel_id": "20", "muted": true, "mute_config": {"selected_time_window": 900, "end_time": format!("{}.{:03}Z", kc_state::time::millis_to_iso(soon), soon % 1000)}}]}));
+    let menu = || phone.ask(json!({"do": "channelMenu", "channel": "20"}));
+    assert_eq!((&menu()["muted"], &menu()["mutedUntil"]), (&json!(true), &json!(soon)));
+    phone.said.lock().unwrap().clear();
+    phone.ask(json!({"do": "servers"}));
+    phone.told("changed");
+    assert_eq!((&menu()["muted"], &menu()["mutedUntil"]), (&json!(false), &Value::Null));
+    phone.asked.lock().unwrap().clear();
+    phone.ask(json!({"do": "serverLevel", "server": "5", "level": 1}));
+    assert!(phone.asked("PATCH /users/@me/guilds/settings").contains(r#"{"guilds":{"5":{"message_notifications":1}}}"#));
 
     // A server's mute leaves its channels in Unreads, as on the desktop.
     assert_eq!(phone.ask(json!({"do": "unreads"}))[0]["place"], "#general · Garden");

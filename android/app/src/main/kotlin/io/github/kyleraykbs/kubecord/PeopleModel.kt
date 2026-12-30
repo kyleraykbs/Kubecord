@@ -356,7 +356,13 @@ class PeopleModel(
 
     fun readServers(servers: List<String>) = tell("readServers", "servers" to JSONArray(servers))
     fun leaveServer(server: String) = tell("leaveServer", "server" to server)
-    fun muteChannel(channel: String, muted: Boolean) = tell("muteChannel", "channel" to channel, "muted" to muted)
+    /** For [seconds] (-1: until it is turned back on); none unmutes. */
+    fun muteServer(server: String, seconds: Int?) = tell("muteFor", "server" to server, "channel" to null, "seconds" to seconds)
+
+    /** Also a category or a DM. */
+    fun muteChannel(channel: String, seconds: Int?) = tell("muteFor", "server" to null, "channel" to channel, "seconds" to seconds)
+
+    fun serverLevel(server: String, level: Int) = tell("serverLevel", "server" to server, "level" to level)
     fun channelLevel(channel: String, level: Int) = tell("channelLevel", "channel" to channel, "level" to level)
 
     suspend fun inviteChoices(server: String, channel: String?): InviteChoices =

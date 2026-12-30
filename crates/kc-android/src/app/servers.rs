@@ -3,7 +3,7 @@
 
 use kc_app::inbox::{self, Filters, Notified};
 use kc_app::{account_watch, invites, safety};
-use kc_http::client::{InviteFrom, channel_level_payload, channel_mute_payload, guild_mute_payload};
+use kc_http::client::{InviteFrom, channel_level_payload, channel_override, guild_mute_payload, mute_for_payload};
 use kc_state::settings::level;
 use kc_state::settings_proto::InboxTab;
 use kc_state::{GuildSettings, permissions};
@@ -26,8 +26,11 @@ pub(super) enum Request {
     LeaveServer { server: Snowflake },
 
     ChannelMenu { channel: Snowflake },
-    /// Also a DM, which the desktop has no menu for.
-    MuteChannel { channel: Snowflake, muted: bool },
+    /// A server, or with `channel` one of its channels or categories, or a
+    /// DM, for `seconds` (-1: until it is turned back on); none unmutes.
+    MuteFor { server: Option<Snowflake>, channel: Option<Snowflake>, seconds: Option<i64> },
+    /// What of a server notifies: 0 all, 1 mentions, 2 nothing.
+    ServerLevel { server: Snowflake, level: u8 },
     ChannelLevel { channel: Snowflake, level: u8 },
 
     InviteChoices { server: Snowflake, channel: Option<Snowflake> },
@@ -60,7 +63,6 @@ pub(super) enum Request {
 #[derive(Clone, Copy, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) enum Setting {
-    Muted,
     SuppressEveryone,
     SuppressRoles,
     MuteEvents,
@@ -92,6 +94,13 @@ pub(super) struct Servers {
     /// The tab saved last; what the settings say until then.
     tab: Option<InboxTab>,
     switches: u64,
+    /// When the next mute ends, and what waits for it.
+    mute_ends: Option<(u64, tokio::task::AbortHandle)>,
+}
+
+/// When a mute ends (Unix ms); none if it is for good.
+fn ends(mute: Option<kc_state::settings::Mute>) -> Option<u64> {
+    kc_state::time::iso_to_unix_millis(mute?.end_time.as_deref()?)
 }
 
 impl Shared {
@@ -100,7 +109,6 @@ impl Shared {
             Request::ServerMenu { server } => return self.server_menu(server),
             Request::SetServer { server, setting, on } => {
                 let payload = match setting {
-                    Setting::Muted => guild_mute_payload(on),
                     Setting::SuppressEveryone => json!({"suppress_everyone": on}),
                     Setting::SuppressRoles => json!({"suppress_roles": on}),
                     Setting::MuteEvents => json!({"mute_scheduled_events": on}),
@@ -118,8 +126,21 @@ impl Shared {
             }
 
             Request::ChannelMenu { channel } => return self.channel_menu(channel),
-            Request::MuteChannel { channel, muted } => {
-                self.change_notifications(self.server_of(channel), channel_mute_payload(channel, muted));
+            Request::MuteFor { server, channel, seconds } => {
+                let entry = match seconds {
+                    Some(seconds) => mute_for_payload(seconds, kc_state::time::unix_millis_now()),
+                    None => guild_mute_payload(false),
+                };
+                match channel {
+                    Some(channel) => self.change_notifications(self.server_of(channel), channel_override(channel, entry)),
+                    None if server.is_some() => self.change_notifications(server, entry),
+                    None => {}
+                }
+            }
+            Request::ServerLevel { server, level } => {
+                if level < level::INHERIT {
+                    self.change_notifications(Some(server), json!({"message_notifications": level}));
+                }
             }
             Request::ChannelLevel { channel, level } => {
                 if level <= level::INHERIT {
@@ -227,7 +248,12 @@ impl Shared {
                     "channels": state.can_in_guild(server, permissions::MANAGE_CHANNELS),
                     "me": state.my_id().map(|me| me.to_string()),
                     "unread": state.unread_guilds().contains(&server),
-                    "muted": now(|settings| settings.mute.muted),
+                    "muted": state.mute_of(Some(server), None).is_some(),
+                    "mutedUntil": ends(state.mute_of(Some(server), None)),
+                    "level": match settings.map(|settings| settings.message_notifications) {
+                        Some(chosen) if chosen < level::INHERIT => chosen,
+                        _ => guild.default_message_notifications.map_or(level::ALL_MESSAGES, |level| level as u8),
+                    },
                     "suppressEveryone": now(|settings| settings.suppress_everyone),
                     "suppressRoles": now(|settings| settings.suppress_roles),
                     "muteEvents": now(|settings| settings.mute_scheduled_events),
@@ -251,7 +277,8 @@ impl Shared {
                     "name": state.channel_title(known),
                     "category": known.kind.is_category(),
                     "unread": state.unread(channel),
-                    "muted": own.is_some_and(|own| own.mute.muted),
+                    "muted": state.mute_of(known.guild_id, Some(channel)).is_some(),
+                    "mutedUntil": ends(state.mute_of(known.guild_id, Some(channel))),
                     "level": own.map_or(level::INHERIT, |own| own.message_notifications),
                     "canInvite": known.guild_id.is_some()
                         && !known.kind.is_category()
@@ -265,6 +292,30 @@ impl Shared {
                 })
             })
         })
+    }
+
+    /// Has the lists drawn anew when the next mute ends by itself: nothing is
+    /// sent for it, on any client.
+    pub(super) fn watch_mutes(self: &Arc<Self>) {
+        let now = kc_state::time::unix_millis_now();
+        let mut inner = self.lock();
+        let end = inner.session.as_ref().and_then(|session| session.store.read(|state| state.next_mute_end(now)));
+        if inner.servers.mute_ends.as_ref().map(|(at, _)| *at) == end {
+            return;
+        }
+        if let Some((_, waiting)) = inner.servers.mute_ends.take() {
+            waiting.abort();
+        }
+        let Some(end) = end else { return };
+        let shared = self.clone();
+        // At most an hour at once: a phone that slept wakes late.
+        let wait = Duration::from_millis((end - now).min(3_600_000) + 1000);
+        let waiting = self.runtime.spawn(async move {
+            tokio::time::sleep(wait).await;
+            shared.lock().servers.mute_ends = None;
+            shared.mark(changed::LISTS);
+        });
+        inner.servers.mute_ends = Some((end, waiting.abort_handle()));
     }
 
     /// Changes notification settings on Discord (`None`: DMs) and takes its
