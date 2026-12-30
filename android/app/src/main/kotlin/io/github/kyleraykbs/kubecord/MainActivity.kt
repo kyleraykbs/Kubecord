@@ -62,6 +62,16 @@ class MainActivity : ComponentActivity() {
         Updates.lookIfDue()
     }
 
+    override fun onResume() {
+        super.onResume()
+        Updates.inFront(true)
+    }
+
+    override fun onPause() {
+        super.onPause()
+        Updates.inFront(false)
+    }
+
     override fun onStop() {
         super.onStop()
         if (!isChangingConfigurations) model.setFocused(false)

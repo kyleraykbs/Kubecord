@@ -80,6 +80,7 @@ open class KubecordApp : Application() {
         startCore(config.toString())
         connection.watchNetwork()
         Updates.watch(this, bridge)
+        Updates.inCall = { model.calls.call != null || model.calls.ring != null }
         model.resume()
     }
 

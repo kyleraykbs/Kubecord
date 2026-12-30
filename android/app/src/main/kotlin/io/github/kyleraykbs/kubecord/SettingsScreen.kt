@@ -34,6 +34,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Badge
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -69,7 +70,7 @@ import androidx.lifecycle.compose.LifecycleResumeEffect
 import kotlin.math.roundToInt
 import kotlinx.coroutines.launch
 
-private const val SOURCE = "https://github.com/kyleraykbs/Kubecord"
+internal const val SOURCE = "https://github.com/kyleraykbs/Kubecord"
 
 /** The pages of Settings: a new one is an entry here. */
 enum class SettingsPage(val title: String, val about: String, val body: @Composable ColumnScope.(AppModel) -> Unit) {
@@ -132,7 +133,13 @@ private fun ColumnScope.Pages(model: AppModel, open: (SettingsPage) -> Unit) {
         )
         TextButton({ leaving = true }) { Text("Log Out", color = MaterialTheme.colorScheme.error) }
     }
-    for (page in SettingsPage.entries) SettingsRow(page.title, page.about, { open(page) }) { Chevron() }
+    for (page in SettingsPage.entries) {
+        val update = Updates.found?.takeIf { page == SettingsPage.UPDATES }
+        SettingsRow(page.title, if (update != null) "Kubecord ${update.version} is ready" else page.about, { open(page) }) {
+            if (update != null) Badge(containerColor = MaterialTheme.colorScheme.primary)
+            Chevron()
+        }
+    }
     val version = remember { context.packageManager.getPackageInfo(context.packageName, 0).versionName }
     SettingsRow("Kubecord $version", "Source code", { context.open(SOURCE) })
 
