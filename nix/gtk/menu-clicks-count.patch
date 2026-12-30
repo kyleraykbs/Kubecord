@@ -1,0 +1,20 @@
+Clicking an item of a menu often only closed it, on a Mac. A press in a menu is
+taken for one beside it unless the menu was told that the pointer came in, and
+macOS does not always tell: a menu opens under the pointer, and what watches for
+it is made anew whenever the menu is laid out. Here a press is only ever given
+to the surface it is in, so that alone decides.
+
+--- a/gdk/gdksurface.c
++++ b/gdk/gdksurface.c
+@@ -2741,11 +2741,6 @@
+       if (grab_surface)
+         {
+           event_surface = gdk_event_get_surface (event);
+-          if (event_surface->autohide &&
+-              evtype != GDK_TOUCH_BEGIN &&
+-              !event_surface->has_pointer)
+-            event_surface = NULL;
+-
+           if (grab_surface->autohide &&
+               (!event_surface ||
+                (grab_surface != event_surface &&

@@ -189,6 +189,7 @@ let
       ../gtk/coast-along.patch
       ../gtk/keep-shaders.patch
       ../gtk/clicks-land.patch
+      ../gtk/menu-clicks-count.patch
     ];
     nativeBuildInputs = [
       pkgs.meson
