@@ -162,6 +162,8 @@ pub struct DmRow {
     pub mentions: u32,
     /// The other person; none for a group.
     pub user: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub looks: Option<crate::looks::Looks>,
     pub pinned: bool,
     pub muted: bool,
 }
@@ -189,6 +191,7 @@ pub fn dms(state: &State, pins: &[Snowflake]) -> Vec<DmRow> {
                 unread: state.unread(channel.id),
                 mentions: state.mention_count(channel.id),
                 user: person.map(|user| user.id.to_string()),
+                looks: person.and_then(|user| crate::looks::looks(state, None, user)),
                 pinned: pins.contains(&channel.id),
                 muted: state.is_muted(channel.id),
             }
@@ -488,6 +491,8 @@ pub struct MessageRow {
     pub name: String,
     pub color: Option<u32>,
     pub avatar: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub looks: Option<crate::looks::Looks>,
     pub bot: bool,
     pub millis: u64,
     /// Follows the message above it without a header of its own.
@@ -808,6 +813,7 @@ fn row(state: &State, guild: Option<Snowflake>, message: &Message, above: Option
         user: message.webhook_id.is_none().then(|| message.author.id.to_string()),
         color: guild.and_then(|guild| state.member_color(guild, message.author.id)),
         avatar: cdn::user_avatar(message.author.id, message.author.avatar.as_deref(), ICON),
+        looks: if message.webhook_id.is_none() { crate::looks::looks(state, guild, &message.author) } else { None },
         bot: message.author.bot == Some(true) || message.webhook_id.is_some(),
         millis: kc_state::time::iso_to_unix_millis(&message.timestamp).unwrap_or(0),
         continued: above.is_some_and(|above| continues(above, message)),

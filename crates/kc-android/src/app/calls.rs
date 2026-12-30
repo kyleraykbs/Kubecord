@@ -195,6 +195,8 @@ struct Person {
     id: String,
     name: String,
     avatar: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    looks: Option<crate::looks::Looks>,
     me: bool,
     muted: bool,
     deafened: bool,
@@ -282,6 +284,7 @@ fn people(state: &State, channel: &Channel, own: Option<&VoiceUiState>, calls: &
                 id: user.id.to_string(),
                 name: state.display_name(guild, user),
                 avatar: own_picture.unwrap_or_else(|| cdn::user_avatar(user.id, user.avatar.as_deref(), FACE)),
+                looks: crate::looks::looks(state, guild, user),
                 me: Some(user.id) == me,
                 muted: voice.mute || muted,
                 deafened: voice.deaf || deafened,

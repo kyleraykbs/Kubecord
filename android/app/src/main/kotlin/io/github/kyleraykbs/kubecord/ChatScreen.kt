@@ -567,10 +567,9 @@ fun Message(
         if (continued) {
             Spacer(Modifier.width(AVATAR))
         } else {
-            Face(
-                row.avatar, row.name,
-                Modifier.padding(top = if (row.reply != null) 22.dp else 2.dp).size(AVATAR)
-                    .pressable(sink = 0.9f, onClick = person).clip(CircleShape),
+            WornFace(
+                row.avatar, row.name, row.looks,
+                Modifier.padding(top = if (row.reply != null) 22.dp else 2.dp).size(AVATAR).pressable(sink = 0.9f, onClick = person),
             )
         }
         Column(Modifier.weight(1f).then(if (export == null) Modifier.animateContentSize(Motion.quick()) else Modifier), Arrangement.spacedBy(3.dp)) {
@@ -582,10 +581,10 @@ fun Message(
                 )
             }
             if (!continued) Row(Modifier, Arrangement.spacedBy(6.dp), Alignment.CenterVertically) {
-                Text(
-                    row.name, Modifier.weight(1f, fill = false).pressable(onClick = person), color = roleColor(row.color),
-                    fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                PersonName(
+                    row.name, row.looks, Modifier.weight(1f, fill = false).pressable(onClick = person), roleColor(row.color), FontWeight.SemiBold,
                 )
+                ServerTag(row.looks, opens = export == null)
                 if (row.bot) Text(
                     "APP",
                     Modifier.clip(RoundedCornerShape(4.dp)).background(MaterialTheme.colorScheme.primary).padding(horizontal = 4.dp),

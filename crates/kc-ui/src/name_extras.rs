@@ -7,7 +7,6 @@
 //! someone with one of them is seen.
 
 use std::cell::{Cell, RefCell};
-use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -19,43 +18,11 @@ use libadwaita as adw;
 use kc_state::{NameColors, NameStyle, Role, ServerTag};
 use serde_json::Value;
 
+use kc_app::web_fonts::{NAME_FONTS as FONTS, NameFont as Font, download_name_fonts as download, name_font_file as file_of};
+
 use crate::nitro_colors::{number, readable, rgb};
 use crate::shell::AppState;
 use crate::widgets::{hex_color, label};
-
-/// One of the fonts a name can have.
-struct Font {
-    /// Discord's number for it.
-    id: u32,
-    /// Its name in Discord's stylesheet, and inside the file.
-    listed: &'static str,
-    family: &'static str,
-    /// The only weight it has: asking for another has it smeared.
-    weight: u32,
-    /// Discord's space between letters, in thousandths of the size.
-    spacing: u32,
-}
-
-const fn font(id: u32, listed: &'static str, weight: u32, spacing: u32) -> Font {
-    Font { id, listed, family: listed, weight, spacing }
-}
-
-/// 11 is the usual font. 1, 2, 5 and 9 are no longer in use: Discord too
-/// draws those names in the usual one.
-const FONTS: [Font; 12] = [
-    font(3, "Sakura", 400, 40),
-    font(4, "Jellybean", 400, 0),
-    font(6, "Modern", 500, 10),
-    font(7, "Medieval", 400, 20),
-    font(8, "8Bit", 500, 20),
-    font(10, "Vampyre", 400, 10),
-    font(12, "Tempo", 600, 30),
-    font(13, "Monkey Bars", 700, 0),
-    font(14, "Mainframe", 700, 30),
-    font(15, "Headbang", 400, 0),
-    font(16, "Journal", 700, 0),
-    Font { id: 17, listed: "Pricedown", family: "Pricedown For Discord", weight: 700, spacing: 0 },
-];
 
 /// How someone's name is drawn in a list or the chat.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
@@ -89,10 +56,6 @@ thread_local! {
 
 pub(crate) fn generation() -> u32 {
     GENERATION.get()
-}
-
-fn file_of(dir: &Path, font: &Font) -> PathBuf {
-    dir.join(format!("name-{}.ttf", font.id))
 }
 
 /// What takes a font's space between letters off the first and the last one.
@@ -163,25 +126,6 @@ fn marked(name: &str, font: Option<&Font>, color: Option<u32>, weight: &str) -> 
         None => {}
     }
     if looks.is_empty() { name.to_owned() } else { format!("<span{looks}>{name}</span>") }
-}
-
-/// Downloads the fonts not in `dir` yet. One that fails is left for later.
-async fn download(dir: PathBuf) -> Result<(), String> {
-    let missing: Vec<&Font> = FONTS.iter().filter(|font| !file_of(&dir, font).exists()).collect();
-    let found = crate::theme::find_faces(|css| {
-        let faces: Vec<(&Font, String)> = missing
-            .iter()
-            .filter_map(|font| Some((*font, crate::theme::faces_of(css, font.listed).into_iter().next()?.url)))
-            .collect();
-        (!faces.is_empty()).then_some(faces)
-    })
-    .await?;
-    for (font, url) in found {
-        if let Err(error) = crate::theme::fetch_face(&url, &file_of(&dir, font)).await {
-            tracing::warn!(%error, font = font.listed, "a name font did not come");
-        }
-    }
-    Ok(())
 }
 
 impl AppState {

@@ -137,6 +137,9 @@ class AppModel(
 
     private val noticeQueue = Channel<String>(Channel.BUFFERED)
 
+    /** What people with Nitro look like. */
+    val nitro = NitroModel(scope, order, bridge)
+
     /** Profiles, friends, member lists, server menus and the inbox. */
     val people = PeopleModel(scope, order, bridge, noticeQueue::send, ::openChannel) {
         wantedServer = it
@@ -214,6 +217,7 @@ class AppModel(
 
     private suspend fun refresh(what: List<String>) {
         what.forEach(people::changed)
+        what.forEach(nitro::changed)
         for (part in what) when (part) {
             "session" -> read<SessionState>("session")?.let {
                 session = it

@@ -10,26 +10,17 @@
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::LazyLock;
 
 use gtk::prelude::*;
 use libadwaita as adw;
 
+pub(crate) use kc_app::web_fonts::{Face, faces_of, fetch_face, find_faces, font_dir};
+
 use crate::settings::{CapturePreferences, DiscordDarkTheme};
 use crate::shell::AppState;
 
-const WEB_APP: &str = "https://discord.com/app";
-/// Stylesheets read at most while looking for the font. The faces sit in the
-/// main stylesheet, which the page links near the end, so the list is read
-/// from the end.
-const MAX_STYLESHEETS: usize = 40;
 /// The family name Discord's CSS (and the font files) use.
 pub(crate) const FAMILY: &str = "gg sans";
-
-static STYLESHEET: LazyLock<regex::Regex> =
-    LazyLock::new(|| regex::Regex::new(r"/assets/[A-Za-z0-9._-]+\.css").unwrap());
-static FONT_FACE: LazyLock<regex::Regex> =
-    LazyLock::new(|| regex::Regex::new(r"@font-face\s*\{([^}]*)\}").unwrap());
 
 thread_local! {
     /// Discord's palette, while the system's colors are not followed.
@@ -533,81 +524,9 @@ fn set_css(
     });
 }
 
-/// One `@font-face` of gg sans: its weight, whether italic, and its file.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct Face {
-    pub weight: u32,
-    pub italic: bool,
-    pub url: String,
-}
-
-impl Face {
-    fn file_name(&self) -> String {
-        format!(
-            "gg-sans-{}{}.ttf",
-            self.weight,
-            if self.italic { "-italic" } else { "" }
-        )
-    }
-}
-
-/// The page's stylesheets, last first (the main one, with the fonts, is
-/// linked near the end).
-pub(crate) fn stylesheet_urls(html: &str) -> Vec<String> {
-    let mut seen = std::collections::HashSet::new();
-    let mut urls: Vec<String> = STYLESHEET
-        .find_iter(html)
-        .map(|found| format!("https://discord.com{}", found.as_str()))
-        .filter(|url| seen.insert(url.clone()))
-        .collect();
-    urls.reverse();
-    urls
-}
-
 /// gg sans's faces in a stylesheet (other families are ignored).
 pub(crate) fn font_faces(css: &str) -> Vec<Face> {
     faces_of(css, FAMILY)
-}
-
-/// The faces of `family` in a stylesheet.
-pub(crate) fn faces_of(css: &str, family: &str) -> Vec<Face> {
-    let property = |block: &str, name: &str| -> Option<String> {
-        block.split(';').find_map(|declaration| {
-            let (key, value) = declaration.split_once(':')?;
-            (key.trim() == name).then(|| value.trim().trim_matches(['"', '\'']).to_owned())
-        })
-    };
-    FONT_FACE
-        .captures_iter(css)
-        .filter_map(|capture| {
-            let block = &capture[1];
-            if property(block, "font-family")? != family {
-                return None;
-            }
-            let weight = property(block, "font-weight")?.parse().ok()?;
-            let italic = property(block, "font-style").as_deref() == Some("italic");
-            let src = property(block, "src")?;
-            let path = src
-                .split("url(")
-                .nth(1)?
-                .split(')')
-                .next()?
-                .trim_matches(['"', '\'']);
-            path.ends_with(".woff2").then(|| Face {
-                weight,
-                italic,
-                url: if path.starts_with("http") {
-                    path.to_owned()
-                } else {
-                    format!("https://discord.com{path}")
-                },
-            })
-        })
-        .collect()
-}
-
-pub(crate) fn font_dir() -> Option<PathBuf> {
-    kc_core::paths::cache_dir().ok().map(|dir| dir.join("fonts"))
 }
 
 /// gg sans files already in the cache.
@@ -638,42 +557,6 @@ async fn download(dir: PathBuf) -> Result<Vec<PathBuf>, String> {
         files.push(path);
     }
     Ok(files)
-}
-
-/// What `find` makes of the first of the web app's stylesheets it knows.
-pub(crate) async fn find_faces<T>(find: impl Fn(&str) -> Option<T>) -> Result<T, String> {
-    let html = kc_http::cdn::fetch(WEB_APP)
-        .await
-        .map_err(|error| format!("could not load Discord's web app: {error}"))?;
-    let html = String::from_utf8_lossy(&html);
-    for url in stylesheet_urls(&html).into_iter().take(MAX_STYLESHEETS) {
-        let Ok(css) = kc_http::cdn::fetch(&url).await else {
-            continue;
-        };
-        if let Some(found) = find(&String::from_utf8_lossy(&css)) {
-            return Ok(found);
-        }
-    }
-    Err("Discord's web app no longer lists the font where expected".to_owned())
-}
-
-/// Downloads the font at `url` to `path`, in the form Pango takes.
-pub(crate) async fn fetch_face(url: &str, path: &Path) -> Result<(), String> {
-    let bytes = kc_http::cdn::fetch(url)
-        .await
-        .map_err(|error| format!("could not download the font: {error}"))?;
-    // Pango will not use a font inside a WOFF wrapper: unwrap it.
-    let bytes = woff2_patched::convert_woff2_to_ttf(&mut bytes.as_slice())
-        .map_err(|error| format!("could not unpack the font: {error}"))?;
-    // Write under a temporary name so a half-written file is never used.
-    let partial = path.with_extension("part");
-    let folder = path.parent().unwrap_or(path);
-    let written = async {
-        tokio::fs::create_dir_all(folder).await?;
-        tokio::fs::write(&partial, &bytes).await?;
-        tokio::fs::rename(&partial, path).await
-    };
-    written.await.map_err(|error| format!("could not save the font: {error}"))
 }
 
 thread_local! {
@@ -912,6 +795,8 @@ fn set_font_css(family: Option<&str>) {
 
 #[cfg(test)]
 mod tests {
+    use kc_app::web_fonts::stylesheet_urls;
+
     use super::*;
 
     #[test]

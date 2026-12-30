@@ -54,7 +54,7 @@ fun MembersPage(model: AppModel, page: Page.MemberList) {
                 if (row.header != null) return@items Heading(row.header)
                 val id = row.id ?: return@items
                 PersonRow(
-                    row.name, row.avatar, status = row.status, line = row.line, color = row.color, bot = row.bot,
+                    row.name, row.avatar, status = row.status, line = row.line, color = row.color, bot = row.bot, looks = row.looks,
                     hold = { chosen = row }, click = { people.openProfile(id, list.server) },
                 )
             }

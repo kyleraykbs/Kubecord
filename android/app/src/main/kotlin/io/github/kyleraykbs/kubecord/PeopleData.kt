@@ -47,6 +47,7 @@ data class MemberRow(
     val status: String = "offline",
     val line: StatusText? = null,
     val bot: Boolean = false,
+    val looks: Looks? = null,
 )
 
 @Immutable @Serializable
@@ -69,6 +70,7 @@ data class Friend(
     val status: String = "offline",
     val line: StatusText? = null,
     val lastSeen: String? = null,
+    val looks: Looks? = null,
 )
 
 @Immutable @Serializable
@@ -106,6 +108,13 @@ data class ProfileLook(
     val color: Int = 0,
     val bio: List<Span> = emptyList(),
     val pronouns: String = "",
+    val theme: ProfileTheme? = null,
+    /** What is around the avatar. */
+    val around: String? = null,
+    /** Their numbers in Discord's shop. */
+    val effect: String? = null,
+    val frame: String? = null,
+    val fancy: Fancy? = null,
 )
 
 @Immutable @Serializable
@@ -142,6 +151,7 @@ data class Profile(
     val serverId: String? = null,
     val serverName: String? = null,
     val global: ProfileLook,
+    val tag: Tag? = null,
     val status: String = "offline",
     val lastSeen: String? = null,
     val line: StatusText = StatusText(),
@@ -271,6 +281,7 @@ data class Letter(
     val name: String,
     val color: Int? = null,
     val avatar: String,
+    val looks: Looks? = null,
     val millis: Long = 0,
     val text: List<Span> = emptyList(),
     val attached: Boolean = false,

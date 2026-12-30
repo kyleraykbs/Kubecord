@@ -34,6 +34,19 @@ object Prefs {
     /** Whether trackers are taken off the links you send. */
     var cleanLinks by switch("clean-links", true)
 
+    // What Nitro does to people, as in the desktop's settings.
+    var profileColors by switch("profile-colors", true)
+    var profileEffects by switch("profile-effects", true)
+    var profileFrames by switch("profile-frames", true)
+    var profileBanners by switch("profile-banners", true)
+    var movingBanners by switch("moving-banners", true)
+    var profileBackdrop by switch("profile-backdrop", true)
+    var movingAvatars by switch("moving-avatars", true)
+    var avatarDecorations by switch("avatar-decorations", true)
+    var nameFonts by switch("name-fonts", true)
+    var nameEffects by switch("name-effects", true)
+    var serverTags by switch("server-tags", true)
+
     /** Whether newer versions are looked for. */
     var checkUpdates by switch("check-updates", true)
 

@@ -320,8 +320,8 @@ private fun PersonSheet(calls: CallModel, person: CallPerson, close: () -> Unit)
     ModalBottomSheet(close) {
         Column(Modifier.fillMaxWidth().padding(start = 24.dp, end = 24.dp, bottom = 24.dp), Arrangement.spacedBy(12.dp)) {
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                Face(person.avatar, person.name, Modifier.size(44.dp).clip(CircleShape))
-                Text(person.name, style = MaterialTheme.typography.titleLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                WornFace(person.avatar, person.name, person.looks, Modifier.size(44.dp))
+                PersonName(person.name, person.looks, style = MaterialTheme.typography.titleLarge)
             }
             VolumeSlider("Volume", person.volume) { calls.setVolume(person.id, it) }
             if (person.streaming) VolumeSlider("Stream Volume", person.streamVolume) { calls.setStreamVolume(person.id, it) }
@@ -581,8 +581,8 @@ fun VoicePreview(call: Call, joined: Boolean, elsewhere: Boolean, join: () -> Un
         Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()), Arrangement.spacedBy(10.dp)) {
             for (person in call.people) {
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Face(person.avatar, person.name, Modifier.size(36.dp).clip(CircleShape))
-                    Text(person.name, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    WornFace(person.avatar, person.name, person.looks, Modifier.size(36.dp))
+                    PersonName(person.name, person.looks, Modifier.weight(1f))
                     Switches(person)
                 }
             }

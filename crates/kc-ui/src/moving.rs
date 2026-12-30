@@ -16,6 +16,8 @@ use gtk::prelude::*;
 use gtk::subclass::prelude::*;
 use gtk::{gdk, glib, graphene, gsk};
 
+pub(crate) use kc_app::shop::{Anchor, Layer, Piece, Place, Timing};
+
 use crate::images::ImageCache;
 
 /// Frames made ahead of the one shown.
@@ -168,36 +170,6 @@ fn blend(under: &mut [u8], over: [u8; 4]) {
     under[3] = alpha as u8;
 }
 
-/// Where in the scene a picture goes.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) enum Place {
-    /// All of it, the picture cut to fit.
-    Fill,
-    /// All of it, cut to an avatar's shape.
-    Face,
-    /// Around it: this many times its size.
-    Around(f32),
-    /// As wide as it, from the top, moved by this much.
-    Top { x: f32, y: f32 },
-    /// A piece of a frame, which is wider than the scene by `beside` on each
-    /// side and higher by `above` and `below`, for each unit of its width.
-    Frame { piece: Piece, at: Anchor, only_tall: bool, beside: f32, above: f32, below: f32 },
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Piece {
-    Staple,
-    Rail,
-    Border,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Anchor {
-    Top,
-    Middle,
-    Bottom,
-}
-
 /// Where a picture of `picture` goes in a scene of `width` by `height`, how
 /// often it is repeated downwards, and whether it is cut to the scene's height.
 fn placed(place: Place, width: f32, height: f32, picture: (f32, f32)) -> Option<(graphene::Rect, usize, bool)> {
@@ -234,25 +206,6 @@ fn placed(place: Place, width: f32, height: f32, picture: (f32, f32)) -> Option<
             Some((graphene::Rect::new(left, top, across, down), times, piece != Piece::Staple))
         }
     }
-}
-
-/// When a picture of an effect plays. Without one it plays all the time.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct Timing {
-    pub start: Duration,
-    pub lasts: Duration,
-    /// Plays again and again, with this long between.
-    pub again: Option<Duration>,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) struct Layer {
-    /// What moves, if it does.
-    pub moving: Option<String>,
-    /// Shown while that does not play.
-    pub still: Option<String>,
-    pub place: Place,
-    pub timing: Option<Timing>,
 }
 
 #[derive(Default)]

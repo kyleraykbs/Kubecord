@@ -39,6 +39,7 @@ mod cards;
 mod chat;
 mod drafts;
 mod log;
+mod nitro;
 mod people;
 mod servers;
 mod share;
@@ -85,8 +86,12 @@ mod changed {
     pub const ADMIN: u32 = 1 << 11;
     /// The other person of the open DM.
     pub const PARTNER: u32 = 1 << 12;
-    pub const ALL: u32 = (1 << 13) - 1;
-    pub const NAMES: [(u32, &str); 13] = [
+    /// Something of Discord's shop, or a server behind a tag, is here.
+    pub const SHOP: u32 = 1 << 13;
+    /// The fonts of names.
+    pub const FONTS: u32 = 1 << 14;
+    pub const ALL: u32 = (1 << 15) - 1;
+    pub const NAMES: [(u32, &str); 15] = [
         (SESSION, "session"),
         (SERVERS, "servers"),
         (CHANNELS, "channels"),
@@ -100,6 +105,8 @@ mod changed {
         (INBOX, "inbox"),
         (ADMIN, "admin"),
         (PARTNER, "partner"),
+        (SHOP, "shop"),
+        (FONTS, "fonts"),
     ];
 }
 
@@ -203,6 +210,8 @@ enum Request {
 
     #[serde(untagged)]
     Account(accounts::Request),
+    #[serde(untagged)]
+    Nitro(nitro::Request),
     #[serde(untagged)]
     People(people::Request),
     #[serde(untagged)]
@@ -320,6 +329,7 @@ struct Inner {
     talk: chat::Talk,
     kept: drafts::Kept,
     people: people::People,
+    shop: nitro::Shop,
     servers: servers::Servers,
     admin: admin::Admin,
 }
@@ -409,6 +419,7 @@ impl App {
                 talk: Default::default(),
                 kept: Default::default(),
                 people: Default::default(),
+                shop: Default::default(),
                 servers: Default::default(),
                 admin: Default::default(),
             }),
@@ -661,6 +672,7 @@ impl Shared {
             }
 
             Request::Account(request) => return self.account_request(request),
+            Request::Nitro(request) => return self.nitro_request(request),
             Request::People(request) => return self.people_request(request),
             Request::Server(request) => return self.server_request(request),
             Request::Admin(request) => return self.admin_request(request),

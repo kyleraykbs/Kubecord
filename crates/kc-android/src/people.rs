@@ -9,6 +9,7 @@ use kc_http::cdn;
 use kc_state::{Channel, Message, Relationship, State, StatusEmoji, StatusLine};
 use serde::Serialize;
 
+use crate::looks::{self, Fancy, Looks, Tag, Theme, looks};
 use crate::view::{Names, Span, spans};
 
 /// Avatars in lists, in pixels.
@@ -103,6 +104,8 @@ pub struct Row {
     pub line: Option<Status>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub bot: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub looks: Option<Looks>,
 }
 
 #[derive(Debug, Serialize)]
@@ -122,7 +125,8 @@ pub struct Members {
 pub fn members(state: &State, channel: Snowflake) -> Option<Members> {
     let list = kc_app::members::list(state, channel, FACE)?;
     let channel = state.channels.get(&channel)?;
-    let group = channel.guild_id.is_none();
+    let guild = channel.guild_id;
+    let group = guild.is_none();
     Some(Members {
         title: match channel.guild_id.and_then(|guild| state.guilds.get(&guild)) {
             Some(guild) => guild.name.clone(),
@@ -146,6 +150,7 @@ pub fn members(state: &State, channel: Snowflake) -> Option<Members> {
                     status: Some(dot),
                     line: summary.as_ref().map(status),
                     bot,
+                    looks: state.users.get(&id).and_then(|user| looks(state, guild, user)),
                     ..Row::default()
                 },
             })
@@ -174,6 +179,8 @@ pub struct Friend {
     pub status: String,
     pub line: Option<Status>,
     pub last_seen: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub looks: Option<Looks>,
 }
 
 /// Everyone the account has some relationship with, by kind.
@@ -203,6 +210,7 @@ pub fn friends(state: &State) -> Friends {
                     // As in the top bar: what they did before they left is over.
                     line: state.presence(user.id).filter(|_| dot != "offline").and_then(|presence| presence.status_line()).as_ref().map(status),
                     last_seen: last_seen(state, user.id),
+                    looks: looks(state, None, user),
                     status: dot,
                 }
             })
@@ -273,6 +281,7 @@ pub fn picking(state: &State, group: Option<Snowflake>, with: Option<Snowflake>)
                 status: state.dot_status(user.id),
                 line: None,
                 last_seen: None,
+                looks: looks(state, None, user),
             },
         );
     }
@@ -297,6 +306,12 @@ pub struct ProfileLook {
     pub color: u32,
     pub bio: Vec<Span>,
     pub pronouns: String,
+    pub theme: Option<Theme>,
+    pub around: Option<String>,
+    /// The numbers of its effect and its frame: see `Request::Product`.
+    pub effect: Option<String>,
+    pub frame: Option<String>,
+    pub fancy: Option<Fancy>,
 }
 
 #[derive(Debug, Serialize)]
@@ -345,6 +360,7 @@ pub struct Profile {
     pub server_id: Option<String>,
     pub server_name: Option<String>,
     pub global: ProfileLook,
+    pub tag: Option<Tag>,
     pub status: String,
     pub last_seen: Option<String>,
     pub line: Status,
@@ -403,6 +419,11 @@ pub fn profile(state: &State, model: &Model, note: Option<&str>, answer: Option<
             color: look.color.unwrap_or_else(|| kc_app::profile::fallback_color(model.user_id)),
             bio: spans(&rich::parse(&look.bio), &names),
             pronouns: look.pronouns.clone(),
+            theme: look.theme.map(looks::theme),
+            around: look.around.map(looks::around),
+            effect: look.effect.map(|sku| sku.to_string()),
+            frame: look.frame.map(|sku| sku.to_string()),
+            fancy: if view == View::Server { &model.server_name_style } else { &model.name_style }.as_ref().and_then(looks::fancy),
         }
     };
     let in_server = model.has_server_profile();
@@ -425,6 +446,7 @@ pub fn profile(state: &State, model: &Model, note: Option<&str>, answer: Option<
         server_id: model.guild.filter(|_| in_server).map(|guild| guild.to_string()),
         server_name: in_server.then(|| model.guild_name.clone()),
         global: look(&model.global, View::Global),
+        tag: model.tag.clone().map(Tag::of),
         status: model.status.clone(),
         last_seen: model.last_seen.clone(),
         line: status(&StatusLine { emoji: model.status_emoji.clone(), text: model.status_text.clone() }),
@@ -470,6 +492,8 @@ pub struct Letter {
     pub name: String,
     pub color: Option<u32>,
     pub avatar: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub looks: Option<Looks>,
     pub millis: u64,
     pub text: Vec<Span>,
     /// It holds a picture, file, card or the like.
@@ -484,6 +508,7 @@ pub fn letter(state: &State, guild: Option<Snowflake>, message: &Message) -> Let
         name: state.display_name(guild, author),
         color: guild.and_then(|guild| state.member_color(guild, author.id)),
         avatar: cdn::user_avatar(author.id, author.avatar.as_deref(), FACE),
+        looks: looks(state, guild, author),
         millis: message.id.timestamp(),
         text: spans(&rich::parse(&message.content), &names),
         attached: !message.attachments.is_empty() || !message.embeds.is_empty(),

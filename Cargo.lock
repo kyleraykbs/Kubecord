@@ -2288,6 +2288,7 @@ dependencies = [
  "tracing",
  "two-face",
  "url",
+ "woff2-patched",
 ]
 
 [[package]]
@@ -2475,7 +2476,6 @@ dependencies = [
  "windows",
  "windows-core",
  "windows-numerics",
- "woff2-patched",
 ]
 
 [[package]]

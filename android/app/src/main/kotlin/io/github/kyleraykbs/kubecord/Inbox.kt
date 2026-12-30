@@ -150,13 +150,10 @@ private fun Place(name: String, modifier: Modifier) {
 @Composable
 private fun LetterRow(letter: Letter) {
     Row(Modifier.fillMaxWidth().padding(end = 10.dp, bottom = 6.dp), Arrangement.spacedBy(10.dp)) {
-        Face(letter.avatar, letter.name, Modifier.size(32.dp).clip(CircleShape), 12)
+        WornFace(letter.avatar, letter.name, letter.looks, Modifier.size(32.dp), 12)
         Column(Modifier.weight(1f)) {
             Row(Modifier, Arrangement.spacedBy(6.dp), Alignment.CenterVertically) {
-                Text(
-                    letter.name, Modifier.weight(1f, fill = false), color = roleColor(letter.color),
-                    fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                )
+                PersonName(letter.name, letter.looks, Modifier.weight(1f, fill = false), roleColor(letter.color), FontWeight.SemiBold)
                 Dim(clock(letter.millis))
             }
             Box { if (letter.text.isNotEmpty()) RichText(letter.text) }

@@ -214,6 +214,7 @@ fun PersonRow(
     detail: String? = null,
     color: Int? = null,
     bot: Boolean = false,
+    looks: Looks? = null,
     hold: (() -> Unit)? = null,
     click: () -> Unit,
     end: @Composable RowScope.() -> Unit = {},
@@ -226,16 +227,14 @@ fun PersonRow(
         // Offline people stand back, as on the desktop.
         val back = Modifier.alpha(if (status == "offline") 0.6f else 1f)
         Box(back) {
-            Face(avatar, name, Modifier.size(40.dp).clip(CircleShape))
+            WornFace(avatar, name, looks, Modifier.size(40.dp))
             if (status != null) StatusDot(status, Modifier.align(Alignment.BottomEnd))
         }
         Column(back.weight(1f)) {
             Row(Modifier, Arrangement.spacedBy(6.dp), Alignment.CenterVertically) {
-                Text(
-                    name, Modifier.weight(1f, fill = false), color = roleColor(color), fontWeight = FontWeight.Medium,
-                    maxLines = 1, overflow = TextOverflow.Ellipsis,
-                )
+                PersonName(name, looks, Modifier.weight(1f, fill = false), roleColor(color))
                 if (bot) AppTag()
+                ServerTag(looks)
             }
             if (line != null && !line.empty) StatusLine(line) else if (detail != null) Dim(detail, lines = 1)
         }

@@ -10,23 +10,35 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.Button
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -36,7 +48,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.ClipEntry
 import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalUriHandler
@@ -69,20 +84,87 @@ fun statusName(status: String) = when (status) {
 fun ProfileView(model: AppModel) {
     val people = model.people
     val profile = people.profile ?: return Spinner(Modifier.height(280.dp))
-    // Theirs in the server it was opened in, or everywhere.
-    var everywhere by remember(profile.id) { mutableStateOf(false) }
-    val look = if (everywhere) profile.global else profile.server ?: profile.global
+    val look = shownLook(people)!!
     var picture by remember { mutableStateOf<Picture?>(null) }
     EachMinute(profile.lastSeen != null) { people.changed("profile") }
-    Column(Modifier.animateContentSize(Motion.quick())) {
-        Top(profile, look) { picture = Picture(0, 0, 1, 1, look.avatar, look.full, alt = look.name) }
-        Column(Modifier.padding(horizontal = 20.dp), Arrangement.spacedBy(12.dp)) {
+    val frame = shownFrame(model, look)
+    Framed(frame) {
+        InTheirColors(look) {
+            val scheme = MaterialTheme.colorScheme
+            val theme = look.theme?.takeIf { Prefs.profileColors }
+            val shape = if (frame != null) RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp) else RectangleShape
+            Box(
+                Modifier.clip(shape).background(
+                    if (theme != null) Brush.verticalGradient(theme.card.map(::ink)) else SolidColor(if (frame != null) scheme.surfaceContainerLow else Color.Transparent),
+                ),
+            ) {
+                Backdrop(look.banner, Modifier.padding(top = BANNER))
+                Card(model, profile, look) { picture = Picture(0, 0, 1, 1, look.avatar, look.full, alt = look.name) }
+                ProfileEffect(model, look.effect)
+            }
+        }
+    }
+    picture?.let {
+        Dialog({ picture = null }, DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
+            Viewer(it, model.calls) { picture = null }
+        }
+    }
+}
+
+/** How they are in the server the profile was opened in, or everywhere. */
+private fun shownLook(people: PeopleModel): ProfileLook? = people.profile?.let { if (people.everywhere) it.global else it.server ?: it.global }
+
+@Composable
+private fun shownFrame(model: AppModel, look: ProfileLook?): Frame? {
+    val sku = look?.frame?.takeIf { Prefs.profileFrames } ?: return null
+    LaunchedEffect(sku) { model.nitro.wantFrame(sku) }
+    return model.nitro.frames[sku]?.takeUnless { it.empty }
+}
+
+@Composable
+private fun InTheirColors(look: ProfileLook?, content: @Composable () -> Unit) {
+    val theme = look?.theme?.takeIf { Prefs.profileColors } ?: return content()
+    MaterialTheme(remember(theme) { schemeOf(theme) }) {
+        CompositionLocalProvider(LocalContentColor provides MaterialTheme.colorScheme.onSurface, content = content)
+    }
+}
+
+/** The sheet a profile is on, which takes its colours. With a frame around
+ * the profile there is nothing of the sheet to see. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun ProfileSheet(model: AppModel, close: () -> Unit) {
+    val look = shownLook(model.people)
+    val framed = shownFrame(model, look) != null
+    InTheirColors(look) {
+        ModalBottomSheet(
+            close, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+            containerColor = if (framed) Color.Transparent else MaterialTheme.colorScheme.surfaceContainerLow,
+            contentColor = MaterialTheme.colorScheme.onSurface,
+            dragHandle = if (framed) null else ({ BottomSheetDefaults.DragHandle() }),
+            // The card goes on under the navigation bar.
+            contentWindowInsets = { WindowInsets.statusBars },
+        ) { Column(Modifier.verticalScroll(rememberScrollState())) { ProfileView(model) } }
+    }
+}
+
+private val BANNER = 144.dp
+
+@Composable
+private fun Card(model: AppModel, profile: Profile, look: ProfileLook, open: () -> Unit) {
+    val people = model.people
+    val everywhere = people.everywhere
+    Column(Modifier.animateContentSize(Motion.quick()).navigationBarsPadding().padding(bottom = 16.dp)) {
+        Top(profile, look, open)
+        // What is around the avatar reaches further down.
+        val below = if (look.around != null && Prefs.avatarDecorations) 8.dp else 0.dp
+        Column(Modifier.padding(start = 20.dp, end = 20.dp, top = below), Arrangement.spacedBy(12.dp)) {
             Names(profile, look)
             if (!profile.line.empty) StatusLine(profile.line, lines = 4)
             Actions(model, profile)
             if (profile.server != null) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilterChip(!everywhere, { everywhere = false }, { Text("Server Profile") })
-                FilterChip(everywhere, { everywhere = true }, { Text("Main Profile") })
+                FilterChip(!everywhere, { people.everywhere = false }, { Text("Server Profile") })
+                FilterChip(everywhere, { people.everywhere = true }, { Text("Main Profile") })
             }
             profile.ask?.let {
                 Panel {
@@ -102,26 +184,24 @@ fun ProfileView(model: AppModel) {
         Links(profile)
         Shared(people, profile)
     }
-    picture?.let {
-        Dialog({ picture = null }, DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
-            Viewer(it, model.calls) { picture = null }
-        }
-    }
 }
 
 @Composable
 private fun Top(profile: Profile, look: ProfileLook, open: () -> Unit) {
-    Box(Modifier.fillMaxWidth().height(if (look.banner != null) 184.dp else 128.dp)) {
-        val height = if (look.banner != null) 144.dp else 88.dp
+    val banner = look.banner?.takeIf { Prefs.profileBanners }
+    Box(Modifier.fillMaxWidth().height(if (banner != null) BANNER + 40.dp else 128.dp)) {
+        val height = if (banner != null) BANNER else 88.dp
         Box(Modifier.fillMaxWidth().height(height).background(Color(0xFF000000 or look.color.toLong()))) {
-            if (look.banner != null) RemotePicture(look.banner, null, Modifier.fillMaxWidth().height(height))
+            if (banner != null) {
+                RemotePicture(banner, null, Modifier.fillMaxWidth().height(height), still = true)
+                val moving = if (Prefs.movingBanners && rememberMotionAllowed()) movingPicture(banner, 600) else null
+                if (moving != null) Moving(moving, null, Modifier.fillMaxWidth().height(height))
+            }
         }
         Box(Modifier.align(Alignment.BottomStart).offset(x = 16.dp)) {
-            Face(
-                look.avatar, look.name,
-                Modifier.size(84.dp).pressable(onClick = open).clip(CircleShape)
-                    .border(5.dp, MaterialTheme.colorScheme.surfaceContainerLow, CircleShape),
-                26,
+            WornFace(
+                look.avatar, look.name, look.around?.let { Looks(around = it) }, Modifier.size(84.dp).pressable(onClick = open), 26, moves = true,
+                rim = Modifier.border(5.dp, MaterialTheme.colorScheme.surfaceContainerLow, CircleShape),
             )
             StatusDot(profile.status, Modifier.align(Alignment.BottomEnd).offset((-4).dp, (-4).dp))
         }
@@ -132,11 +212,16 @@ private fun Top(profile: Profile, look: ProfileLook, open: () -> Unit) {
 private fun Names(profile: Profile, look: ProfileLook) {
     Column {
         Row(Modifier, Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
-            Text(
-                look.name, Modifier.weight(1f, fill = false), style = MaterialTheme.typography.headlineSmall,
-                fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis,
-            )
+            val style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.SemiBold)
+            val fancy = look.fancy
+            if (fancy != null && Prefs.nameEffects && fancy.effect >= GRADIENT && fancy.colors.dark.isNotEmpty()) {
+                FancyName(look.name, fancy, Modifier.weight(1f, fill = false), style)
+            } else {
+                val colors = fancy?.colors?.takeIf { it.dark.isNotEmpty() }
+                PersonName(look.name, Looks(fancy?.font, colors), Modifier.weight(1f, fill = false), weight = FontWeight.SemiBold, style = style, lines = 2)
+            }
             if (profile.bot) AppTag()
+            ServerTag(profile.tag?.let { Looks(tag = it) }, opens = true)
         }
         val names = listOf(profile.username, look.pronouns).filter { it.isNotBlank() }.joinToString(" · ")
         Text(names, color = MaterialTheme.colorScheme.onSurfaceVariant)

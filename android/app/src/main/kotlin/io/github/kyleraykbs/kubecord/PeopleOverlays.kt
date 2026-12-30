@@ -23,10 +23,10 @@ fun PeopleOverlays(model: AppModel) {
     when (val sheet = people.sheet) {
         null -> {}
         is Sheet.OfDm -> DmMenu(model, sheet.dm)
+        Sheet.Person -> ProfileSheet(model, people::closeSheet)
         else -> key(sheet) {
             BottomSheet(people::closeSheet) {
                 when (sheet) {
-                    Sheet.Person -> ProfileView(model)
                     Sheet.You -> YouView(model)
                     Sheet.AddServer -> AddServerView(people)
                     is Sheet.OfServer -> ServerMenuView(model)
@@ -36,7 +36,7 @@ fun PeopleOverlays(model: AppModel) {
                     is Sheet.Admin -> AdminSheet(model, sheet.place)
                     is Sheet.AddApp -> AddAppView(people, sheet.app)
                     is Sheet.NewThread -> NewThreadView(model, sheet)
-                    is Sheet.OfDm -> {}
+                    is Sheet.OfDm, Sheet.Person -> {}
                 }
             }
         }

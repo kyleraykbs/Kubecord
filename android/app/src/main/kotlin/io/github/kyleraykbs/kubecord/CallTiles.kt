@@ -162,7 +162,7 @@ private fun TileCard(
                 Icon(painterResource(R.drawable.screen_share), null, Modifier.size(28.dp))
                 Text("Watch Stream", style = MaterialTheme.typography.titleSmall)
             }
-            else -> Face(person.avatar, person.name, Modifier.size((side * 0.5f).coerceIn(40f, 112f).dp).clip(CircleShape), 24)
+            else -> WornFace(person.avatar, person.name, person.looks, Modifier.size((side * 0.5f).coerceIn(40f, 112f).dp), 24, moves = speaking)
         }
         Row(
             Modifier.align(Alignment.BottomStart).padding(8.dp)
@@ -172,7 +172,7 @@ private fun TileCard(
         ) {
             val ink = if (live != null) Color.White else MaterialTheme.colorScheme.onSurface
             if (tile.stream) Icon(painterResource(R.drawable.screen_share), "Stream", Modifier.size(16.dp), ink) else Switches(person)
-            Text(person.name, color = ink, style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            PersonName(person.name, person.looks.takeIf { live == null }, color = ink, style = MaterialTheme.typography.labelLarge)
         }
         // Over the video too.
         if (ring > 0.2.dp) Box(Modifier.fillMaxSize().border(ring, Green, shape))

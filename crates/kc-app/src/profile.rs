@@ -22,6 +22,13 @@ pub struct Look {
     pub color: Option<u32>,
     pub bio: String,
     pub pronouns: String,
+    /// Its two colours (Nitro).
+    pub theme: Option<[u32; 2]>,
+    /// What is around the avatar.
+    pub around: Option<kc_state::Decoration>,
+    /// What plays over it and what is around it, by their number in the shop.
+    pub effect: Option<Snowflake>,
+    pub frame: Option<Snowflake>,
 }
 
 pub struct Model {
@@ -61,6 +68,11 @@ pub struct Model {
     pub devices: Vec<String>,
     /// Their linked accounts, once the profile has said.
     pub connections: Vec<Connection>,
+    /// How their name is drawn, there and everywhere (Nitro).
+    pub server_name_style: Option<kc_state::NameStyle>,
+    pub name_style: Option<kc_state::NameStyle>,
+    /// The server they show beside their name.
+    pub tag: Option<kc_state::ServerTag>,
 }
 
 /// An account linked to their profile (`connected_accounts`).
@@ -286,16 +298,21 @@ pub fn model(state: &State, guild: Option<Snowflake>, user_id: Snowflake) -> Opt
         can_server_nick,
         global: Look {
             avatar: global_avatar,
+            around: state.decoration(None, user),
             ..Look::default()
         },
         server: Look {
             avatar: server_avatar,
+            around: state.decoration(guild, user),
             ..Look::default()
         },
         note: String::new(),
         application: None,
         devices: state.devices_of(user_id),
         connections: Vec::new(),
+        server_name_style: state.name_style(guild, user).cloned(),
+        name_style: state.name_style(None, user).cloned(),
+        tag: user.server_tag(),
     })
 }
 
@@ -362,6 +379,10 @@ impl Model {
             pronouns: text_at(data, "/user_profile/pronouns")
                 .unwrap_or("")
                 .to_owned(),
+            theme: theme_at(data, "/user_profile"),
+            around: worn_at(data, "/user").or(self.global.around),
+            effect: collected(data, "/user_profile", EFFECT),
+            frame: collected(data, "/user_profile", FRAME),
         };
         if let Some(guild) = self.guild {
             self.server = Look {
@@ -379,6 +400,10 @@ impl Model {
                 pronouns: text_at(data, "/guild_member_profile/pronouns")
                     .map(str::to_owned)
                     .unwrap_or_else(|| global.pronouns.clone()),
+                theme: theme_at(data, "/guild_member_profile").or(global.theme),
+                around: worn_at(data, "/guild_member").or(global.around),
+                effect: collected(data, "/guild_member_profile", EFFECT).or(global.effect),
+                frame: collected(data, "/guild_member_profile", FRAME).or(global.frame),
             };
             if data
                 .get("guild_member")
@@ -519,6 +544,27 @@ pub fn rgb(color: u32) -> (f64, f64, f64) {
         f64::from((color >> 8) & 0xff) / 255.0,
         f64::from(color & 0xff) / 255.0,
     )
+}
+
+/// Both colours of a profile's theme.
+fn theme_at(data: &Value, profile: &str) -> Option<[u32; 2]> {
+    let color = |n: u32| number_at(data, &format!("{profile}/theme_colors/{n}"));
+    Some([color(0)?, color(1)?])
+}
+
+/// What is around the avatar of a user or a member.
+fn worn_at(data: &Value, whose: &str) -> Option<kc_state::Decoration> {
+    let sku_id = text_at(data, &format!("{whose}/avatar_decoration_data/sku_id"))?.parse().ok()?;
+    Some(kc_state::Decoration { sku_id })
+}
+
+/// The kinds of things from the shop on a profile.
+const EFFECT: u64 = 1;
+const FRAME: u64 = 3;
+
+fn collected(data: &Value, profile: &str, kind: u64) -> Option<Snowflake> {
+    let all = data.pointer(&format!("{profile}/collectibles"))?.as_array()?;
+    all.iter().find(|one| one["type"].as_u64() == Some(kind))?["sku_id"].as_str()?.parse().ok()
 }
 
 /// A muted colour picked from the user id, for profiles without a banner

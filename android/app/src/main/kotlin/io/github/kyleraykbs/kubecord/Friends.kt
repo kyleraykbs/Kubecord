@@ -72,7 +72,7 @@ fun FriendsPage(model: AppModel) {
                 if (title != null) item(title) { Heading("$title · ${list.size}") }
                 items(list, { "$title ${it.id}" }) { friend ->
                     PersonRow(
-                        friend.name, friend.avatar, Modifier.animateItem(), friend.status, friend.line, friend.lastSeen ?: friend.username,
+                        friend.name, friend.avatar, Modifier.animateItem(), friend.status, friend.line, friend.lastSeen ?: friend.username, looks = friend.looks,
                         click = { people.openProfile(friend.id, null) },
                         end = { FriendButtons(people, tab, title == "Received", friend) },
                     )
@@ -160,7 +160,7 @@ fun PickPage(model: AppModel, page: Page.Pick) {
                     if (on) picked -= friend.id else if (room > 0) picked += friend.id
                 }
                 PersonRow(
-                    friend.name, friend.avatar, Modifier.animateItem(), friend.status, detail = friend.username, click = turn,
+                    friend.name, friend.avatar, Modifier.animateItem(), friend.status, detail = friend.username, looks = friend.looks, click = turn,
                     end = { Checkbox(on, { turn() }, enabled = on || room > 0) },
                 )
             }

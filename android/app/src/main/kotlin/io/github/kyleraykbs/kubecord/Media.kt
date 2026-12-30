@@ -143,15 +143,24 @@ object Media {
         return withContext(Dispatchers.IO) {
             val bytes = folder?.resolve(name(url))?.let { runCatching { it.readBytes() }.getOrNull() }
                 ?: downloads.withPermit { source(url) } ?: return@withContext null
-            runCatching {
-                ImageDecoder.decodeDrawable(ImageDecoder.createSource(ByteBuffer.wrap(bytes))) { decoder, info, _ ->
-                    var sample = 1
-                    while (maxOf(info.size.width, info.size.height) / sample > LONGEST_MOVING_SIDE) sample *= 2
-                    decoder.setTargetSampleSize(sample)
-                } as? AnimatedImageDrawable
-            }.getOrNull()
+            moving(bytes)
         }
     }
+
+    /** What plays the picture at [url], an animated PNG too. A still is shown as it is. */
+    suspend fun mover(url: String): Mover? {
+        val file = bytes(url) ?: return null
+        if (moves(file)) return withContext(Dispatchers.IO) { moving(file) }?.let(::Mover)
+        return withContext(Dispatchers.Default) { Apng.parse(file) }?.let(::Mover) ?: load(url)?.let(::Mover)
+    }
+
+    private fun moving(bytes: ByteArray) = runCatching {
+        ImageDecoder.decodeDrawable(ImageDecoder.createSource(ByteBuffer.wrap(bytes))) { decoder, info, _ ->
+            var sample = 1
+            while (maxOf(info.size.width, info.size.height) / sample > LONGEST_MOVING_SIDE) sample *= 2
+            decoder.setTargetSampleSize(sample)
+        } as? AnimatedImageDrawable
+    }.getOrNull()
 
     /** A video GIF, in the disk cache. */
     suspend fun clip(url: String): File? = withContext(Dispatchers.IO) {

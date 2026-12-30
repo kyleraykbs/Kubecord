@@ -75,6 +75,7 @@ private const val SOURCE = "https://github.com/kyleraykbs/Kubecord"
 enum class SettingsPage(val title: String, val about: String, val body: @Composable ColumnScope.(AppModel) -> Unit) {
     LOOK("Appearance", "Theme, colors, text size", { LookPage() }),
     CHAT("Chat", "GIFs, typing, time", { ChatPage() }),
+    NITRO("Nitro", "Profiles, avatars and names of people who have it", { NitroPage() }),
     NOTIFICATIONS("Notifications", "What makes a sound, running in the background", { NotificationsPage() }),
     LOG("Message Log", "Deleted and edited messages, and how long they are kept", { LogPage(it) }),
     VOICE("Voice and Video", "Microphone, output, camera and screen share quality", { VoicePage(it) }),

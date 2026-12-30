@@ -19,13 +19,20 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.painter.BitmapPainter
 import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.compose.LifecycleStartEffect
 import java.io.File
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 /** False when GIFs are off, here or for the whole phone. */
 @Composable
@@ -55,6 +62,49 @@ private class MovingPainter(val drawable: AnimatedImageDrawable) : Painter(), Dr
     }
 
     override fun unscheduleDrawable(who: Drawable, what: Runnable) = main.removeCallbacks(what, who)
+}
+
+/** Plays a moving picture from its start, as often as it is asked to. */
+class Mover private constructor(private val drawable: AnimatedImageDrawable?, private val png: Apng?, private val still: ImageBitmap?) {
+    constructor(drawable: AnimatedImageDrawable) : this(drawable, null, null)
+    constructor(png: Apng) : this(null, png, null)
+    constructor(still: ImageBitmap) : this(null, null, still)
+
+    private val painter = drawable?.let(::MovingPainter)
+    private val frames by lazy { png?.Player() }
+
+    /** For so long, or as long as it goes on; [show] gets what to draw. */
+    suspend fun play(millis: Long?, show: (Painter) -> Unit) {
+        if (millis == null) run(show) else withTimeoutOrNull(millis) { run(show) }
+    }
+
+    private suspend fun run(show: (Painter) -> Unit) {
+        if (drawable != null && painter != null) {
+            drawable.callback = painter
+            drawable.start()
+            show(painter)
+            try {
+                awaitCancellation()
+            } finally {
+                drawable.stop()
+                drawable.callback = null
+            }
+        }
+        if (still != null) {
+            show(BitmapPainter(still))
+            awaitCancellation()
+        }
+        val png = png ?: return
+        val player = frames ?: return
+        var round = 0
+        while (png.plays == 0 || round++ < png.plays) for (index in png.frames.indices) {
+            val began = System.nanoTime()
+            show(BitmapPainter(withContext(Dispatchers.Default) { player.draw(index) } ?: return))
+            delay((png.frames[index].millis - (System.nanoTime() - began) / 1_000_000).coerceAtLeast(1))
+        }
+        // Its last picture stays for as long as it is wanted.
+        awaitCancellation()
+    }
 }
 
 /** Plays the picture at [url] while it is on screen; null until it can, and

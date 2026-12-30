@@ -391,11 +391,18 @@ private fun DmList(model: AppModel) {
                     56,
                 ) {
                     Box {
-                        Face(dm.avatar, dm.name, Modifier.size(40.dp).clip(CircleShape))
+                        WornFace(dm.avatar, dm.name, dm.looks, Modifier.size(40.dp))
                         dm.status?.let { StatusDot(it, Modifier.align(Alignment.BottomEnd)) }
                     }
                     Column(Modifier.weight(1f)) {
-                        RowName(dm.name, dm.unread)
+                        Row(Modifier, Arrangement.spacedBy(6.dp), Alignment.CenterVertically) {
+                            PersonName(
+                                dm.name, dm.looks, Modifier.weight(1f, fill = false),
+                                if (dm.unread) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+                                if (dm.unread) FontWeight.SemiBold else FontWeight.Normal,
+                            )
+                            ServerTag(dm.looks)
+                        }
                         dm.people?.let {
                             Text(
                                 "$it members", style = MaterialTheme.typography.bodySmall,

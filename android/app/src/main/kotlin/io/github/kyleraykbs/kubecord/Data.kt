@@ -85,6 +85,7 @@ data class DmRow(
     val mentions: Int = 0,
     /** The other person; none for a group. */
     val user: String? = null,
+    val looks: Looks? = null,
     val pinned: Boolean = false,
     val muted: Boolean = false,
 )
@@ -214,6 +215,7 @@ data class MessageRow(
     val name: String,
     val color: Int? = null,
     val avatar: String,
+    val looks: Looks? = null,
     val bot: Boolean = false,
     val millis: Long = 0,
     val continued: Boolean = false,

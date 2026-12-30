@@ -85,6 +85,8 @@ class PeopleModel(
         private set
     var profile by mutableStateOf<Profile?>(null)
         private set
+    /** It shows how they are everywhere, not in the server it was opened in. */
+    var everywhere by mutableStateOf(false)
     var friends by mutableStateOf<Friends?>(null)
         private set
     var requests by mutableStateOf<List<MessageRequest>?>(null)
@@ -179,6 +181,7 @@ class PeopleModel(
 
     fun openProfile(user: String, server: String?, own: Boolean = false) {
         if (profile?.id != user) profile = null
+        everywhere = false
         sheet = Sheet.Person
         tell("openProfile", "user" to user, "server" to server, "own" to own)
         scope.launch { profile = read<Profile>("profile") }

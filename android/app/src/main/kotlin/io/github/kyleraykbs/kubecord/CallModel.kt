@@ -19,6 +19,7 @@ data class CallPerson(
     val id: String,
     val name: String,
     val avatar: String? = null,
+    val looks: Looks? = null,
     val me: Boolean = false,
     val muted: Boolean = false,
     val deafened: Boolean = false,
