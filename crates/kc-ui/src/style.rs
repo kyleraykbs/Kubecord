@@ -2227,6 +2227,7 @@ dialog.kc-profile sheet {
 
 .kc-recent-picture {
     border-radius: 8px;
+    background-color: alpha(currentColor, 0.08);
 }
 
 .kc-profile-row {

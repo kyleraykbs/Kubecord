@@ -2144,8 +2144,13 @@ impl Profile {
 
     fn recent_card(&self, card: &Recent) -> gtk::Box {
         const PICTURE: i32 = 48;
-        let picture = gtk::Image::from_icon_name("applications-games-symbolic");
-        picture.set_pixel_size(PICTURE);
+        // What it is, until (or unless) there is a picture.
+        let picture = gtk::Image::from_icon_name(card.badges.first().map_or("applications-games-symbolic", |badge| {
+            sign_icon(if badge.sign == Sign::Trophy { Sign::Game } else { badge.sign })
+        }));
+        picture.set_pixel_size(PICTURE / 2);
+        picture.set_size_request(PICTURE, PICTURE);
+        picture.set_valign(gtk::Align::Center);
         picture.set_overflow(gtk::Overflow::Hidden);
         picture.add_css_class("kc-recent-picture");
         let icon = || {
@@ -2153,7 +2158,13 @@ impl Profile {
             Some(cdn::app_icon(app, &crate::activities::app_icon(app)?, 128))
         };
         if let Some(address) = card.picture.clone().or_else(icon) {
-            self.app.images.set_image(&picture, &address);
+            let picture = picture.downgrade();
+            self.app.images.load(&address, move |texture| {
+                if let Some(picture) = picture.upgrade() {
+                    picture.set_pixel_size(PICTURE);
+                    picture.set_paintable(Some(texture));
+                }
+            });
         }
         let text = gtk::Box::new(gtk::Orientation::Vertical, 2);
         text.set_valign(gtk::Align::Center);
