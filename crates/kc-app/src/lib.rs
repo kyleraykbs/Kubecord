@@ -4,6 +4,7 @@
 
 pub mod account_watch;
 pub mod add_app;
+pub mod call_sounds;
 pub mod captcha;
 pub mod channel_settings;
 pub mod code;
@@ -16,6 +17,7 @@ pub mod emoji_usage;
 pub mod focus;
 pub mod forms;
 pub mod forward;
+pub mod gif_search;
 pub mod greeting;
 pub mod group_dm;
 pub mod inbox;
@@ -45,7 +47,6 @@ pub mod session;
 pub mod share;
 pub mod shop;
 pub mod slash;
-pub mod call_sounds;
 pub mod sound_packs;
 pub mod threads;
 pub mod volumes;

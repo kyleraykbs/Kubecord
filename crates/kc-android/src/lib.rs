@@ -10,6 +10,7 @@ pub mod app;
 pub mod notify;
 pub mod people;
 pub mod looks;
+mod words;
 mod updates;
 pub mod view;
 

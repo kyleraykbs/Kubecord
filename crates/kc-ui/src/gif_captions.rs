@@ -393,17 +393,8 @@ fn grey(frame: &Still) -> Vec<u8> {
         .collect()
 }
 
-/// The words in what was read. A picture without any gives stray letters and
-/// signs: only what is in the dictionary counts, and short words only beside
-/// longer ones.
 fn words_in(text: &str) -> Vec<String> {
-    let words: Vec<String> = text
-        .split(|c: char| !c.is_alphanumeric() && c != '\'' && c != '’')
-        .map(|word| word.trim_matches(['\'', '’']).to_lowercase().replace('’', "'"))
-        .filter(|word| word.chars().count() >= 2 && word.chars().all(|c| c.is_alphabetic() || c == '\''))
-        .filter(|word| crate::spelling::is_known(word))
-        .collect();
-    if words.iter().any(|word| word.chars().count() >= 4) { words } else { Vec::new() }
+    crate::gif_search::caption_words(text, crate::spelling::is_known)
 }
 
 #[cfg(test)]

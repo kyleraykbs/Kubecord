@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -24,6 +25,8 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
@@ -38,6 +41,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -45,12 +49,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 /** Emoji, GIFs and stickers to write with. An emoji goes in the text, the
  * others are sent at once (so not [sending] while a message is edited). */
@@ -110,19 +116,47 @@ private fun GifGrid(model: AppModel, close: () -> Unit) {
     Box(Modifier.padding(horizontal = 16.dp)) {
         FilterChip(starred, { starred = !starred }, { Text("Favorites") }, leadingIcon = { Icon(painterResource(R.drawable.star), null, Modifier.size(18.dp)) })
     }
-    val words = search.trim().lowercase().split(' ').filter { it.isNotEmpty() }
-    val shown = if (starred) talk.favorites?.filter { gif -> words.all { it in gif.url.lowercase() } } else answer?.getOrNull()
+    val context = LocalContext.current
+    val favorites = talk.favorites
+    if (starred && favorites != null) {
+        // While they are open those further down are read too.
+        LaunchedEffect(favorites, Prefs.captionsPaused) { Captions.run(context, talk) }
+        CaptionProgress()
+    }
+    var naming by remember { mutableStateOf<Pair<Gif, String>?>(null) }
+    var named by remember { mutableIntStateOf(0) }
+    val scope = rememberCoroutineScope()
+    val found by produceState<List<Gif>?>(null, search, favorites, Captions.read, named) {
+        value = if (search.isBlank()) favorites else favorites?.let { talk.searchFavorites(search.trim()) }
+    }
+    naming?.let { (gif, words) ->
+        AskText("What Would You Call It?", words, "Words to find it by", "Save", close = { naming = null }) {
+            scope.launch {
+                talk.nameGif(gif, it)
+                named++
+            }
+        }
+    }
+    val shown = if (starred) found ?: favorites else answer?.getOrNull()
     val failed = answer?.exceptionOrNull()
     when {
         !starred && failed != null -> Note("Could not load GIFs: ${failed.message}")
         shown == null -> Note(null)
-        shown.isEmpty() -> Note(if (starred && words.isEmpty()) "Star a GIF to keep it here" else "No GIFs found")
+        shown.isEmpty() -> Note(
+            when {
+                !starred -> "No GIFs found"
+                search.isBlank() -> "Star a GIF to keep it here"
+                Captions.left.first == 0 -> "No favorite matches.\nHold one to give it words of your own."
+                Prefs.captionsPaused -> "Nothing among those read so far.\nReading captions is paused."
+                else -> "Nothing yet. Captions are still being read:\nwhat matches shows up here."
+            },
+        )
         else -> LazyVerticalStaggeredGrid(
             StaggeredGridCells.Adaptive(150.dp), Modifier.fillMaxSize(), contentPadding = PaddingValues(12.dp),
             verticalItemSpacing = 6.dp, horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             items(shown.distinctBy { it.url + it.src }, { it.url + it.src }) { gif ->
-                GifTile(gif, talk.isFavorite(gif), { talk.favorite(gif, it) }) {
+                GifTile(gif, talk.isFavorite(gif), { talk.favorite(gif, it, if (starred) "" else search.trim()) }, if (starred) ({ scope.launch { naming = gif to talk.gifWords(gif) }; Unit }) else null) {
                     talk.sendGif(gif, search.trim(), starred)
                     close()
                 }
@@ -131,11 +165,29 @@ private fun GifGrid(model: AppModel, close: () -> Unit) {
     }
 }
 
+/** How far reading the captions has come, while some are left. */
 @Composable
-private fun GifTile(gif: Gif, starred: Boolean, star: (Boolean) -> Unit, send: () -> Unit) {
+private fun CaptionProgress() {
+    val (left, all) = Captions.left
+    if (left == 0) return
+    val paused = Prefs.captionsPaused
+    Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 8.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
+        Text(
+            "${if (paused) "Paused" else "Captions"}: ${all - left} of $all", style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        LinearProgressIndicator({ (all - left) / all.toFloat() }, Modifier.weight(1f), trackColor = MaterialTheme.colorScheme.surfaceContainerHighest)
+        IconButton({ Prefs.captionsPaused = !paused }) {
+            Icon(painterResource(if (paused) R.drawable.play else R.drawable.pause), if (paused) "Resume Reading Captions" else "Pause Reading Captions", Modifier.size(20.dp))
+        }
+    }
+}
+
+@Composable
+private fun GifTile(gif: Gif, starred: Boolean, star: (Boolean) -> Unit, hold: (() -> Unit)?, send: () -> Unit) {
     val shape = if (gif.width > 0 && gif.height > 0) (gif.width.toFloat() / gif.height).coerceIn(0.4f, 3f) else 1.5f
     Box(
-        Modifier.fillMaxWidth().aspectRatio(shape).semantics { contentDescription = "GIF" }.pressable(onClick = send).clip(RoundedCornerShape(10.dp))
+        Modifier.fillMaxWidth().aspectRatio(shape).semantics { contentDescription = "GIF" }.pressable(onLongClick = hold, onClick = send).clip(RoundedCornerShape(10.dp))
             .background(MaterialTheme.colorScheme.surfaceContainerHighest),
     ) {
         val moves = rememberMotionAllowed()

@@ -26,6 +26,8 @@ object Prefs {
     var textSize by Kept("text-size", 1f, { key, default -> getFloat(key, default) }, { key, value -> putFloat(key, value) })
     var clock by choice("clock", Clock.SYSTEM)
     var playGifs by switch("play-gifs", true)
+    /** Whether the writing in favourite GIFs is left unread. */
+    var captionsPaused by switch("gif-captions-paused", false)
     /** Whether others see that you are typing. */
     var showTyping by switch("show-typing", true)
     /** Channels not picked in Browse Channels are listed too, and, locked,

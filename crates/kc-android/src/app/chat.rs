@@ -12,7 +12,7 @@ use kc_app::compose::{self, COMPLETIONS, Completion, MEMBER_SEARCH_PAUSE, MESSAG
 use kc_app::session::{self, AccountId, Session};
 use kc_app::share::{ExportOptions, Selection};
 use kc_app::slash::{self, BUILTINS, Line};
-use kc_app::{emoji_usage, forms, forward, link_tracking, pages, polls, search};
+use kc_app::{emoji_usage, forms, forward, gif_search, link_tracking, pages, polls, search};
 use kc_core::Snowflake;
 use kc_http::commands::context;
 use kc_http::search::{Has, Scope, Sort, Tab};
@@ -65,7 +65,25 @@ pub(super) enum Request {
     /// The GIF picker was opened.
     GifsOpened,
     SendGif { channel: Snowflake, gif: Gif, query: String, favorite: bool },
-    FavoriteGif { gif: Gif, favorite: bool },
+    /// `query`: what was searched for when it was starred.
+    FavoriteGif {
+        gif: Gif,
+        favorite: bool,
+        #[serde(default)]
+        query: String,
+    },
+    /// The favourites that answer `query`, best first: by their links, words
+    /// of your own, what they were found by and what they say.
+    SearchFavorites { query: String },
+    /// Your own words for a favourite.
+    GifWords { gif: Gif },
+    NameGif { gif: Gif, words: String },
+    /// The next favourite whose writing was not read yet, and how many are left.
+    UnreadGif,
+    /// What was read in each picture of it; none when it cannot be read.
+    GifRead { gif: Gif, texts: Option<Vec<String>> },
+    CaptionsRead,
+    ClearCaptions,
     /// The stickers known here so far.
     Stickers,
     SendSticker { channel: Snowflake, sticker: Snowflake, reply_to: Option<Snowflake>, mention: bool },
@@ -237,7 +255,9 @@ pub(super) struct Talk {
     member_search: u64,
 
     packs: Option<Arc<Vec<StickerPack>>>,
-    favorites: Option<Vec<Gif>>,
+    pub(super) favorites: Option<Vec<Gif>>,
+    /// Those whose writing could not be read since the start.
+    unreadable: HashSet<String>,
     asked_gif_categories: bool,
     asked_top_emojis: HashSet<Snowflake>,
     pub(super) lookups: super::cards::Lookups,
@@ -324,7 +344,37 @@ impl Shared {
                 }
             }
             Request::SendGif { channel, gif, query, favorite } => self.send_gif(channel, gif, query, favorite),
-            Request::FavoriteGif { gif, favorite } => self.set_favorite_gif(gif, favorite),
+            Request::FavoriteGif { gif, favorite, query } => {
+                if favorite && !gif.id.is_empty() {
+                    gif_search::found_by(&gif, &query);
+                }
+                self.set_favorite_gif(gif, favorite);
+            }
+            Request::SearchFavorites { query } => {
+                let favorites = self.lock().talk.favorites.clone().unwrap_or_default();
+                return to_json(gif_search::search(&query, &favorites));
+            }
+            Request::GifWords { gif } => return json!(gif_search::known(&gif).words),
+            Request::NameGif { gif, words } => gif_search::set_words(&gif, &words),
+            Request::UnreadGif => {
+                let inner = self.lock();
+                let favorites = inner.talk.favorites.as_deref().unwrap_or_default();
+                let unread = |gif: &&Gif| gif_search::unread(gif) && !inner.talk.unreadable.contains(&gif_search::key(gif));
+                let next = favorites.iter().find(unread);
+                return json!({"gif": next.map(to_json), "left": favorites.iter().filter(unread).count(), "all": favorites.len()});
+            }
+            Request::GifRead { gif, texts } => match texts {
+                Some(texts) => gif_search::set_caption(&gif, crate::words::caption(&texts)),
+                // Tried again after the next start.
+                None => {
+                    self.lock().talk.unreadable.insert(gif_search::key(&gif));
+                }
+            },
+            Request::CaptionsRead => return json!(gif_search::captions_read()),
+            Request::ClearCaptions => {
+                self.lock().talk.unreadable.clear();
+                gif_search::clear_captions();
+            }
             Request::Stickers => return self.stickers(),
             Request::SendSticker { channel, sticker, reply_to, mention } => {
                 let guild_id = self.guild_of_channel(channel);
@@ -1332,6 +1382,11 @@ impl Shared {
     }
 
     fn send_gif(self: &Arc<Self>, channel: Snowflake, gif: Gif, query: String, favorite: bool) {
+        let starred = self.lock().talk.favorites.iter().flatten().any(|known| known.url == gif.url || (!gif.src.is_empty() && known.src == gif.src));
+        if starred {
+            gif_search::sent(&gif);
+            gif_search::found_by(&gif, &query);
+        }
         // A trending or searched GIF is reported as picked just before it is
         // sent, as the web client does.
         if !favorite && !gif.id.is_empty() {

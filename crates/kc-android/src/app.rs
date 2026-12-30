@@ -49,6 +49,8 @@ mod admin_tests;
 #[cfg(test)]
 mod people_tests;
 #[cfg(test)]
+mod gif_tests;
+#[cfg(test)]
 mod card_tests;
 #[cfg(test)]
 mod share_tests;

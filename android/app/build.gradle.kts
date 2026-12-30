@@ -1,3 +1,4 @@
+import java.security.MessageDigest
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
 plugins {
@@ -10,6 +11,7 @@ plugins {
 val repository = rootDir.parentFile
 // One version for every Kubecord: the workspace's.
 val version = Regex("""(?m)^version = "([^"]+)"""").find(repository.resolve("Cargo.toml").readText())!!.groupValues[1]
+val TESSERACT = "com.github.adaptech-cz.Tesseract4Android:tesseract4android:4.8.0"
 val rustTarget = "aarch64-linux-android"
 val rustOut = layout.buildDirectory.dir("rust")
 
@@ -46,6 +48,27 @@ val buildRust by tasks.registering {
             check(!library.readBytes().toString(Charsets.ISO_8859_1).contains("$home/")) { "${library.name} names folders of this PC" }
             library.copyTo(libraries.resolve(library.name), overwrite = true).setWritable(true)
         }
+    }
+}
+
+fun sha256(file: File) = MessageDigest.getInstance("SHA-256").digest(file.readBytes()).joinToString("") { byte -> "%02x".format(byte) }
+
+// What Tesseract knows of English letters (the small "fast" set), and that
+// Tesseract itself is the one that was looked at.
+val ocrData = layout.buildDirectory.dir("ocr")
+val tesseract by configurations.creating { isTransitive = false }
+val fetchOcrData by tasks.registering {
+    outputs.dir(ocrData)
+    val library: FileCollection = tesseract
+    inputs.files(library)
+    doLast {
+        check(sha256(library.singleFile) == "5bcff63c12baf46bfad9776292c93df62421cec3fe52eb62f03202f49bda8c34") { "Another Tesseract than expected" }
+        val file = ocrData.get().file("eng.traineddata").asFile
+        val expected = "7d4322bd2a7749724879683fc3912cb542f19906c83bcc1a52132556427170b2"
+        if (file.exists() && sha256(file) == expected) return@doLast
+        file.parentFile.mkdirs()
+        uri("https://github.com/tesseract-ocr/tessdata_fast/raw/4.1.0/eng.traineddata").toURL().openStream().use { from -> file.outputStream().use { from.copyTo(it) } }
+        check(sha256(file) == expected) { "The letters' data is not what it was" }
     }
 }
 
@@ -97,6 +120,7 @@ android {
     }
     testBuildType = "calltest"
     sourceSets["main"].jniLibs.srcDir(rustOut)
+    sourceSets["main"].assets.srcDir(ocrData)
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
@@ -109,7 +133,7 @@ android {
 
 kotlin { compilerOptions { jvmTarget = JvmTarget.JVM_17 } }
 
-tasks.named("preBuild") { dependsOn(buildRust) }
+tasks.named("preBuild") { dependsOn(buildRust, fetchOcrData) }
 
 dependencies {
     implementation(platform("androidx.compose:compose-bom:2025.12.00"))
@@ -122,6 +146,9 @@ dependencies {
     // Discord's own stickers are Lottie drawings.
     implementation("com.airbnb.android:lottie-compose:6.6.7")
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.9.0")
+    // Reads the captions of favourite GIFs, on the phone alone.
+    implementation(TESSERACT)
+    tesseract("$TESSERACT@aar")
 
     // The screens, drawn on the PC (src/test).
     testImplementation("junit:junit:4.13.2")

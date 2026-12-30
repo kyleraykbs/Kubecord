@@ -74,7 +74,7 @@ private const val SOURCE = "https://github.com/kyleraykbs/Kubecord"
 /** The pages of Settings: a new one is an entry here. */
 enum class SettingsPage(val title: String, val about: String, val body: @Composable ColumnScope.(AppModel) -> Unit) {
     LOOK("Appearance", "Theme, colors, text size", { LookPage() }),
-    CHAT("Chat", "GIFs, typing, time", { ChatPage() }),
+    CHAT("Chat", "GIFs, typing, time", { ChatPage(it) }),
     NITRO("Nitro", "Profiles, avatars and names of people who have it", { NitroPage() }),
     NOTIFICATIONS("Notifications", "What makes a sound, running in the background", { NotificationsPage() }),
     LOG("Message Log", "Deleted and edited messages, and how long they are kept", { LogPage(it) }),
@@ -171,10 +171,27 @@ private fun LookPage() {
 }
 
 @Composable
-private fun ChatPage() {
+private fun ChatPage(model: AppModel) {
     SwitchRow("Play GIFs", "Off: they play when you open them", Prefs.playGifs) { Prefs.playGifs = it }
     SwitchRow("Show When You're Typing", null, Prefs.showTyping) { Prefs.showTyping = it }
     SwitchRow("Remove Trackers from Links", "Parts of a link that only follow who opened it, in what you send", Prefs.cleanLinks) { Prefs.cleanLinks = it }
+    Heading("GIF Search")
+    SwitchRow(
+        "Read Captions in Favorite GIFs",
+        "So that searching your favorites finds what a GIF says. Each is read once, on this phone, while your favorites are open",
+        !Prefs.captionsPaused,
+    ) { Prefs.captionsPaused = !it }
+    val scope = rememberCoroutineScope()
+    var read by remember { mutableIntStateOf(0) }
+    LaunchedEffect(Unit) { read = model.talk.captionsRead() }
+    SettingsRow("Captions Read", "$read ${if (read == 1) "GIF" else "GIFs"}. Once cleared they are read again. Words you gave a GIF yourself stay") {
+        TextButton({
+            scope.launch {
+                model.talk.clearCaptions()
+                read = model.talk.captionsRead()
+            }
+        }, enabled = read > 0) { Text("Clear") }
+    }
     Heading("Time")
     Options(Prefs.Clock.entries, Prefs.clock, { it.label }) { Prefs.clock = it }
 }

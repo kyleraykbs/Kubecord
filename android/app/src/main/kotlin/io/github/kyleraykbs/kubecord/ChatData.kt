@@ -103,6 +103,10 @@ data class Gif(
     val video: Boolean = false,
 )
 
+/** The next favourite whose writing is not read, and how many are [left]. */
+@Serializable
+data class UnreadGif(val gif: Gif? = null, val left: Int = 0, val all: Int = 0)
+
 @Immutable @Serializable
 data class StickerGroup(val name: String, val stickers: List<StickerChoice>)
 

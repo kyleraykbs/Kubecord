@@ -10,6 +10,7 @@ import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.serializer
@@ -153,10 +154,31 @@ class ChatModel(
 
     fun isFavorite(gif: Gif) = favorites.orEmpty().any { it.url == gif.url || gif.src.isNotEmpty() && it.src == gif.src }
 
-    fun favorite(gif: Gif, on: Boolean) {
+    /** [query] is what was searched for. */
+    fun favorite(gif: Gif, on: Boolean, query: String = "") {
         favorites = if (on) listOf(gif) + favorites.orEmpty()
         else favorites.orEmpty().filterNot { it.url == gif.url || gif.src.isNotEmpty() && it.src == gif.src }
-        tell("favoriteGif", "gif" to gif.toJson(), "favorite" to on)
+        tell("favoriteGif", "gif" to gif.toJson(), "favorite" to on, "query" to query)
+    }
+
+    /** The favourites that answer [query], the best first. */
+    suspend fun searchFavorites(query: String): List<Gif> = read<List<Gif>>("searchFavorites", "query" to query).orEmpty()
+    suspend fun gifWords(gif: Gif): String = read<String>("gifWords", "gif" to gif.toJson()).orEmpty()
+    suspend fun nameGif(gif: Gif, words: String) {
+        withContext(order) { bridge.ask("nameGif", "gif" to gif.toJson(), "words" to words) }
+    }
+
+    suspend fun unreadGif() = read<UnreadGif>("unreadGif") ?: UnreadGif()
+
+    /** Off the main thread; [texts] is none when it cannot be read. */
+    suspend fun gifRead(gif: Gif, texts: List<String>?) {
+        // The list of words is gone through: not in the way of other requests.
+        withContext(Dispatchers.IO) { bridge.ask("gifRead", "gif" to gif.toJson(), "texts" to texts?.let(::JSONArray)) }
+    }
+
+    suspend fun captionsRead(): Int = read<Int>("captionsRead") ?: 0
+    suspend fun clearCaptions() {
+        withContext(order) { bridge.ask("clearCaptions") }
     }
 
     fun sendGif(gif: Gif, query: String, favorite: Boolean) =

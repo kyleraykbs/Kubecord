@@ -2249,6 +2249,7 @@ version = "3.0.0"
 dependencies = [
  "async-channel",
  "emojis",
+ "flate2",
  "jni",
  "kc-app",
  "kc-audio",
