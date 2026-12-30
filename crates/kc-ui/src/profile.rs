@@ -4,6 +4,7 @@
 //! and the global one.
 
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::rc::Rc;
 
 use gtk::glib;
@@ -14,6 +15,7 @@ use serde_json::Value;
 
 use kc_core::Snowflake;
 use kc_http::cdn;
+use kc_state::board::{GameInfo, Widget};
 use kc_state::recent::{Recent, Sign};
 use kc_state::{Relationship, permissions};
 
@@ -49,6 +51,11 @@ const STATUS_HEIGHT: i32 = 30;
 const STATUS_TOP: i32 = BANNER_HEIGHT - 8;
 /// The status wraps to at most this many lines before it is shortened.
 const STATUS_MAX_LINES: i32 = 6;
+
+thread_local! {
+    /// The games seen on a Board.
+    static GAMES: RefCell<HashMap<Snowflake, GameInfo>> = RefCell::new(HashMap::new());
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum View {
@@ -424,15 +431,22 @@ impl AppState {
         // Activity and mutuals; your own profile has no mutuals.
         let stack = adw::ViewStack::new();
         stack.set_vexpand(true);
+        // First, as in Discord's window; only for who has something on it.
+        let board = list_box();
+        let board_page = stack.add_titled(&scrolled(&board), Some("board"), "Board");
+        board_page.set_visible(false);
         let doing = gtk::Box::new(gtk::Orientation::Vertical, 8);
         doing.set_valign(gtk::Align::Start);
         if !activities.is_empty() {
-            doing.append(&activity_list(&activities));
+            let now = list_box();
+            doing.append(&now);
+            profile.show_cards("Current activity", activities.clone(), &now);
         }
         let lately = list_box();
         lately.append(&crate::widgets::list_loader());
         doing.append(&lately);
         stack.add_titled(&scrolled(&doing), Some("activity"), "Activity");
+        stack.set_visible_child_name("activity");
         let friends = list_box();
         let servers = list_box();
         if !is_me {
@@ -464,7 +478,23 @@ impl AppState {
         let side = gtk::Box::new(gtk::Orientation::Vertical, 10);
         side.set_hexpand(true);
         side.set_margin_bottom(BETWEEN);
-        side.append(&switcher);
+        // More tabs than there is room for can be scrolled to, by wheel too.
+        let tabs = gtk::ScrolledWindow::new();
+        tabs.set_policy(gtk::PolicyType::External, gtk::PolicyType::Never);
+        let port = gtk::Viewport::new(None::<&gtk::Adjustment>, None::<&gtk::Adjustment>);
+        port.set_hscroll_policy(gtk::ScrollablePolicy::Natural);
+        port.set_scroll_to_focus(true);
+        port.set_child(Some(&switcher));
+        tabs.set_child(Some(&port));
+        let wheel = gtk::EventControllerScroll::new(gtk::EventControllerScrollFlags::VERTICAL);
+        wheel.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let along = tabs.hadjustment();
+        wheel.connect_scroll(move |_, _, by| {
+            along.set_value(along.value() + 40.0 * by);
+            glib::Propagation::Stop
+        });
+        tabs.add_controller(wheel);
+        side.append(&tabs);
         side.append(&stack);
 
         let body = gtk::Box::new(gtk::Orientation::Horizontal, BETWEEN);
@@ -522,6 +552,16 @@ impl AppState {
                     return;
                 };
                 profile.apply_profile(data);
+                let widgets = kc_state::board::widgets(data);
+                if !widgets.is_empty() {
+                    profile.show_board(widgets, &board);
+                    board_page.set_visible(true);
+                    // It is the first tab: opened with, unless they have
+                    // gone to another one by now.
+                    if stack.visible_child_name().is_some_and(|name| name == "activity") {
+                        stack.set_visible_child_name("board");
+                    }
+                }
                 if !is_me {
                     profile.fill_mutuals(data, &stack, &friends, &servers);
                 }
@@ -738,43 +778,13 @@ impl AppState {
         })
     }
 
-    /// The custom status and activities, as (heading, details) pairs.
-    fn profile_activities(&self, user_id: Snowflake) -> Vec<(String, String)> {
-        let Some((_, _, store)) = self.active() else {
-            return Vec::new();
-        };
-        store.read(|state| {
-            let Some(presence) = state.presence(user_id) else {
-                return Vec::new();
-            };
-            let mut out = Vec::new();
-            if let Some(custom) = presence.custom_status() {
-                out.push(("Custom Status".to_owned(), custom));
-            }
-            for activity in &presence.activities {
-                let kind = activity["type"].as_u64().unwrap_or(0);
-                if kind == 4 {
-                    continue;
-                }
-                let Some(name) = activity["name"].as_str() else {
-                    continue;
-                };
-                let verb = match kind {
-                    1 => "Streaming",
-                    2 => "Listening to",
-                    3 => "Watching",
-                    5 => "Competing in",
-                    _ => "Playing",
-                };
-                let details = [activity["details"].as_str(), activity["state"].as_str()]
-                    .into_iter()
-                    .flatten()
-                    .collect::<Vec<_>>()
-                    .join("\n");
-                out.push((format!("{verb} {name}"), details));
-            }
-            out
-        })
+    /// What they do right now, as cards.
+    fn profile_activities(&self, user_id: Snowflake) -> Vec<Recent> {
+        self.active()
+            .and_then(|(_, _, store)| {
+                store.read(|state| state.presence(user_id).map(|presence| kc_state::recent::doing(&presence.activities)))
+            })
+            .unwrap_or_default()
     }
 }
 
@@ -2115,6 +2125,114 @@ impl Profile {
         groups.len()
     }
 
+    /// The Board: first the games' places, then their names and covers.
+    fn show_board(self: &Rc<Self>, widgets: Vec<Widget>, list: &gtk::Box) {
+        clear_box(list);
+        list.append(&crate::widgets::list_loader());
+        let mut unknown: Vec<Snowflake> = GAMES.with_borrow(|games| {
+            widgets.iter().flat_map(|widget| &widget.games).map(|game| game.id).filter(|id| !games.contains_key(id)).collect()
+        });
+        let mut seen = std::collections::HashSet::new();
+        unknown.retain(|id| seen.insert(*id));
+        let (weak, list) = (Rc::downgrade(self), list.clone());
+        let fill = move || {
+            let Some(profile) = weak.upgrade() else { return };
+            clear_box(&list);
+            for widget in &widgets {
+                list.append(&heading(widget.kind.title()));
+                list.append(&profile.board_widget(widget));
+            }
+        };
+        let Some((_, http, _)) = self.app.active().filter(|_| !unknown.is_empty()) else {
+            return fill();
+        };
+        spawn_local(&self.app, async move { http.games(&unknown).await }, move |_, result| {
+            if let Ok(answer) = result {
+                GAMES.with_borrow_mut(|games| games.extend(kc_state::board::games(&answer).into_iter().map(|game| (game.id, game))));
+            }
+            fill();
+        });
+    }
+
+    fn board_widget(&self, widget: &Widget) -> gtk::Widget {
+        let known = |id: Snowflake| GAMES.with_borrow(|games| games.get(&id).cloned());
+        if !widget.kind.in_lines() {
+            let covers = adw::WrapBox::new();
+            covers.set_child_spacing(8);
+            covers.set_line_spacing(8);
+            for game in &widget.games {
+                covers.append(&self.cover(known(game.id).as_ref(), 92));
+            }
+            return covers.upcast();
+        }
+        let lines = gtk::Box::new(gtk::Orientation::Vertical, 4);
+        for game in &widget.games {
+            let info = known(game.id);
+            let text = gtk::Box::new(gtk::Orientation::Vertical, 6);
+            text.set_valign(gtk::Align::Center);
+            text.set_hexpand(true);
+            text.append(&wrapped(info.as_ref().map_or("Unknown game", |info| &info.name), &["heading"]));
+            if let Some(comment) = &game.comment {
+                text.append(&wrapped(comment, &[]));
+            }
+            if !game.tags.is_empty() {
+                let tags = adw::WrapBox::new();
+                tags.set_child_spacing(6);
+                tags.set_line_spacing(4);
+                for tag in &game.tags {
+                    let label = gtk::Label::new(Some(tag));
+                    label.add_css_class("caption");
+                    label.add_css_class("kc-board-tag");
+                    tags.append(&label);
+                }
+                text.append(&tags);
+            }
+            let line = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+            line.add_css_class("card");
+            line.add_css_class("kc-recent");
+            line.append(&self.cover(info.as_ref(), 66));
+            line.append(&text);
+            lines.append(&line);
+        }
+        lines.upcast()
+    }
+
+    /// A game's cover, `width` wide; its name where there is none.
+    fn cover(&self, info: Option<&GameInfo>, width: i32) -> gtk::Overlay {
+        let name = info.map_or("Unknown game", |info| &info.name);
+        let label = gtk::Label::new(Some(name));
+        label.set_wrap(true);
+        label.set_wrap_mode(gtk::pango::WrapMode::WordChar);
+        label.set_justify(gtk::Justification::Center);
+        label.set_lines(4);
+        label.set_ellipsize(gtk::pango::EllipsizeMode::End);
+        label.set_max_width_chars(1);
+        label.add_css_class("caption");
+        let cover = gtk::Overlay::new();
+        cover.set_child(Some(&label));
+        cover.set_size_request(width, width * 4 / 3);
+        cover.set_valign(gtk::Align::Center);
+        cover.set_overflow(gtk::Overflow::Hidden);
+        cover.add_css_class("kc-recent-picture");
+        cover.set_tooltip_text(Some(name));
+        let icon = || info.and_then(|info| Some(cdn::app_icon(info.id, info.icon.as_deref()?, 128)));
+        if let Some(address) = info.and_then(|info| info.cover.clone()).or_else(icon) {
+            let cover = cover.downgrade();
+            self.app.images.load(&address, move |texture| {
+                if let Some(cover) = cover.upgrade() {
+                    let picture = gtk::Picture::for_paintable(texture);
+                    picture.set_content_fit(gtk::ContentFit::Cover);
+                    picture.set_can_shrink(true);
+                    cover.add_overlay(&picture);
+                    if let Some(label) = cover.child() {
+                        label.set_opacity(0.0);
+                    }
+                }
+            });
+        }
+        cover
+    }
+
     /// The cards of what they did lately, once their pictures' addresses are
     /// known. `alone`: nothing stands above them.
     fn show_recent(self: &Rc<Self>, outbox: &Value, list: &gtk::Box, alone: bool) {
@@ -2130,12 +2248,17 @@ impl Profile {
             }
             return;
         }
+        self.show_cards("Recent activity", cards, list);
+    }
+
+    /// `cards` under `title` in `list`, once the icons' addresses are known.
+    fn show_cards(self: &Rc<Self>, title: &'static str, cards: Vec<Recent>, list: &gtk::Box) {
         let apps = cards.iter().filter(|card| card.picture.is_none()).filter_map(|card| card.application).collect();
         let (weak, list) = (Rc::downgrade(self), list.clone());
         self.app.with_app_info(apps, move || {
             let Some(profile) = weak.upgrade() else { return };
             clear_box(&list);
-            list.append(&heading("Recent activity"));
+            list.append(&heading(title));
             for card in &cards {
                 list.append(&profile.recent_card(card));
             }
@@ -2194,6 +2317,9 @@ impl Profile {
             let label = gtk::Label::new(Some(&badge.text));
             label.add_css_class("caption");
             shown.append(&label);
+            if let Some(since) = card.since {
+                shown.append(&clock(since));
+            }
             shown.add_css_class("dim-label");
             badges.append(&shown);
         }
@@ -2313,24 +2439,21 @@ fn on_text(label: &gtk::Label, x: f64, y: f64) -> bool {
         && (top - AROUND..=top + f64::from(text.height()) + AROUND).contains(&y)
 }
 
-fn activity_list(activities: &[(String, String)]) -> gtk::Box {
-    let list = list_box();
-    for (title, details) in activities {
-        let item = gtk::Box::new(gtk::Orientation::Vertical, 2);
-        item.add_css_class("card");
-        let inner = gtk::Box::new(gtk::Orientation::Vertical, 2);
-        inner.set_margin_top(10);
-        inner.set_margin_bottom(10);
-        inner.set_margin_start(12);
-        inner.set_margin_end(12);
-        inner.append(&wrapped(title, &["heading"]));
-        if !details.is_empty() {
-            inner.append(&wrapped(details, &["dim-label"]));
+/// For the demo: a Board with each kind of widget.
+pub(crate) fn made_up_board() -> Value {
+    let names = ["Risk of Rain 2", "Playrooms", "HELLDIVERS™ 2", "Island Beekeeper", "A Game With a Very Long Name Indeed", "Deadlock", "Chess"];
+    GAMES.with_borrow_mut(|games| {
+        for (id, name) in (1..).zip(names) {
+            let id = Snowflake::new(id);
+            games.insert(id, GameInfo { id, name: name.to_owned(), cover: None, icon: None });
         }
-        item.append(&inner);
-        list.append(&item);
-    }
-    list
+    });
+    let game = |id: u64, comment: Option<&str>, tags: &[&str]| serde_json::json!({"game_id": id.to_string(), "comment": comment, "tags": tags});
+    serde_json::json!([
+        {"id": "1", "data": {"type": "favorite_games", "games": [game(1, Some("A thousand hours and still not bored of it."), &["obsessed", "open_to_teach"])]}},
+        {"id": "2", "data": {"type": "current_games", "games": [game(2, None, &["learning_the_ropes"]), game(3, None, &[])]}},
+        {"id": "3", "data": {"type": "played_games", "games": (1..=7).map(|id| game(id, None, &[])).collect::<Vec<_>>()}}
+    ])
 }
 
 /// For the demo: one card of every sort.
@@ -2352,6 +2475,23 @@ pub(crate) fn made_up_outbox() -> Value {
             "media_assets_large_text": "Season 1, Episode 9"}},
         {"id": "1", "content_type": 3, "traits": [{"type": 2, "duration_seconds": 142000}], "extra": {"game_name": "Deadlock", "application_id": "1"}}
     ]})
+}
+
+/// How long it goes on for, counting while it can be seen.
+fn clock(since: u64) -> gtk::Label {
+    let text = move || kc_state::recent::running(since, kc_state::time::unix_millis_now());
+    let label = gtk::Label::new(Some(&text()));
+    label.add_css_class("caption");
+    label.add_css_class("numeric");
+    let weak = label.downgrade();
+    glib::timeout_add_seconds_local(1, move || {
+        let Some(label) = weak.upgrade() else { return glib::ControlFlow::Break };
+        if label.is_mapped() {
+            label.set_label(&text());
+        }
+        glib::ControlFlow::Continue
+    });
+    label
 }
 
 fn sign_icon(sign: Sign) -> &'static str {
@@ -2512,7 +2652,9 @@ mod tests {
         list.append(&words);
         let row = gtk::Button::with_label("Ada");
         list.append(&row);
-        let activity = activity_list(&[("Playing".to_owned(), "a game".to_owned())]);
+        let activity = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        activity.add_css_class("card");
+        activity.append(&wrapped("Playing a game", &["heading"]));
         list.append(&activity);
         let side = scrolled(&list);
         side.set_hexpand(true);

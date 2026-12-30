@@ -64,6 +64,66 @@ pub struct Recent {
     /// The address of its own picture: an album's cover, a series' poster.
     pub picture: Option<String>,
     pub badges: Vec<Badge>,
+    /// For what goes on now: since when, in Unix milliseconds.
+    pub since: Option<u64>,
+}
+
+/// What someone does right now, as cards: every activity of a presence but
+/// the custom status.
+pub fn doing(activities: &[Value]) -> Vec<Recent> {
+    activities
+        .iter()
+        .filter_map(|activity| {
+            let kind = activity["type"].as_u64().unwrap_or(0);
+            let name = text(&activity["name"])?;
+            let (details, state) = (text(&activity["details"]), text(&activity["state"]));
+            let application = id(&activity["application_id"]);
+            let picture = text(&activity["assets"]["large_image"]).and_then(|image| {
+                if let Some(external) = image.strip_prefix("mp:") {
+                    Some(format!("https://media.discordapp.net/{external}"))
+                } else if let Some(cover) = image.strip_prefix("spotify:") {
+                    Some(format!("https://i.scdn.co/image/{cover}"))
+                } else if image.bytes().all(|digit| digit.is_ascii_digit()) {
+                    Some(format!("https://cdn.discordapp.com/app-assets/{}/{image}.png?size=160", application?))
+                } else {
+                    None
+                }
+            });
+            let (title, lines, sign, verb) = match kind {
+                1 => (name, [details, state], Sign::Screen, "Streaming"),
+                // The song is what counts, then who sings it.
+                2 => (details.unwrap_or(name), [state, None], Sign::Music, "Listening"),
+                3 => (details.unwrap_or(name), [state, None], Sign::Screen, "Watching"),
+                4 => return None,
+                5 => (name, [details, state], Sign::Trophy, "Competing"),
+                _ => (name, [details, state], Sign::Game, "Playing"),
+            };
+            let verb = match kind {
+                2 | 3 if title != name => format!("{verb} {} {name}", if kind == 2 { "to" } else { "on" }),
+                _ => verb.to_owned(),
+            };
+            let lines: Vec<&str> = lines.into_iter().flatten().collect();
+            Some(Recent {
+                id: activity["id"].as_str().unwrap_or_default().to_owned(),
+                title: title.to_owned(),
+                subtitle: (!lines.is_empty()).then(|| lines.join("\n")),
+                application,
+                picture,
+                badges: vec![Badge { sign, text: verb }],
+                since: activity["timestamps"]["start"]
+                    .as_u64()
+                    .or_else(|| activity["timestamps"]["start"].as_str()?.parse().ok())
+                    .or_else(|| activity["created_at"].as_u64()),
+            })
+        })
+        .collect()
+}
+
+/// `1:02:03` from `since` to `now_ms`.
+pub fn running(since: u64, now_ms: u64) -> String {
+    let seconds = now_ms.saturating_sub(since) / 1000;
+    let (hours, minutes, seconds) = (seconds / 3600, seconds / 60 % 60, seconds % 60);
+    if hours > 0 { format!("{hours}:{minutes:02}:{seconds:02}") } else { format!("{minutes}:{seconds:02}") }
 }
 
 fn text(value: &Value) -> Option<&str> {
@@ -227,7 +287,7 @@ fn card(entry: &Value, activities: &[Value], now_ms: u64) -> Option<Recent> {
             badge(Sign::Marathon, format!("{hours}h Marathon"));
         }
     }
-    Some(Recent { id: entry["id"].as_str()?.to_owned(), title, subtitle, application, picture, badges })
+    Some(Recent { id: entry["id"].as_str()?.to_owned(), title, subtitle, application, picture, badges, since: None })
 }
 
 #[cfg(test)]
@@ -285,6 +345,24 @@ mod tests {
             "extra": {"entries": [{"media": {"title": "Song"}}]}}]});
         assert_eq!(recent(&song, &[], NOW).len(), 1);
         assert!(recent(&song, &[json!({"type": 2, "party": {"id": "spotify:1"}})], NOW).is_empty());
+    }
+
+    #[test]
+    fn what_goes_on_has_its_picture_and_its_time() {
+        let cards = doing(&[
+            json!({"type": 4, "name": "Custom Status", "state": "hi"}),
+            json!({"type": 0, "name": "Celeste", "application_id": "5", "details": "Chapter 7", "state": "B-Side",
+                "assets": {"large_image": "77"}, "timestamps": {"start": NOW - 3_723_000}}),
+            json!({"type": 2, "name": "Spotify", "details": "Song", "state": "Band", "assets": {"large_image": "spotify:abc"}}),
+            json!({"type": 0, "name": "Bare", "assets": {"large_image": "a-name"}}),
+        ]);
+        assert_eq!(cards.len(), 3);
+        assert_eq!((cards[0].title.as_str(), cards[0].subtitle.as_deref()), ("Celeste", Some("Chapter 7\nB-Side")));
+        assert_eq!(cards[0].picture.as_deref(), Some("https://cdn.discordapp.com/app-assets/5/77.png?size=160"));
+        assert_eq!(running(cards[0].since.unwrap(), NOW), "1:02:03");
+        assert_eq!((cards[1].title.as_str(), texts(&cards[1])), ("Song", vec!["Listening to Spotify"]));
+        assert_eq!(cards[1].picture.as_deref(), Some("https://i.scdn.co/image/abc"));
+        assert_eq!((cards[2].picture.as_deref(), cards[2].since), (None, None));
     }
 
     #[test]

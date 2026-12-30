@@ -2225,6 +2225,12 @@ dialog.kc-profile sheet {
     padding: 10px;
 }
 
+.kc-board-tag {
+    padding: 2px 8px;
+    border-radius: 6px;
+    background-color: alpha(currentColor, 0.1);
+}
+
 .kc-recent-picture {
     border-radius: 8px;
     background-color: alpha(currentColor, 0.08);

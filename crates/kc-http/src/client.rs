@@ -1705,6 +1705,19 @@ impl HttpClient {
             .await
     }
 
+    /// Names, icons and covers of games (read with `kc_state::board::games`),
+    /// up to 20 in one request, as the web client asks for those on a Board.
+    pub async fn games(&self, ids: &[Snowflake]) -> Result<Value> {
+        let mut all = Vec::new();
+        for some in ids.chunks(20) {
+            let query = some.iter().map(|id| format!("game_ids={id}")).collect::<Vec<_>>().join("&");
+            if let Value::Array(games) = self.request_json(Method::GET, &format!("/games?{query}"), None).await? {
+                all.extend(games);
+            }
+        }
+        Ok(Value::Array(all))
+    }
+
     /// A ticket the Activity's proxy accepts as this user, passed to its
     /// frame as `discord_proxy_ticket`.
     pub async fn activity_proxy_ticket(

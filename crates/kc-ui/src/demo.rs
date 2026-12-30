@@ -1868,7 +1868,11 @@ impl AppState {
                 store.apply(
                     "PRESENCE_UPDATE",
                     &json!({"user": {"id": "2"}, "guild_id": GUILD.to_string(), "status": "online",
-                            "activities": [], "client_status": {"mobile": "online", "web": "online"}}),
+                            "activities": if std::env::var_os("KUBECORD_DEMO_PLAYS").is_some() {
+                                json!([{"type": 0, "name": "Celeste", "details": "Chapter 7", "state": "B-Side", "id": "a",
+                                    "timestamps": {"start": kc_state::time::unix_millis_now() - 3_723_000}}])
+                            } else { json!([]) },
+                            "client_status": {"mobile": "online", "web": "online"}}),
                 );
                 let profile = json!({
                     "user": {"id": "2", "username": "ada", "global_name": "Ada"},
@@ -1880,6 +1884,8 @@ impl AppState {
                         {"type": "mastodon", "id": "3", "name": "@ada@example.social", "verified": false},
                         {"type": "xbox", "id": "4", "name": "Enchantress", "verified": true}
                     ],
+                    // `KUBECORD_DEMO_BOARD`: with a Board, which it opens on.
+                    "widgets": if std::env::var_os("KUBECORD_DEMO_BOARD").is_some() { crate::profile::made_up_board() } else { json!([]) },
                     "mutual_guilds": [], "mutual_friends": []
                 });
                 if let Some((_, http, _)) = self.active() {
