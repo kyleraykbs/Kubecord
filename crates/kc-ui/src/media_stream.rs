@@ -328,7 +328,7 @@ mod imp {
                             .property("volume", volume * boost)
                             .build()
                             .ok();
-                        let out = gst::ElementFactory::make("autoaudiosink").build().ok();
+                        let out = heard_on();
                         match (level, out) {
                             (Some(level), Some(out)) => link_chain(
                                 &pipeline,
@@ -576,6 +576,21 @@ pub struct SiteStream {
 thread_local! {
     /// How many streams there are.
     static LIVE: Cell<usize> = const { Cell::new(0) };
+}
+
+/// What a video is heard on.
+fn heard_on() -> Option<gst::Element> {
+    // Tests listen to nothing, at the usual pace.
+    if std::env::var_os("KUBECORD_TEST_SILENT").is_some() {
+        return gst::ElementFactory::make("fakesink").property("sync", true).build().ok();
+    }
+    // Without a sound card, or when it is taken away, the picture goes on: the
+    // video waited for the sound for ever.
+    #[cfg(windows)]
+    if let Ok(sink) = gst::ElementFactory::make("wasapi2sink").property("continue-on-error", true).build() {
+        return Some(sink);
+    }
+    gst::ElementFactory::make("autoaudiosink").build().ok()
 }
 
 /// How many videos have a player, playing or not.
