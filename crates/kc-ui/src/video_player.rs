@@ -534,7 +534,7 @@ impl AppState {
                 wait(600).await;
             }
             let _ = std::fs::remove_file(&file);
-            eprintln!("video-ends: done, {faults} faults");
+            eprintln!("video-ends: {faults} faults: {}", if faults == 0 { "PASS" } else { "FAULT" });
             app.window.close();
         });
     }
