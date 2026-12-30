@@ -226,3 +226,15 @@ fn one_page_is_loaded_ahead_of_scrolling() {
 fn dms_and_friends_are_found_by_name() {
     demo("name-search", 60, &[]);
 }
+
+/// What arrives in a chat in view is not announced as new.
+#[test]
+fn only_messages_out_of_sight_are_new() {
+    demo("new-seen", 60, &[]);
+}
+
+/// Text files open in the window: coloured, or as formatted Markdown.
+#[test]
+fn text_files_are_read_in_the_app() {
+    demo("text-viewer", 60, &[]);
+}

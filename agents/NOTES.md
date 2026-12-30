@@ -2480,3 +2480,8 @@ time tries again, or measures how long it really took.
 - `find.rs` has the matching and the box, `find_demo.rs` the check (demo `name-search`). They only sift what is loaded; nothing is asked of Discord.
 - The DM box lives in `DmList::search` for good and is put back when the list is built again whole (with the focus and the cursor), so typing survives any event. Opening a private chat empties both boxes (`end_searches`).
 - After the Windows library list changes, CMake caches in the Windows target folder name the old tools: delete `x86_64-pc-windows-gnullvm/release/build/*/out/build` where there is a `CMakeCache.txt`.
+
+## Text viewer, and what is new (2026-12-29)
+
+- `text_viewer.rs` (dialog, demo `text-viewer`) and `text_pieces.rs` (which files, decoding, colouring, Markdown by `pulldown-cmark`): a worker sends styled pieces over a bounded channel, the window puts in 3 ms of them a frame. Lines over 2,000 bytes are broken for GTK's sake; Copy gives the file whole. Pictures in Markdown are links: loading them would tell their host who reads it.
+- The blue bar is for what arrived out of sight only (`note_arrival`: `GtkWindow:suspended`), or was unread when the channel was opened. In view, focused or not, scrolled up or not, nothing is announced. Marking read has not changed (focused and at the bottom).

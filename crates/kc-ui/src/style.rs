@@ -1088,6 +1088,14 @@ popover.kc-autoscroll.background > contents {
     font-family: monospace;
     font-size: 0.95em;
 }
+/* The text viewer. */
+textview.kc-text-file, textview.kc-text-file text {
+    background: none;
+}
+textview.kc-text-file.kc-text-source {
+    font-family: monospace;
+    font-size: 0.95em;
+}
 .kc-code-language {
     font-size: 0.75em;
     font-weight: bold;

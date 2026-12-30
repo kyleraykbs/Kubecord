@@ -24,6 +24,8 @@ mod idle;
 mod file_picker;
 mod find;
 mod find_demo;
+mod text_pieces;
+mod text_viewer;
 mod forward;
 mod inbox;
 mod message_requests;

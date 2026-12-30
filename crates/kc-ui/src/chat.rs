@@ -1097,7 +1097,7 @@ impl AppState {
             return;
         }
 
-        // Answered: all before it was read. Else, unseen, it is new.
+        // Answered: all before it was read. Else, out of sight, it is new.
         let own = store.read(|state| {
             let messages = state.messages.get(&channel_id)?.messages();
             let at = messages.binary_search_by_key(&message_id, |message| message.id).ok()?;
@@ -1105,7 +1105,7 @@ impl AppState {
         });
         match own {
             Some(true) => self.forget_unread(),
-            Some(false) if !(self.window.is_active() && self.chat.borrow().at_bottom) => self.note_unread(channel_id),
+            Some(false) => self.note_arrival(channel_id, message_id),
             _ => {}
         }
 
@@ -3198,6 +3198,8 @@ impl AppState {
                 {
                     return Some(place);
                 }
+                // Never over the bar of what is new, which has buttons there.
+                let top = app.as_ref().map(|app| &app.new_messages.bar).filter(|bar| bar.is_visible()).map_or(0, |bar| bar.height());
                 let anchor = app.and_then(|app| app.hover.borrow().anchor.as_ref()?.upgrade());
                 let Some(bounds) = anchor.and_then(|anchor| anchor.compute_bounds(overlay)) else {
                     // The row went away (rebuilt or scrolled out): park it.
@@ -3207,7 +3209,7 @@ impl AppState {
                 let x = (bounds.x() + bounds.width()) as i32 - width - 20;
                 let y = bounds.y() as i32 - height / 2;
                 let max_y = (overlay.height() - height).max(0);
-                let place = gtk::gdk::Rectangle::new(x.max(0), y.clamp(0, max_y), width, height);
+                let place = gtk::gdk::Rectangle::new(x.max(0), y.clamp(top.min(max_y), max_y), width, height);
                 last.set(Some(place));
                 Some(place)
             });

@@ -2829,6 +2829,7 @@ impl AppState {
                 });
             }
             // The search boxes over the DMs and friends (`find_demo.rs`).
+            "text-viewer" => self.text_viewer_check(&store, GENERAL),
             "name-search" => self.name_search_check(&store),
             // `older-ahead`: a chat opened with its first page, then left
             // alone, then scrolled to its top by wheel. Older pages take
@@ -3232,6 +3233,79 @@ impl AppState {
                 self.voice_mute.set_active(true);
                 self.voice_screen.set_active(true);
                 self.voice_activities.set_state_flags(gtk::StateFlags::PRELIGHT, false);
+            }
+            // `new-seen`: messages arrive in a chat scrolled up and in view
+            // (nothing is new), then out of sight (those are). And the hover
+            // buttons keep off the bar.
+            "new-seen" => {
+                let general = Snowflake::new(GENERAL);
+                // Ids by the moment of the start, to be known again.
+                let first = id_at(60_000, 0);
+                let id = move |n: u64| first + (n << 22);
+                for n in 0..40 {
+                    store.apply("MESSAGE_CREATE", &message(id(n), 2 + n % 2, "Said before."));
+                }
+                store.write(|state| state.mark_read(general, Snowflake::new(id(39))));
+                if let Some(general) = channel(GENERAL) {
+                    self.open_channel(general);
+                }
+                let app = self.clone();
+                glib::spawn_future_local(async move {
+                    use crate::steady::{until, wait};
+                    let mut good = true;
+                    let mut check = |what: &str, right: bool| {
+                        eprintln!("new-seen: {}{what}", if right { "" } else { "FAULT: " });
+                        good &= right;
+                    };
+                    let bar = || app.new_messages.bar.is_visible();
+                    let last = || app.chat.borrow().rows.last().map(|row| row.id.get());
+                    let at = app.messages_scroll.vadjustment();
+                    check("nothing is new at first", until(|| last() == Some(id(39))).await && !bar());
+                    until(|| at.upper() > at.page_size() * 1.5).await;
+                    wait(500).await;
+                    at.set_value(at.value() - 400.0);
+                    check("scrolled up", until(|| !app.chat.borrow().at_bottom).await);
+                    for n in 0..2 {
+                        store.apply("MESSAGE_CREATE", &message(id(50 + n), 3, "In view."));
+                    }
+                    check("two arrive", until(|| last() == Some(id(51))).await);
+                    wait(300).await;
+                    check("in view: not new", !bar() && !app.has_unread_noted());
+                    if let Some(open) = store.read(|state| state.channels.get(&general).cloned()) {
+                        app.open_channel(open);
+                    }
+                    wait(300).await;
+                    check("nor when the chat is opened again", !bar());
+                    store.write(|state| state.mark_read(general, Snowflake::new(id(39))));
+                    app.new_messages.away.set(true);
+                    for n in 0..3 {
+                        store.apply("MESSAGE_CREATE", &message(id(60 + n), 2, "Out of sight."));
+                    }
+                    check("out of sight: new", until(bar).await);
+                    let text = app.new_messages.told();
+                    check("the three only", text.starts_with("3 new messages since"));
+                    app.new_messages.away.set(false);
+                    // The first message that shows, under the bar.
+                    let place = || app.toolbar.compute_bounds(&app.message_overlay);
+                    let clear = until(|| {
+                        let turn = {
+                            let chat = app.chat.borrow();
+                            chat.rows.iter().position(|row| {
+                                row.row.compute_bounds(&app.message_overlay).is_some_and(|bounds| bounds.y() + bounds.height() > 4.0)
+                            })
+                        };
+                        app.demo_hover(turn.unwrap_or_default());
+                        // Pushed down by it, to right below.
+                        bar() && place().is_some_and(|place| place.height() > 0.0 && (place.y() - app.new_messages.bar.height() as f32).abs() < 1.0)
+                    })
+                    .await;
+                    check("the hover buttons are below the bar", clear);
+                    if std::env::var_os("KUBECORD_SEEN_HOLD").is_some() {
+                        return;
+                    }
+                    eprintln!("new-seen: {}", if good { "PASS" } else { "FAIL" });
+                    std::process::exit(i32::from(!good));
+                });
             }
             // `new-jump`: the bar's button goes to the first of many.
             "new-jump" => {

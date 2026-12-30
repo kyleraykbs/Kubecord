@@ -90,6 +90,52 @@ pub(crate) fn syntax_for(language: &str) -> Option<&'static SyntaxReference> {
         })
 }
 
+/// The syntax of a file with a name of its own (`Makefile`).
+pub(crate) fn by_file_name(name: &str) -> Option<&'static SyntaxReference> {
+    SYNTAXES.find_syntax_by_extension(name).or_else(|| syntax_for(name))
+}
+
+/// The syntax a first line tells (`#!/bin/sh`).
+pub(crate) fn by_first_line(line: &str) -> Option<&'static SyntaxReference> {
+    SYNTAXES.find_syntax_by_first_line(line)
+}
+
+fn theme(dark: bool) -> &'static syntect::highlighting::Theme {
+    THEMES.get(if dark { EmbeddedThemeName::OneHalfDark } else { EmbeddedThemeName::OneHalfLight })
+}
+
+/// Colours a text line by line, however long it is (not on the main thread).
+pub(crate) struct Colours {
+    lines: HighlightLines<'static>,
+    usual: Option<syntect::highlighting::Color>,
+}
+
+/// A part of a line in one look; `color` only where it is not that of text.
+pub(crate) struct Part<'a> {
+    pub text: &'a str,
+    pub color: Option<(u8, u8, u8)>,
+    pub bold: bool,
+    pub italic: bool,
+}
+
+impl Colours {
+    pub(crate) fn new(syntax: &'static SyntaxReference, dark: bool) -> Self {
+        let theme = theme(dark);
+        Self { lines: HighlightLines::new(syntax, theme), usual: theme.settings.foreground }
+    }
+
+    pub(crate) fn line<'a>(&mut self, line: &'a str) -> Option<Vec<Part<'a>>> {
+        let parts = self.lines.highlight_line(line, &SYNTAXES).ok()?;
+        let part = |(style, text): (syntect::highlighting::Style, &'a str)| Part {
+            text,
+            color: (Some(style.foreground) != self.usual).then_some((style.foreground.r, style.foreground.g, style.foreground.b)),
+            bold: style.font_style.contains(FontStyle::BOLD),
+            italic: style.font_style.contains(FontStyle::ITALIC),
+        };
+        Some(parts.into_iter().map(part).collect())
+    }
+}
+
 /// `code` as Pango markup, highlighted for `language` in the dark or light
 /// theme; `None` when the language is unknown (or the code is huge).
 pub(crate) fn highlight(code: &str, language: &str, dark: bool) -> Option<String> {
@@ -97,12 +143,7 @@ pub(crate) fn highlight(code: &str, language: &str, dark: bool) -> Option<String
         return None;
     }
     let syntax = syntax_for(language)?;
-    let theme = THEMES.get(if dark {
-        EmbeddedThemeName::OneHalfDark
-    } else {
-        EmbeddedThemeName::OneHalfLight
-    });
-    let mut lines = HighlightLines::new(syntax, theme);
+    let mut lines = HighlightLines::new(syntax, theme(dark));
     let mut markup = String::with_capacity(code.len() * 2);
     for line in LinesWithEndings::from(code) {
         let regions = lines.highlight_line(line, &SYNTAXES).ok()?;

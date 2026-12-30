@@ -1050,6 +1050,29 @@ impl AppState {
         if let Some(label) = name.child().and_downcast::<gtk::Label>() {
             label.set_xalign(0.0);
         }
+        if crate::text_pieces::is_text(&attachment.filename, attachment.content_type.as_deref()) {
+            // Read here; the button beside it is for having the file.
+            name.set_tooltip_text(Some("Open"));
+            let app = Rc::downgrade(self);
+            let file = attachment.clone();
+            name.connect_activate_link(move |_| {
+                if let Some(app) = app.upgrade() {
+                    app.open_text_file(&file);
+                }
+                glib::Propagation::Stop
+            });
+            // Wherever the card is clicked, but on its buttons.
+            card.set_cursor_from_name(Some("pointer"));
+            let click = gtk::GestureClick::new();
+            let (app, file) = (Rc::downgrade(self), attachment.clone());
+            click.connect_released(move |click, _, _, _| {
+                click.set_state(gtk::EventSequenceState::Claimed);
+                if let Some(app) = app.upgrade() {
+                    app.open_text_file(&file);
+                }
+            });
+            card.add_controller(click);
+        }
         text.append(&name);
         let size = label(&format_size(attachment.size), &["caption", "dim-label"]);
         size.set_halign(gtk::Align::Start);

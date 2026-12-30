@@ -182,8 +182,12 @@ fn plain(text: &gtk::Widget) -> String {
 /// tells of the system's, which neither the user's theme nor one of ours
 /// changes: a hidden label in that colour does.)
 fn highlight() -> gdk::RGBA {
+    accent().with_alpha(0.40)
+}
+
+pub(crate) fn accent() -> gdk::RGBA {
     let own = COLOR.with_borrow(|label| label.as_ref().map(gtk::prelude::WidgetExt::color));
-    own.unwrap_or_else(|| libadwaita::StyleManager::default().accent_color_rgba()).with_alpha(0.40)
+    own.unwrap_or_else(|| libadwaita::StyleManager::default().accent_color_rgba())
 }
 
 /// The hidden label [`highlight`] looks at.

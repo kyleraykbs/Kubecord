@@ -4,7 +4,9 @@
 //!
 //! Opening a channel reads it at once, so what was unread is noted before
 //! that ([`AppState::note_unread`]), and again for what arrives while the
-//! window is in the background. Line and bar stay until the channel is left,
+//! window is out of sight ([`AppState::note_arrival`]): on another workspace,
+//! minimized. Whoever has the chat in view, focused or not, scrolled up or
+//! not, was there when it was written. Line and bar stay until the channel is left,
 //! marked read, or answered in.
 
 use std::cell::Cell;
@@ -39,6 +41,12 @@ impl Fresh {
         // A server's channel never opened: all of it, which says nothing.
         let after = read.or(private.then_some(Snowflake::new(0)))?;
         (after < until).then_some(Self { channel, after, until })
+    }
+
+    /// Without what was seen.
+    fn after(self, seen: Option<Snowflake>) -> Option<Self> {
+        let after = self.after.max(seen.unwrap_or(self.after));
+        (after < self.until).then_some(Self { after, ..self })
     }
 
     fn holds(&self, message: &Message, me: Option<Snowflake>) -> bool {
@@ -82,6 +90,10 @@ pub(crate) struct NewMessages {
     jump: gtk::Button,
     read: gtk::Button,
     fresh: Cell<Option<Fresh>>,
+    /// The newest message that arrived in a chat in view, and which chat.
+    witnessed: Cell<Option<(Snowflake, Snowflake)>>,
+    /// Demos: as if the window were out of sight.
+    pub away: Cell<bool>,
 }
 
 impl NewMessages {
@@ -113,12 +125,17 @@ impl NewMessages {
         bar.append(&text);
         bar.append(&jump);
         bar.append(&read);
-        Self { bar, text, jump, read, fresh: Cell::new(None) }
+        Self { bar, text, jump, read, fresh: Cell::new(None), witnessed: Cell::new(None), away: Cell::new(false) }
     }
 
     /// As a click on the button does (for the demo that checks it).
     pub(crate) fn click_jump(&self) {
         self.jump.emit_clicked();
+    }
+
+    /// What the bar says (for the demo that checks it).
+    pub(crate) fn told(&self) -> String {
+        self.text.child().and_downcast::<gtk::Label>().map(|words| words.label().into()).unwrap_or_default()
     }
 
     /// Whether the red line goes above `message`.
@@ -219,14 +236,33 @@ impl AppState {
         }
     }
 
-    /// Notes what is unread in `channel`, which is about to be read, or whose
-    /// messages arrive unseen. What was noted for another goes.
+    /// Someone else's `message` arrived in `channel`, the open one: it is new
+    /// unless the chat is in view.
+    pub(crate) fn note_arrival(self: &Rc<Self>, channel: Snowflake, message: Snowflake) {
+        if self.window.is_suspended() || self.new_messages.away.get() {
+            let witnessed = self.new_messages.witnessed.get().filter(|(of, _)| *of == channel);
+            self.note_unread_after(channel, witnessed.map(|(_, message)| message));
+        } else {
+            self.new_messages.witnessed.set(Some((channel, message)));
+        }
+    }
+
+    /// Notes what is unread in `channel`, which is about to be read. What was
+    /// noted for another goes.
     pub(crate) fn note_unread(self: &Rc<Self>, channel: Snowflake) {
+        // Opened again while it is open: seen, if not marked read yet.
+        let open = self.chat.borrow().channel == Some(channel);
+        let witnessed = self.new_messages.witnessed.get().filter(|(of, _)| open && *of == channel);
+        self.note_unread_after(channel, witnessed.map(|(_, message)| message));
+    }
+
+    /// Notes what is unread in `channel` after `seen`.
+    fn note_unread_after(self: &Rc<Self>, channel: Snowflake, seen: Option<Snowflake>) {
         if self.new_messages.fresh.get().is_some_and(|fresh| fresh.channel != channel) {
             self.forget_unread();
         }
         let known = self.new_messages.fresh.get();
-        let now = self.active().and_then(|(_, _, store)| store.read(|state| Fresh::of(state, channel)));
+        let now = self.active().and_then(|(_, _, store)| store.read(|state| Fresh::of(state, channel)?.after(seen)));
         if now == known || (now.is_none() && known.is_some()) {
             return;
         }
@@ -317,6 +353,15 @@ mod tests {
         assert!(!FRESH.starts_at(&all[2], None), "what is before it is not loaded yet");
         let never_read = Fresh { after: Snowflake::new(0), ..FRESH };
         assert!(!never_read.starts_at(&all[2], None), "it would jump away as older ones load");
+    }
+
+    #[test]
+    fn what_was_seen_is_not_new() {
+        let seen = |id: u64| FRESH.after(Some(Snowflake::new(id)));
+        assert_eq!(FRESH.after(None), Some(FRESH));
+        assert_eq!(seen(10), Some(FRESH), "read further than that already");
+        assert_eq!(seen(30), Some(Fresh { after: Snowflake::new(30), ..FRESH }));
+        assert_eq!(seen(40), None);
     }
 
     #[test]
