@@ -1,0 +1,46 @@
+# Puts the Flatpak's update site on GitHub Pages. The site is built, signed and
+# tested beforehand; this only copies it, on the maintainer's own computer:
+# a runner that is started for this one job, in a container that has the
+# finished site at /site, and that takes itself off afterwards.
+#
+# Never leave that runner on: the repository is public. Started by hand only,
+# with "try" to see whether a runner gets the job without publishing.
+name: Flatpak site
+
+on:
+  workflow_dispatch:
+    inputs:
+      try:
+        description: Only try the runner, publish nothing
+        type: boolean
+        default: true
+
+permissions: {}
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  try:
+    if: inputs.try
+    runs-on: [self-hosted, kubecord-site]
+    steps:
+      - run: ls -la /site
+
+  pages:
+    if: ${{ !inputs.try }}
+    runs-on: [self-hosted, kubecord-site]
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - run: test -s /site/repo/summary.sig && test -s /site/kubecord.flatpakrepo
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: /site
+      - id: deploy
+        uses: actions/deploy-pages@v4
