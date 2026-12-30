@@ -447,6 +447,8 @@ impl AppState {
         row.set_tooltip_text(Some(&subtitle));
 
         let avatar = self.images.avatar(40, &friend.name, Some(&friend.avatar));
+        let avatar = self.wear(&avatar, Some(&friend.avatar), self.decoration_of(None, friend.id), false);
+        crate::nitro::plays_over(&avatar, &row);
         if friend.kind == Relationship::FRIEND {
             row.add_prefix(&avatar_with_status(&avatar, &friend.status));
         } else {

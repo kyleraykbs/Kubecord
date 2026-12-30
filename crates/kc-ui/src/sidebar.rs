@@ -13,6 +13,7 @@ use kc_core::Snowflake;
 use kc_http::cdn;
 use kc_state::{Channel, ChannelType};
 
+use crate::name_extras::NameLook;
 use crate::session::{AccountId, Command};
 use crate::shell::AppState;
 use crate::voice::is_voice_only;
@@ -134,8 +135,9 @@ struct DmRow {
     title: String,
     subtitle: kc_state::StatusLine,
     icon: Option<String>,
-    /// The font of their name.
-    font: Option<u32>,
+    look: NameLook,
+    /// What is around their avatar.
+    around: Option<kc_state::Decoration>,
     /// The tag of the server they wear.
     tag: Option<kc_state::ServerTag>,
     status: Option<String>,
@@ -158,7 +160,8 @@ impl DmRow {
         self.title.hash(&mut hasher);
         self.subtitle.hash(&mut hasher);
         self.icon.hash(&mut hasher);
-        self.font.hash(&mut hasher);
+        self.look.hash(&mut hasher);
+        self.around.hash(&mut hasher);
         self.tag.hash(&mut hasher);
         crate::name_extras::generation().hash(&mut hasher);
         self.status.hash(&mut hasher);
@@ -401,7 +404,10 @@ impl AppState {
                             };
                             DmRow {
                                 title: state.channel_title(channel),
-                                font: recipient.and_then(|user| state.name_font(None, user)),
+                                look: recipient
+                                    .map(|user| NameLook::of(state, None, state.users.get(&user.id).unwrap_or(user)))
+                                    .unwrap_or_default(),
+                                around: recipient.and_then(|user| state.decoration(None, state.users.get(&user.id).unwrap_or(user))),
                                 tag: recipient.and_then(|user| state.users.get(&user.id).unwrap_or(user).server_tag()),
                                 subtitle,
                                 icon: match recipient {
@@ -708,13 +714,15 @@ impl AppState {
         }
         let content = gtk::Box::new(gtk::Orientation::Horizontal, 10);
         let avatar = self.images.avatar(40, &row.title, row.icon.as_deref());
+        let avatar = self.wear(&avatar, row.icon.as_deref(), row.around, false);
+        crate::nitro::plays_over(&avatar, &button);
         match &row.status {
             Some(status) => content.append(&avatar_with_status(&avatar, status)),
             None => content.append(&avatar),
         }
         let name = label(&row.title, &["kc-channel-name"]);
-        if row.font.is_some() {
-            name.set_markup(&self.name_markup(&row.title, row.font, None, ""));
+        if !row.look.plain() {
+            name.set_markup(&self.name_markup(&row.title, &row.look, None, ""));
         }
         // The tag beside it, and only the name gives way. A click on it is
         // one on the row, as in the member list.
@@ -1611,6 +1619,9 @@ impl AppState {
             row.add_css_class("kc-speaking");
         }
         let avatar = self.images.avatar(22, &user.name, Some(&user.avatar));
+        let avatar = self.wear(&avatar, Some(&user.avatar), self.decoration_of(channel.guild_id, user.id), false);
+        crate::nitro::plays_over(&avatar, &row);
+        crate::nitro::talks(&avatar, self.speaking.borrow().contains(&user.id));
         row.append(&avatar);
         let name = label(&user.name, &["caption", "kc-voice-name"]);
         name.set_hexpand(true);

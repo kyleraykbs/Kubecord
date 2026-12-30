@@ -519,7 +519,9 @@ impl Inner {
             let path = directory.join(format!("{}.{extension}", cache_name(&url)));
             let results = self.file_results.clone();
             self.runtime.spawn(async move {
-                let ready = if tokio::fs::try_exists(&path).await.unwrap_or(false) {
+                let ready = if let Some(file) = stand_in(&url) {
+                    Some(file)
+                } else if tokio::fs::try_exists(&path).await.unwrap_or(false) {
                     Some(path)
                 } else {
                     match kc_http::cdn::fetch(&url).await {
@@ -548,9 +550,21 @@ impl Inner {
     }
 }
 
+static PRETENDED: std::sync::Mutex<std::collections::BTreeMap<String, PathBuf>> = std::sync::Mutex::new(std::collections::BTreeMap::new());
+
+/// For demos: what is at `url` is this file.
+pub(crate) fn pretend(url: &str, file: PathBuf) {
+    if let Ok(mut all) = PRETENDED.lock() {
+        all.insert(url.to_owned(), file);
+    }
+}
+
 /// Dev aid: `KUBECORD_STAND_IN=<path of a picture>` is what every custom
 /// emoji and sticker looks like, with nothing asked of Discord.
 fn stand_in(url: &str) -> Option<PathBuf> {
+    if let Some(file) = PRETENDED.lock().ok()?.get(url) {
+        return Some(file.clone());
+    }
     static FILE: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
     let file = FILE.get_or_init(|| std::env::var_os("KUBECORD_STAND_IN").map(PathBuf::from)).as_ref()?;
     (url.contains("/emojis/") || url.contains("/stickers/")).then(|| file.clone())

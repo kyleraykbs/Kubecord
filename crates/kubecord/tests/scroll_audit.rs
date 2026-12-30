@@ -276,6 +276,12 @@ fn a_video_ends_with_what_showed_it() {
     demo("video-ends", 90, &[]);
 }
 
+/// A profile with all that Nitro has plays, and leaves nothing behind.
+#[test]
+fn a_profile_with_nitro_plays_and_goes() {
+    demo("nitro", 60, &[]);
+}
+
 #[test]
 fn an_avatar_opens_from_a_profile_and_leads_back() {
     demo("profile-avatar", 60, &[]);

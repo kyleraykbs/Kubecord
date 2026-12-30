@@ -24,7 +24,7 @@ use gtk::{gdk, glib, graphene, gsk};
 const CLIPS: usize = 4;
 /// Straight to the window, and aside first (as what fades is).
 const WAYS: usize = 2;
-const KINDS: usize = 12;
+const KINDS: usize = 17;
 const SAMPLES: usize = KINDS * CLIPS * WAYS;
 /// A frame longer than this compiled something.
 const SLOW: Duration = Duration::from_millis(9);
@@ -36,6 +36,9 @@ const SHOW_AFTER: u32 = 2;
 const SHOWN_LEAST: Duration = Duration::from_millis(900);
 
 const SIDE: f32 = 12.0;
+/// Clear of the window's round corners: near one, everything is drawn with
+/// the shaders for a rounded clip, and the plain ones are not compiled.
+const FROM_CORNER: i32 = 32;
 
 mod imp {
     use super::*;
@@ -45,6 +48,7 @@ mod imp {
         /// The samples drawn now: the first, and how many.
         pub(super) now: Cell<(usize, usize)>,
         pub(super) texture: RefCell<Option<gdk::Texture>>,
+        pub(super) faded: RefCell<Option<gdk::Texture>>,
     }
 
     #[glib::object_subclass]
@@ -76,8 +80,9 @@ mod imp {
             let inner = graphene::Rect::new(1.5, 1.5, SIDE - 3.0, SIDE - 3.0);
             if aside {
                 snapshot.push_opacity(0.5);
-                // Two things: a single one is faded without going aside.
-                snapshot.append_color(&faint(), &graphene::Rect::new(0.0, 0.0, 2.0, 2.0));
+                // Two things, one over the other: else each is faded by itself,
+                // without going aside.
+                snapshot.append_color(&faint(), &all);
             }
             let clips = match clip {
                 1 => {
@@ -149,10 +154,42 @@ mod imp {
                     snapshot.append_color(&faint(), all);
                     snapshot.pop();
                 }
-                _ => {
+                11 => {
                     snapshot.push_blur(3.0);
                     picture(snapshot, gsk::ScalingFilter::Linear);
                     snapshot.pop();
+                }
+                // What profiles with Nitro are made of besides.
+                12 | 13 => {
+                    let stops = [gsk::ColorStop::new(0.0, faint()), gsk::ColorStop::new(0.5, fainter()), gsk::ColorStop::new(1.0, faint())];
+                    let (from, to) = (graphene::Point::new(0.0, 0.0), graphene::Point::new(SIDE / 2.0, 0.0));
+                    snapshot.push_mask(gsk::MaskMode::Alpha);
+                    let layout = self.obj().create_pango_layout(Some("a"));
+                    snapshot.append_layout(&layout, &gdk::RGBA::WHITE);
+                    snapshot.pop();
+                    if kind == 12 {
+                        snapshot.append_linear_gradient(all, &from, &to, &stops);
+                    } else {
+                        snapshot.append_repeating_linear_gradient(all, &from, &to, &stops);
+                    }
+                    snapshot.pop();
+                }
+                14 => {
+                    let path = gsk::PathBuilder::new();
+                    path.add_layout(&self.obj().create_pango_layout(Some("a")));
+                    snapshot.append_stroke(&path.to_path(), &gsk::Stroke::new(1.5), &faint());
+                }
+                15 => {
+                    snapshot.push_blur(3.0);
+                    let layout = self.obj().create_pango_layout(Some("a"));
+                    snapshot.append_layout(&layout, &faint());
+                    snapshot.pop();
+                }
+                // A picture as it is: not faded, but hardly there itself.
+                _ => {
+                    if let Some(faded) = &*self.faded.borrow() {
+                        snapshot.append_scaled_texture(faded, gsk::ScalingFilter::Trilinear, all);
+                    }
                 }
             }
         }
@@ -174,9 +211,9 @@ fn fainter() -> gdk::RGBA {
 }
 
 /// A small picture with some see-through in it.
-fn texture() -> gdk::Texture {
+fn texture(alpha: impl Fn(usize) -> u8) -> gdk::Texture {
     const PIXELS: usize = 32;
-    let bytes: Vec<u8> = (0..PIXELS * PIXELS).flat_map(|at| [128, 128, 128, (at % 200) as u8 + 50]).collect();
+    let bytes: Vec<u8> = (0..PIXELS * PIXELS).flat_map(|at| [128, 128, 128, alpha(at)]).collect();
     gdk::MemoryTexture::new(
         PIXELS as i32,
         PIXELS as i32,
@@ -191,9 +228,12 @@ fn texture() -> gdk::Texture {
 /// first frame on.
 pub(crate) fn begin(page: &gtk::Overlay) {
     let samples: ShaderSamples = glib::Object::new();
-    samples.imp().texture.replace(Some(texture()));
+    samples.imp().texture.replace(Some(texture(|at| (at % 200) as u8 + 50)));
+    samples.imp().faded.replace(Some(texture(|at| (at % 3) as u8 + 1)));
     samples.set_halign(gtk::Align::Start);
     samples.set_valign(gtk::Align::End);
+    samples.set_margin_start(FROM_CORNER);
+    samples.set_margin_bottom(FROM_CORNER);
     samples.set_can_target(false);
     page.add_overlay(&samples);
 

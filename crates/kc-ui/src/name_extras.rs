@@ -1,6 +1,6 @@
 //! What people have beside their names: a font of their own (Nitro), the tag
 //! of a server, and the icon of a role. Each has its switch in Settings →
-//! Theming.
+//! Nitro.
 //!
 //! The fonts are Discord's and are not shipped with kubecord: they come once
 //! from its public web app, as gg sans does (`theme.rs`), the first time
@@ -15,9 +15,11 @@ use gtk::prelude::*;
 use gtk::{glib, pango};
 use kc_core::Snowflake;
 use kc_http::cdn;
-use kc_state::{Role, ServerTag};
+use libadwaita as adw;
+use kc_state::{NameColors, NameStyle, Role, ServerTag};
 use serde_json::Value;
 
+use crate::nitro_colors::{number, readable, rgb};
 use crate::shell::AppState;
 use crate::widgets::{hex_color, label};
 
@@ -55,6 +57,24 @@ const FONTS: [Font; 12] = [
     Font { id: 17, listed: "Pricedown", family: "Pricedown For Discord", weight: 700, spacing: 0 },
 ];
 
+/// How someone's name is drawn in a list or the chat.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub(crate) struct NameLook {
+    pub font: Option<u32>,
+    /// When it has more than one.
+    pub colors: Option<NameColors>,
+}
+
+impl NameLook {
+    pub(crate) fn of(state: &kc_state::State, guild: Option<Snowflake>, user: &kc_state::User) -> Self {
+        Self { font: state.name_font(guild, user), colors: state.name_colors(guild, user) }
+    }
+
+    pub(crate) fn plain(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
 /// Until a failed download is tried again.
 const AGAIN: Duration = Duration::from_secs(600);
 
@@ -75,10 +95,32 @@ fn file_of(dir: &Path, font: &Font) -> PathBuf {
     dir.join(format!("name-{}.ttf", font.id))
 }
 
+/// The letters of `name`, each in the colour that `colors` have there.
+fn in_colors(name: &str, colors: &NameColors, dark: bool) -> String {
+    let stops: Vec<[f32; 3]> = colors.stops.iter().map(|color| rgb(readable(*color, dark, 2.5))).collect();
+    let (count, last) = (name.chars().count(), stops.len().saturating_sub(1));
+    let mut text = String::new();
+    for (n, letter) in name.chars().enumerate() {
+        let along = match colors.every {
+            Some(every) => (n as u32 % every) as f32 / every as f32,
+            None => (n as f32 + 0.5) / count as f32,
+        };
+        let at = along * last as f32;
+        let from = (at as usize).min(last);
+        let to = (from + 1).min(last);
+        let color = std::array::from_fn(|part| stops[from][part] + (stops[to][part] - stops[from][part]) * at.fract());
+        text.push_str(&format!("<span foreground=\"{}\">{}</span>", hex_color(number(color)), glib::markup_escape_text(&letter.to_string())));
+    }
+    text
+}
+
 /// `name` in `font` (when that is there), `color` and `weight` ("" is as its
 /// surroundings are).
 fn markup(name: &str, font: Option<&Font>, color: Option<u32>, weight: &str) -> String {
-    let name = glib::markup_escape_text(name);
+    marked(&glib::markup_escape_text(name), font, color, weight)
+}
+
+fn marked(name: &str, font: Option<&Font>, color: Option<u32>, weight: &str) -> String {
     let mut looks = String::new();
     if let Some(color) = color {
         looks.push_str(&format!(" foreground=\"{}\"", hex_color(color)));
@@ -94,7 +136,7 @@ fn markup(name: &str, font: Option<&Font>, color: Option<u32>, weight: &str) -> 
         None if !weight.is_empty() => looks.push_str(&format!(" weight=\"{weight}\"")),
         None => {}
     }
-    if looks.is_empty() { name.into() } else { format!("<span{looks}>{name}</span>") }
+    if looks.is_empty() { name.to_owned() } else { format!("<span{looks}>{name}</span>") }
 }
 
 /// Downloads the fonts not in `dir` yet. One that fails is left for later.
@@ -118,7 +160,27 @@ async fn download(dir: PathBuf) -> Result<(), String> {
 
 impl AppState {
     /// The markup for someone's name.
-    pub(crate) fn name_markup(self: &Rc<Self>, name: &str, font: Option<u32>, color: Option<u32>, weight: &str) -> String {
+    pub(crate) fn name_markup(self: &Rc<Self>, name: &str, look: &NameLook, color: Option<u32>, weight: &str) -> String {
+        let font = self.name_font(look.font);
+        match look.colors.as_ref().filter(|colors| !colors.stops.is_empty() && self.capture.borrow().name_effects) {
+            Some(colors) => marked(&in_colors(name, colors, adw::StyleManager::default().is_dark()), font, None, weight),
+            None => markup(name, font, color, weight),
+        }
+    }
+
+    /// A name with its effect, as the profile has it. None: it has none, or
+    /// they are off.
+    pub(crate) fn fancy_name(self: &Rc<Self>, name: &str, style: &NameStyle, dark: bool) -> Option<crate::fancy_name::FancyName> {
+        if style.colors.is_empty() || !self.capture.borrow().name_effects {
+            return None;
+        }
+        let around = marked("\u{1}", self.name_font(Some(style.font_id)), None, "");
+        let (before, after) = around.split_once('\u{1}')?;
+        Some(crate::fancy_name::FancyName::new(name, style, (before.to_owned(), after.to_owned()), dark))
+    }
+
+    /// The font with this number, when it is there and wanted.
+    fn name_font(self: &Rc<Self>, font: Option<u32>) -> Option<&'static Font> {
         let font = font
             .filter(|_| self.capture.borrow().name_fonts)
             .and_then(|id| FONTS.iter().find(|font| font.id == id));
@@ -126,7 +188,7 @@ impl AppState {
         if font.is_some() && there.is_none() {
             self.fetch_name_fonts();
         }
-        markup(name, there, color, weight)
+        there
     }
 
     /// Makes the fonts already downloaded known to Pango. Says whether there
@@ -139,6 +201,7 @@ impl AppState {
         let (Some(dir), Some(map)) = (crate::theme::font_dir(), self.window.pango_context().font_map()) else {
             return false;
         };
+        crate::theme::keep_added_fonts(&map);
         let (before, began) = (LOADED.get(), Instant::now());
         for font in FONTS.iter().filter(|font| before & (1 << font.id) == 0) {
             let file = file_of(&dir, font);
@@ -364,6 +427,25 @@ impl AppState {
             if std::env::var_os("KUBECORD_NAME_FONTS").is_some() {
                 crate::steady::wait(9000).await;
                 check("every font came", LOADED.get().count_ones() as usize == FONTS.len());
+                #[cfg(target_os = "linux")]
+                {
+                    // As when a font is installed meanwhile.
+                    // SAFETY: fontconfig's own function, on the thread that draws.
+                    let again = unsafe { libc::dlsym(libc::RTLD_DEFAULT, c"FcInitReinitialize".as_ptr()) };
+                    if !again.is_null() {
+                        let again: unsafe extern "C" fn() -> i32 = unsafe { std::mem::transmute(again) };
+                        unsafe { again() };
+                    }
+                    let there = || {
+                        let map = app.window.pango_context().font_map()?;
+                        map.changed();
+                        let families = map.list_families();
+                        Some(FONTS.iter().filter(|font| families.iter().any(|family| family.name() == font.family)).count())
+                    };
+                    let there = there();
+                    eprintln!("names: {there:?} fonts after the system's were read again");
+                    check("and stay when the system's fonts change", there == Some(FONTS.len()));
+                }
             } else {
                 // Without the files: as if they were there.
                 LOADED.set(FONTS.iter().fold(0, |all, font| all | 1 << font.id));
@@ -428,6 +510,13 @@ mod tests {
         assert_eq!(markup("ada", None, Some(0xff0000), "bold"), "<span foreground=\"#ff0000\" weight=\"bold\">ada</span>");
         let font = FONTS.iter().find(|font| font.id == 12);
         assert_eq!(markup("ada", font, None, "bold"), "<span face=\"Tempo\" weight=\"600\" letter_spacing=\"353\">ada</span>");
+        // Red to blue: the ends are nearly those, the middle is between.
+        let colors = NameColors { stops: vec![0xff4040, 0x4040ff], every: None };
+        let text = in_colors("a<c", &colors, false);
+        assert!(text.contains("&lt;") && text.contains("#a040a0"), "{text}");
+        let again = NameColors { stops: vec![0xff4040, 0x4040ff, 0xff4040], every: Some(2) };
+        let text = in_colors("abab", &again, false);
+        assert_eq!((text.matches("#ff4040").count(), text.matches("#4040ff").count()), (2, 2), "{text}");
         for font in &FONTS {
             let text = markup("ada", Some(font), Some(1), "");
             assert!(pango::parse_markup(&text, '\0').is_ok(), "{text}");

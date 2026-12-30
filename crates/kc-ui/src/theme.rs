@@ -497,6 +497,11 @@ avatar, .kc-rail-face, .kc-rail-card-face, .kc-redacted-avatar, .kc-ringing, .kc
 ";
 
 /// Settings → Theming → Square Icons.
+pub(crate) fn square_icons() -> bool {
+    SQUARE_CSS.with_borrow(Option::is_some)
+}
+
+/// Settings → Theming → Square Icons.
 pub(crate) fn apply_square_icons(on: bool) {
     set_css(&SQUARE_CSS, on.then_some(SQUARE_ICONS), 2);
 }
@@ -671,6 +676,41 @@ pub(crate) async fn fetch_face(url: &str, path: &Path) -> Result<(), String> {
     written.await.map_err(|error| format!("could not save the font: {error}"))
 }
 
+/// Has `map` keep the fonts it is given. Whenever a font folder of the system
+/// changes (or a build of Kubecord is installed), fontconfig reads its setup
+/// again and starts from nothing: the fonts added here were gone until the
+/// next start. A map with a setup of its own is left as it is.
+pub(crate) fn keep_added_fonts(map: &pango::FontMap) {
+    #[cfg(target_os = "linux")]
+    {
+        use glib::translate::ToGlibPtr;
+        type Current = unsafe extern "C" fn() -> *mut std::ffi::c_void;
+        type Use = unsafe extern "C" fn(*mut pango::ffi::PangoFontMap, *mut std::ffi::c_void);
+        thread_local! {
+            static KEPT: Cell<bool> = const { Cell::new(false) };
+        }
+        if KEPT.replace(true) || !map.type_().name().contains("Fc") {
+            return;
+        }
+        // Both are in libraries GTK itself is linked with.
+        // SAFETY: the two functions as their headers have them; the map is
+        // one of fontconfig's, and takes a hold of its own on the setup.
+        unsafe {
+            let current = libc::dlsym(libc::RTLD_DEFAULT, c"FcConfigGetCurrent".as_ptr());
+            let take = libc::dlsym(libc::RTLD_DEFAULT, c"pango_fc_font_map_set_config".as_ptr());
+            if current.is_null() || take.is_null() {
+                tracing::warn!("the fonts added may be lost when the system's change");
+                return;
+            }
+            let current: Current = std::mem::transmute(current);
+            let take: Use = std::mem::transmute(take);
+            take(map.to_glib_none().0, current());
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = map;
+}
+
 impl AppState {
     /// Uses gg sans everywhere (downloading it first if needed), or goes back
     /// to the system font.
@@ -718,6 +758,7 @@ impl AppState {
         let Some(font_map) = self.window.pango_context().font_map() else {
             return;
         };
+        keep_added_fonts(&font_map);
         for file in files {
             if let Err(error) = font_map.add_font_file(file) {
                 tracing::debug!(%error, file = %file.display(), "could not add a font file");

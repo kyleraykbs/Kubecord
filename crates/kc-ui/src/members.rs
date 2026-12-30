@@ -11,6 +11,7 @@ use kc_core::Snowflake;
 use kc_http::cdn;
 use kc_state::{ChannelType, MemberListItem, StatusEmoji};
 
+use crate::name_extras::NameLook;
 use crate::session;
 use crate::shell::AppState;
 use crate::video_setup::spawn_local;
@@ -32,7 +33,8 @@ enum MemberRow {
         status: String,
         summary: Option<kc_state::StatusLine>,
         bot: bool,
-        font: Option<u32>,
+        look: NameLook,
+        around: Option<kc_state::Decoration>,
         tag: Option<kc_state::ServerTag>,
     },
 }
@@ -259,6 +261,17 @@ impl AppState {
                     &cdn::user_avatar(user.id, user.avatar.as_deref(), 128),
                 );
                 self.user_name_label.set_label(&name);
+                // On the picture, not on the room around it for the ring.
+                let picture = cdn::user_avatar(user.id, user.avatar.as_deref(), 128);
+                if let Some(scene) = self.worn(self.user_avatar.size(), Some(&picture), user.avatar_decoration_data, false) {
+                    scene.set_margin_top(3);
+                    scene.set_margin_bottom(3);
+                    scene.set_margin_start(3);
+                    scene.set_margin_end(3);
+                    self.user_avatar_slot.add_overlay(&scene);
+                    self.user_avatar_slot.set_clip_overlay(&scene, false);
+                    crate::nitro::plays_over(&scene, &self.user_avatar);
+                }
             }
             // Not heard from Discord yet (or never will: signed out).
             None => self.user_name_label.set_label(&fallback),
@@ -432,7 +445,8 @@ impl AppState {
                         status: state.dot_status(id),
                         summary: state.presence(id).and_then(|presence| presence.status_line()),
                         bot: user.bot == Some(true),
-                        font: state.name_font(guild, user),
+                        look: NameLook::of(state, guild, user),
+                        around: state.decoration(guild, user),
                         tag: user.server_tag(),
                     })
                 };
@@ -934,7 +948,8 @@ impl AppState {
                 status,
                 summary,
                 bot,
-                font,
+                look,
+                around,
                 tag,
             } => {
                 let (id, bot) = (*id, *bot);
@@ -947,7 +962,9 @@ impl AppState {
                 }
                 let content = gtk::Box::new(gtk::Orientation::Horizontal, 10);
                 let picture = self.images.avatar(32, &name, Some(&avatar));
-                let face = avatar_with_status(&picture, &status);
+                let worn = self.wear(&picture, Some(&avatar), *around, false);
+                crate::nitro::plays_over(&worn, &button);
+                let face = avatar_with_status(&worn, &status);
                 face.add_css_class("kc-member-face");
                 content.append(&face);
                 let text = gtk::Box::new(gtk::Orientation::Vertical, 0);
@@ -956,7 +973,7 @@ impl AppState {
                 let name_label = gtk::Label::new(None);
                 name_label.set_xalign(0.0);
                 name_label.set_ellipsize(gtk::pango::EllipsizeMode::End);
-                name_label.set_markup(&self.name_markup(name, *font, *color, ""));
+                name_label.set_markup(&self.name_markup(name, look, *color, ""));
                 match tag.as_ref().and_then(|tag| self.server_tag(tag, false)) {
                     Some(tag) => {
                         let line = gtk::Box::new(gtk::Orientation::Horizontal, 6);

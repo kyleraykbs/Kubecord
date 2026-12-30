@@ -37,7 +37,7 @@ const METER_BLOCKS: f64 = 40.0;
 
 /// The pages, in order: name, title, icon. Each one is a tab in the list
 /// on the left.
-const PAGES: [(&str, &str, &str); 13] = [
+const PAGES: [(&str, &str, &str); 14] = [
     ("account", "My Account", "avatar-default-symbolic"),
     ("privacy", "Privacy", "security-high-symbolic"),
     ("voice", "Voice", "audio-input-microphone-symbolic"),
@@ -53,6 +53,7 @@ const PAGES: [(&str, &str, &str); 13] = [
     ("features", "Features", "application-x-addon-symbolic"),
     ("logger", "Message Logger", "document-open-recent-symbolic"),
     ("theming", "Theming", "applications-graphics-symbolic"),
+    ("nitro", "Nitro", "starred-symbolic"),
     ("mods", "Activity Mods", "applications-games-symbolic"),
     ("advanced", "Advanced", "utilities-terminal-symbolic"),
 ];
@@ -229,6 +230,7 @@ impl AppState {
                     "notifications" => app.notifications_page(),
                     "sounds" => app.sounds_page(),
                     "theming" => app.theming_page(),
+                    "nitro" => app.nitro_page(),
                     "logger" => app.logger_page(),
                     "mods" => app.activity_mods_page(),
                     _ => app.advanced_page(),
@@ -1781,6 +1783,58 @@ impl AppState {
         page
     }
 
+    /// What other people's Nitro shows of them, each with its switch.
+    fn nitro_page(self: &Rc<Self>) -> gtk::Box {
+        type Get = fn(&CapturePreferences) -> bool;
+        type Set = fn(&mut CapturePreferences, bool);
+        let page = page_box();
+        page.append(&section_title("Nitro"));
+        let about = crate::widgets::label("How people with Nitro look in Kubecord. You do not need Nitro yourself to see any of it.", &["dim-label"]);
+        about.set_ellipsize(gtk::pango::EllipsizeMode::None);
+        about.set_wrap(true);
+        page.append(&about);
+        let groups: [(&str, &[(&str, &str, Get, Set, &str)]); 3] = [
+            (
+                "Profiles",
+                &[
+                    ("Profile Colors", "Profiles in the two colors their owner picked, the Message button too.", |prefs| prefs.profile_colors, |prefs, on| prefs.profile_colors = on, "profile_colors"),
+                    ("Profile Effects", "What plays over a profile when it opens, and goes on while it is open.", |prefs| prefs.profile_effects, |prefs, on| prefs.profile_effects = on, "profile_effects"),
+                    ("Profile Frames", "The frame around a profile, which can stick out of it.", |prefs| prefs.profile_frames, |prefs, on| prefs.profile_frames = on, "profile_frames"),
+                    ("Animated Banners", "Banners that move. Off, they show their first picture.", |prefs| prefs.moving_banners, |prefs, on| prefs.moving_banners = on, "moving_banners"),
+                    ("Banner Behind Profiles", "The banner again, faded, behind the whole profile.", |prefs| prefs.profile_backdrop, |prefs, on| prefs.profile_backdrop = on, "profile_backdrop"),
+                ],
+            ),
+            (
+                "Avatars",
+                &[
+                    ("Animated Avatars", "Avatars that move do so while you point at someone and while they talk.", |prefs| prefs.moving_avatars, |prefs, on| prefs.moving_avatars = on, "moving_avatars"),
+                    ("Avatar Decorations", "The frames and ornaments around avatars.", |prefs| prefs.avatar_decorations, |prefs, on| prefs.avatar_decorations = on, "avatar_decorations"),
+                ],
+            ),
+            (
+                "Names",
+                &[
+                    ("Name Fonts", "Names in the font their owner picked with Nitro. The fonts are fetched once from discord.com's public web app (no account details are sent).", |prefs| prefs.name_fonts, |prefs, on| prefs.name_fonts = on, "name_fonts"),
+                    ("Name Colors and Effects", "Names that go through several colors. In a server they are the role's; the full effect plays in the profile.", |prefs| prefs.name_effects, |prefs, on| prefs.name_effects = on, "name_effects"),
+                    ("Server Tags", "The tag of the server someone represents, after their name. Click one to see the server.", |prefs| prefs.server_tags, |prefs, on| prefs.server_tags = on, "server_tags"),
+                    ("Role Icons", "The picture or emoji of someone's highest role that has one, after their name in chat.", |prefs| prefs.role_icons, |prefs, on| prefs.role_icons = on, "role_icons"),
+                ],
+            ),
+        ];
+        for (title, rows) in groups {
+            let group = adw::PreferencesGroup::new();
+            group.set_title(title);
+            for (title, subtitle, get, set, key) in rows {
+                let row = self.pref_switch(title, subtitle, *get, *set, key);
+                let app = self.clone();
+                row.connect_active_notify(move |_| app.names_changed());
+                group.add(&row);
+            }
+            page.append(&group);
+        }
+        page
+    }
+
     fn theming_page(self: &Rc<Self>) -> gtk::Box {
         let page = page_box();
         page.append(&section_title("Theming"));
@@ -1902,37 +1956,6 @@ impl AppState {
         });
         icons.add(&square);
         page.append(&icons);
-        let names = adw::PreferencesGroup::new();
-        names.set_title("Beside Names");
-        for (title, subtitle, get, set, key) in [
-            (
-                "Name Fonts",
-                "Names in the font their owner picked with Nitro. The fonts are fetched once from discord.com's public web app (no account details are sent).",
-                (|prefs| prefs.name_fonts) as fn(&CapturePreferences) -> bool,
-                (|prefs, on| prefs.name_fonts = on) as fn(&mut CapturePreferences, bool),
-                "name_fonts",
-            ),
-            (
-                "Server Tags",
-                "The tag of the server someone represents, after their name. Click one to see the server.",
-                |prefs| prefs.server_tags,
-                |prefs, on| prefs.server_tags = on,
-                "server_tags",
-            ),
-            (
-                "Role Icons",
-                "The picture or emoji of someone's highest role that has one, after their name in chat.",
-                |prefs| prefs.role_icons,
-                |prefs, on| prefs.role_icons = on,
-                "role_icons",
-            ),
-        ] {
-            let row = self.pref_switch(title, subtitle, get, set, key);
-            let app = self.clone();
-            row.connect_active_notify(move |_| app.names_changed());
-            names.add(&row);
-        }
-        page.append(&names);
         page.append(&motion);
 
         // The desktop behind the window, showing through its background.

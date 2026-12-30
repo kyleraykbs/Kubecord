@@ -11,6 +11,7 @@ use kc_core::Snowflake;
 use kc_http::cdn;
 use kc_state::{Message, Reaction, SendState, State, permissions};
 
+use crate::name_extras::NameLook;
 use crate::content::{clock_time, day_key, format_time, long_date};
 use crate::rich;
 use crate::shell::AppState;
@@ -2431,7 +2432,11 @@ crate::scroll_watch::watch(&self.messages_scroll);
                 .unwrap_or_else(|| {
                     cdn::user_avatar(message.author.id, message.author.avatar.as_deref(), 80)
                 });
+            // As known now: a message keeps its author as they were.
+            let known = state.users.get(&message.author.id).unwrap_or(&message.author);
             let avatar = self.images.avatar(40, &name, Some(&avatar_url));
+            let avatar = self.wear(&avatar, Some(&avatar_url), state.decoration(guild, known), false);
+            crate::nitro::plays_over(&avatar, &body);
             avatar.set_valign(gtk::Align::Start);
             avatar.set_margin_top(2);
             let user_id = message.author.id;
@@ -2442,10 +2447,8 @@ crate::scroll_watch::watch(&self.messages_scroll);
             let header = gtk::Box::new(gtk::Orientation::Horizontal, 8);
             let author = gtk::Label::new(None);
             author.add_css_class("kc-author");
-            // As known now: a message keeps its author as they were.
-            let known = state.users.get(&user_id).unwrap_or(&message.author);
             let color = guild.and_then(|guild| state.member_color(guild, user_id));
-            author.set_markup(&self.name_markup(&name, state.name_font(guild, known), color, ""));
+            author.set_markup(&self.name_markup(&name, &NameLook::of(state, guild, known), color, ""));
             author.add_css_class("kc-name-link");
             self.opens_profile(&author, user_id);
             self.attach_user_menu(&author, user_id);
@@ -3028,7 +3031,7 @@ crate::scroll_watch::watch(&self.messages_scroll);
                 let author = gtk::Label::new(None);
                 let known = state.users.get(&referenced.author.id).unwrap_or(&referenced.author);
                 let color = guild.and_then(|guild| state.member_color(guild, known.id));
-                author.set_markup(&self.name_markup(&name, state.name_font(guild, known), color, "bold"));
+                author.set_markup(&self.name_markup(&name, &NameLook::of(state, guild, known), color, "bold"));
                 author.add_css_class("kc-name-link");
                 self.opens_profile(&author, referenced.author.id);
                 row.append(&author);

@@ -254,7 +254,7 @@ impl AppState {
         header.append(&self.images.avatar(20, &name, Some(&avatar_url)));
         let author = gtk::Label::new(None);
         let color = guild.and_then(|guild| state.member_color(guild, linked.author.id));
-        author.set_markup(&self.name_markup(&name, state.name_font(guild, &linked.author), color, "bold"));
+        author.set_markup(&self.name_markup(&name, &crate::name_extras::NameLook::of(state, guild, &linked.author), color, "bold"));
         author.set_ellipsize(gtk::pango::EllipsizeMode::End);
         header.append(&author);
         header.append(&label(&format_time(&linked.timestamp), &["caption", "dim-label"]));

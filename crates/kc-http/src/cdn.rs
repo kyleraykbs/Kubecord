@@ -145,6 +145,38 @@ pub fn member_banner(guild_id: Snowflake, user_id: Snowflake, hash: &str, pixels
     )
 }
 
+/// The sizes the web client asks for: the first with `pixels` in it.
+fn web_size(pixels: u32) -> u32 {
+    const SIZES: [u32; 29] = [
+        16, 20, 22, 24, 28, 32, 40, 44, 48, 56, 60, 64, 80, 96, 100, 128, 160, 240, 256, 300, 320, 480, 512, 600, 640, 1024,
+        1280, 1536, 2048,
+    ];
+    SIZES.into_iter().find(|size| pixels <= *size).unwrap_or(2048)
+}
+
+/// The moving picture behind `still` (one of the addresses made here), if it
+/// has one: an animated WebP, as the web client asks for.
+pub fn moving(still: &str, pixels: u32) -> Option<String> {
+    let path = still.split_once("?size=")?.0.strip_suffix(".png")?;
+    let hash = path.rsplit('/').next()?;
+    is_animated_hash(hash).then(|| format!("{path}.webp?size={}&animated=true", web_size(pixels)))
+}
+
+/// The same picture, asked for in another size.
+pub fn in_size(url: &str, pixels: u32) -> String {
+    match url.split_once("?size=") {
+        Some((picture, _)) => format!("{picture}?size={}", web_size(pixels)),
+        None => url.to_owned(),
+    }
+}
+
+/// A picture of a product of Discord's shop: an avatar's decoration, or
+/// with `part` a piece of a profile's frame.
+pub fn shop_picture(sku: Snowflake, part: Option<&str>, moves: bool) -> String {
+    let part = part.map(|part| format!("{part}/")).unwrap_or_default();
+    format!("{CDN_BASE}/media/v1/collectibles-shop/{sku}/{part}{}", if moves { "animated" } else { "static" })
+}
+
 /// A custom emoji. `animated` selects the GIF; otherwise a static PNG.
 pub fn emoji(emoji_id: Snowflake, animated: bool, pixels: u32) -> String {
     let extension = if animated { "gif" } else { "png" };
@@ -423,6 +455,18 @@ mod tests {
             user_avatar(id, Some("abc"), 40),
             "https://cdn.discordapp.com/avatars/80351110224678912/abc.png?size=64"
         );
+    }
+
+    #[test]
+    fn what_moves_has_an_address_for_it() {
+        let id = Snowflake::new(7);
+        assert_eq!(
+            moving(&user_banner(id, "a_12", 600), 800).as_deref(),
+            Some("https://cdn.discordapp.com/banners/7/a_12.webp?size=1024&animated=true")
+        );
+        assert_eq!(moving(&user_avatar(id, Some("12"), 80), 80), None);
+        assert_eq!(moving(&user_avatar(id, None, 80), 80), None);
+        assert_eq!(shop_picture(id, Some("x"), false), "https://cdn.discordapp.com/media/v1/collectibles-shop/7/x/static");
     }
 
     #[test]

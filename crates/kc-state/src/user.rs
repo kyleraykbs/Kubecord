@@ -31,9 +31,18 @@ pub struct User {
     /// The server whose tag they wear.
     #[serde(default, deserialize_with = "crate::serde_util::if_readable")]
     pub primary_guild: Option<Box<PrimaryGuild>>,
-    /// The font of their name (Nitro).
+    /// How their name is drawn (Nitro).
     #[serde(default, deserialize_with = "crate::serde_util::if_readable")]
     pub display_name_styles: Option<NameStyle>,
+    /// What is drawn around their avatar.
+    #[serde(default, deserialize_with = "crate::serde_util::if_readable")]
+    pub avatar_decoration_data: Option<Decoration>,
+}
+
+/// What someone has around their avatar: a product of Discord's shop.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct Decoration {
+    pub sku_id: Snowflake,
 }
 
 /// The server someone shows beside their name, with its short tag.
@@ -51,11 +60,57 @@ pub struct PrimaryGuild {
     pub badge: Option<String>,
 }
 
-/// How someone's name is drawn. Its colours and effect are left out: in a
-/// server Discord uses the role's colour in their place.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// How someone's name is drawn. In a server Discord uses the role's colours
+/// in place of these, everywhere but in the profile.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct NameStyle {
     pub font_id: u32,
+    #[serde(default)]
+    pub effect_id: u32,
+    #[serde(default, deserialize_with = "crate::serde_util::null_default")]
+    pub colors: Vec<u32>,
+}
+
+/// The colours a name goes through, from its first letter to its last.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct NameColors {
+    pub stops: Vec<u32>,
+    /// They start over each time they are through, about every so many
+    /// letters; else they are spread over the whole name.
+    pub every: Option<u32>,
+}
+
+impl NameStyle {
+    pub const GRADIENT: u32 = 2;
+    pub const NEON: u32 = 3;
+    pub const TOON: u32 = 4;
+    pub const POP: u32 = 5;
+    pub const GLOW: u32 = 6;
+    pub const PRISM: u32 = 7;
+    pub const GUMMY: u32 = 8;
+
+    /// Its colours as letters can have them.
+    pub fn letter_colors(&self) -> Option<NameColors> {
+        let mut stops = self.colors.clone();
+        let first = *stops.first()?;
+        let every = match self.effect_id {
+            Self::GRADIENT | Self::GLOW => None,
+            Self::PRISM => {
+                stops.push(first);
+                None
+            }
+            Self::GUMMY => {
+                let letters = stops.len() as u32;
+                stops.push(first);
+                Some(letters)
+            }
+            _ => {
+                stops.truncate(1);
+                None
+            }
+        };
+        Some(NameColors { stops, every })
+    }
 }
 
 /// A tag to show beside a name.

@@ -351,6 +351,22 @@ pub struct CapturePreferences {
     pub square_icons: bool,
     /// Names in the font their owner picked (Nitro).
     pub name_fonts: bool,
+    /// Names in the colours their owner, or their role, has.
+    pub name_effects: bool,
+    /// What people have around their avatars.
+    pub avatar_decorations: bool,
+    /// Avatars that move, while pointed at and while their owner talks.
+    pub moving_avatars: bool,
+    /// Banners of profiles that move.
+    pub moving_banners: bool,
+    /// Profiles in the two colours their owner picked.
+    pub profile_colors: bool,
+    /// A profile's banner behind its window too.
+    pub profile_backdrop: bool,
+    /// The effect that plays over a profile, from when it opens.
+    pub profile_effects: bool,
+    /// The frame around a profile's card.
+    pub profile_frames: bool,
     /// The tag of the server someone wears, after their name.
     pub server_tags: bool,
     /// The picture or emoji of someone's highest role that has one.
@@ -584,6 +600,14 @@ impl Default for CapturePreferences {
             classic_discord_colors: false,
             square_icons: false,
             name_fonts: true,
+            name_effects: true,
+            avatar_decorations: true,
+            moving_avatars: true,
+            moving_banners: true,
+            profile_colors: true,
+            profile_backdrop: true,
+            profile_effects: true,
+            profile_frames: true,
             server_tags: true,
             role_icons: true,
             discord_font: false,

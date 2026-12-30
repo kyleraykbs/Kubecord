@@ -625,7 +625,7 @@ pub fn status_label(status: &str) -> &'static str {
 }
 
 /// Wraps an avatar with a presence dot in its corner.
-pub fn avatar_with_status(avatar: &adw::Avatar, status: &str) -> gtk::Overlay {
+pub fn avatar_with_status(avatar: &impl IsA<gtk::Widget>, status: &str) -> gtk::Overlay {
     let overlay = gtk::Overlay::new();
     overlay.set_child(Some(avatar));
     overlay.add_overlay(&status_dot(status));
