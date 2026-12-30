@@ -1,20 +1,17 @@
 #!/usr/bin/env bash
-# Adds the Windows installer, built and tested here, to the release on GitHub that the version's tag made (.github/workflows/release.yml):
+# Adds what is built and tested here to the release on GitHub that the version's tag made (.github/workflows/release.yml): the Windows
+# installer, the Mac app and the Android app.
 #
-#   scripts/release-files 3.0.0 [--mac]
+#   scripts/release-files 3.0.0
 #
-# The Mac app only with --mac: it is not for the public yet (2026-12-30).
 # Needs gh, signed in. Kubecord offers a version once its file is there.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 version=${1:?which version}
 grep -qx "version = \"$version\"" Cargo.toml || { echo "Cargo.toml has another version" >&2; exit 1; }
-files=(target/windows/Kubecord-Setup.exe)
-case ${2:-} in
-    '') ;;
-    --mac) files+=(target/macos/Kubecord-macOS.zip) ;;
-    *) echo "what is $2?" >&2; exit 1 ;;
-esac
+mkdir -p target/android
+cp -p android/app/build/outputs/apk/release/app-release.apk target/android/Kubecord-Android.apk
+files=(target/windows/Kubecord-Setup.exe target/macos/Kubecord-macOS.zip target/android/Kubecord-Android.apk)
 for file in "${files[@]}"; do
     [ -s "$file" ] || { echo "no $file: build it first" >&2; exit 1; }
     [ "$file" -nt Cargo.toml ] || { echo "$file is older than the version" >&2; exit 1; }

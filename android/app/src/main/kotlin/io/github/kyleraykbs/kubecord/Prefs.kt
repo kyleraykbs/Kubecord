@@ -34,6 +34,9 @@ object Prefs {
     /** Whether trackers are taken off the links you send. */
     var cleanLinks by switch("clean-links", true)
 
+    /** Whether newer versions are looked for. */
+    var checkUpdates by switch("check-updates", true)
+
     var callSounds by switch("call-sounds", true)
     var joinSounds by switch("join-sounds", true)
     var muteSounds by switch("mute-sounds", true)

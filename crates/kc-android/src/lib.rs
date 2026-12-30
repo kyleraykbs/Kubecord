@@ -9,6 +9,7 @@ pub mod admin;
 pub mod app;
 pub mod notify;
 pub mod people;
+mod updates;
 pub mod view;
 
 #[cfg(target_os = "android")]

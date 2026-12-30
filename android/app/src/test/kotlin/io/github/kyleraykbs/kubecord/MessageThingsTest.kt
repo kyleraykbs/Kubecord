@@ -183,6 +183,7 @@ class MessageThingsTest : ChatBench() {
         open()
         fun take() {
             compose.onNodeWithContentDescription("Attach").performClick()
+            picture("attach-menu")
             compose.onNodeWithText("Take Photo").performClick()
             compose.waitForIdle()
         }

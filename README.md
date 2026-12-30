@@ -40,7 +40,10 @@ Pick the one for your system and open it for the steps.
 
 | Package | For |
 | --- | --- |
-| **Flatpak** | Any distribution |
+| **Windows** | Windows 10 and 11 |
+| **macOS** | Macs with an Apple chip, macOS 14.2 and newer |
+| **Android** | Android 10 and newer |
+| **Flatpak** | Any Linux distribution |
 | **AUR** (`kubecord-git`) | Arch Linux and its derivatives |
 | **.deb** | Debian 13, Ubuntu 25.04 and newer |
 | **AppImage** | Ubuntu 26.04, Fedora 44, Arch and newer |
@@ -48,7 +51,43 @@ Pick the one for your system and open it for the steps.
 | **From source** | Anything else |
 
 <details>
-<summary><b>Flatpak</b>: any distribution</summary>
+<summary><b>Windows</b>: 10 and 11</summary>
+
+<br>
+
+Download `Kubecord-Setup.exe` from the latest
+[release](https://github.com/kyleraykbs/Kubecord/releases) and open it.
+Kubecord tells you of new versions and installs them when you say so.
+
+</details>
+
+<details>
+<summary><b>macOS</b>: 14.2 and newer, on an Apple chip</summary>
+
+<br>
+
+Download `Kubecord-macOS.zip` from the latest
+[release](https://github.com/kyleraykbs/Kubecord/releases), open it and move
+Kubecord into Applications. Apple does not know the app, so the first start is
+refused: allow it under System Settings → Privacy & Security → Open Anyway.
+Kubecord updates itself from then on.
+
+</details>
+
+<details>
+<summary><b>Android</b>: 10 and newer</summary>
+
+<br>
+
+Download `Kubecord-Android.apk` from the latest
+[release](https://github.com/kyleraykbs/Kubecord/releases) on the phone and
+open it. Android asks whether your browser may install apps. Kubecord tells you
+of new versions, and Android asks once more before the first one is installed.
+
+</details>
+
+<details>
+<summary><b>Flatpak</b>: any Linux distribution</summary>
 
 <br>
 
@@ -468,8 +507,8 @@ Packaging lives in `flatpak/` (the Flatpak manifest; run
 Flatpak repository's files). Pushing a `v*` tag runs
 `.github/workflows/release.yml`, which builds the .deb, AppImage and Flatpak,
 publishes the Flatpak repository on GitHub Pages and makes a release.
-`scripts/release-files <version>` then adds the Windows installer from
-`target/` (the Mac app only with `--mac`). Before the tag, set the version in `Cargo.toml` and
+`scripts/release-files <version>` then adds the Windows installer, the Mac app
+and the Android app, built here. Before the tag, set the version in `Cargo.toml` and
 write `docs/releases/<version>.md`: Kubecord shows it to people when it offers
 them the update.
 

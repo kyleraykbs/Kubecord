@@ -80,6 +80,7 @@ enum class SettingsPage(val title: String, val about: String, val body: @Composa
     VOICE("Voice and Video", "Microphone, output, camera and screen share quality", { VoicePage(it) }),
     SOUNDS("Call Sounds", "Joining, muting, calling, seasonal sounds", { SoundsPage(it) }),
     STORAGE("Storage", "Pictures kept on this phone", { StoragePage() }),
+    UPDATES("Updates", "New versions of Kubecord", { UpdatesPage() }),
 }
 
 @Composable

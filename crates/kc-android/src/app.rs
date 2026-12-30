@@ -107,6 +107,11 @@ mod changed {
 #[derive(Deserialize)]
 #[serde(tag = "do", rename_all = "camelCase", rename_all_fields = "camelCase")]
 enum Request {
+    /// A newer version of the app, see `updates`.
+    LookForUpdate,
+    FetchUpdate { path: std::path::PathBuf },
+    StopUpdate,
+
     /// Whether the app is in front.
     Focus { focused: bool },
     /// The height of the app's window, in dp.
@@ -528,6 +533,16 @@ impl Shared {
 
     fn request(self: &Arc<Self>, request: Request) -> Value {
         match request {
+            Request::LookForUpdate => {
+                let shared = self.clone();
+                crate::updates::look(&self.runtime, move |event| shared.say(event));
+            }
+            Request::FetchUpdate { path } => {
+                let shared = self.clone();
+                crate::updates::fetch(&self.runtime, path, move |event| shared.say(event));
+            }
+            Request::StopUpdate => crate::updates::stop(),
+
             Request::Focus { focused } => self.set_focused(focused),
             Request::Window { height } => self.lock().window_height = height,
 

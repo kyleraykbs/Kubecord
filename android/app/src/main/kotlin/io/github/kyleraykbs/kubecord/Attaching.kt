@@ -97,15 +97,15 @@ fun AttachButton(model: AppModel, channel: String, limit: Long, files: Boolean, 
                 open = false
                 if (context.checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) takePhoto()
                 else camera.launch(Manifest.permission.CAMERA)
-            })
+            }, leadingIcon = { Icon(painterResource(R.drawable.take_photo), null) })
             if (files) DropdownMenuItem({ Text("Photos & Videos") }, {
                 open = false
                 media.launch(PickVisualMediaRequest())
-            })
+            }, leadingIcon = { Icon(painterResource(R.drawable.picture), null) })
             if (files) DropdownMenuItem({ Text("Files") }, {
                 open = false
                 documents.launch(arrayOf("*/*"))
-            })
+            }, leadingIcon = { Icon(painterResource(R.drawable.file), null) })
             if (chat?.canVoice == true) DropdownMenuItem({ Text("Voice Message") }, {
                 open = false
                 when {
@@ -113,11 +113,11 @@ fun AttachButton(model: AppModel, channel: String, limit: Long, files: Boolean, 
                     VoiceRecorder.allowed(context) -> model.record(context)
                     else -> microphone.launch(Manifest.permission.RECORD_AUDIO)
                 }
-            })
+            }, leadingIcon = { Icon(painterResource(R.drawable.mic), null) })
             if (chat?.canPoll == true) DropdownMenuItem({ Text("Poll") }, {
                 open = false
                 polling = true
-            })
+            }, leadingIcon = { Icon(painterResource(R.drawable.poll), null) })
         }
     }
     if (polling) NewPollSheet(model) { polling = false }

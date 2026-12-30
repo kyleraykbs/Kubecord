@@ -59,6 +59,7 @@ class MainActivity : ComponentActivity() {
         super.onStart()
         model.setFocused(true)
         ConnectionService.start(this)
+        Updates.lookIfDue()
     }
 
     override fun onStop() {
@@ -101,6 +102,7 @@ private fun Root(model: AppModel) {
                 Modifier.align(Alignment.BottomCenter).navigationBarsPadding().imePadding(),
             )
             CallOverlay(model)
+            UpdateDialog(inCall = model.calls.call != null)
             model.captcha?.let { CaptchaView(it, model::captchaAnswered) }
         }
     }

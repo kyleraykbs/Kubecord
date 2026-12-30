@@ -66,8 +66,20 @@ android {
         ndk { abiFilters += "arm64-v8a" }
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
+    // The app people get. Android updates an app only with one signed by the
+    // same key, so this one is never to be lost, nor put in the repository.
+    val key = file(System.getenv("KUBECORD_ANDROID_KEY") ?: "${System.getProperty("user.home")}/.local/share/kubecord-signing/android.keystore")
+    if (key.exists()) signingConfigs.create("people") {
+        storeFile = key
+        storePassword = System.getenv("KUBECORD_ANDROID_KEY_PASSWORD") ?: "android"
+        keyAlias = System.getenv("KUBECORD_ANDROID_KEY_ALIAS") ?: "androiddebugkey"
+        keyPassword = storePassword
+    }
     buildTypes {
-        release { isMinifyEnabled = false }
+        release {
+            isMinifyEnabled = false
+            signingConfig = signingConfigs.findByName("people")
+        }
         // The tests that need a phone (src/androidTest): an app of its own,
         // beside the real one and its login, that asks Discord for nothing.
         create("calltest") {

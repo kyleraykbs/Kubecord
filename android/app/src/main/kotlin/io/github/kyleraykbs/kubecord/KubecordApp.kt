@@ -62,12 +62,14 @@ open class KubecordApp : Application() {
             .put("focused", false)
         startCore(config.toString())
         connection.watchNetwork()
+        Updates.watch(this, bridge)
         model.resume()
     }
 
     /** Each event to whom it concerns, whether or not a screen is up. */
     protected fun onEvent(text: String) {
         val event = json.decodeFromString<Event>(text)
+        if (Updates.onEvent(this, event.type, text)) return
         when (event.type) {
             "due", "quiet" -> connection.onEvent(event)
             "link" -> {
