@@ -12,7 +12,7 @@ use wreq::ws::message::{CloseFrame, Message};
 use tracing::{debug, error, info, warn};
 
 use crate::compress::ZlibStream;
-use crate::link::{self, Link, Moment, News, Pulse};
+use crate::link::{Link, Moment, News, Pulse};
 use crate::{DEFAULT_GATEWAY, GATEWAY_VERSION};
 
 /// Guild subscriptions (the web client's op 37; op 14 is deprecated).
@@ -619,12 +619,12 @@ impl Gateway {
             if link.online().await {
                 backoff = FIRST_WAIT;
             }
-            link::tell(Pulse::Connecting);
+            link.tell(Pulse::Connecting);
             let mut established = false;
             let outcome = self
                 .connect_once(&mut session, &events, &mut commands, &mut established, &mut link)
                 .await;
-            link::tell(Pulse::Down);
+            link.tell(Pulse::Down);
             let resumable = match outcome {
                 Outcome::Fatal => {
                     info!("gateway stopped after fatal close");
@@ -666,7 +666,7 @@ impl Gateway {
         };
         debug!(url, "gateway connecting");
 
-        link::tell(Pulse::Due(OPENING));
+        link.tell(Pulse::Due(OPENING));
         let opening = tokio::select! {
             stream = kc_http::browser::websocket(&url) => stream.map_err(|error| error.to_string()),
             () = link.another_network() => Err("the network changed".to_owned()),
@@ -766,7 +766,7 @@ impl Gateway {
         let mut heartbeat = tokio::time::interval_at(tokio::time::Instant::now() + first, interval);
         // The same beat on the clock that goes on while a phone sleeps.
         let mut next_beat = Moment::now() + first;
-        link::tell(Pulse::Due(first));
+        link.tell(Pulse::Due(first));
         heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         // Since when a heartbeat has gone unacknowledged. Extra beats (after
         // READY, on coming back) can be in flight when a tick is due, so only
@@ -851,8 +851,8 @@ impl Gateway {
                             heartbeat.reset_after(interval);
                             beat = true;
                         } else {
-                            link::tell(Pulse::Due(next_beat.until()));
-                            link::tell(Pulse::Quiet);
+                            link.tell(Pulse::Due(next_beat.until()));
+                            link.tell(Pulse::Quiet);
                         }
                     }
                     News::Network if !*established => return Outcome::Reconnect { resumable: true },
@@ -864,7 +864,7 @@ impl Gateway {
                         }
                         unacked_since.get_or_insert_with(Moment::now);
                         answer_by = Some(Moment::now() + STILL_THERE);
-                        link::tell(Pulse::Due(STILL_THERE));
+                        link.tell(Pulse::Due(STILL_THERE));
                     }
                 },
                 message = read.next() => {
@@ -913,7 +913,7 @@ impl Gateway {
                                         session.qos_token = data["qos_token"].as_str().map(str::to_owned);
                                         after_ready = Some(tokio::time::Instant::now() + AFTER_READY);
                                         *established = true;
-                                        link::tell(Pulse::Up);
+                                        link.tell(Pulse::Up);
                                         info!(
                                             user = data.pointer("/user/username").and_then(|value| value.as_str()).unwrap_or("?"),
                                             "gateway ready"
@@ -921,8 +921,8 @@ impl Gateway {
                                     }
                                     if name == "RESUMED" {
                                         *established = true;
-                                        link::tell(Pulse::Up);
-                                        link::tell(Pulse::Quiet);
+                                        link.tell(Pulse::Up);
+                                        link.tell(Pulse::Quiet);
                                         info!(seq = ?session.seq, "gateway resumed");
                                         let _ = events.send(GatewayEvent::Resumed);
                                     }
@@ -955,9 +955,9 @@ impl Gateway {
                                 11 => {
                                     unacked_since = None;
                                     if answer_by.take().is_some() {
-                                        link::tell(Pulse::Due(next_beat.until()));
+                                        link.tell(Pulse::Due(next_beat.until()));
                                     }
-                                    link::tell(Pulse::Quiet);
+                                    link.tell(Pulse::Quiet);
                                 }
                                 _ => {}
                             }
@@ -986,7 +986,7 @@ impl Gateway {
                 }
                 unacked_since.get_or_insert_with(Moment::now);
                 next_beat = Moment::now() + interval;
-                link::tell(Pulse::Due(interval));
+                link.tell(Pulse::Due(interval));
             }
         }
     }

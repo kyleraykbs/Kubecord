@@ -33,7 +33,7 @@ class BackgroundTest {
     private val system = context.getSystemService(NotificationManager::class.java)
     private val asked = CopyOnWriteArrayList<JSONObject>()
     private val bridge = Bridge { asked += JSONObject(it); "null" }
-    private val notifications by lazy { Notifications(context, bridge) }
+    private val notifications by lazy { Notifications(context, bridge, TokenStore(context)) }
 
     @Before fun allow() = shadowOf(context).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
 
@@ -93,7 +93,7 @@ class BackgroundTest {
     @Test
     fun aRestartKeepsTheConversation() {
         message(1_000, "before")
-        val again = Notifications(context, bridge)
+        val again = Notifications(context, bridge, TokenStore(context))
         happen("""{"type": "synced"}""", again)
         assertEquals("[\"10\"]", asked.last { it.getString("do") == "notified" }.getJSONArray("channels").toString())
         message(2_000, "after", on = again)
@@ -138,6 +138,47 @@ class BackgroundTest {
         assertNull(up("10"))
     }
 
+    /** The same server channel on two accounts is two conversations. */
+    @Test
+    fun eachAccountHasItsOwn() {
+        context.getSharedPreferences("login", 0).edit()
+            .putString("token", "x").putString("name", "Robin").putString("token.60", "y").putString("name.60", "Sky").commit()
+        message(1_000, "for Robin", channel = "10\", \"account\": \"main")
+        message(1_000, "for Sky", channel = "10\", \"account\": \"60")
+        assertEquals(listOf("for Robin"), lines("main/10"))
+        assertEquals(listOf("for Sky"), lines("60/10"))
+        assertEquals("Sky", up("60/10")!!.extras.getString("android.subText"))
+        notifications.reply("60/10", "yes")
+        notifications.settle()
+        val reply = asked.single { it.getString("do") == "reply" }
+        assertEquals("60 10", reply.getString("account") + " " + reply.getString("channel"))
+        happen("""{"type": "removal", "account": "60", "title": "Ann removed you as a friend", "text": "", "picture": null}""")
+        assertEquals(Notifications.REMOVALS, system.activeNotifications.single { it.id == Notifications.REMOVAL_ID }.notification.channelId)
+        notifications.clear("60")
+        notifications.settle()
+        assertNull(up("60/10"))
+        assertEquals(listOf("for Robin"), lines("main/10"))
+        assertTrue(group() && system.activeNotifications.none { it.id == Notifications.REMOVAL_ID })
+    }
+
+    /** A login saved before there could be several is still there. */
+    @Test
+    fun theOldLoginIsKept() {
+        val store = context.getSharedPreferences("login", 0)
+        store.edit().putString("token", "sealed").putString("name", "Robin").commit()
+        val tokens = TokenStore(context)
+        assertEquals(listOf("main"), tokens.accounts)
+        assertEquals("main Robin", "${tokens.front} ${tokens.name("main")}")
+        store.edit().putString("token.60", "sealed too").putString("name.60", "Sky").commit()
+        tokens.front = "60"
+        assertEquals("60", TokenStore(context).front)
+        tokens.remove("60")
+        assertEquals("main", tokens.front)
+        assertEquals("sealed", store.getString("token", null))
+        tokens.remove("main")
+        assertFalse(tokens.saved)
+    }
+
     @Test
     fun loggingOutLeavesNothing() {
         message(1_000, "hi")
@@ -173,4 +214,11 @@ class BackgroundTest {
         assertEquals(Connection.State.STOPPED, connection.state)
     }
 
+    /** There is no Keystore on the PC, as when a phone's does not answer. */
+    @Test
+    fun aLoginSurvivesAKeystoreThatDoesNotAnswer() {
+        context.getSharedPreferences("login", 0).edit().putString("token", "bm90IGEgdG9rZW4gYXQgYWxs").commit()
+        assertTrue(TokenStore(context).load().isEmpty())
+        assertTrue(TokenStore(context).saved)
+    }
 }

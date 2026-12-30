@@ -6,9 +6,12 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -32,7 +35,12 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         setContent { KubecordTheme { Root(model) } }
         // Not again when Android brings the screen back later.
-        if (savedInstanceState == null) follow(intent)
+        if (savedInstanceState == null) follow(intent) else savedInstanceState.getString(PLACE)?.let(model::returnTo)
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putString(PLACE, model.place)
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -57,6 +65,10 @@ class MainActivity : ComponentActivity() {
         super.onStop()
         if (!isChangingConfigurations) model.setFocused(false)
     }
+
+    private companion object {
+        const val PLACE = "place"
+    }
 }
 
 @Composable
@@ -77,11 +89,18 @@ private fun Root(model: AppModel) {
                     },
                     label = "signed in",
                 ) { if (it) HomeScreen(model) else LoginScreen(model) }
+                AnimatedVisibility(
+                    signedIn && model.settingsShown,
+                    enter = fadeIn() + slideInHorizontally(Motion.quick()) { it / 6 },
+                    exit = fadeOut() + slideOutHorizontally(Motion.quick()) { it / 6 },
+                ) { SettingsScreen(model) { model.showSettings(false) } }
             }
+            if (model.addingAccount) Surface(Modifier.fillMaxSize()) { LoginScreen(model) }
             SnackbarHost(
                 notices,
                 Modifier.align(Alignment.BottomCenter).navigationBarsPadding().imePadding(),
             )
+            CallOverlay(model)
             model.captcha?.let { CaptchaView(it, model::captchaAnswered) }
         }
     }

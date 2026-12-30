@@ -1,8 +1,8 @@
 package io.github.kyleraykbs.kubecord
 
 import android.annotation.SuppressLint
-import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -74,7 +74,8 @@ fun LoginScreen(model: AppModel) {
     }
     // Discord's login page "opens" once the password form shows.
     LaunchedEffect(form) { if (form == Form.Password) model.openLogin() }
-    BackHandler(form != Form.Password) {
+    BackHandler(form != Form.Password || model.addingAccount) {
+        if (form == Form.Password) return@BackHandler model.addAccount(false)
         useToken = false
         model.cancelLogin()
     }
@@ -244,7 +245,7 @@ fun CaptchaView(captcha: Captcha, answered: (String?) -> Unit) {
         Column(Modifier.systemBarsPadding().imePadding()) {
             Row(Modifier.fillMaxWidth().padding(4.dp), verticalAlignment = Alignment.CenterVertically) {
                 IconButton({ answered(null) }) { Icon(painterResource(R.drawable.close), "Close") }
-                Text("Discord wants a captcha before it signs you in.", Modifier.padding(horizontal = 8.dp))
+                Text("Discord wants to make sure you're human.", Modifier.padding(horizontal = 8.dp))
             }
             Problem(problem)
             AndroidView(
@@ -259,6 +260,12 @@ fun CaptchaView(captcha: Captcha, answered: (String?) -> Unit) {
                         webViewClient = object : WebViewClient() {
                             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest) =
                                 request.isForMainFrame
+
+                            // Else Android ends the whole app.
+                            override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail?): Boolean {
+                                answered(null)
+                                return true
+                            }
                         }
                         val view = this
                         addJavascriptInterface(
@@ -282,8 +289,8 @@ fun CaptchaView(captcha: Captcha, answered: (String?) -> Unit) {
                 },
                 // Nothing of it is kept.
                 onRelease = {
+                    forgetWebViews(it)
                     it.destroy()
-                    CookieManager.getInstance().removeAllCookies(null)
                 },
             )
         }

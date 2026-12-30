@@ -18,6 +18,8 @@ val rustOut = layout.buildDirectory.dir("rust")
 // hundreds of megabytes.
 val buildRust by tasks.registering {
     val cargoTarget = System.getenv("CARGO_TARGET_DIR")?.let(::file) ?: repository.resolve("target")
+    val home = System.getProperty("user.home")
+    val cargoHome = System.getenv("CARGO_HOME")?.let(::file) ?: file("$home/.cargo")
     val ndk = System.getenv("ANDROID_NDK_HOME")
     val exec = serviceOf<ExecOperations>()
     outputs.dir(rustOut)
@@ -27,11 +29,21 @@ val buildRust by tasks.registering {
         exec.exec {
             workingDir = repository
             environment("CARGO_PROFILE_RELEASE_STRIP", "symbols")
+            // Panic messages and BoringSSL's errors name their source files:
+            // not by where they lie on the PC that built the app.
+            val hidden = mapOf(cargoHome to "/cargo", cargoTarget to "/target", repository to "/kubecord")
+            environment("RUSTFLAGS", hidden.entries.joinToString(" ") { (from, to) -> "--remap-path-prefix=$from=$to" })
+            val inC = hidden.entries.joinToString(" ") { (from, to) -> "-ffile-prefix-map=$from=$to" }
+            for (flags in listOf("CFLAGS", "CXXFLAGS")) {
+                val name = "${flags}_${rustTarget.replace('-', '_')}"
+                environment(name, "${System.getenv(name).orEmpty()} $inC")
+            }
             commandLine("cargo", "build", "-j", "8", "--release", "--locked", "-p", "kc-android", "--target", rustTarget)
         }
         val libraries = rustOut.get().dir("arm64-v8a").asFile.apply { mkdirs() }
         val sysroot = "$ndk/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/$rustTarget"
         for (library in listOf(cargoTarget.resolve("$rustTarget/release/libkubecord.so"), file("$sysroot/libc++_shared.so"))) {
+            check(!library.readBytes().toString(Charsets.ISO_8859_1).contains("$home/")) { "${library.name} names folders of this PC" }
             library.copyTo(libraries.resolve(library.name), overwrite = true).setWritable(true)
         }
     }
@@ -52,9 +64,17 @@ android {
         versionName = version
         versionCode = version.split(".").fold(0) { code, part -> code * 1000 + part.toInt() }
         ndk { abiFilters += "arm64-v8a" }
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
     buildTypes {
         release { isMinifyEnabled = false }
+        // The tests that need a phone (src/androidTest): an app of its own,
+        // beside the real one and its login, that asks Discord for nothing.
+        create("calltest") {
+            initWith(getByName("debug"))
+            applicationIdSuffix = ".calltest"
+            matchingFallbacks += "debug"
+        }
         // Beside the real app on a phone, with a made-up core (src/probe):
         // tries the service and its alarms without an account.
         create("probe") {
@@ -63,6 +83,7 @@ android {
             matchingFallbacks += "debug"
         }
     }
+    testBuildType = "calltest"
     sourceSets["main"].jniLibs.srcDir(rustOut)
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
@@ -86,6 +107,8 @@ dependencies {
     implementation("androidx.core:core-ktx:1.17.0")
     implementation("androidx.activity:activity-compose:1.12.1")
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.10.0")
+    // Discord's own stickers are Lottie drawings.
+    implementation("com.airbnb.android:lottie-compose:6.6.7")
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.9.0")
 
     // The screens, drawn on the PC (src/test).
@@ -94,4 +117,7 @@ dependencies {
     testImplementation(platform("androidx.compose:compose-bom:2025.12.00"))
     testImplementation("androidx.compose.ui:ui-test-junit4")
     debugImplementation("androidx.compose.ui:ui-test-manifest")
+
+    androidTestImplementation("androidx.test:runner:1.7.0")
+    androidTestImplementation("androidx.test.ext:junit:1.3.0")
 }

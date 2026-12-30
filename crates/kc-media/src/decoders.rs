@@ -285,12 +285,13 @@ impl Front {
             });
         }
         let weak = Arc::downgrade(&shared);
-        shared.feed.watch(move |buffer| {
+        shared.feed.attach(move |frame| {
+            let buffer = gst::Buffer::from_mut_slice(frame);
             if let Some(shared) = weak.upgrade() {
-                shared.given(buffer);
+                shared.given(&buffer);
             }
+            let _ = source.push_buffer(buffer);
         });
-        shared.feed.attach(source);
         Ok(Self { shared })
     }
 
@@ -476,7 +477,15 @@ impl Shared {
                         // have come before this decoder was there to stop.
                         shared.stop();
                     } else {
-                        shared.feed.replace(source, || shared.again());
+                        let first = source.clone();
+                        let decoder = move |frame| {
+                            let _ = source.push_buffer(gst::Buffer::from_mut_slice(frame));
+                        };
+                        shared.feed.replace(decoder, || {
+                            for buffer in shared.again() {
+                                let _ = first.push_buffer(buffer);
+                            }
+                        });
                     }
                 }
                 Err(error) => tracing::warn!(%error, "the processor's decoder did not start"),

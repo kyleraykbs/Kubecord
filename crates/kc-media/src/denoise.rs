@@ -173,7 +173,7 @@ impl Denoise {
     pub(crate) fn capture(&mut self, samples: &mut [i16]) {
         use crate::processing::{NoiseSuppression, current};
         if current().noise_suppression == NoiseSuppression::Strong {
-            let channels = if crate::audio::mono() { 1 } else { 2 };
+            let channels = if kc_audio::send::mono() { 1 } else { 2 };
             if self.0.len() != channels {
                 self.0 = (0..channels).map(|_| Strong::new()).collect();
             }

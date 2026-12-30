@@ -2251,10 +2251,13 @@ dependencies = [
  "emojis",
  "jni",
  "kc-app",
+ "kc-audio",
  "kc-core",
  "kc-gateway",
  "kc-http",
  "kc-state",
+ "kc-video",
+ "libc",
  "serde",
  "serde_json",
  "tokio",
@@ -2267,16 +2270,34 @@ name = "kc-app"
 version = "3.0.0"
 dependencies = [
  "async-channel",
+ "emojis",
+ "kc-audio",
  "kc-core",
  "kc-gateway",
  "kc-http",
  "kc-media",
  "kc-state",
+ "kc-video",
  "kc-voice",
+ "regex",
  "rusqlite",
  "serde",
  "serde_json",
+ "syntect",
  "tokio",
+ "tracing",
+ "two-face",
+ "url",
+]
+
+[[package]]
+name = "kc-audio"
+version = "3.0.0"
+dependencies = [
+ "kc-voice",
+ "opus2",
+ "parking_lot 0.12.5",
+ "thiserror 2.0.21",
  "tracing",
 ]
 
@@ -2346,7 +2367,9 @@ dependencies = [
  "gstreamer",
  "gstreamer-app",
  "gstreamer-video",
+ "kc-audio",
  "kc-core",
+ "kc-video",
  "kc-voice",
  "libc",
  "nnnoiseless",
@@ -2453,6 +2476,15 @@ dependencies = [
  "windows-core",
  "windows-numerics",
  "woff2-patched",
+]
+
+[[package]]
+name = "kc-video"
+version = "3.0.0"
+dependencies = [
+ "kc-voice",
+ "parking_lot 0.12.5",
+ "tracing",
 ]
 
 [[package]]

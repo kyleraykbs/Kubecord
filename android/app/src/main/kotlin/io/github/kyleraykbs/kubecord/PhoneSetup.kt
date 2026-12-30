@@ -43,7 +43,7 @@ enum class Setup(val ask: String) {
     BATTERY("Let Kubecord run in the background, or Android puts it to sleep and messages arrive late."),
     ;
 
-    private fun done(context: Context) = when (this) {
+    fun done(context: Context) = when (this) {
         NOTIFICATIONS -> NotificationManagerCompat.from(context).areNotificationsEnabled()
         BATTERY -> context.getSystemService<PowerManager>()!!.isIgnoringBatteryOptimizations(context.packageName)
     }
@@ -101,10 +101,10 @@ fun SetupCard() {
     }
 }
 
-private fun notificationSettings(context: Context) =
+fun notificationSettings(context: Context) =
     Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
 
 // A chat app that cannot use Google's push is a case Android allows this for.
 @SuppressLint("BatteryLife")
-private fun batteryQuestion(context: Context) =
+fun batteryQuestion(context: Context) =
     Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.fromParts("package", context.packageName, null))

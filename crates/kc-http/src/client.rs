@@ -115,7 +115,7 @@ pub const FAVORITE_GIF_FORMAT_IMAGE: u32 = 2;
 pub const FAVORITE_GIF_FORMAT_VIDEO: u32 = 3;
 
 /// A GIF from Discord's picker endpoints.
-#[derive(Clone, Debug, Default, serde::Deserialize)]
+#[derive(Clone, Debug, Default, serde::Deserialize, serde::Serialize)]
 pub struct Gif {
     #[serde(default)]
     pub id: String,

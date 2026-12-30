@@ -8,3 +8,9 @@ pub enum Error {
 }
 
 pub type Result<T, E = Error> = std::result::Result<T, E>;
+
+impl From<kc_audio::Error> for Error {
+    fn from(error: kc_audio::Error) -> Self {
+        Self::Message(error.0)
+    }
+}

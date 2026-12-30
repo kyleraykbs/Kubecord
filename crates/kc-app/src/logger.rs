@@ -342,6 +342,10 @@ struct Logger {
     pins: Mutex<HashMap<AccountId, Pins>>,
     /// How long to keep particular people's messages, as you set them.
     people: Mutex<HashMap<Snowflake, KeepPair>>,
+    /// What to note each account's messages under (none: it was logged
+    /// out, and nothing more of it is kept). Accounts not here are not
+    /// noted.
+    owners: Mutex<HashMap<AccountId, Option<String>>>,
 }
 
 static LOGGER: LazyLock<Logger> = LazyLock::new(|| Logger {
@@ -350,7 +354,43 @@ static LOGGER: LazyLock<Logger> = LazyLock::new(|| Logger {
     viewed: Mutex::new(HashMap::new()),
     pins: Mutex::new(HashMap::new()),
     people: Mutex::new(HashMap::new()),
+    owners: Mutex::new(HashMap::new()),
 });
+
+/// From now on what `account` logs is noted as `owner`'s, for
+/// [`forget_owner`].
+pub fn set_owner(account: AccountId, owner: &str) {
+    if let Ok(mut owners) = LOGGER.owners.lock() {
+        owners.insert(account, Some(owner.to_owned()));
+    }
+}
+
+/// `account` was logged out: nothing more of it is logged.
+pub fn disown(account: AccountId) {
+    if let Ok(mut owners) = LOGGER.owners.lock() {
+        owners.insert(account, None);
+    }
+}
+
+/// Takes `owner`'s messages out of the log, except those another account
+/// logged too.
+pub fn forget_owner(owner: &str) {
+    let only: Vec<i64> = with_db(|db| {
+        let ids = db
+            .prepare(
+                "SELECT message_id FROM logged_by WHERE owner = ?1 AND message_id NOT IN
+                 (SELECT message_id FROM logged_by WHERE owner != ?1)",
+            )?
+            .query_map(params![owner], |row| row.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        db.execute("DELETE FROM logged_by WHERE owner = ?1", params![owner])?;
+        Ok(ids)
+    })
+    .unwrap_or_default();
+    for id in only {
+        forget(Snowflake::new(id as u64));
+    }
+}
 
 /// Tells the logger the keep times set for particular people (by user ID).
 pub fn set_people(people: &std::collections::BTreeMap<String, KeepPair>) {
@@ -409,6 +449,11 @@ const SCHEMA: &str = "
         path TEXT NOT NULL,
         PRIMARY KEY (message_id, attachment_id)
     );
+    CREATE TABLE IF NOT EXISTS logged_by (
+        message_id INTEGER NOT NULL,
+        owner TEXT NOT NULL,
+        PRIMARY KEY (message_id, owner)
+    ) WITHOUT ROWID;
 ";
 
 /// A connection to the log, set up (made the first time).
@@ -525,6 +570,10 @@ fn log_message(account: AccountId, data: &Value, store: &kc_state::Store, delete
     let Ok(message) = serde_json::from_value::<Message>(data.clone()) else {
         return;
     };
+    let owner = LOGGER.owners.lock().ok().and_then(|owners| owners.get(&account).cloned());
+    if owner == Some(None) {
+        return;
+    }
     let (prefs, notify) = match LOGGER.settings.lock() {
         Ok(settings) => *settings,
         Err(_) => return,
@@ -549,7 +598,14 @@ fn log_message(account: AccountId, data: &Value, store: &kc_state::Store, delete
         return;
     }
     let has_media = !message.attachments.is_empty() && pair.media != Keep::Off;
-    with_db(|db| insert(db, &message, data, pair, rank, deleted, now()));
+    with_db(|db| {
+        insert(db, &message, data, pair, rank, deleted, now())?;
+        if let Some(Some(owner)) = &owner {
+            let id = message.id.get() as i64;
+            db.execute("INSERT OR IGNORE INTO logged_by (message_id, owner) VALUES (?1, ?2)", params![id, owner])?;
+        }
+        Ok(())
+    });
     if has_media {
         download_media(&message, prefs);
     }
@@ -641,12 +697,17 @@ fn download_media(message: &Message, prefs: LoggerPrefs) {
                 let _ = tokio::fs::remove_file(&path).await;
             } else {
                 let path = path.to_string_lossy().into_owned();
-                with_db(|db| {
+                // Not when the message left the log meanwhile.
+                let kept = with_db(|db| {
                     db.execute(
-                        "INSERT OR REPLACE INTO logged_media (message_id, attachment_id, path, size) VALUES (?1, ?2, ?3, ?4)",
+                        "INSERT OR REPLACE INTO logged_media (message_id, attachment_id, path, size)
+                         SELECT ?1, ?2, ?3, ?4 WHERE EXISTS (SELECT 1 FROM logged WHERE id = ?1)",
                         params![message_id, attachment_id, path, size],
                     )
                 });
+                if kept == Some(0) {
+                    remove_media_files(&[path]);
+                }
             }
         }
         // New media may take the log past a limit. Finding out reads all of
@@ -785,7 +846,8 @@ fn enforce_on(db: &Connection, prefs: &LoggerPrefs, now: i64) -> rusqlite::Resul
                 .collect::<rusqlite::Result<_>>()?;
             db.execute("DELETE FROM logged_media WHERE message_id = ?1", params![id])?;
             db.execute("DELETE FROM logged_edits WHERE message_id = ?1", params![id])?;
-            db.execute("DELETE FROM logged WHERE id = ?1", params![id])?;
+            db.execute("DELETE FROM logged_by WHERE message_id = ?1", params![id])?;
+        db.execute("DELETE FROM logged WHERE id = ?1", params![id])?;
             removed.extend(paths);
             over -= size.max(1);
         }
@@ -1096,6 +1158,7 @@ fn prune_on(db: &Connection, now: i64) -> rusqlite::Result<Vec<String>> {
         "DELETE FROM logged_edits WHERE message_id NOT IN (SELECT id FROM logged)",
         [],
     )?;
+    db.execute("DELETE FROM logged_by WHERE message_id NOT IN (SELECT id FROM logged)", [])?;
     db.execute(
         "DELETE FROM logged_edits WHERE message_id IN
          (SELECT id FROM logged WHERE text_until IS NOT NULL AND text_until < ?1)",
@@ -1151,7 +1214,7 @@ fn folder_size(dir: &Path) -> u64 {
 /// Removes every message, and gives the room they took back to the disk:
 /// a database only marks it as free, with the text still in the file.
 fn empty(db: &Connection) -> rusqlite::Result<()> {
-    db.execute_batch("DELETE FROM logged_media; DELETE FROM logged_edits; DELETE FROM logged; VACUUM;")?;
+    db.execute_batch("DELETE FROM logged_media; DELETE FROM logged_edits; DELETE FROM logged_by; DELETE FROM logged; VACUUM;")?;
     // The changes are in the journal beside it until then.
     db.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))
 }
@@ -1172,6 +1235,24 @@ pub fn logged_span(state: &kc_state::State, channel: Snowflake) -> Option<(Snowf
     let (first, last) = (messages.first()?.id, messages.last()?.id);
     let high = if buffer.is_detached() { last } else { Snowflake::new(i64::MAX as u64) };
     Some((first, high))
+}
+
+/// Puts a message that was just deleted back (marked deleted) where it
+/// belongs in the loaded stretch of its channel. False when it is outside
+/// that.
+pub fn put_back(state: &mut kc_state::State, channel: Snowflake, message: Message) -> bool {
+    let Some(buffer) = state.messages.get_mut(&channel) else {
+        return false;
+    };
+    let messages = buffer.messages();
+    let (Some(first), Some(last)) = (messages.first(), messages.last()) else {
+        return false;
+    };
+    let inside = message.id >= first.id && (message.id <= last.id || !buffer.is_detached());
+    if inside {
+        buffer.insert(message);
+    }
+    inside
 }
 
 /// Puts what the log has (`deleted` messages, earlier versions by message)

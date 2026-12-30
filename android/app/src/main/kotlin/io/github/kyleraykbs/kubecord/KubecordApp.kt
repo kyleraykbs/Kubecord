@@ -15,6 +15,9 @@ open class KubecordApp : Application() {
     protected open fun startCore(config: String) {
         Media.source = Core::media
         RemoteFile.source = Core::mediaPart
+        Saver.source = Core::save
+        LivePictures.source = CallVideo::next
+        CallVideo.use(calls.capture)
         Core.start(config, ::onEvent)
     }
 
@@ -27,22 +30,35 @@ open class KubecordApp : Application() {
     lateinit var notifications: Notifications
         private set
 
+    /** The ringing and the call notifications, and the call's sound. */
+    lateinit var calls: CallCenter
+        private set
+
     override fun onCreate() {
         super.onCreate()
+        Prefs.load(this)
+        // What the message log kept of deleted messages (kc-app's logger).
+        LocalFiles.allow(filesDir.resolve("kubecord/logger/media"))
         Upload.clear(this)
+        Saver.clear(this)
+        VoiceRecorder.clear(this)
+        forgetWebViews(this)
         Media.cacheIn(cacheDir.resolve("media"))
         tokens = TokenStore(this)
-        notifications = Notifications(this, bridge)
+        notifications = Notifications(this, bridge, tokens)
         connection = Connection(this, bridge).apply { onState = notifications::showConnected }
         model = AppModel(tokens, inFront = false, bridge = bridge, onLogOut = {
             ConnectionService.stop(this)
             connection.rest()
             notifications.clear()
         })
+        calls = CallCenter(this, model)
         val config = JSONObject()
             .put("files", filesDir.path)
             .put("cache", cacheDir.path)
             .put("timezone", TimeZone.getDefault().id)
+            // The build the phone tests run in never talks to Discord.
+            .put("offline", packageName.endsWith(".calltest"))
             .put("focused", false)
         startCore(config.toString())
         connection.watchNetwork()
@@ -56,11 +72,14 @@ open class KubecordApp : Application() {
             "due", "quiet" -> connection.onEvent(event)
             "link" -> {
                 connection.onEvent(event)
-                notifications.onEvent(event)
                 if (event.state == "signedOut") ConnectionService.stop(this)
             }
-            "message", "missed", "read", "deleted", "unsent", "synced" -> notifications.onEvent(event)
-            else -> model.onEvent(text)
+            "message", "missed", "read", "deleted", "unsent", "synced", "removal", "tokenRefused" -> notifications.onEvent(event)
+            else -> {
+                if (event.type == "ring") calls.stayAwake()
+                if (event.type == "loggedOut") notifications.clear(event.account)
+                model.onEvent(text)
+            }
         }
         if (event.type == "signedIn") ConnectionService.start(this)
     }

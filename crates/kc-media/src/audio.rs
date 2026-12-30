@@ -10,7 +10,6 @@ use gstreamer_app::prelude::*;
 use opus2::{Application, Channels, Decoder, Encoder};
 use parking_lot::Mutex;
 use tokio::sync::mpsc;
-use tracing::debug;
 
 use crate::delay::DelayedSender;
 use crate::error::{Error, Result};
@@ -22,6 +21,8 @@ use crate::share_audio::{Linker, VirtualOutput};
 #[cfg(not(target_os = "linux"))]
 pub use crate::share_audio::SharedSound;
 
+pub use kc_audio::send::{Sending, set_channel_bitrate, set_sending};
+use kc_audio::send::{Microphone, mono, to_middle, StreamEncoder, StreamGain};
 use kc_voice::VoiceHandle;
 
 const SAMPLE_RATE: u32 = 48_000;
@@ -488,11 +489,8 @@ static CAPTURE_COUNT: AtomicU32 = AtomicU32::new(0);
 pub struct ScreenAudio {
     _sound: SharedSound,
     voice: VoiceHandle,
-    /// Linear multiplier applied to each outgoing frame (`f32` bits), so
-    /// viewers can be made to hear the shared sound louder without touching
-    /// the user's own output. Read in the capture callback, so a change
-    /// takes effect on the next frame. `1.0` leaves the sound unchanged.
-    gain: Arc<AtomicU32>,
+    /// How loud viewers hear it, without touching the user's own output.
+    gain: StreamGain,
 }
 
 impl ScreenAudio {
@@ -503,34 +501,19 @@ impl ScreenAudio {
         share: AudioShare,
         gain: f32,
     ) -> Result<Self> {
-        let encoder = Arc::new(Mutex::new(
-            Encoder::new(SAMPLE_RATE, Channels::Stereo, Application::Audio)
-                .map_err(|error| Error::Message(format!("opus encoder: {error}")))?,
-        ));
-        if let Some(mut encoder) = encoder.try_lock() {
-            let _ = encoder.set_bitrate(opus2::Bitrate::Bits(bitrate as i32));
-            let _ = encoder.set_inband_fec(false);
-        }
-
+        let mut encoder = StreamEncoder::new(bitrate, gain)?;
+        let gain = encoder.gain();
         voice.set_speaking(2); // SOUNDSHARE
         let send_voice = voice.clone();
         let delayed = DelayedSender::start(
             std::time::Duration::from_millis(delay_ms),
             move |packet, frame_ms| send_voice.send_soundshare_audio(packet, frame_ms),
         );
-        let gain = Arc::new(AtomicU32::new(gain.max(0.0).to_bits()));
-        let frame_gain = gain.clone();
         let on_frame = move |mut frame: Vec<i16>| {
-            // Scale the viewers' copy only; this capture is a separate
-            // monitor tap, so the user's own playback is untouched.
-            crate::devices::apply_gain(
-                &mut frame,
-                f32::from_bits(frame_gain.load(Ordering::Relaxed)),
-            );
-            let mut encoder = encoder.lock();
-            match encoder.encode_vec(&frame, 4000) {
-                Ok(packet) => delayed.send(packet, 20),
-                Err(error) => debug!(%error, "screen audio encode failed"),
+            // The viewers' copy only: this capture is a separate monitor
+            // tap, so the user's own playback is untouched.
+            if let Some(packet) = encoder.encode(&mut frame) {
+                delayed.send(packet, 20);
             }
         };
         let sound = match SharedSound::start(&share, on_frame) {
@@ -550,7 +533,7 @@ impl ScreenAudio {
     /// Sets the outgoing gain (a linear multiplier, `1.0` = unchanged) while
     /// streaming. It applies to the next frame, without restarting.
     pub fn set_gain(&self, gain: f32) {
-        self.gain.store(gain.max(0.0).to_bits(), Ordering::Relaxed);
+        self.gain.set(gain);
     }
 }
 
@@ -568,159 +551,17 @@ pub struct VoiceAudio {
     _capture: Capture,
 }
 
-/// How the microphone is sent: settings for a weak connection.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Sending {
-    /// Bitrate in kbps; 0 follows the voice channel's own, as Discord does.
-    pub bitrate_kbps: u32,
-    /// How much loss the encoder plans for, in percent: it puts that much
-    /// recovery data in each packet, so listeners can rebuild packets that
-    /// never arrive. 0 turns the recovery data off.
-    pub loss_percent: u32,
-    /// One channel, as a voice has it. Else left and right go out apart.
-    pub mono: bool,
-}
-
-impl Sending {
-    pub const DEFAULT: Self = Self {
-        bitrate_kbps: 0,
-        loss_percent: 10,
-        mono: true,
-    };
-}
-
-static SENDING: parking_lot::RwLock<Sending> = parking_lot::RwLock::new(Sending::DEFAULT);
-/// The voice channel's bitrate, in bits per second.
-static CHANNEL_BITRATE: AtomicU32 = AtomicU32::new(64_000);
-
-/// Sets how the microphone is sent; a call follows from its next frame.
-pub fn set_sending(sending: Sending) {
-    *SENDING.write() = sending;
-}
-
-/// The bitrate of the voice channel being joined (bits per second).
-pub fn set_channel_bitrate(bits: u32) {
-    CHANNEL_BITRATE.store(bits, Ordering::Relaxed);
-}
-
-/// Whether the microphone goes out as one channel.
-pub(crate) fn mono() -> bool {
-    SENDING.read().mono
-}
-
-/// Both channels of interleaved stereo as what is in the middle of them.
-fn to_middle(frame: &mut [i16]) {
-    for pair in frame.as_chunks_mut::<2>().0 {
-        let middle = ((i32::from(pair[0]) + i32::from(pair[1])) / 2) as i16;
-        *pair = [middle; 2];
-    }
-}
-
-/// Encodes the microphone as the settings have it, and follows them.
-struct MicEncoder {
-    inner: Encoder,
-    mono: bool,
-    /// The bitrate and loss it was set up for.
-    applied: Option<(i32, i32)>,
-}
-
-impl MicEncoder {
-    fn new(mono: bool) -> Result<Self> {
-        // `Voip` favours speech. Who sends both channels may play music.
-        let (channels, application) =
-            if mono { (Channels::Mono, Application::Voip) } else { (Channels::Stereo, Application::Audio) };
-        let inner = Encoder::new(SAMPLE_RATE, channels, application)
-            .map_err(|error| Error::Message(format!("opus encoder: {error}")))?;
-        Ok(Self { inner, mono, applied: None })
-    }
-
-    /// Encodes a frame of interleaved stereo.
-    fn encode(&mut self, frame: &[i16], mono: bool, (bits, loss): (i32, i32)) -> Result<Vec<u8>> {
-        if self.mono != mono {
-            *self = Self::new(mono)?;
-        }
-        if self.applied != Some((bits, loss)) {
-            let _ = self.inner.set_bitrate(opus2::Bitrate::Bits(bits));
-            let _ = self.inner.set_inband_fec(loss > 0);
-            let _ = self.inner.set_packet_loss_perc(loss);
-            tracing::info!(bits, loss, mono, "microphone encoder set");
-            self.applied = Some((bits, loss));
-        }
-        let packet = if mono {
-            let one: Vec<i16> = frame.as_chunks::<2>().0.iter().map(|pair| pair[0]).collect();
-            self.inner.encode_vec(&one, 4000)
-        } else {
-            self.inner.encode_vec(frame, 4000)
-        };
-        packet.map_err(|error| Error::Message(format!("opus encode: {error}")))
-    }
-}
-
-/// The encoder settings now: bitrate (bits per second) and loss percent.
-fn sending_now() -> (i32, i32) {
-    let sending = *SENDING.read();
-    let bits = match sending.bitrate_kbps {
-        0 => CHANNEL_BITRATE.load(Ordering::Relaxed),
-        kbps => kbps * 1000,
-    };
-    (bits.clamp(8_000, 384_000) as i32, sending.loss_percent.min(100) as i32)
-}
-
 impl VoiceAudio {
     /// `on_speaking` is called, from the capture thread, when the local user
     /// starts or stops speaking.
     pub fn start(voice: VoiceHandle, on_speaking: impl Fn(bool) + Send + 'static) -> Result<Self> {
         let remote = RemoteAudio::start()?;
-        // Set from the Sending settings on the first frame, and again when
-        // they change.
-        let mut encoder = MicEncoder::new(mono())?;
-
-        let mic_enabled = Arc::new(AtomicBool::new(true));
-        let capture_enabled = mic_enabled.clone();
-        let first_packet = Arc::new(AtomicBool::new(true));
-        let mut gate = VoiceGate::default();
-        // Whether the local ring shows speech.
-        let mut speaking = false;
-        let capture = Capture::start(move |mut frame| {
-            crate::devices::apply_gain(&mut frame, crate::devices::input_gain());
-            // The input sensitivity decides which frames go out. A pause
-            // ends with silence frames and the speaking flag off, as the
-            // official clients do; the next loud frame turns it on again.
-            let level = crate::processing::level_db(&frame);
+        let mut microphone = Microphone::new(voice, on_speaking)?;
+        let mic_enabled = microphone.enabled();
+        let capture = Capture::start(move |frame| {
             let sensitivity = crate::processing::current().sensitivity();
-            let enabled = capture_enabled.load(Ordering::Relaxed);
-            let action = gate.feed(level, sensitivity, enabled);
-            crate::processing::report_level(
-                level,
-                action == GateAction::Send,
-                crate::processing::shown_threshold(&gate, sensitivity),
-            );
-            match action {
-                GateAction::Send => {}
-                GateAction::Skip => {
-                    voice.skip_audio(20);
-                    return;
-                }
-                GateAction::EndSpeech => {
-                    voice.end_talk_burst(20);
-                    if std::mem::take(&mut speaking) {
-                        on_speaking(false);
-                    }
-                    return;
-                }
-            }
-            if !std::mem::replace(&mut speaking, true) {
-                on_speaking(true);
-            }
-            match encoder.encode(&frame, mono(), sending_now()) {
-                Ok(packet) => {
-                    if first_packet.swap(false, Ordering::Relaxed) {
-                        tracing::info!(bytes = packet.len(), "first microphone opus frame");
-                    }
-                    voice.send_audio(packet, 20)
-                }
-                Err(error) => debug!(%error, "opus encode failed"),
-            }
+            let heard = microphone.frame(frame, sensitivity);
+            crate::processing::report_level(heard.level_db, heard.sent, heard.threshold_db);
         })?;
 
         Ok(Self {
@@ -1071,36 +912,6 @@ mod tests {
         assert!(loudest > -20.0, "plain again: {loudest} dB");
         drop(capture);
         playback.set_state(gst::State::Null).unwrap();
-    }
-
-    /// The microphone hears something on its left side alone.
-    #[test]
-    fn a_microphone_is_sent_as_one_channel_or_as_two() {
-        let left: Vec<i16> = (0..FRAME_INTERLEAVED)
-            .map(|n| if n % 2 == 0 { ((n as f32 * 0.03).sin() * 12_000.0) as i16 } else { 0 })
-            .collect();
-        let mut encoder = MicEncoder::new(true).unwrap();
-        // The switch is turned while it runs, and back.
-        for mono in [true, false, true] {
-            let mut decoder = Decoder::new(SAMPLE_RATE, Channels::Stereo).unwrap();
-            let mut heard = vec![0i16; FRAME_INTERLEAVED];
-            for _ in 0..10 {
-                let mut frame = left.clone();
-                if mono {
-                    to_middle(&mut frame);
-                }
-                let packet = encoder.encode(&frame, mono, (64_000, 10)).unwrap();
-                assert_eq!((packet[0] >> 2) & 1 == 1, !mono, "the packet says so itself");
-                decoder.decode(&packet, &mut heard, false).unwrap();
-            }
-            let level = |side: usize| crate::processing::level_db(&heard.iter().skip(side).step_by(2).copied().collect::<Vec<_>>());
-            assert!(level(0) > -20.0, "mono {mono}: {}", level(0));
-            if mono {
-                assert!((level(0) - level(1)).abs() < 0.5, "the same on both sides");
-            } else {
-                assert!(level(0) - level(1) > 20.0, "left {} right {}", level(0), level(1));
-            }
-        }
     }
 
     #[test]

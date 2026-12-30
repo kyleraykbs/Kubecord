@@ -89,10 +89,46 @@ fn text_keeps_its_styles_and_names_its_mentions() {
 }
 
 #[test]
-fn a_poll_says_it_cannot_be_shown() {
+fn a_poll_shows_its_answers_and_votes() {
     let session = session();
-    say(&session, 1, 2, json!({"content": ""}));
-    assert_eq!(chat(&session)["messages"][0]["unsupported"], true);
+    say(&session, 1, 2, json!({"content": "", "poll": {
+        "question": {"text": "Roses?"}, "allow_multiselect": false,
+        "answers": [{"answer_id": 1, "poll_media": {"text": "Yes", "emoji": {"name": "🌹"}}}, {"answer_id": 2, "poll_media": {"text": "No"}}],
+        "results": {"is_finalized": true, "answer_counts": [{"id": 1, "count": 2, "me_voted": true}, {"id": 2, "count": 1}]},
+    }}));
+    let row = &chat(&session)["messages"][0];
+    assert_eq!(row["unsupported"], false);
+    let poll = &row["poll"];
+    assert_eq!((&poll["question"], &poll["votes"], &poll["closed"]), (&json!("Roses?"), &json!("3 votes"), &json!(true)));
+    assert_eq!(poll["answers"][0], json!({"id": 1, "text": "Yes", "emoji": {"text": "🌹", "url": null},
+        "votes": "2 votes", "percent": 67, "mine": true, "won": true}));
+}
+
+#[test]
+fn an_apps_layout_keeps_its_shape() {
+    let session = session();
+    say(&session, 1, 2, json!({"content": "", "components": [
+        {"type": 17, "accent_color": 255, "components": [
+            {"type": 9, "components": [{"type": 10, "content": "**Plants**"}], "accessory": {"type": 11, "media": {"url": "https://x.test/a.png"}}},
+            {"type": 14, "divider": true, "spacing": 2},
+            {"type": 12, "items": [{"media": {"url": "https://x.test/b.png", "width": 400, "height": 300, "content_type": "image/png"}, "spoiler": true}]},
+        ]},
+        {"type": 1, "components": [
+            {"type": 2, "style": 4, "label": "Pull", "custom_id": "pull"},
+            {"type": 3, "custom_id": "pick", "max_values": 2, "options": [{"label": "Rose", "value": "r", "default": true}, {"label": "Fern", "value": "f"}]},
+        ]},
+    ]}));
+    let row = &chat(&session)["messages"][0];
+    assert_eq!(row["unsupported"], false);
+    let card = &row["parts"][0];
+    assert_eq!((&card["kind"], &card["color"]), (&json!("container"), &json!(255)));
+    assert_eq!(card["parts"][0]["accessory"]["kind"], "thumbnail");
+    assert_eq!(card["parts"][0]["parts"][0]["text"][0]["text"], "Plants");
+    assert_eq!((&card["parts"][1]["line"], &card["parts"][1]["large"]), (&json!(true), &json!(true)));
+    assert_eq!(card["parts"][2]["pictures"][0]["spoiler"], true);
+    let buttons = &row["parts"][1]["parts"];
+    assert_eq!((&buttons[0]["style"], &buttons[0]["id"]), (&json!("danger"), &json!("pull")));
+    assert_eq!((&buttons[1]["label"], &buttons[1]["max"], &buttons[1]["choices"][1]["value"]), (&json!("Rose"), &json!(2), &json!("f")));
 }
 
 #[test]
@@ -193,6 +229,32 @@ fn gifs_of_each_kind_name_what_to_play() {
     assert_eq!(row(5)["pictures"][0]["play"], "https://cdn.discordapp.com/v.mp4");
     assert_eq!(card(6)["play"], link);
     assert_eq!(card(6)["clip"], Value::Null);
+}
+
+#[test]
+fn a_linked_upload_has_a_still_and_keeps_the_words_under_it() {
+    let session = session();
+    let link = "https://cdn.discordapp.com/attachments/1/2/clip.mp4?ex=1&hm=2";
+    let shown = json!({"type": "video", "url": link, "video": {"url": link, "proxy_url": link, "width": 2560, "height": 720}});
+    say(&session, 1_000, 2, json!({"content": format!("{link}\n\nlook at this"), "embeds": [shown]}));
+    let rows = chat(&session);
+    let row = &rows["messages"][0];
+    let still = row["cards"][0]["picture"]["url"].as_str().unwrap();
+    assert!(still.starts_with("https://media.discordapp.net/attachments/1/2/clip.mp4?ex=1"), "{still}");
+    assert_eq!(row["cards"][0]["picture"]["play"], link);
+    assert!(row["text"].to_string().contains("look at this"));
+}
+
+#[test]
+fn a_preview_made_of_components_is_drawn_from_them() {
+    let session = session();
+    say(&session, 1_000, 2, json!({"content": "https://example.com/item", "embeds": [{"type": "components",
+        "url": "https://example.com/item", "components": [{"type": 17, "components": [
+            {"type": 10, "content": "## A thing"}, {"type": 10, "content": "What it is for"}]}]}]}));
+    let row = &chat(&session)["messages"][0];
+    let drawn = row.to_string();
+    assert!(drawn.contains("A thing") && drawn.contains("What it is for"), "{drawn}");
+    assert_eq!(row["cards"], json!([]), "no empty card beside it");
 }
 
 #[test]

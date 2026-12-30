@@ -1,144 +1,15 @@
 //! Decoding received H.264 video for display.
-//!
-//! Frames arrive on the network thread before anything exists to show
-//! them: the picture a decoder draws into belongs to the interface, which
-//! builds it on its own thread a moment later. A [`VideoFeed`] bridges the
-//! two. The network side pushes frames into it from the first one on; the
-//! interface attaches a [`VideoDecoder`] when it is ready, and the frames
-//! that arrived in between (from the latest keyframe) are decoded first.
+
+pub use kc_video::feed::{FeedStats, VideoFeed};
 
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use gstreamer as gst;
 use gstreamer::prelude::*;
 use gstreamer_app as gst_app;
 
 use crate::error::{Error, Result};
-
-/// Frames kept while no decoder is attached. More than this without a
-/// keyframe and the backlog is not worth decoding.
-const MAX_PENDING_FRAMES: usize = 600;
-
-#[derive(Default)]
-struct Feed {
-    decoder: Option<gst_app::AppSrc>,
-    /// Frames since the latest keyframe, kept until a decoder attaches.
-    pending: Vec<Vec<u8>>,
-    /// Sees each frame the decoder gets.
-    watcher: Option<Box<dyn Fn(&gst::Buffer) + Send>>,
-}
-
-impl Feed {
-    fn give(&self, decoder: &gst_app::AppSrc, frame: Vec<u8>) {
-        let buffer = gst::Buffer::from_mut_slice(frame);
-        if let Some(watcher) = &self.watcher {
-            watcher(&buffer);
-        }
-        let _ = decoder.push_buffer(buffer);
-    }
-}
-
-/// Where received video frames go. Cheap to share between threads.
-#[derive(Default)]
-pub struct VideoFeed {
-    feed: Mutex<Feed>,
-    pushed: AtomicU64,
-    bytes: AtomicU64,
-    keyframes: AtomicU64,
-    /// The value of `pushed` at the latest keyframe.
-    keyframe_at: AtomicU64,
-}
-
-/// What has gone into a feed so far.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct FeedStats {
-    pub frames: u64,
-    pub bytes: u64,
-    pub keyframes: u64,
-    /// Frames since the latest keyframe.
-    pub since_keyframe: u64,
-}
-
-impl VideoFeed {
-    /// Takes one complete Annex-B frame. `keyframe` marks a frame that
-    /// decodes without the ones before it.
-    pub fn push(&self, frame: Vec<u8>, keyframe: bool) {
-        let count = self.pushed.fetch_add(1, Ordering::Relaxed) + 1;
-        self.bytes.fetch_add(frame.len() as u64, Ordering::Relaxed);
-        if keyframe {
-            self.keyframes.fetch_add(1, Ordering::Relaxed);
-            self.keyframe_at.store(count, Ordering::Relaxed);
-        }
-        let Ok(mut feed) = self.feed.lock() else {
-            return;
-        };
-        match &feed.decoder {
-            Some(decoder) => {
-                feed.give(decoder, frame);
-            }
-            None => {
-                if keyframe || feed.pending.len() >= MAX_PENDING_FRAMES {
-                    feed.pending.clear();
-                }
-                // Without a keyframe to start from there is nothing to keep.
-                if keyframe || !feed.pending.is_empty() {
-                    feed.pending.push(frame);
-                }
-            }
-        }
-    }
-
-    /// Frames pushed so far.
-    pub fn pushed(&self) -> u64 {
-        self.pushed.load(Ordering::Relaxed)
-    }
-
-    pub fn stats(&self) -> FeedStats {
-        let frames = self.pushed.load(Ordering::Relaxed);
-        FeedStats {
-            frames,
-            bytes: self.bytes.load(Ordering::Relaxed),
-            keyframes: self.keyframes.load(Ordering::Relaxed),
-            since_keyframe: frames.saturating_sub(self.keyframe_at.load(Ordering::Relaxed)),
-        }
-    }
-
-    /// Has `watcher` see each frame given to a decoder.
-    pub(crate) fn watch(&self, watcher: impl Fn(&gst::Buffer) + Send + 'static) {
-        if let Ok(mut feed) = self.feed.lock() {
-            feed.watcher = Some(Box::new(watcher));
-        }
-    }
-
-    /// Puts `decoder` in the place of the one attached, after the frames
-    /// `again` returns; none is missed in between.
-    pub(crate) fn replace(&self, decoder: gst_app::AppSrc, again: impl FnOnce() -> Vec<gst::Buffer>) {
-        if let Ok(mut feed) = self.feed.lock() {
-            for buffer in again() {
-                let _ = decoder.push_buffer(buffer);
-            }
-            feed.decoder = Some(decoder);
-        }
-    }
-
-    pub(crate) fn attach(&self, decoder: gst_app::AppSrc) {
-        let Ok(mut feed) = self.feed.lock() else {
-            return;
-        };
-        for frame in std::mem::take(&mut feed.pending) {
-            feed.give(&decoder, frame);
-        }
-        feed.decoder = Some(decoder);
-    }
-
-    pub(crate) fn detach(&self) {
-        if let Ok(mut feed) = self.feed.lock() {
-            feed.decoder = None;
-            feed.watcher = None;
-        }
-    }
-}
 
 /// A running decoder drawing a feed's frames into a video sink.
 pub struct VideoDecoder {
@@ -217,7 +88,9 @@ impl VideoDecoder {
         pipeline
             .set_state(gst::State::Playing)
             .map_err(|error| Error::Message(format!("video decoder start: {error}")))?;
-        feed.attach(source);
+        feed.attach(move |frame| {
+            let _ = source.push_buffer(gst::Buffer::from_mut_slice(frame));
+        });
         Ok(Self {
             pipeline,
             feed,
@@ -350,23 +223,4 @@ pub fn test_pattern(frames: u32, keyframe_interval: u32) -> Result<Vec<Vec<u8>>>
     }
     let _ = pipeline.set_state(gst::State::Null);
     Ok(out)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn frames_before_a_decoder_are_kept_from_the_latest_keyframe() {
-        let feed = VideoFeed::default();
-        // Nothing to start from yet.
-        feed.push(vec![1], false);
-        assert!(feed.feed.lock().unwrap().pending.is_empty());
-        feed.push(vec![2], true);
-        feed.push(vec![3], false);
-        feed.push(vec![4], true);
-        feed.push(vec![5], false);
-        assert_eq!(feed.feed.lock().unwrap().pending, vec![vec![4], vec![5]]);
-        assert_eq!(feed.pushed(), 5);
-    }
 }

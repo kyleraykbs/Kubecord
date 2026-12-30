@@ -27,9 +27,9 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.compose.LifecycleStartEffect
 import java.io.File
 
-/** False when the phone is set to remove animations. */
+/** False when GIFs are off, here or for the whole phone. */
 @Composable
-fun rememberMotionAllowed(): Boolean = remember { ValueAnimator.areAnimatorsEnabled() }
+fun rememberMotionAllowed(): Boolean = LocalExport.current == null && remember { ValueAnimator.areAnimatorsEnabled() } && Prefs.playGifs
 
 /** Draws a moving picture; Android's own decoder keeps the time. */
 private class MovingPainter(val drawable: AnimatedImageDrawable) : Painter(), Drawable.Callback {
@@ -94,8 +94,10 @@ fun Clip(url: String, modifier: Modifier = Modifier) {
         modifier,
         update = { player.show(it) },
     )
-    LifecycleStartEffect(player) {
-        player.play(true)
+    // Out of sight behind the lists, it would go on decoding.
+    val seen = LocalModel.current?.chatShown != false
+    LifecycleStartEffect(player, seen) {
+        player.play(seen)
         onStopOrDispose { player.play(false) }
     }
     DisposableEffect(player) { onDispose(player::close) }

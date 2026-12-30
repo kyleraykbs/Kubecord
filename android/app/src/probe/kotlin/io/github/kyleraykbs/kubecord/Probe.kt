@@ -57,7 +57,7 @@ class ProbeReceiver : BroadcastReceiver() {
         val app = context.kubecord
         when (intent.action) {
             "start" -> {
-                app.tokens.save("made up", "Probe")
+                app.tokens.save("probe", "made up", "Probe")
                 ConnectionService.start(context)
                 app.model.resume()
             }

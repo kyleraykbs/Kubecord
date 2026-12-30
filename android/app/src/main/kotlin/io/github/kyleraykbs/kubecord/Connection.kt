@@ -146,14 +146,17 @@ class ConnectionService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val app = kubecord
         val type = if (Build.VERSION.SDK_INT >= 34) ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE else 0
+        up = true
         try {
-            ServiceCompat.startForeground(
-                this, Notifications.CONNECTED_ID, app.notifications.connected(app.connection.state), type,
-            )
+            val state = app.connection.state
+            ServiceCompat.startForeground(this, Notifications.CONNECTED_ID, app.notifications.connected(state), type)
+            // It changed in between.
+            app.connection.state.let { if (it != state) app.notifications.showConnected(it) }
         } catch (refused: IllegalStateException) {
             // Restarted at a moment Android does not allow it; the next
             // start (opening the app, a reboot) puts it right.
             Log.w(Connection.TAG, "the connection may not run in the background now", refused)
+            up = false
             stopSelf()
             return START_NOT_STICKY
         }
@@ -164,7 +167,17 @@ class ConnectionService : Service() {
         return START_STICKY
     }
 
+    override fun onDestroy() {
+        up = false
+        super.onDestroy()
+    }
+
     companion object {
+        /** It runs, so its notification is up, or will be: Android may hold
+         * that back for its first seconds and does not list it until then. */
+        @Volatile var up = false
+            private set
+
         /** Starts it if someone is logged in. */
         fun start(context: Context) {
             if (!context.kubecord.tokens.saved) return

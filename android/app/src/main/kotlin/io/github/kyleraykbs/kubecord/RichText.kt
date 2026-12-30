@@ -21,6 +21,7 @@ import androidx.compose.foundation.text.appendInlineContent
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -28,6 +29,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
@@ -77,13 +79,7 @@ fun RichText(spans: List<Span>, jumbo: Boolean = false, edited: Boolean = false)
             val trimmed = remember(inside) { trim(inside, index > 0, index < blocks.lastIndex) }
             if (trimmed.isEmpty()) continue
             when (kind) {
-                Block.Code -> Text(
-                    trimmed.joinToString("") { it.text },
-                    Modifier.padding(vertical = 3.dp).fillMaxWidth().clip(RoundedCornerShape(8.dp))
-                        .background(MaterialTheme.colorScheme.surfaceContainerHighest)
-                        .horizontalScroll(rememberScrollState()).padding(10.dp),
-                    fontFamily = FontFamily.Monospace, fontSize = 13.sp, softWrap = false,
-                )
+                Block.Code -> CodeBlock(trimmed.joinToString("") { it.text }, trimmed.firstNotNullOfOrNull { it.language })
                 Block.Quote -> Row(Modifier.height(IntrinsicSize.Min)) {
                     Box(Modifier.width(4.dp).fillMaxHeight().clip(CircleShape).background(MaterialTheme.colorScheme.outlineVariant))
                     Styled(trimmed, false, revealed, false, Modifier.padding(start = 10.dp)) { revealed = true }
@@ -94,6 +90,36 @@ fun RichText(spans: List<Span>, jumbo: Boolean = false, edited: Boolean = false)
         if (edited && blocks.lastOrNull()?.first != Block.Text) {
             Text("(edited)", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
+    }
+}
+
+/** Code, plain until its colours are here. */
+@Composable
+private fun CodeBlock(code: String, language: String?) {
+    val talk = LocalModel.current?.talk
+    val dark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
+    var runs by remember(code, language, dark) { mutableStateOf(language?.let { talk?.knownColors(code, it, dark) }) }
+    Awaited(talk == null || language == null || runs != null)
+    if (talk != null && language != null && runs == null) LaunchedEffect(code, language, dark) { runs = talk.colors(code, language, dark) }
+    val text = remember(code, runs) {
+        val colored = runs ?: return@remember AnnotatedString(code)
+        buildAnnotatedString {
+            for (run in colored) withStyle(
+                SpanStyle(
+                    Color(0xFF000000 or run.color.toLong()), fontWeight = if (run.bold) FontWeight.Bold else null,
+                    fontStyle = if (run.italic) FontStyle.Italic else null,
+                ),
+            ) { append(run.text) }
+        }
+    }
+    Column(
+        Modifier.padding(vertical = 3.dp).fillMaxWidth().clip(RoundedCornerShape(8.dp))
+            .background(MaterialTheme.colorScheme.surfaceContainerHighest).padding(10.dp),
+    ) {
+        if (language != null) Text(
+            language, Modifier.padding(bottom = 4.dp), fontSize = 11.sp, lineHeight = 14.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Text(text, Modifier.horizontalScroll(rememberScrollState()), fontFamily = FontFamily.Monospace, fontSize = 13.sp, softWrap = false)
     }
 }
 
@@ -186,7 +212,7 @@ private fun styleOf(span: Span, hidden: Boolean, link: Color, fill: Color, dim: 
 }
 
 /** `<t:…>` in the phone's own format; the letters are Discord's. */
-private fun moment(seconds: Long, format: String?): String = runCatching {
+fun moment(seconds: Long, format: String?): String = runCatching {
     if (format == "R") return DateUtils.getRelativeTimeSpanString(seconds * 1000).toString()
     val formatter = when (format) {
         "t" -> DateTimeFormatter.ofLocalizedTime(FormatStyle.SHORT)

@@ -6,6 +6,8 @@ members = [
   "crates/kc-http",
   "crates/kc-gateway",
   "crates/kc-voice",
+  "crates/kc-audio",
+  "crates/kc-video",
   "crates/kc-media",
   "crates/kc-app",
   "crates/kc-android",
@@ -21,6 +23,8 @@ default-members = [
   "crates/kc-http",
   "crates/kc-gateway",
   "crates/kc-voice",
+  "crates/kc-audio",
+  "crates/kc-video",
   "crates/kc-media",
   "crates/kc-app",
   "crates/kc-ui",
@@ -41,6 +45,8 @@ kc-state = { path = "crates/kc-state" }
 kc-http = { path = "crates/kc-http" }
 kc-gateway = { path = "crates/kc-gateway" }
 kc-voice = { path = "crates/kc-voice" }
+kc-audio = { path = "crates/kc-audio" }
+kc-video = { path = "crates/kc-video" }
 kc-media = { path = "crates/kc-media" }
 kc-app = { path = "crates/kc-app", default-features = false }
 kc-ui = { path = "crates/kc-ui" }

@@ -4,13 +4,10 @@ pub mod audio;
 pub mod decode;
 mod denoise;
 pub mod decoders;
-pub mod delay;
 pub mod devices;
 mod elements;
 pub mod error;
-pub mod adapt;
 pub mod lottie;
-pub mod h264;
 pub mod mjpeg;
 #[cfg(target_os = "linux")]
 pub mod portal;
@@ -37,6 +34,8 @@ pub mod voice_message;
 mod windows;
 #[cfg(target_os = "macos")]
 mod macos;
+
+pub use kc_video::{adapt, delay, h264};
 
 pub use error::{Error, Result};
 

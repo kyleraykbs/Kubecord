@@ -3,17 +3,26 @@ package io.github.kyleraykbs.kubecord
 import android.app.Application
 import android.graphics.Bitmap
 import android.graphics.Canvas
+import android.os.Looper
+import android.view.View
 import androidx.activity.ComponentActivity
+import androidx.compose.material3.Surface
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.click
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasText
-import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.longClick
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipe
 import androidx.core.net.toUri
 import java.io.File
 import java.util.concurrent.CopyOnWriteArrayList
@@ -41,6 +50,9 @@ class ScreensTest {
 
     private val asked = CopyOnWriteArrayList<JSONObject>()
     private var signedIn = true
+    private var call = "null"
+    private var chat = CHAT
+    private var sent = "true"
     private var login = """{"busy": false}"""
 
     private fun model() = AppModel(TokenStore(RuntimeEnvironment.getApplication()), bridge = { request ->
@@ -52,17 +64,27 @@ class ScreensTest {
             "servers" -> SERVERS
             "channels" -> CHANNELS
             "dms" -> DMS
-            "chat" -> CHAT
+            "chat" -> chat
             "typingLine" -> "\"Ann is typing…\""
-            "send", "edit" -> "true"
+            "send" -> sent
+            "edit" -> "true"
             "emojis" -> EMOJIS
+            "call" -> call
+            "callIn" -> LOOKED_AT
+            "dmCalls" -> """["31"]"""
+            "voicePeople" -> """{"14": [{"id": "2", "name": "Ann"}, {"id": "1", "name": "Robin"}, {"id": "3", "name": "Sam"}]}"""
             else -> "null"
         }
     })
 
     private fun show(model: AppModel) {
         model.onEvent("""{"type": "changed", "what": ["session", "login", "servers", "dms"]}""")
-        compose.setContent { KubecordTheme { if (signedIn) HomeScreen(model) else LoginScreen(model) } }
+        compose.setContent {
+            KubecordTheme {
+                if (signedIn) HomeScreen(model) else LoginScreen(model)
+                if (model.settingsShown) SettingsScreen(model) { model.showSettings(false) }
+            }
+        }
         compose.waitForIdle()
     }
 
@@ -70,7 +92,10 @@ class ScreensTest {
         compose.waitForIdle()
         val file = File("build/screens/$name.png").apply { parentFile!!.mkdirs() }
         file.outputStream().use {
-            val view = compose.activity.window.decorView
+            // A dialog is a window of its own, over the others.
+            val global = Class.forName("android.view.WindowManagerGlobal")
+            val views = global.getDeclaredField("mViews").apply { isAccessible = true }.get(global.getMethod("getInstance").invoke(null))
+            val view = (views as List<*>).filterIsInstance<View>().last { it.width > 0 && it.isShown }
             val bitmap = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)
             compose.runOnUiThread { view.draw(Canvas(bitmap)) }
             bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)
@@ -78,6 +103,104 @@ class ScreensTest {
     }
 
     private fun asked(what: String) = asked.filter { it.getString("do") == what }
+
+    @Test
+    fun messagesThatDidNotLoad() {
+        chat = """{"id": "10", "title": "general", "failed": true}"""
+        val model = model()
+        show(model)
+        compose.runOnIdle { model.openChannel("10") }
+        compose.waitUntilAtLeastOneExists(hasText("Messages Did Not Load"))
+        picture("history-failed")
+        compose.onNodeWithText("Try Again").performClick()
+        compose.waitUntil { asked("openChannel").size == 2 }
+        chat = """{"id": "10", "title": "general", "failed": true, "refused": true}"""
+        model.onEvent("""{"type": "changed", "what": ["messages"]}""")
+        compose.waitUntilAtLeastOneExists(hasText("You Can't Read This Channel"))
+        compose.onNodeWithText("Try Again").assertDoesNotExist()
+    }
+
+    @Test
+    fun aMessageThatIsTooLong() {
+        val model = model()
+        show(model)
+        compose.runOnIdle { model.openChannel("10") }
+        compose.waitUntilAtLeastOneExists(hasText("Good morning", substring = true))
+        compose.onNodeWithText("Message #general").performTextInput("a long story")
+        sent = """{"tooLong": {"length": 5210, "limit": 2000, "parts": 3, "slowmode": false, "mayAttach": true, "filesFull": false, "text": "a long story"}}"""
+        compose.onNodeWithContentDescription("Send").performClick()
+        compose.waitUntilAtLeastOneExists(hasText("This Message Is Too Long"))
+        picture("too-long")
+        // Cancelled, it is still in the box.
+        compose.onNodeWithText("Cancel").performClick()
+        compose.waitForIdle()
+        assertTrue(model.drafts["10"] == "a long story" && model.tooLong == null)
+
+        compose.onNodeWithContentDescription("Send").performClick()
+        compose.waitUntilAtLeastOneExists(hasText("Send as 3 Messages"))
+        sent = "true"
+        compose.onNodeWithText("Send as 3 Messages").performClick()
+        compose.waitUntil { asked("send").size == 3 }
+        assertTrue(asked("send").last().run { getBoolean("split") && getString("text") == "a long story" })
+        compose.waitUntil { model.drafts["10"].isNullOrEmpty() }
+
+        compose.runOnIdle { model.edited("a long story") }
+        sent = """{"tooLong": {"length": 5210, "limit": 2000, "parts": 3, "slowmode": true, "mayAttach": true, "filesFull": false, "text": "a long story"}}"""
+        compose.runOnIdle { model.send() }
+        compose.waitUntilAtLeastOneExists(hasText("Slowmode is on here", substring = true))
+        compose.onNodeWithText("Send as 3 Messages").assertIsNotEnabled()
+        sent = "true"
+        compose.onNodeWithText("Send as a File").performClick()
+        // Written on another thread, and gone on with on this one.
+        compose.waitUntil(5000) {
+            shadowOf(Looper.getMainLooper()).idle()
+            asked("send").size == 5
+        }
+        val file = asked("send").last().run {
+            assertTrue(getString("text").isEmpty())
+            getJSONArray("files").getJSONObject(0)
+        }
+        assertTrue(file.getString("name") == "message.txt" && File(file.getString("path")).readText() == "a long story")
+    }
+
+    @Test
+    fun aGroupsCallAsksWhomItRings() {
+        shadowOf(RuntimeEnvironment.getApplication()).grantPermissions(android.Manifest.permission.RECORD_AUDIO)
+        chat = """{"id": "31", "title": "Book Club", "private": true, "canSend": true, "loaded": true}"""
+        val model = model()
+        show(model)
+        compose.runOnIdle { model.openChannel("31") }
+        compose.waitUntilAtLeastOneExists(hasContentDescription("Call"))
+        compose.onNodeWithContentDescription("Call").performClick()
+        compose.waitUntilAtLeastOneExists(hasText("Call and Ring Everyone"))
+        picture("call-group")
+        assertTrue(asked("joinCall").isEmpty())
+        compose.onNodeWithText("Join Silently").performClick()
+        compose.waitUntil { asked("joinCall").size == 1 }
+        assertTrue(!asked("joinCall").single().getBoolean("ring"))
+    }
+
+    @Test
+    fun callSoundsAreChosen() {
+        val model = model()
+        show(model)
+        compose.runOnIdle { model.showSettings(true) }
+        compose.onNodeWithText("Call Sounds").performScrollTo().performClick()
+        compose.waitUntilAtLeastOneExists(hasText("Seasonal Sounds"))
+        compose.waitForIdle()
+        picture("settings-sounds")
+        assertTrue(Prefs.seasonalSounds)
+        compose.onNodeWithText("Mute and Deafen").performClick()
+        compose.onNodeWithText("Winter").performClick()
+        compose.waitUntil { asked("sounds").size == 2 }
+        asked("sounds").last().getJSONObject("wishes").run {
+            assertTrue(getBoolean("on") && !getBoolean("muting") && getBoolean("seasonal") && getString("pack") == "winter")
+        }
+        compose.runOnIdle {
+            Prefs.muteSounds = true
+            Prefs.soundPack = Prefs.Pack.DEFAULT
+        }
+    }
 
     @Test
     fun loggingIn() {
@@ -118,6 +241,239 @@ class ScreensTest {
         assertTrue(asked("typing").isNotEmpty())
         compose.onNodeWithContentDescription("Back").performClick()
         compose.waitUntil { !model.chatShown }
+    }
+
+    @Test
+    fun callsInTheLists() {
+        val model = model()
+        call = CALL
+        show(model)
+        model.onEvent("""{"type": "callsChanged"}""")
+        compose.waitUntilAtLeastOneExists(hasText("Potting Shed"))
+        picture("dms-in-call")
+        compose.runOnIdle { model.showServer(Server("5", "Garden Club")) }
+        compose.waitUntilAtLeastOneExists(hasText("general"))
+        picture("channels-in-call")
+        compose.onNodeWithContentDescription("Mute").performClick()
+        compose.waitUntil { asked("mute").size == 1 }
+        compose.onNodeWithContentDescription("Leave Call").performClick()
+        compose.waitUntil { asked("leaveCall").size == 1 }
+    }
+
+    @Test
+    fun inACall() {
+        val model = model()
+        call = CALL
+        model.onEvent("""{"type": "callsChanged"}""")
+        model.onEvent("""{"type": "speaking", "user": "2", "speaking": true}""")
+        val sound = CallSoundChoice(RuntimeEnvironment.getApplication())
+        compose.setContent { KubecordTheme { Surface { CallScreen(model.calls, sound, {}, {}) } } }
+        compose.waitUntilAtLeastOneExists(hasText("Ann"))
+        picture("call")
+        compose.onNodeWithContentDescription("Deafen").performClick()
+        compose.waitUntil { asked("deafen").single().getBoolean("deafened") }
+    }
+
+    @Test
+    fun theCallScreenSaysWhyItEnded() {
+        val model = model()
+        val sound = CallSoundChoice(RuntimeEnvironment.getApplication())
+        compose.setContent { KubecordTheme { Surface { CallScreen(model.calls, sound, {}, {}) } } }
+        model.onEvent("""{"type": "callEnded", "text": "You're in a call on another device now, so it ended here."}""")
+        compose.waitUntilAtLeastOneExists(hasText("another device", substring = true))
+        picture("call-ended")
+    }
+
+    @Test
+    fun aCallOfTheOtherAccount() {
+        val model = model()
+        call = ELSEWHERE
+        model.onEvent("""{"type": "callsChanged"}""")
+        val sound = CallSoundChoice(RuntimeEnvironment.getApplication())
+        var opened: Call? = null
+        compose.setContent { KubecordTheme { Surface { CallScreen(model.calls, sound, {}, {}, openChat = { opened = it }) } } }
+        compose.waitUntilAtLeastOneExists(hasText("As Sky", substring = true))
+        picture("call-elsewhere")
+        compose.onNodeWithContentDescription("Open Chat").performClick()
+        compose.runOnIdle { assertTrue(opened?.place == "second/14") }
+        // Someone calls: answering says what it ends.
+        model.onEvent("""{"type": "ring", "account": "first", "channel": "30", "name": "Ann"}""")
+        compose.waitUntilAtLeastOneExists(hasText("Slide to End and Accept"))
+        picture("call-ringing-in-call")
+    }
+
+    @Test
+    fun joiningAsksBeforeLeavingTheOtherAccountsCall() {
+        val model = model()
+        CallCenter(RuntimeEnvironment.getApplication(), model)
+        shadowOf(RuntimeEnvironment.getApplication()).grantPermissions(android.Manifest.permission.RECORD_AUDIO)
+        call = ELSEWHERE
+        model.onEvent("""{"type": "callsChanged"}""")
+        model.onEvent("""{"type": "changed", "what": ["session", "servers", "dms"]}""")
+        compose.setContent {
+            KubecordTheme {
+                HomeScreen(model)
+                CallOverlay(model)
+            }
+        }
+        compose.waitUntilAtLeastOneExists(hasText("As Sky", substring = true))
+        picture("dms-call-elsewhere")
+        // The same channel, seen from the account that is not in it.
+        compose.runOnIdle { model.calls.look("14") }
+        compose.waitUntilAtLeastOneExists(hasText("Switch to This Channel"))
+        compose.onNodeWithText("Switch to This Channel").performClick()
+        compose.waitUntilAtLeastOneExists(hasText("Leave your current call?"))
+        assertTrue(asked("joinCall").isEmpty())
+        compose.onNodeWithText("Cancel").performClick()
+        compose.waitForIdle()
+        assertTrue(asked("joinCall").isEmpty())
+        compose.runOnIdle { model.calls.look("14") }
+        compose.waitUntilAtLeastOneExists(hasText("Switch to This Channel"))
+        compose.onNodeWithText("Switch to This Channel").performClick()
+        compose.waitUntilAtLeastOneExists(hasText("Leave and Join"))
+        compose.onNodeWithText("Leave and Join").performClick()
+        compose.waitUntil { asked("joinCall").singleOrNull()?.getString("channel") == "14" }
+    }
+
+    @Test
+    fun anAnswerOpensItsConversationOnlyOnItsOwnAccount() {
+        val model = model()
+        val center = CallCenter(RuntimeEnvironment.getApplication(), model)
+        model.onEvent("""{"type": "changed", "what": ["session"]}""")
+        for ((account, opens) in listOf("second" to 0, "" to 1)) {
+            model.onEvent("""{"type": "ring", "account": "$account", "channel": "30", "name": "Ann"}""")
+            compose.waitUntil {
+                shadowOf(Looper.getMainLooper()).idle()
+                model.calls.ring?.account == account
+            }
+            asked.clear()
+            compose.runOnIdle { center.accept("30") }
+            compose.waitUntil {
+                shadowOf(Looper.getMainLooper()).idle()
+                asked("acceptCall").size == 1
+            }
+            assertTrue(asked("openChannel").size == opens)
+        }
+    }
+
+    /** Ann shares her screen, and nothing of anyone's starts by itself. */
+    private fun withAStream(): AppModel {
+        val app = RuntimeEnvironment.getApplication()
+        val model = model()
+        val center = CallCenter(app, model)
+        call = STREAMING
+        model.onEvent("""{"type": "callsChanged"}""")
+        compose.setContent { KubecordTheme { Surface { CallScreen(model.calls, center.sound, {}, {}) } } }
+        compose.waitUntilAtLeastOneExists(hasText("Watch Stream"))
+        assertTrue(listOf("watch", "camera", "share").all { asked(it).isEmpty() })
+        return model
+    }
+
+    @Test
+    fun aStreamIsWatchedOnlyWhenOpened() {
+        val model = withAStream()
+        picture("call-stream")
+        compose.onNodeWithText("Watch Stream").performClick()
+        compose.waitUntil { asked("watch").singleOrNull()?.getString("user") == "2" }
+        call = STREAMING.replace("\"share\": \"off\"", "\"share\": \"off\", \"watching\": \"2\"")
+        model.onEvent("""{"type": "callsChanged"}""")
+        compose.waitUntilAtLeastOneExists(hasText("Ann's Stream"), 5000)
+        picture("call-stream-open")
+        compose.onNodeWithContentDescription("Stop Watching").performClick()
+        compose.waitUntil { asked("stopWatching").size == 1 }
+    }
+
+    @Test
+    @Config(qualifiers = "w892dp-h412dp-land-420dpi")
+    fun aCallOnItsSide() {
+        withAStream()
+        picture("call-wide")
+    }
+
+    @Test
+    fun theCameraNeedsItsPermission() {
+        val model = withAStream()
+        compose.onNodeWithContentDescription("Turn Camera On").performClick()
+        compose.waitForIdle()
+        assertTrue(asked("camera").isEmpty())
+        shadowOf(RuntimeEnvironment.getApplication()).grantPermissions(android.Manifest.permission.CAMERA)
+        compose.onNodeWithContentDescription("Turn Camera On").performClick()
+        compose.waitUntil { asked("camera").singleOrNull()?.getJSONObject("quality")?.getInt("height") == 720 }
+        // The Rust side answered that it will not be tried: off again.
+        compose.waitUntilAtLeastOneExists(hasContentDescription("Turn Camera On"))
+        model.onEvent("""{"type": "callTrouble", "text": "The camera did not start: it is in use"}""")
+        compose.waitUntilAtLeastOneExists(hasText("The camera did not start: it is in use"))
+        picture("call-trouble")
+    }
+
+    @Test
+    fun choosingAVideoQuality() {
+        CallCenter(RuntimeEnvironment.getApplication(), model())
+        compose.setContent { KubecordTheme { Surface { VideoQualitySettings() } } }
+        picture("video-quality")
+        compose.onAllNodesWithText("1080p")[1].performClick()
+        compose.runOnIdle {
+            val choices = VideoChoices(RuntimeEnvironment.getApplication())
+            assertTrue(choices.share == VideoQuality(1080, 30) && choices.camera == VideoQuality())
+        }
+        assertTrue("nothing is shared", asked("tuneShare").isEmpty())
+    }
+
+    @Test
+    fun choosingTheSound() {
+        val phone = SoundDevice("Phone", "Phone", SoundKind.Phone, emptyList())
+        val buds = SoundDevice("Bluetooth:Buds", "Buds", SoundKind.Bluetooth, emptyList())
+        val speaker = SoundDevice("Speaker", "Speaker", SoundKind.Speaker, emptyList())
+        val chosen = mutableListOf<String?>()
+        val state = SoundState(listOf(phone, buds), listOf(speaker, buds), null, "Bluetooth:Buds", "Phone", "Buds")
+        compose.setContent { KubecordTheme { Surface { SoundChoices(state, {}, { chosen += it }, {}) } } }
+        picture("call-sound")
+        compose.onAllNodesWithText("Buds")[2].performClick()
+        compose.runOnIdle { assertTrue(chosen == listOf<String?>("Bluetooth:Buds")) }
+    }
+
+    @Test
+    fun aRingIsAnsweredOnlyBySlidingToTheEnd() {
+        val model = model()
+        model.onEvent("""{"type": "ring", "channel": "30", "name": "Ann", "avatar": null, "group": false, "silent": false}""")
+        var accepted = 0
+        val sound = CallSoundChoice(RuntimeEnvironment.getApplication())
+        compose.setContent { KubecordTheme { Surface { CallScreen(model.calls, sound, { accepted++ }, {}) } } }
+        compose.waitUntilAtLeastOneExists(hasText("Ann"))
+        picture("call-ringing")
+        val slide = compose.onNodeWithContentDescription("Accept")
+        slide.performTouchInput { click(center) }
+        slide.performTouchInput { click(centerLeft + Offset(80f, 0f)) }
+        slide.performTouchInput { swipe(centerLeft + Offset(80f, 0f), center, 300) }
+        compose.runOnIdle { assertTrue("a tap or half a slide does nothing", accepted == 0) }
+        slide.performTouchInput { swipe(centerLeft + Offset(80f, 0f), centerRight, 400) }
+        compose.waitForIdle()
+        assertTrue(accepted == 1)
+        compose.onNodeWithText("Decline").performClick()
+        compose.waitUntil { asked("declineCall").size == 1 }
+        assertTrue(asked("acceptCall").isEmpty() && asked("joinCall").isEmpty())
+    }
+
+    @Test
+    fun aRingIsANotificationThatGoesAway() {
+        val app = RuntimeEnvironment.getApplication()
+        shadowOf(app).grantPermissions(android.Manifest.permission.POST_NOTIFICATIONS)
+        val model = model()
+        CallCenter(app, model)
+        val shown = shadowOf(app.getSystemService(android.app.NotificationManager::class.java))
+        val ring = """{"type": "ring", "channel": "30", "name": "Ann", "avatar": null, "group": false, "silent": false}"""
+        model.onEvent(ring)
+        compose.waitUntil { shown.size() == 1 }
+        val notification = shown.allNotifications.single()
+        assertTrue(notification.fullScreenIntent != null)
+        assertTrue(notification.flags and android.app.Notification.FLAG_INSISTENT != 0)
+        assertTrue("too soon to be meant", !model.calls.mayAccept("30"))
+        android.os.SystemClock.sleep(CallModel.ACCEPT_AFTER)
+        assertTrue(model.calls.mayAccept("30"))
+        assertTrue(!model.calls.mayAccept("31"))
+        model.onEvent("""{"type": "ringStopped", "channel": "30"}""")
+        compose.waitUntil { shown.size() == 0 }
+        assertTrue(asked("acceptCall").isEmpty())
     }
 
     @Test
@@ -190,7 +546,67 @@ class ScreensTest {
         assertTrue(model.uploads["10"].isNullOrEmpty())
     }
 
+    @Test
+    fun settingsAreKept() {
+        val app = RuntimeEnvironment.getApplication()
+        Prefs.load(app)
+        val model = model()
+        show(model)
+        compose.onNodeWithContentDescription("Settings").performClick()
+        compose.waitUntil { model.settingsShown }
+        picture("settings")
+        for ((page, inside) in listOf("Appearance" to "Dark", "Chat" to "Play GIFs", "Notifications" to "Sound and Vibration", "Storage" to "Pictures and GIFs")) {
+            compose.onNodeWithText(page).performClick()
+            compose.waitUntilAtLeastOneExists(hasText(inside))
+            compose.waitForIdle()
+            picture("settings-${page.lowercase()}")
+            if (page == "Appearance") compose.onNodeWithText("Dark").performClick()
+            if (page == "Chat") {
+                compose.onNodeWithText("Show When You're Typing").performClick()
+                compose.onNodeWithText("24-Hour").performClick()
+            }
+            compose.onNodeWithContentDescription("Back").performClick()
+            compose.waitUntilAtLeastOneExists(hasText("Log Out"))
+        }
+        picture("settings-dark")
+        // Read back as after a restart.
+        Prefs.load(app)
+        assertTrue(Prefs.look == Prefs.Look.DARK && !Prefs.showTyping && Prefs.clock == Prefs.Clock.HOURS_24)
+        assertTrue(clock(1766390000000).length == 5)
+        // Typing is not told any more.
+        compose.runOnIdle {
+            model.openChannel("10")
+            model.edited("hello")
+        }
+        compose.waitUntil { asked("openChannel").isNotEmpty() }
+        compose.waitForIdle()
+        assertTrue(asked("typing").isEmpty())
+        compose.runOnIdle {
+            Prefs.look = Prefs.Look.SYSTEM
+            Prefs.showTyping = true
+            Prefs.clock = Prefs.Clock.SYSTEM
+        }
+        // A tapped notification shows its chat, not Settings over it.
+        assertTrue(model.settingsShown)
+        compose.runOnIdle { model.openFromOutside("10") }
+        compose.waitUntil {
+            // The model goes on on the main thread, which is this one.
+            shadowOf(Looper.getMainLooper()).idle()
+            !model.settingsShown
+        }
+    }
+
     private companion object {
+        const val CALL = """{"channel": "14", "title": "Potting Shed", "server": "Garden Club", "state": "connected", "since": 1766390000000,
+            "people": [{"id": "2", "name": "Ann"}, {"id": "1", "name": "Robin", "me": true},
+                {"id": "3", "name": "Sam", "muted": true, "deafened": true, "serverMuted": true}]}"""
+        const val ELSEWHERE = """{"channel": "14", "title": "Potting Shed", "server": "Garden Club", "state": "connected", "since": 1766390000000,
+            "account": "second", "accountName": "Sky",
+            "people": [{"id": "2", "name": "Ann"}, {"id": "60", "name": "Sky", "me": true}, {"id": "3", "name": "Sam"}]}"""
+        const val LOOKED_AT = """{"channel": "14", "title": "Potting Shed", "server": "Garden Club",
+            "people": [{"id": "2", "name": "Ann"}, {"id": "60", "name": "Sky"}, {"id": "3", "name": "Sam"}]}"""
+        const val STREAMING = """{"channel": "14", "title": "Potting Shed", "server": "Garden Club", "state": "connected", "share": "off",
+            "people": [{"id": "2", "name": "Ann", "streaming": true}, {"id": "1", "name": "Robin", "me": true}, {"id": "3", "name": "Sam"}]}"""
         const val EMOJIS = """[{"name": "Garden Club", "emojis": [{"key": "bee:5", "name": "bee", "url": "bee"}]},
             {"name": "Nature", "emojis": [{"key": "🌹", "name": "rose"}, {"key": "🌵", "name": "cactus"}]}]"""
         const val SERVERS = """[

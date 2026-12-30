@@ -13,7 +13,6 @@
 //! <user id>.json`, so what went while Kubecord was closed is noticed at the
 //! next login, and a device is new only once.
 
-use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{LazyLock, Mutex};
@@ -496,34 +495,34 @@ fn removed(kind: RemovalKind, id: Snowflake, known: Known, at: u64) -> AccountCh
 
 // -- on the interface's thread -------------------------------------------------
 
-thread_local! {
-    /// Each account's file, by user id, once read.
-    static SAVED: RefCell<HashMap<Snowflake, Saved>> = RefCell::new(HashMap::new());
-    /// READY's `auth_session_id_hash` per account: which login is this one.
-    static AUTH_HASHES: RefCell<HashMap<AccountId, String>> = RefCell::new(HashMap::new());
+/// Each account's file, by user id, once read.
+static SAVED: LazyLock<Mutex<HashMap<Snowflake, Saved>>> = LazyLock::new(Default::default);
+/// READY's `auth_session_id_hash` per account: which login is this one.
+static AUTH_HASHES: LazyLock<Mutex<HashMap<AccountId, String>>> = LazyLock::new(Default::default);
+
+fn locked<T>(what: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    what.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 /// Reads or changes an account's file (loaded on first use); call
 /// [`write_saved`] after a change.
 pub fn with_saved<R>(user_id: Snowflake, change: impl FnOnce(&mut Saved) -> R) -> R {
-    SAVED.with_borrow_mut(|all| change(all.entry(user_id).or_insert_with(|| load(user_id))))
+    change(locked(&SAVED).entry(user_id).or_insert_with(|| load(user_id)))
 }
 
 pub fn write_saved(user_id: Snowflake) {
-    SAVED.with_borrow(|all| {
-        if let Some(saved) = all.get(&user_id) {
-            save(user_id, saved);
-        }
-    });
+    if let Some(saved) = locked(&SAVED).get(&user_id) {
+        save(user_id, saved);
+    }
 }
 
 /// The `id_hash` of this connection's own login, once READY named it.
 pub fn auth_session_hash(account: AccountId) -> Option<String> {
-    AUTH_HASHES.with_borrow(|hashes| hashes.get(&account).cloned())
+    locked(&AUTH_HASHES).get(&account).cloned()
 }
 
 pub fn set_auth_session_hash(account: AccountId, hash: String) {
-    AUTH_HASHES.with_borrow_mut(|hashes| hashes.insert(account, hash));
+    locked(&AUTH_HASHES).insert(account, hash);
 }
 
 #[cfg(test)]
