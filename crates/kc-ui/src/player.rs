@@ -32,9 +32,11 @@ pub(crate) fn warm() {
 
 /// A muted, looping playbin that renders into a `GdkPaintable`.
 pub(crate) struct LoopingVideo {
-    pipeline: gst::Element,
+    pipeline: gst::Bin,
     _watch: gst::bus::BusWatchGuard,
-    playing: Cell<bool>,
+    playing: Rc<Cell<bool>>,
+    /// Its first picture is there: it can be played and paused.
+    ready: Rc<Cell<bool>>,
     failed: Rc<Cell<bool>>,
 }
 
@@ -58,17 +60,21 @@ impl LoopingVideo {
             .property("video-sink", &sink)
             .property("mute", true)
             .build()
+            .ok()?
+            .downcast::<gst::Bin>()
             .ok()?;
         // Video only: no audio decoding and no subtitle parsing. On the
         // processor: these are small, and with many in a chat each would hold
         // a decoder and pictures on the graphics card.
         pipeline.set_property_from_str("flags", "video+force-sw-decoders");
-        kc_media::decode_safely(pipeline.downcast_ref::<gst::Bin>()?);
+        kc_media::decode_safely(&pipeline);
 
         let failed = Rc::new(Cell::new(false));
         let weak = pipeline.downgrade();
         let mut on_ready = Some(on_ready);
         let failed_flag = failed.clone();
+        let (ready, playing) = (Rc::new(Cell::new(false)), Rc::new(Cell::new(false)));
+        let (is_ready, is_wanted) = (ready.clone(), playing.clone());
         let watch = pipeline
             .bus()?
             .add_watch_local(move |_, message| {
@@ -77,6 +83,9 @@ impl LoopingVideo {
                 };
                 match message.view() {
                     gst::MessageView::AsyncDone(_) => {
+                        if !is_ready.replace(true) && is_wanted.get() {
+                            let _ = pipeline.set_state(gst::State::Playing);
+                        }
                         if let Some(ready) = on_ready.take() {
                             tracing::debug!("gif first frame ready");
                             ready(paintable.clone());
@@ -92,7 +101,7 @@ impl LoopingVideo {
                     gst::MessageView::Error(error) => {
                         tracing::debug!(error = %error.error(), "gif playback failed");
                         failed_flag.set(true);
-                        let _ = pipeline.set_state(gst::State::Null);
+                        crate::media_stream::stop(pipeline);
                     }
                     _ => {}
                 }
@@ -105,13 +114,19 @@ impl LoopingVideo {
         Some(Rc::new(Self {
             pipeline,
             _watch: watch,
-            playing: Cell::new(false),
+            playing,
+            ready,
             failed,
         }))
     }
 
     fn set_playing(&self, playing: bool) {
         if self.failed.get() || self.playing.replace(playing) == playing {
+            return;
+        }
+        // Its sink is being started on another thread, which waits for this
+        // one: see `media_stream::stop`. It plays once it is ready.
+        if !self.ready.get() {
             return;
         }
         let state = if playing {
@@ -126,7 +141,7 @@ impl LoopingVideo {
 
 impl Drop for LoopingVideo {
     fn drop(&mut self) {
-        let _ = self.pipeline.set_state(gst::State::Null);
+        crate::media_stream::stop(self.pipeline.clone());
     }
 }
 

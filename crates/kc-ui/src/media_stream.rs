@@ -206,6 +206,11 @@ mod imp {
         }
 
         fn pause(&self) {
+            // It does not play before that, and its sink may be starting: see
+            // `stop` for what comes of waiting for it here.
+            if !self.prepared.get() {
+                return;
+            }
             if let Some(pipeline) = self.pipeline.borrow().as_ref() {
                 let _ = pipeline.set_state(gst::State::Paused);
             }
@@ -593,30 +598,38 @@ fn heard_on() -> Option<gst::Element> {
     gst::ElementFactory::make("autoaudiosink").build().ok()
 }
 
-/// Stops `pipeline` for good. One of its parts may refuse, when it was being
-/// put in or started at that moment (one in 800 on a busy computer): all of
-/// it stayed as it was then, with nobody left to stop it.
-fn stop(pipeline: gst::Pipeline) {
-    let stopped = |pipeline: &gst::Pipeline| pipeline.set_state(gst::State::Null).is_ok() && pipeline.current_state() == gst::State::Null;
-    if stopped(&pipeline) {
-        return;
-    }
-    tracing::warn!(state = ?pipeline.current_state(), "a closed video did not stop; trying again");
+/// Stops `pipeline` for good, on a thread of its own.
+///
+/// Never on the main thread: a video closed while it starts has its picture's
+/// sink being started by a thread of GStreamer's, which holds the sink's lock
+/// and waits for the main thread to make what it draws on. The main thread,
+/// stopping the sink, waited for that lock: the window froze for good.
+///
+/// And one of its parts may refuse, when it was being put in or started at
+/// that moment (one in 800 on a busy computer): all of it stayed as it was
+/// then, with nobody left to stop it.
+pub(crate) fn stop(pipeline: impl IsA<gst::Bin>) {
+    let pipeline = pipeline.upcast::<gst::Bin>();
     std::thread::spawn(move || {
-        for _ in 0..100 {
+        let stopped = |pipeline: &gst::Bin| pipeline.set_state(gst::State::Null).is_ok() && pipeline.current_state() == gst::State::Null;
+        let mut tries = 0;
+        while !stopped(&pipeline) {
+            if tries == 0 {
+                tracing::warn!(state = ?pipeline.current_state(), "a closed video did not stop; trying again");
+            }
+            tries += 1;
+            if tries > 100 {
+                tracing::error!(state = ?pipeline.current_state(), "a closed video does not stop");
+                break;
+            }
             std::thread::sleep(Duration::from_millis(20));
             // Each part by itself too: one that refuses holds back the rest.
             for part in pipeline.iterate_recurse().into_iter().flatten() {
                 let _ = part.set_state(gst::State::Null);
             }
-            if stopped(&pipeline) {
-                tracing::info!("the closed video stopped");
-                #[cfg(test)]
-                eprintln!("DIAG stopped on another try");
-                return;
-            }
         }
-        tracing::error!(state = ?pipeline.current_state(), "a closed video does not stop");
+        // What it drew on belongs to the main thread.
+        glib::MainContext::default().invoke(move || drop(pipeline));
     });
 }
 
