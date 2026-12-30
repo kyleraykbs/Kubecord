@@ -704,11 +704,16 @@ fun android.content.Context.open(url: String) {
 fun FileCard(file: FileRow, view: (Picture) -> Unit) {
     val model = LocalModel.current
     val context = LocalContext.current
+    var reading by remember { mutableStateOf(false) }
+    val reads = file.reads && file.size <= MOST_TEXT
+    val save = { model?.saver?.save(context, listOf(Savable(file.url, file.name))) ?: context.open(file.url) }
+    if (reading) TextFile(file) { reading = false }
     Row(
         Modifier.widthIn(max = 360.dp).fillMaxWidth().clip(RoundedCornerShape(12.dp))
             .background(MaterialTheme.colorScheme.surfaceContainerHigh).pressable {
                 if (file.plays) view(Picture(0, 0, 16, 9, "", file.url, video = true, play = file.url, alt = file.name))
-                else model?.saver?.save(context, listOf(Savable(file.url, file.name))) ?: context.open(file.url)
+                else if (reads) reading = true
+                else save()
             }.padding(12.dp),
         Arrangement.spacedBy(10.dp), Alignment.CenterVertically,
     ) {
@@ -720,7 +725,8 @@ fun FileCard(file: FileRow, view: (Picture) -> Unit) {
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
-        if (!file.plays) Icon(painterResource(R.drawable.download), "Save", Modifier.size(20.dp), MaterialTheme.colorScheme.onSurfaceVariant)
+        val icon: @Composable () -> Unit = { Icon(painterResource(R.drawable.download), "Save", Modifier.size(20.dp), MaterialTheme.colorScheme.onSurfaceVariant) }
+        if (reads) IconButton({ save() }, Modifier.size(32.dp)) { icon() } else if (!file.plays) icon()
     }
 }
 

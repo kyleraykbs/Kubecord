@@ -133,8 +133,17 @@ fun TileGrid(calls: CallModel, call: Call, stage: CallStage, mirrorMe: Boolean, 
                         !tile.person.me -> about(tile.person)
                     }
                 }
+                // Asked for until there is one: a stream just started gets
+                // its still within seconds (the desktop's ASK_AGAIN).
+                if (tile.stream && !tile.person.me && call.watching != tile.person.id) LaunchedEffect(tile.key) {
+                    for (wait in listOf(0, 2, 3, 5, 10, 30)) {
+                        delay(wait * 1000L)
+                        if (tile.person.id in calls.stills) break
+                        calls.askStill(tile.person.id)
+                    }
+                }
                 TileCard(
-                    tile, tile.person.id in calls.speaking, calls.effects[tile.person.id], call.watching == tile.person.id, minOf(width, height).value, mirrorMe && tile.person.me,
+                    tile, calls.stills[tile.person.id], tile.person.id in calls.speaking, calls.effects[tile.person.id], call.watching == tile.person.id, minOf(width, height).value, mirrorMe && tile.person.me,
                     Modifier.animateItem(fadeOutSpec = null).height(height), open, { if (!tile.person.me) about(tile.person) },
                 )
             }
@@ -144,12 +153,14 @@ fun TileGrid(calls: CallModel, call: Call, stage: CallStage, mirrorMe: Boolean, 
 
 @Composable
 private fun TileCard(
-    tile: Tile, speaking: Boolean, effect: SoundEffect?, watching: Boolean, side: Float, mirrored: Boolean, modifier: Modifier, click: () -> Unit, hold: () -> Unit,
+    tile: Tile, still: String?, speaking: Boolean, effect: SoundEffect?, watching: Boolean, side: Float, mirrored: Boolean, modifier: Modifier, click: () -> Unit, hold: () -> Unit,
 ) {
     val person = tile.person
     val ring by animateDpAsState(if ((speaking || effect != null) && !tile.stream) 3.dp else 0.dp, Motion.quick(), label = "speaking")
     val shape = RoundedCornerShape(20.dp)
     val live = LivePictures[tile.video]?.takeIf { it.begun }
+    // Words lie on a picture.
+    val over = live != null || (tile.stream && still != null)
     Box(
         modifier.fillMaxWidth().pressable(onLongClick = hold, onClick = click).clip(shape)
             .background(if (live != null) Color.Black else MaterialTheme.colorScheme.surfaceContainerHigh),
@@ -159,19 +170,26 @@ private fun TileCard(
             live != null -> LiveView(live, mirrored, Modifier.fillMaxSize())
             tile.stream && person.me -> Text("You're Live", style = MaterialTheme.typography.titleMedium)
             tile.stream && watching -> CircularProgressIndicator()
-            tile.stream -> Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Icon(painterResource(R.drawable.screen_share), null, Modifier.size(28.dp))
-                Text("Watch Stream", style = MaterialTheme.typography.titleSmall)
+            tile.stream -> {
+                if (still != null) RemotePicture(still, null, Modifier.fillMaxSize(), still = true)
+                Column(
+                    if (still != null) Modifier.clip(RoundedCornerShape(16.dp)).background(Color.Black.copy(alpha = 0.6f)).padding(14.dp, 8.dp) else Modifier,
+                    horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    val ink = if (still != null) Color.White else MaterialTheme.colorScheme.onSurface
+                    Icon(painterResource(R.drawable.screen_share), null, Modifier.size(28.dp), ink)
+                    Text("Watch Stream", color = ink, style = MaterialTheme.typography.titleSmall)
+                }
             }
             else -> WornFace(person.avatar, person.name, person.looks, Modifier.size((side * 0.5f).coerceIn(40f, 112f).dp), 24, moves = speaking)
         }
         Row(
             Modifier.align(Alignment.BottomStart).padding(8.dp)
-                .then(if (live != null) Modifier.clip(CircleShape).background(Color.Black.copy(alpha = 0.55f)) else Modifier)
+                .then(if (over) Modifier.clip(CircleShape).background(Color.Black.copy(alpha = 0.55f)) else Modifier)
                 .padding(8.dp, 3.dp),
             Arrangement.spacedBy(4.dp), Alignment.CenterVertically,
         ) {
-            val ink = if (live != null) Color.White else MaterialTheme.colorScheme.onSurface
+            val ink = if (over) Color.White else MaterialTheme.colorScheme.onSurface
             if (tile.stream) Icon(painterResource(R.drawable.screen_share), "Stream", Modifier.size(16.dp), ink) else Switches(person)
             PersonName(person.name, person.looks.takeIf { live == null }, color = ink, style = MaterialTheme.typography.labelLarge)
         }

@@ -82,7 +82,10 @@ class PeopleScreensTest {
         compose.waitForIdle()
         val file = File("build/screens/$name.png").apply { parentFile!!.mkdirs() }
         file.outputStream().use {
-            val view = compose.activity.window.decorView
+            // A dialog is a window of its own, over the others.
+            val global = Class.forName("android.view.WindowManagerGlobal")
+            val views = global.getDeclaredField("mViews").apply { isAccessible = true }.get(global.getMethod("getInstance").invoke(null)) as List<*>
+            val view = views.last() as android.view.View
             val bitmap = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)
             compose.runOnUiThread { view.draw(Canvas(bitmap)) }
             bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)
@@ -153,6 +156,14 @@ class PeopleScreensTest {
                 {"title": "Deadlock", "badges": [{"sign": "trophy", "text": "39h this week"}]}]}"""
         sheet { ProfileView(model) }
         compose.runOnIdle { model.people.openProfile("2", null) }
+        // It opens on what they say of themselves; the Board waits further on.
+        compose.waitUntilAtLeastOneExists(hasText("Member Since"))
+        compose.onNodeWithText("Games I like").assertDoesNotExist()
+        val left = listOf("Profile", "Mutual Friends", "Mutual Servers", "Board", "Activity")
+            .map { compose.onNodeWithText(it).fetchSemanticsNode().positionInRoot.x }
+        assertEquals(left.sorted(), left)
+        picture("profile-info")
+        compose.onNodeWithText("Board").performScrollTo().performClick()
         compose.waitUntilAtLeastOneExists(hasText("Games I like"))
         compose.onNodeWithContentDescription("Go").performScrollTo()
         picture("profile-board")
@@ -160,7 +171,7 @@ class PeopleScreensTest {
         compose.onNodeWithText("Two armies on sixty-four squares.").assertExists()
         picture("board-game")
         compose.onNodeWithText("Close").performClick()
-        compose.onNodeWithText("Activity").performClick()
+        compose.onNodeWithText("Activity").performScrollTo().performClick()
         compose.waitUntilAtLeastOneExists(hasText("1:02:0", substring = true))
         compose.onNodeWithText("39h this week").performScrollTo()
         picture("profile-activity")

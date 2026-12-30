@@ -183,6 +183,8 @@ pub(super) enum Ask {
 
     #[serde(untagged)]
     Thread(super::threads::Ask),
+    #[serde(untagged)]
+    Account(super::account::Ask),
 }
 
 #[derive(Deserialize)]
@@ -505,6 +507,7 @@ impl Shared {
                 })));
             }
             Ask::Thread(ask) => return self.thread_answer(ask).await,
+            Ask::Account(ask) => return self.account_answer(ask).await,
             ask => ask,
         };
         let http = self.http().ok_or("Not connected")?;
@@ -562,7 +565,7 @@ impl Shared {
                 http.send_voice_message(channel, ogg, seconds, &waveform, reply_to).await.map_err(failed)?;
                 Ok(Value::Bool(true))
             }
-            Ask::Highlight { .. } | Ask::LogSettings | Ask::Thread(_) => Ok(Value::Null),
+            Ask::Highlight { .. } | Ask::LogSettings | Ask::Thread(_) | Ask::Account(_) => Ok(Value::Null),
             Ask::Search { channel, text, tab, sort, offset, width, scale } => {
                 self.search(&http, channel, &text, &tab, &sort, offset, width, scale).await
             }

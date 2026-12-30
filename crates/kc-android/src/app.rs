@@ -32,6 +32,7 @@ use crate::view;
 
 mod call_sounds;
 mod calls;
+mod account;
 mod accounts;
 mod add_app;
 mod admin;
@@ -125,6 +126,8 @@ enum Request {
     FetchUpdate { path: std::path::PathBuf },
     StopUpdate,
 
+    /// Name, address, telephone and two-factor of the account shown.
+    OwnAccount,
     /// Something Kotlin wants in the log.
     Log { text: String },
     /// This run's log, or the last one's: `{"text", "cut"}`, or none.
@@ -705,6 +708,7 @@ impl Shared {
             Request::Server(request) => return self.server_request(request),
             Request::Admin(request) => return self.admin_request(request),
             Request::Call(request) => return self.call_request(request),
+            Request::OwnAccount => return self.own_account(),
             // Not a word of it waits for a lock: the app may be going down.
             Request::Log { text } => tracing::warn!("{text}"),
             Request::LogText { last } => match crate::logging::text(last) {

@@ -116,6 +116,13 @@ data class BoardSound(val id: String, val name: String, val emoji: SmallEmoji? =
 @Immutable
 class SoundEffect(val emoji: SmallEmoji?)
 
+/** Someone of a DM's call who is not in it. */
+@Immutable @Serializable
+data class Ringable(val id: String, val name: String, val avatar: String? = null, val can: Boolean = false, val ringing: Boolean = false)
+
+@Serializable
+private data class Still(val user: String, val url: String? = null)
+
 @Serializable
 private data class RingStopped(val channel: String)
 
@@ -248,6 +255,7 @@ class CallModel(private val scope: CoroutineScope, private val order: CoroutineD
             "sound" -> json.decodeFromString<Heard>(event).let { scope.launch { onSound(it.file) } }
             "soundboard" -> json.decodeFromString<Played>(event).let { scope.launch { played(it) } }
             "soundboardChanged" -> scope.launch { if (boardOpen) readSoundboard() }
+            "streamStill" -> json.decodeFromString<Still>(event).let { scope.launch { if (it.url != null) stills[it.user] = it.url } }
             "callsChanged" -> scope.launch { refresh() }
             "ring" -> json.decodeFromString<Ring>(event).let { scope.launch { ringing(it) } }
             "ringStopped" -> json.decodeFromString<RingStopped>(event).let { scope.launch { stopped(it.channel) } }
@@ -277,6 +285,8 @@ class CallModel(private val scope: CoroutineScope, private val order: CoroutineD
 
     private suspend fun refresh() {
         val now = read<Call>("call")
+        if (ringingIn != null) readRingable()
+        stills.keys.retainAll(now?.people.orEmpty().filter { it.streaming }.map { it.id }.toSet())
         if (now == null) {
             speaking.clear()
             trouble = null
@@ -346,6 +356,30 @@ class CallModel(private val scope: CoroutineScope, private val order: CoroutineD
         tell("startStage", "channel" to channel, "topic" to topic, "notify" to notify)
     fun stageTopic(channel: String, topic: String) = tell("stageTopic", "channel" to channel, "topic" to topic)
     fun endStage(channel: String) = tell("endStage", "channel" to channel)
+
+    /** Stills of the streams nobody here watches, by whose they are. */
+    val stills = mutableStateMapOf<String, String>()
+    fun askStill(person: String) = tell("streamStill", "user" to person)
+
+    /** Whom of the call's conversation one can ring, while that is open. */
+    var ringable by mutableStateOf<List<Ringable>?>(null)
+        private set
+    private var ringingIn: String? = null
+
+    fun openRinging(channel: String?) {
+        ringingIn = channel
+        ringable = null
+        if (channel != null) scope.launch { readRingable() }
+    }
+
+    private suspend fun readRingable() {
+        val channel = ringingIn ?: return
+        val read = read<List<Ringable>>("ringable", "channel" to channel)
+        if (ringingIn == channel) ringable = read
+    }
+
+    /** Rings [person] or stops that; none is everyone. */
+    fun ringPerson(channel: String, person: String?) = tell("ring", "channel" to channel, "user" to person)
 
     fun decline(channel: String) {
         stopped(channel)

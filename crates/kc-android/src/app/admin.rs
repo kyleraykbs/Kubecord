@@ -347,7 +347,7 @@ impl Shared {
     /// Runs a request; if Discord wants two-factor, asks for the code and
     /// runs it again with the token that gives. The code goes to Discord
     /// only and is never kept.
-    async fn with_mfa<T, F>(&self, http: &HttpClient, what: &str, request: impl Fn(Option<String>) -> F) -> Outcome<T>
+    pub(super) async fn with_mfa<T, F>(&self, http: &HttpClient, what: &str, request: impl Fn(Option<String>) -> F) -> Outcome<T>
     where
         F: Future<Output = kc_http::Result<T>>,
     {

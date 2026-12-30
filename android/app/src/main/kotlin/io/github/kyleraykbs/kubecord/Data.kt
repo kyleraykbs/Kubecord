@@ -149,6 +149,8 @@ data class WebVideo(val player: String, val origin: String, /** Made for phones.
 @Immutable @Serializable
 data class FileRow(
     val name: String, val size: Long = 0, val url: String, val plays: Boolean = false,
+    /** Text, to be read here. */
+    val reads: Boolean = false,
     /** A recorded voice message. */
     val voice: Voice? = null,
 )

@@ -15,7 +15,7 @@ use kc_app::session::{self, AccountId, Command, UiEvent, VoiceUiState};
 use kc_app::volumes::{self, Volumes};
 use kc_core::Snowflake;
 use kc_http::cdn;
-use kc_state::{Channel, ChannelType, StartCall, State, StoreEvent, permissions};
+use kc_state::{Channel, ChannelType, RingAction, StartCall, State, StoreEvent, permissions};
 use kc_video::plug::Incoming;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -37,6 +37,10 @@ const RING_GRACE: Duration = Duration::from_secs(4);
 const GATHER: Duration = Duration::from_millis(60);
 /// How long leaving a call may take to be confirmed.
 const LEAVE_LIMIT: Duration = Duration::from_secs(10);
+/// How long a stream's still is taken for the newest, and "it has none" for
+/// true (the desktop's `stream_preview.rs`).
+const STILL_FRESH: Duration = Duration::from_secs(30);
+const STILL_MISSING: Duration = Duration::from_secs(2);
 
 /// What the call screens ask for.
 #[derive(Deserialize)]
@@ -65,6 +69,13 @@ pub(super) enum Request {
     /// Shares the screen Android just let us have, with what the other apps
     /// play when `sound`.
     Share { quality: Quality, sound: bool },
+    /// Those of a DM's call who are not in it, with what can be done.
+    Ringable { channel: Snowflake },
+    /// Rings `user`, or stops that; none: everyone.
+    Ring { channel: Snowflake, user: Option<Snowflake> },
+    /// The still Discord keeps of someone's stream: a `streamStill` event
+    /// has its address, or none.
+    StreamStill { user: Snowflake },
     /// Changes the running share.
     TuneShare { quality: Quality, sound: bool },
     StopShare,
@@ -154,6 +165,8 @@ pub(super) struct Calls {
     still: Option<Option<Vec<u8>>>,
     /// What the connection was last told about a stage's audience.
     pub(super) suppressed: bool,
+    /// Where streams' stills are (none: it has none), and when Discord said.
+    stills: HashMap<String, (Instant, Option<String>)>,
     /// The interface is about to be told of a change.
     telling: bool,
 }
@@ -174,6 +187,7 @@ impl Calls {
     /// The call is over: nothing of it is shown or sent.
     fn end_video(&mut self) {
         self.videos.clear();
+        self.stills.clear();
         self.share = Share::Off;
         self.still = None;
     }
@@ -468,6 +482,9 @@ impl Shared {
                     self.command(Command::SetStreamAudio { account, audio: sound.then_some(AudioShare::Desktop) });
                 }
             }
+            Request::Ringable { channel } => return self.ringable(channel),
+            Request::Ring { channel, user } => self.ring(channel, user),
+            Request::StreamStill { user } => self.stream_still(user),
             Request::StopShare => self.stop_share(),
             Request::Watch { user } => {
                 let inner = self.call_side();
@@ -651,6 +668,88 @@ impl Shared {
             if let Err(error) = http.stop_ringing(id, Some(&me)).await {
                 shared.notice(format!("Could not decline: {error}"));
             }
+        });
+    }
+
+    fn ringable(&self, id: Snowflake) -> Value {
+        let inner = self.call_side();
+        let Some(session) = &inner.session else { return Value::Null };
+        session.store.read(|state| {
+            let Some(channel) = state.channels.get(&id) else { return Value::Null };
+            let here: Vec<Snowflake> = state.in_dm_call(id).collect();
+            let mut others: Vec<_> = channel.recipients.iter().flatten().filter(|user| !here.contains(&user.id)).map(|user| {
+                let user = state.users.get(&user.id).unwrap_or(user);
+                (state.ring_action(id, user.id), state.display_name(None, user), user)
+            }).collect();
+            others.sort_by_key(|(action, name, _)| (action.is_none(), name.to_lowercase()));
+            Value::Array(others.into_iter().map(|(action, name, user)| json!({
+                "id": user.id.to_string(), "name": name, "avatar": cdn::user_avatar(user.id, user.avatar.as_deref(), 128),
+                // Discord lets only friends be rung one by one.
+                "can": action.is_some(), "ringing": action == Some(RingAction::StopRinging),
+            })).collect())
+        })
+    }
+
+    fn ring(self: &Arc<Self>, id: Snowflake, user: Option<Snowflake>) {
+        let (http, action, others) = {
+            let mut inner = self.call_side();
+            let inner = &mut *inner;
+            let Some(session) = &inner.session else { return };
+            if session.voice.as_ref().is_none_or(|voice| voice.channel_id != id) {
+                return;
+            }
+            let (action, alone, others) = session.store.read(|state| (
+                user.map_or(Some(RingAction::Ring), |user| state.ring_action(id, user)),
+                state.start_call(id) != StartCall::Join,
+                user.is_some_and(|user| state.ringing(id).iter().any(|other| *other != user)),
+            ));
+            // They may have answered meanwhile.
+            let Some(action) = action else { return };
+            // As in the web client, the ring is heard until someone is there.
+            if action == RingAction::Ring && (alone || user.is_none()) {
+                inner.calls.calling = Some((id, Instant::now()));
+            }
+            (session.http.clone(), action, others)
+        };
+        self.calls_changed();
+        let shared = self.clone();
+        self.runtime.spawn(async move {
+            let result = match (user, action) {
+                (None, _) => http.ring_call(id).await,
+                (Some(user), RingAction::Ring) => http.ring_person(id, user).await,
+                (Some(user), RingAction::StopRinging) => http.stop_ringing(id, Some(&[user])).await,
+            };
+            if !others && (result.is_err() || action == RingAction::StopRinging) {
+                let mut inner = shared.lock();
+                if inner.calls.calling.is_some_and(|(channel, _)| channel == id) {
+                    inner.calls.calling = None;
+                }
+            }
+            if let Err(error) = result {
+                shared.trouble(&format!("Could not {}: {error}", if action == RingAction::Ring { "ring" } else { "stop ringing them" }));
+            }
+            shared.calls_changed();
+        });
+    }
+
+    fn stream_still(self: &Arc<Self>, user: Snowflake) {
+        let (http, key) = {
+            let inner = self.call_side();
+            let Some(session) = &inner.session else { return };
+            let Some(voice) = &session.voice else { return };
+            let key = session::stream_key(voice.guild_id, voice.channel_id, user);
+            if let Some((asked, url)) = inner.calls.stills.get(&key)
+                && asked.elapsed() < if url.is_some() { STILL_FRESH } else { STILL_MISSING }
+            {
+                return self.say(json!({"type": "streamStill", "user": user.to_string(), "url": url}));
+            }
+            (session.http.clone(), key)
+        };
+        let shared = self.clone();
+        self.runtime.spawn(async move {
+            let url = http.stream_preview(&key).await.ok();
+            shared.lock().calls.stills.insert(key, (Instant::now(), url.clone()));
+            shared.say(json!({"type": "streamStill", "user": user.to_string(), "url": url}));
         });
     }
 

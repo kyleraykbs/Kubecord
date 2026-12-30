@@ -10,6 +10,7 @@ import android.graphics.Canvas
 import android.os.Looper
 import android.view.View
 import androidx.activity.ComponentActivity
+import androidx.compose.foundation.layout.Column
 import androidx.compose.material3.Surface
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.ExperimentalTestApi
@@ -74,6 +75,7 @@ class ScreensTest {
             "edit" -> "true"
             "emojis" -> EMOJIS
             "call" -> call
+            "ringable" -> """[{"id": "3", "name": "Sam", "can": true, "ringing": true}, {"id": "4", "name": "Kit", "can": true}, {"id": "5", "name": "Mo"}]"""
             "soundboard" -> """{"mayPlay": true, "groups": [{"name": "Discord", "sounds": [{"id": "1", "name": "Quack", "emoji": {"text": "🦆"}}, {"id": "2", "name": "Airhorn", "emoji": {"text": "🔊"}}, {"id": "3", "name": "Cricket"}]},
                 {"name": "Garden", "sounds": [{"id": "90", "name": "Watering Can", "emoji": {"text": "🌧"}}, {"id": "91", "name": "A Sound With a Long Name"}]}]}"""
             "callIn" -> LOOKED_AT
@@ -334,6 +336,30 @@ class ScreensTest {
         compose.onNodeWithText("End Stage").performClick()
         compose.onNodeWithText("Everyone stays in the channel", substring = true).assertExists()
         assertEquals(0, asked("endStage").size)
+    }
+
+    @Test
+    fun theOthersOfAGroupAreRungAndAStreamHasItsStill() {
+        val model = model()
+        call = """{"channel": "11", "title": "Weekend", "state": "connected", "people": [{"id": "1", "name": "Robin", "me": true}, {"id": "2", "name": "Ann", "streaming": true}]}"""
+        model.onEvent("""{"type": "callsChanged"}""")
+        val sound = CallSoundChoice(RuntimeEnvironment.getApplication())
+        var ringing by mutableStateOf(false)
+        compose.setContent { KubecordTheme { Surface { if (ringing) Column { RingView(model.calls, model.calls.call!!) } else CallScreen(model.calls, sound, {}, {}) } } }
+        compose.waitUntilAtLeastOneExists(hasText("Watch Stream"))
+        compose.waitUntil(5000) { compose.waitForIdle(); asked("streamStill").isNotEmpty() }
+        model.onEvent("""{"type": "streamStill", "user": "2", "url": "still"}""")
+        compose.waitUntil(5000) { model.calls.stills["2"] == "still" }
+        picture("call-still")
+        compose.onNodeWithContentDescription("Ring").assertExists()
+        compose.runOnIdle { ringing = true }
+        compose.waitUntilAtLeastOneExists(hasText("Stop Ringing"))
+        picture("call-ring")
+        compose.onNodeWithText("Ring Everyone").performClick()
+        compose.waitUntil { asked("ring").size == 1 }
+        compose.onNodeWithText("Stop Ringing").performClick()
+        compose.waitUntil { asked("ring").size == 2 }
+        assertEquals("true 3", asked("ring").let { "${it[0].isNull("user")} ${it[1].getString("user")}" })
     }
 
     @Test

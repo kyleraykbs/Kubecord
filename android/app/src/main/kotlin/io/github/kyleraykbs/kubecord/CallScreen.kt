@@ -178,6 +178,7 @@ private fun InCall(calls: CallModel, sound: CallSoundChoice, call: Call, stage: 
     val capture = CallCenter.instance?.capture
     var picking by remember { mutableStateOf(false) }
     var sounding by remember { mutableStateOf(false) }
+    var ringing by remember { mutableStateOf(false) }
     var chosen by remember { mutableStateOf<String?>(null) }
     val mirrorMe = capture?.choices?.front == true
     val full = tiles(call).find { it.key == stage.focus && (it.video != null || (it.stream && call.watching != null)) }
@@ -219,6 +220,7 @@ private fun InCall(calls: CallModel, sound: CallSoundChoice, call: Call, stage: 
                         Text(call.title, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Status(calls, call)
                     }
+                    if (call.state == "connected" && call.server == null) IconButton({ ringing = true }) { Icon(painterResource(R.drawable.bell), "Ring") }
                     if (call.state == "connected") IconButton({ sounding = true }) { Icon(painterResource(R.drawable.music), "Soundboard") }
                     IconButton({ openChat(call) }) { Icon(painterResource(R.drawable.messages), "Open Chat") }
                     if (capture?.cameraOn == true) IconButton(capture::switchCamera) {
@@ -255,7 +257,31 @@ private fun InCall(calls: CallModel, sound: CallSoundChoice, call: Call, stage: 
     }
     if (picking) SoundSheet(calls, sound) { picking = false }
     if (sounding) SoundboardSheet(calls) { sounding = false }
+    if (ringing) BottomSheet({ ringing = false }) { RingView(calls, call) }
     call.people.find { it.id == chosen }?.let { person -> PersonSheet(calls, call, person) { chosen = null } }
+}
+
+/** Who is not in the call, to ring one or all of them. */
+@Composable
+fun RingView(calls: CallModel, call: Call) {
+    DisposableEffect(call.channel) {
+        calls.openRinging(call.channel)
+        onDispose { calls.openRinging(null) }
+    }
+    SheetTitle("Ring", call.title)
+    val others = calls.ringable ?: return Spinner(Modifier.height(160.dp))
+    if (others.isEmpty()) return Dim("Everyone is here.", Modifier.padding(24.dp, 8.dp))
+    if (others.size > 1) SheetRow("Ring Everyone") { calls.ringPerson(call.channel, null) }
+    for (person in others) Row(
+        Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 6.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically,
+    ) {
+        Face(person.avatar, person.name, Modifier.size(40.dp).clip(CircleShape))
+        Column(Modifier.weight(1f)) {
+            Text(person.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (!person.can) Dim("Only friends can be rung one by one")
+        }
+        if (person.can) TextButton({ calls.ringPerson(call.channel, person.id) }) { Text(if (person.ringing) "Stop Ringing" else "Ring") }
+    }
 }
 
 /** Something about the call did not work: said here for a moment. */

@@ -392,17 +392,41 @@ pub struct File {
     pub name: String,
     /// Sound, or a video of unknown size: played here.
     pub plays: bool,
+    /// Text, to be read here.
+    pub reads: bool,
     pub size: u64,
     pub url: String,
     /// A recorded voice message.
     pub voice: Option<cards::Voice>,
 }
 
+/// Whether a file is one to read, by its name or by what Discord says it is
+/// (the desktop's `text_pieces.rs`, whose languages are named here).
+fn is_text(name: &str, content_type: Option<&str>) -> bool {
+    const ENDINGS: &[&str] = &[
+        "txt", "text", "log", "md", "markdown", "csv", "tsv", "ini", "cfg", "conf", "config", "env", "lock", "srt", "vtt", "ass", "lrc",
+        "nfo", "properties", "service", "desktop", "rules", "gitignore", "gitattributes", "editorconfig", "asc", "pem", "crt", "pub", "org",
+        "rst", "adoc", "tex", "bib", "svg", "vdf", "acf", "reg", "inf", "url", "m3u", "m3u8", "cue", "sub", "glsl", "vert", "frag", "hlsl",
+        "wgsl", "ipynb", "geojson", "ndjson", "jsonl", "har", "plist", "qml", "ui", "json", "xml", "yaml", "yml", "toml", "html", "htm",
+        "css", "scss", "js", "mjs", "jsx", "ts", "mts", "tsx", "py", "rs", "c", "h", "cc", "cpp", "hpp", "cs", "java", "kt", "kts", "go",
+        "swift", "rb", "php", "lua", "pl", "sh", "bash", "zsh", "fish", "bat", "cmd", "ps1", "sql", "nix", "zig", "dart", "scala", "r",
+        "hs", "ex", "exs", "erl", "clj", "vue", "svelte", "gradle", "cmake", "diff", "patch",
+    ];
+    let ending = name.rsplit_once('.').map(|(_, ending)| ending.to_lowercase()).unwrap_or_default();
+    let kind = content_type.unwrap_or_default().to_lowercase();
+    // A program in TypeScript is told to be an MPEG stream; and SVG is XML.
+    if ["image/", "video/", "audio/", "font/"].iter().any(|media| kind.starts_with(media)) && !["ts", "mts", "svg", "m3u", "m3u8"].contains(&ending.as_str()) {
+        return false;
+    }
+    ENDINGS.contains(&ending.as_str()) || kind.starts_with("text/")
+}
+
 impl File {
     fn of(file: &kc_state::Attachment) -> Self {
         Self {
             name: file.filename.clone(),
-            plays: file.is_audio() || file.is_video(),
+            plays: file.is_audio() || (file.is_video() && !file.filename.to_lowercase().ends_with(".ts")),
+            reads: is_text(&file.filename, file.content_type.as_deref()),
             size: file.size,
             url: file.url.clone(),
             voice: file.is_voice_message().then(|| cards::Voice {
@@ -1168,5 +1192,14 @@ pub fn typing_text(names: &[String]) -> String {
         None => String::new(),
         Some((last, [])) => format!("{last} is typing…"),
         Some((last, rest)) => format!("{} and {last} are typing…", rest.join(", ")),
+    }
+}
+
+#[cfg(test)]
+mod file_tests {
+    #[test]
+    fn text_files_are_told_from_others() {
+        assert!(super::is_text("message.txt", None) && super::is_text("main.ts", Some("video/mp2t")) && super::is_text("x", Some("text/plain")));
+        assert!(!super::is_text("a.zip", None) && !super::is_text("photo.txt", Some("image/png")));
     }
 }

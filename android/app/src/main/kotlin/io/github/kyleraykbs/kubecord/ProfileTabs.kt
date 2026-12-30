@@ -49,23 +49,26 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.delay
 
+private const val PROFILE = "Profile"
 private const val BOARD = "Board"
 private const val ACTIVITY = "Activity"
 
-/** The Board, what they do and what they have in common with the account, in
- * Discord's order. */
+/** What they say of themselves ([info]) first, then what they have in common
+ * with the account; the Board and what they do come last, as most people look
+ * for neither. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun ProfileTabs(people: PeopleModel, profile: Profile) {
+fun ProfileTabs(people: PeopleModel, profile: Profile, info: @Composable () -> Unit) {
     val tabs = buildList {
-        // Only for who has something on it, and then what a profile opens on.
-        if (profile.board.isNotEmpty()) add(BOARD)
-        add(ACTIVITY)
+        add(PROFILE)
         if (!profile.me) {
             add("Mutual Friends")
             add("Mutual Servers")
             if (profile.groups.isNotEmpty()) add("Mutual Groups")
         }
+        // Only for who has something on it.
+        if (profile.board.isNotEmpty()) add(BOARD)
+        add(ACTIVITY)
     }
     var chosen by remember(profile.id) { mutableStateOf<String?>(null) }
     val tab = chosen?.takeIf { it in tabs } ?: tabs.first()
@@ -78,6 +81,7 @@ fun ProfileTabs(people: PeopleModel, profile: Profile) {
     }
     Column(Modifier.fillMaxWidth().padding(bottom = 8.dp)) {
         when (tab) {
+            PROFILE -> info()
             BOARD -> for (part in profile.board) BoardView(part)
             ACTIVITY -> Activity(profile)
             "Mutual Friends" -> InCommon(profile.friends, profile.loading, "No mutual friends") { people.openProfile(it, null) }

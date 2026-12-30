@@ -73,6 +73,7 @@ private const val SOURCE = "https://github.com/kyleraykbs/Kubecord"
 
 /** The pages of Settings: a new one is an entry here. */
 enum class SettingsPage(val title: String, val about: String, val body: @Composable ColumnScope.(AppModel) -> Unit) {
+    ACCOUNT("Account", "Your address, and where you are logged in", { AccountPage(it) }),
     LOOK("Appearance", "Theme, colors, text size", { LookPage() }),
     CHAT("Chat", "GIFs, typing, time", { ChatPage(it) }),
     NITRO("Nitro", "Profiles, avatars and names of people who have it", { NitroPage() }),

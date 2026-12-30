@@ -173,12 +173,15 @@ private fun Card(model: AppModel, profile: Profile, look: ProfileLook, open: () 
                 }
             }
             profile.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-            About(profile, look)
-            if (!profile.me) Note(people, profile)
-            if (profile.loading) Spinner()
         }
-        Links(profile)
-        ProfileTabs(people, profile)
+        ProfileTabs(people, profile) {
+            Column(Modifier.padding(start = 20.dp, end = 20.dp, top = 12.dp), Arrangement.spacedBy(12.dp)) {
+                About(profile, look)
+                if (!profile.me) Note(people, profile)
+                if (profile.loading) Spinner()
+            }
+            Links(profile)
+        }
     }
 }
 

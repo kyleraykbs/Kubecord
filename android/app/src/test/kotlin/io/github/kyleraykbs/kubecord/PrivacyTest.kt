@@ -11,6 +11,7 @@ import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onFirst
+import androidx.compose.ui.test.onLast
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
@@ -57,6 +58,41 @@ class PrivacyTest : ChatBench() {
         compose.onNodeWithText("Message Requests").assertIsNotEnabled()
         compose.onNodeWithText("Activity Joining").performClick()
         assertEquals("5 joining true", wait("setServerPrivacy").run { getString("server") + " " + getString("what") + " " + getBoolean("on") })
+    }
+
+    @Test
+    fun theAccountAndItsDevices() {
+        answers["ownAccount"] = { """{"name": "Robin", "username": "robin", "email": "robin@example.org", "phone": "+4915112345678", "mfa": true}""" }
+        val list = """[{"id": "a", "title": "Android · Kubecord", "where": "Berlin, Germany", "used": ${System.currentTimeMillis()}, "here": true},
+            {"id": "b", "title": "Windows · Chrome", "where": "Hamburg, Germany", "used": ${System.currentTimeMillis() - 7_200_000}},
+            {"id": "c", "title": "iOS · Discord iOS"}]"""
+        answers["later"] = {
+            val what = it.getJSONObject("ask").getString("do")
+            model.onEvent("""{"type": "answer", "ticket": ${it.getLong("ticket")}, "value": ${if (what == "devices") list else "true"}}""")
+            "null"
+        }
+        sheet { Column(Modifier.verticalScroll(rememberScrollState())) { AccountPage(model) } }
+        compose.waitUntilAtLeastOneExists(hasText("Windows · Chrome"), 5000)
+        compose.onNodeWithText("*****@example.org").assertExists()
+        compose.onNodeWithText("**********5678").assertExists()
+        picture("account")
+        compose.onAllNodesWithText("Log Out").onFirst().performScrollTo().performClick()
+        assertEquals(1, asked("later").size)
+        compose.onAllNodesWithText("Log Out").onLast().performClick()
+        compose.waitUntil(5000) { asked("later").size == 3 }
+        assertEquals("""["b"]""", asked("later")[1].getJSONObject("ask").getJSONArray("devices").toString())
+    }
+
+    @Test
+    fun aTextFileIsReadHere() {
+        assertEquals("a\nb", textOf(byteArrayOf(-17, -69, -65) + "a\r\nb".toByteArray()))
+        assertEquals("é", textOf(byteArrayOf(0xE9.toByte())))
+        assertEquals(null, textOf(byteArrayOf(1, 0, 2)))
+        Media.source = { "fn main() {\n    println!(\"hello\");\n}\n".toByteArray() }
+        sheet { FileCard(FileRow("main.rs", 40, "https://cdn.test/main.rs", reads = true)) {} }
+        compose.onNodeWithText("main.rs").performClick()
+        compose.waitUntilAtLeastOneExists(hasText("println", substring = true), 5000)
+        picture("text-file")
     }
 
     @Test
