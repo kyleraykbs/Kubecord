@@ -1,0 +1,23 @@
+GTK threw away every shader that was not used for 15 seconds. Most drivers keep
+what they compiled, so that the next use costs little; Apple's OpenGL does not:
+after any pause the window stood still for 100 to 600 ms. They are kept now.
+
+--- a/gsk/gpu/gskglpipeline.c
++++ b/gsk/gpu/gskglpipeline.c
+@@ -38,7 +38,15 @@
+                                 gint64        cache_timeout,
+                                 gint64        timestamp)
+ {
+-  return gsk_gpu_cached_is_old (cached, cache_timeout, timestamp);
++  /* All goes with the display */
++  if (cache_timeout < 0)
++    return TRUE;
++
++  /* There are a few hundred at most, and small; made anew each takes a
++   * frame or more where the driver keeps none. Not marked stale either: with
++   * nothing but stale things in it the whole cache is thrown away.
++   */
++  return FALSE;
+ }
+ 
+ static const GskGpuCachedClass GSK_GL_PIPELINE_CLASS =

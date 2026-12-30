@@ -16,6 +16,8 @@ pub mod mjpeg;
 pub mod portal;
 #[cfg(windows)]
 pub use windows::{diagnose, portal, startup};
+#[cfg(target_os = "macos")]
+pub use macos::{portal, share_audio};
 pub mod processing;
 pub mod receive;
 #[cfg(target_os = "linux")]
@@ -33,6 +35,8 @@ pub mod voice_message;
 
 #[cfg(windows)]
 mod windows;
+#[cfg(target_os = "macos")]
+mod macos;
 
 pub use error::{Error, Result};
 

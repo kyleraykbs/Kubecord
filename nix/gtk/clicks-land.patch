@@ -1,0 +1,48 @@
+Clicks were lost. A press went to what was under the pointer when it last moved,
+though that had been made anew since, as a server on Kubecord's rail is once it
+is clicked: it is looked up again. And on a Mac a drag told of late, the button
+up again by then, was one with no button held, which ended the click.
+
+--- a/gtk/gtkmain.c
++++ b/gtk/gtkmain.c
+@@ -1537,6 +1537,27 @@
+                                                        sequence) != NULL;
+       modifiers = gdk_event_get_modifier_state (event);
+ 
++      /* What was under the pointer may have gone since it last moved, and
++       * another come in its place
++       */
++      if (type == GDK_BUTTON_PRESS && !has_implicit)
++        {
++          GtkWidget *new_target = gtk_widget_pick (native, x, y, GTK_PICK_DEFAULT);
++
++          if (new_target == NULL)
++            new_target = native;
++
++          if (new_target != target)
++            {
++              old_target = update_pointer_focus_state (toplevel, event, new_target);
++              gtk_synthesize_crossing_events (GTK_ROOT (toplevel), GTK_CROSSING_POINTER, old_target, new_target,
++                                              x, y, GDK_CROSSING_NORMAL, NULL);
++              target = gtk_window_lookup_effective_pointer_focus_widget (toplevel,
++                                                                         device,
++                                                                         sequence);
++            }
++        }
++
+       if (type == GDK_BUTTON_RELEASE &&
+           gtk_popcount (modifiers & (GDK_BUTTON1_MASK |
+                                      GDK_BUTTON2_MASK |
+--- a/gdk/macos/gdkmacosdisplay-translate.c
++++ b/gdk/macos/gdkmacosdisplay-translate.c
+@@ -598,6 +598,10 @@
+   state = get_keyboard_modifiers_from_ns_event (nsevent) |
+           _gdk_macos_display_get_current_mouse_modifiers (display);
+ 
++  /* Those are the buttons down by now. This one was when it happened */
++  if ([nsevent type] != NSEventTypeMouseMoved)
++    state |= get_mouse_button_modifiers_from_ns_event (nsevent);
++
+   if (([nsevent subtype] == NSEventSubtypeTabletPoint) &&
+       _gdk_macos_seat_get_tablet (GDK_MACOS_SEAT (seat), &pointer, &tool))
+     axes = _gdk_macos_seat_get_tablet_axes_from_nsevent (GDK_MACOS_SEAT (seat), nsevent);

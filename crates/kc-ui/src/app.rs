@@ -53,18 +53,21 @@ pub fn run() -> glib::ExitCode {
     if !beside && crate::platform::another_is_running() {
         return glib::ExitCode::SUCCESS;
     }
+    #[cfg(target_os = "macos")]
+    crate::platform::before_start();
     #[cfg(windows)]
     {
         crate::platform::choose_renderer();
         kc_media::startup::start();
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
     match kc_media::video::preload_pipewire() {
         Ok(()) => tracing::info!("gstreamer screen capture plugin preloaded"),
         Err(error) => tracing::warn!(%error, "could not preload the screen capture plugin"),
     }
     #[cfg(target_os = "linux")]
     kc_media::decoders::try_later();
+    #[cfg(not(target_os = "macos"))]
     crate::stalls::watch();
     let app = build_app();
 
@@ -98,6 +101,8 @@ pub fn run() -> glib::ExitCode {
             return;
         }
 
+        #[cfg(target_os = "macos")]
+        crate::stalls::watch();
         // The sound devices, listed ahead of the first Settings.
         kc_media::devices::refresh_known();
         // Decompress the spell-check dictionary off the main thread so the first

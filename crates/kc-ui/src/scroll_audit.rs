@@ -17,6 +17,10 @@
 //! ([`crate::autoscroll`]) instead of the wheel, and the message being
 //! followed must be exactly as far down as the view was scrolled up.
 //!
+//! With `KUBECORD_AUDIT_FLICK` set it scrolls by flicks of a touchpad, which
+//! GTK carries on itself, and the message being followed must only ever move
+//! down, no faster than the flick.
+//!
 //! With `KUBECORD_AUDIT_TIMES` set it checks nothing and times the frames
 //! instead ([`times`]).
 //!
@@ -49,6 +53,21 @@ const LIMIT: Duration = Duration::from_secs(60);
 /// GTK places the content at whole pixels: a place can read up to a pixel
 /// from the exact one.
 const TOLERANCE: f64 = 1.0;
+
+/// How fast a flick is (px/s).
+const FLICK: f64 = 6000.0;
+
+thread_local! {
+    /// A flick has begun that has not moved anything yet. GTK counts it from
+    /// the frame before it, so its first step goes as far as two frames.
+    static FLICKED: Cell<bool> = const { Cell::new(false) };
+    /// How long the last frame took (s).
+    static LAST_FRAME: Cell<f64> = const { Cell::new(0.0) };
+}
+
+fn flicks() -> bool {
+    std::env::var_os("KUBECORD_AUDIT_FLICK").is_some_and(|on| !on.is_empty())
+}
 
 static PROFILE: AtomicU8 = AtomicU8::new(0);
 
@@ -235,6 +254,10 @@ struct Findings {
     resized_out_of_view: u32,
     /// When the last frame was painted.
     painted_at: Option<Instant>,
+    /// The frame clock's time (µs) of the last frame.
+    frame_time: Option<i64>,
+    /// How long that frame took (s).
+    frame_took: Option<f64>,
     /// The longest waits between two painted frames while gliding (ms),
     /// longest first, and how many rows were shown then.
     waits: Vec<(f64, usize)>,
@@ -1138,6 +1161,16 @@ impl AppState {
                     glib::timeout_add_local_once(Duration::from_millis(1500), move || app.audit_report(&findings, done));
                     return glib::ControlFlow::Break;
                 }
+                if flicks() {
+                    // Before the one before has come to rest, and after.
+                    if n % 40 == 0 || n % 40 == 12 {
+                        // Real fingers are seen by the chat, too.
+                        app.chat.borrow_mut().scrolled_up = Some(Instant::now());
+                        FLICKED.set(true);
+                        crate::fling_audit::flick(&app.messages_scroll, -FLICK);
+                    }
+                    return glib::ControlFlow::Continue;
+                }
                 // 14 steps on, 4 off.
                 if !middle && n % 18 < 14 {
                     crate::smooth_scroll::glide_by(&app.messages_scroll, -1.5);
@@ -1171,6 +1204,12 @@ impl AppState {
         }
         let rows = self.chat.borrow().rows.len();
         let now = Instant::now();
+        // By the frame clock, which GTK moves a flick by: after a slow frame
+        // the next goes further than the time between their paints says.
+        let frame_time = self.messages_scroll.frame_clock().map_or(0, |clock| clock.frame_time());
+        let since = seen.frame_time.replace(frame_time).map_or(0.0, |before| (frame_time - before) as f64 / 1e6);
+        let before_that = seen.frame_took.replace(since).unwrap_or(0.0);
+        LAST_FRAME.set(before_that);
         if let Some(before) = seen.painted_at.replace(now)
             && glide.is_some()
         {
@@ -1271,6 +1310,44 @@ impl AppState {
             .as_ref()
             .and_then(|(row, _, _)| row.upgrade())
             .filter(|row| row.parent().is_some());
+        if flicks()
+            && let Some(row) = &current
+            && let Some(screen) = place(row).filter(|top| *top < adjustment.page_size())
+        {
+            if std::env::var_os("KC_TIMING").is_some() {
+                eprintln!(
+                    "timing: frame {} at {screen:.1}, value {value:.1} of {:.1}, page {:.0}, rows {rows}, {:.0} ms, {:?}, at the bottom {}",
+                    seen.frames,
+                    adjustment.upper(),
+                    adjustment.page_size(),
+                    since * 1000.0,
+                    self.chat.borrow().keeper.borrow().anchor().map(|anchor| anchor.offset),
+                    self.chat.borrow().at_bottom,
+                );
+            }
+            if let Some((last_screen, _)) = seen.last {
+                let moved = screen - last_screen;
+                let first = if FLICKED.get() && moved > TOLERANCE {
+                    FLICKED.set(false);
+                    LAST_FRAME.get()
+                } else {
+                    0.0
+                };
+                let most = FLICK * (since + first).min(1.0) * 1.5 + 40.0;
+                if moved < -TOLERANCE || moved > most {
+                    let fault = format!(
+                        "frame {}: the followed message moved {moved:.1} px down in {:.0} ms (value {value:.0}, rows {rows}, loads {})",
+                        seen.frames,
+                        since * 1000.0,
+                        seen.loads
+                    );
+                    seen.faults.push(fault);
+                }
+            }
+            seen.last = Some((screen, 0.0));
+            return;
+        }
+        let current = current.filter(|_| !flicks());
         let followed_generation = seen.followed.as_ref().map(|(_, _, generation)| *generation);
         match current {
             Some(row) if followed_generation == Some(generation) => {

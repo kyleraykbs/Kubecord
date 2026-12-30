@@ -51,7 +51,7 @@ pub(crate) fn output_sink(role: &str) -> Result<gst::Element> {
     }
     let sink = match crate::devices::output_device() {
         Some(device) => gst::ElementFactory::make(crate::elements::OUTPUT)
-            .property("device", device)
+            .property(crate::elements::DEVICE, device)
             .build(),
         None if gst::ElementFactory::find(crate::elements::OUTPUT).is_some() => {
             gst::ElementFactory::make(crate::elements::OUTPUT).build()

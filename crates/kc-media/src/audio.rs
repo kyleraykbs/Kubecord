@@ -19,7 +19,7 @@ use crate::receive::{ReceiveStats, RemoteAudio};
 use crate::share_audio::AudioShare;
 #[cfg(target_os = "linux")]
 use crate::share_audio::{Linker, VirtualOutput};
-#[cfg(windows)]
+#[cfg(not(target_os = "linux"))]
 pub use crate::share_audio::SharedSound;
 
 use kc_voice::VoiceHandle;
@@ -168,7 +168,7 @@ impl Capture {
 
     /// Starts `source`, letting `configure` set what a launch line cannot
     /// before it plays.
-    fn start_configured(
+    pub(crate) fn start_configured(
         source: &str,
         on_frame: impl FnMut(Vec<i16>) + Send + 'static,
         configure: impl FnOnce(&gst::Pipeline),

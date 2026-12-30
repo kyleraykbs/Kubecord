@@ -308,6 +308,8 @@ impl AppState {
             Some(gtk::gdk::ContentProvider::for_value(&item.payload().to_value()))
         });
         source.connect_drag_begin(move |source, drag| {
+            // The press before it opens nothing then.
+            tracing::info!("dragged on the rail");
             crate::wobble::carry(source, drag, &card());
             if let Some(widget) = source.widget() {
                 widget.add_css_class("kc-dragging");

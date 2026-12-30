@@ -1,0 +1,118 @@
+Moving the pointer from one widget to another tells everything it leaves, and
+then everything it enters. A widget that takes another one away when told (a
+card that goes with the button it hangs on) cut the way that GTK was still
+walking: with its checks on it aborted, without them it read from NULL.
+
+--- a/gtk/gtkmain.c
++++ b/gtk/gtkmain.c
+@@ -1182,6 +1182,10 @@
+   *x = *y = 0;
+   native = gtk_widget_get_native (widget);
+ 
++  /* Taken out of its window by what an earlier one was told */
++  if (native == NULL)
++    return FALSE;
++
+   if (!gtk_widget_compute_point (GTK_WIDGET (native),
+                                  widget,
+                                  &GRAPHENE_POINT_INIT (event_x, event_y),
+@@ -1209,7 +1213,9 @@
+   GtkWidget *widget;
+   double x, y;
+   GtkWidget *prev;
++  GtkWidget *old_child, *new_child;
+   gboolean seen_ancestor;
++  GtkWidgetStack old_array;
+   GtkWidgetStack target_array;
+   int i;
+ 
+@@ -1229,13 +1235,36 @@
+   crossing.new_descendent = NULL;
+   crossing.drop = drop;
+ 
++  /* What a widget is told may take others out of the tree, the targets among
++   * them. So the way up, and what leads from the ancestor to each target, is
++   * found before anyone is told, and kept alive until all are.
++   */
++  old_child = NULL;
++  new_child = NULL;
++  if (ancestor)
++    {
++      for (widget = old_target; widget != ancestor; widget = _gtk_widget_get_parent (widget))
++        old_child = widget;
++      for (widget = new_target; widget != ancestor; widget = _gtk_widget_get_parent (widget))
++        new_child = widget;
++      g_object_ref (ancestor);
++      if (old_child)
++        g_object_ref (old_child);
++      if (new_child)
++        g_object_ref (new_child);
++    }
++
++  gtk_widget_stack_init (&old_array);
++  for (widget = old_target; widget; widget = _gtk_widget_get_parent (widget))
++    gtk_widget_stack_append (&old_array, g_object_ref (widget));
++
+   crossing.direction = GTK_CROSSING_OUT;
+ 
+   prev = NULL;
+   seen_ancestor = FALSE;
+-  widget = old_target;
+-  while (widget)
++  for (i = 0; i < gtk_widget_stack_get_size (&old_array); i++)
+     {
++      widget = gtk_widget_stack_get (&old_array, i);
+       crossing.old_descendent = prev;
+       if (seen_ancestor)
+         {
+@@ -1243,12 +1272,7 @@
+         }
+       else if (widget == ancestor)
+         {
+-          GtkWidget *w;
+-
+-          crossing.new_descendent = NULL;
+-          for (w = new_target; w != ancestor; w = _gtk_widget_get_parent (w))
+-            crossing.new_descendent = w;
+-
++          crossing.new_descendent = new_child;
+           seen_ancestor = TRUE;
+         }
+       else
+@@ -1264,7 +1288,6 @@
+       if (crossing_type == GTK_CROSSING_POINTER && !seen_ancestor)
+         gtk_widget_unset_state_flags (widget, GTK_STATE_FLAG_PRELIGHT);
+       prev = widget;
+-      widget = _gtk_widget_get_parent (widget);
+     }
+ 
+   gtk_widget_stack_init (&target_array);
+@@ -1289,12 +1312,7 @@
+         }
+       else if (widget == ancestor)
+         {
+-          GtkWidget *w;
+-
+-          crossing.old_descendent = NULL;
+-          for (w = old_target; w != ancestor; w = _gtk_widget_get_parent (w))
+-            crossing.old_descendent = w;
+-
++          crossing.old_descendent = old_child;
+           seen_ancestor = TRUE;
+         }
+       else
+@@ -1312,7 +1330,14 @@
+   g_clear_object (&crossing.old_target);
+   g_clear_object (&crossing.new_target);
+ 
++  gtk_widget_stack_clear (&old_array);
+   gtk_widget_stack_clear (&target_array);
++  if (ancestor)
++    {
++      g_clear_object (&old_child);
++      g_clear_object (&new_child);
++      g_object_unref (ancestor);
++    }
+ }
+ 
+ static GtkWidget *

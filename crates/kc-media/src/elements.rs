@@ -1,7 +1,7 @@
 //! The sound elements of each platform: PulseAudio's on Linux (which
-//! PipeWire serves too), WASAPI's on Windows.
+//! PipeWire serves too), WASAPI's on Windows, Core Audio's on macOS.
 
-#[cfg(any(test, not(windows)))]
+#[cfg(any(test, not(any(windows, target_os = "macos"))))]
 use gstreamer as gst;
 
 /// `value` in quotes, for a launch line.
@@ -9,8 +9,27 @@ pub(crate) fn quoted(value: &str) -> String {
     format!("\"{}\"", value.replace('\\', "\\\\").replace('"', "\\\""))
 }
 
+/// ` unique-id=…` for Core Audio's elements: the name that stays the same when
+/// a device is taken out and put back.
+#[cfg(target_os = "macos")]
+fn named(device: Option<&str>) -> String {
+    device.map(|device| format!(" unique-id={}", quoted(device))).unwrap_or_default()
+}
+
 /// Records from the chosen microphone, or the default one.
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+pub(crate) fn microphone(device: Option<&str>) -> String {
+    format!("osxaudiosrc{}", named(device))
+}
+
+/// Plays a call to `device`, or the default output, with little delay.
+#[cfg(target_os = "macos")]
+pub(crate) fn call_output(device: Option<&str>) -> String {
+    format!("osxaudiosink buffer-time=60000 latency-time=10000{}", named(device))
+}
+
+/// Records from the chosen microphone, or the default one.
+#[cfg(not(any(windows, target_os = "macos")))]
 pub(crate) fn microphone(device: Option<&str>) -> String {
     match device {
         Some(device) => format!("pulsesrc device={} client-name=kubecord", quoted(device)),
@@ -29,7 +48,7 @@ pub(crate) fn microphone(device: Option<&str>) -> String {
 }
 
 /// Plays a call to `device`, or the default output, with little delay.
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 pub(crate) fn call_output(device: Option<&str>) -> String {
     match device {
         Some(device) => format!("pulsesink device={} buffer-time=60000 latency-time=10000", quoted(device)),
@@ -53,9 +72,19 @@ pub(crate) fn call_output(device: Option<&str>) -> String {
 }
 
 /// The element sounds and music play on.
-pub(crate) const OUTPUT: &str = if cfg!(windows) { "wasapi2sink" } else { "pulsesink" };
+pub(crate) const OUTPUT: &str = if cfg!(windows) {
+    "wasapi2sink"
+} else if cfg!(target_os = "macos") {
+    "osxaudiosink"
+} else {
+    "pulsesink"
+};
 
-/// What lists the devices the elements above can open.
+/// What the elements above call the device to use.
+pub(crate) const DEVICE: &str = if cfg!(target_os = "macos") { "unique-id" } else { "device" };
+
+/// What lists the devices the elements above can open (on macOS, `macos/devices.rs`).
+#[cfg(not(target_os = "macos"))]
 pub(crate) const DEVICE_PROVIDER: &str = if cfg!(windows) {
     "wasapi2deviceprovider"
 } else {

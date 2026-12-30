@@ -1,7 +1,12 @@
 // No console window behind Kubecord on Windows.
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
+#[cfg(target_os = "macos")]
+mod bundle;
+
 fn main() -> glib::ExitCode {
+    #[cfg(target_os = "macos")]
+    bundle::find_own_files();
     #[cfg(target_os = "linux")]
     if kc_ui::decoder_trial() {
         return glib::ExitCode::SUCCESS;
