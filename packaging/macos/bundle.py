@@ -234,7 +234,9 @@ def main():
         if not by:
             sys.exit("not for others: it is signed by nobody")
         archive = out / "Kubecord-macOS.zip"
-        with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as target:
+        with zipfile.ZipFile(
+            archive, "w", zipfile.ZIP_DEFLATED, compresslevel=9, strict_timestamps=False
+        ) as target:
             for path in sorted(app.rglob("*")):
                 name = str(path.relative_to(out))
                 if path.is_symlink():

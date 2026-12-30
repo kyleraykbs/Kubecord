@@ -162,7 +162,8 @@ impl AppState {
         let effect = std::env::var("KUBECORD_NITRO_EFFECT").ok().and_then(|effect| effect.parse().ok()).unwrap_or(2);
         let names = json!({"font_id": 0, "effect_id": effect, "colors": [0x5bcefa, 0xf5a9b8, 0xffffff, 0xf5a9b8, 0x5bcefa]});
         let who = json!({"id": person.to_string(), "username": "ada", "global_name": "Ada Lovelace", "avatar": hash,
-            "avatar_decoration_data": {"asset": "a_1", "sku_id": "71"}, "display_name_styles": names});
+            "avatar_decoration_data": {"asset": "a_1", "sku_id": "71"}, "display_name_styles": names,
+            "primary_guild": {"identity_guild_id": guild.to_string(), "identity_enabled": true, "tag": "DRAW", "badge": null}});
         store.apply("GUILD_MEMBER_UPDATE", &json!({"guild_id": guild.to_string(), "user": who, "roles": []}));
         store.apply("CHANNEL_CREATE", &json!({"id": "8800021", "type": 1, "last_message_id": "9100000000005", "recipients": [who]}));
         crate::nitro::know(Snowflake::new(72), json!({"items": [{"type": 1, "reducedMotionSrc": "demo:petals", "effects": [
@@ -189,6 +190,10 @@ impl AppState {
                 good &= ok;
             };
             check("the pictures were made", made);
+            // Only the list, for a mouse of its own (`KUBECORD_NITRO_LIST`).
+            if std::env::var_os("KUBECORD_NITRO_LIST").is_some() {
+                return;
+            }
             if std::env::var_os("KUBECORD_NITRO_LOOK").is_some() {
                 libadwaita::StyleManager::default().set_color_scheme(libadwaita::ColorScheme::ForceDark);
             }
