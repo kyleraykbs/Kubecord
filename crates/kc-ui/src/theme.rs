@@ -760,7 +760,7 @@ impl AppState {
         };
         keep_added_fonts(&font_map);
         for file in files {
-            if let Err(error) = font_map.add_font_file(file) {
+            if let Err(error) = crate::platform::add_font_file(&font_map, file) {
                 tracing::debug!(%error, file = %file.display(), "could not add a font file");
             }
         }
@@ -776,7 +776,11 @@ impl AppState {
             }
         } else {
             tracing::warn!("Discord's font did not load");
-            self.set_status("Could not load Discord's font");
+            self.set_status(if cfg!(target_os = "macos") {
+                "Discord's font shows once Kubecord is started again"
+            } else {
+                "Could not load Discord's font"
+            });
         }
     }
 }

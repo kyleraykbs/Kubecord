@@ -3,9 +3,11 @@
 use std::rc::Rc;
 
 mod captcha;
+mod fonts;
 mod notices;
 
 pub(crate) use captcha::show_captcha;
+pub(crate) use fonts::add_font_file;
 pub(crate) use notices::{Notification, notify, withdraw};
 
 use gtk::gio;
@@ -78,6 +80,7 @@ pub(crate) fn install(app: &Rc<AppState>) {
 pub(crate) fn before_start() {
     use objc2_foundation::{NSUserDefaults, ns_string};
     NSUserDefaults::standardUserDefaults().setBool_forKey(true, ns_string!("ApplePersistenceIgnoreState"));
+    fonts::make_known();
 }
 
 /// Keeps macOS from slowing Kubecord to one turn a second while its window is

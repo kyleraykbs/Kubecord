@@ -26,3 +26,10 @@ pub(crate) fn quiet_command(program: &str) -> tokio::process::Command {
     command.creation_flags(0x0800_0000);
     command
 }
+
+/// Makes the fonts in `file` known to `map`.
+#[cfg(not(target_os = "macos"))]
+pub(crate) fn add_font_file(map: &gtk::pango::FontMap, file: &std::path::Path) -> Result<(), String> {
+    use gtk::prelude::*;
+    map.add_font_file(file).map_err(|error| error.to_string())
+}

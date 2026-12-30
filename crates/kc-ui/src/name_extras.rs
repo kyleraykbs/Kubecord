@@ -194,7 +194,6 @@ impl AppState {
     /// Makes the fonts already downloaded known to Pango. Says whether there
     /// were new ones.
     pub(crate) fn use_name_fonts(&self) -> bool {
-        use pango::prelude::*;
         if !self.capture.borrow().name_fonts {
             return false;
         }
@@ -208,7 +207,7 @@ impl AppState {
             if !file.exists() {
                 continue;
             }
-            match map.add_font_file(&file) {
+            match crate::platform::add_font_file(&map, &file) {
                 Ok(()) => LOADED.set(LOADED.get() | 1 << font.id),
                 Err(error) => tracing::warn!(%error, font = font.listed, "could not add a name font"),
             }
@@ -427,6 +426,14 @@ impl AppState {
             if std::env::var_os("KUBECORD_NAME_FONTS").is_some() {
                 crate::steady::wait(9000).await;
                 check("every font came", LOADED.get().count_ones() as usize == FONTS.len());
+                #[cfg(target_os = "macos")]
+                {
+                    use pango::prelude::*;
+                    let families = app.window.pango_context().font_map().map(|map| map.list_families()).unwrap_or_default();
+                    let missing: Vec<_> = FONTS.iter().filter(|font| !families.iter().any(|family| family.name() == font.family)).map(|font| font.family).collect();
+                    eprintln!("names: not listed: {missing:?}");
+                    check("and Pango lists them", missing.is_empty());
+                }
                 #[cfg(target_os = "linux")]
                 {
                     // As when a font is installed meanwhile.
