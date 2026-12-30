@@ -3629,7 +3629,7 @@ impl AppState {
             "windows" => self.demo_windows(),
             "heavy" => self.demo_heavy(account, &store, false),
             "resize" | "servers" | "frames" => self.demo_heavy(account, &store, true),
-            #[cfg(any(windows, feature = "activities"))]
+            #[cfg(any(windows, target_os = "macos", feature = "activities"))]
             "activity" => self.demo_activity(account),
             // `row-heights`: no blank space left in messages (see there too).
             "row-heights" => self.row_heights(&store),

@@ -23,7 +23,7 @@
 //! `"end"`. A mod runs only once switched on in Settings → Activity Mods.
 
 // Without a web view, mods are listed in Settings but never run.
-#![cfg_attr(not(any(windows, feature = "activities")), allow(dead_code))]
+#![cfg_attr(not(any(windows, target_os = "macos", feature = "activities")), allow(dead_code))]
 
 use std::path::{Component, Path, PathBuf};
 
@@ -207,6 +207,46 @@ pub(crate) fn enabled_for(application_id: Snowflake, enabled: &[String]) -> Vec<
         .into_iter()
         .filter(|found| enabled.contains(&found.id) && found.applies_to(application_id))
         .collect()
+}
+
+/// The switched-on mods for `application_id` as scripts that act only in
+/// the Activity's own frame. They share the page's world, also the mods that
+/// ask for one of their own: WebView2 has no other.
+#[cfg(any(windows, target_os = "macos"))]
+pub(crate) fn as_scripts(enabled: &[String], application_id: Snowflake) -> Vec<String> {
+    use serde_json::json;
+    let origin = json!(format!("https://{application_id}.discordsays.com"));
+    let mut scripts = Vec::new();
+    for found in enabled_for(application_id, enabled) {
+        let (sources, styles) = match found.sources() {
+            Ok(sources) => sources,
+            Err(error) => {
+                tracing::warn!(activity_mod = %found.id, %error, "activity mod not loaded");
+                continue;
+            }
+        };
+        let at_end = |body: &str| {
+            format!(
+                "if (location.origin === {origin}) {{ const run = () => {{ {body}\n}}; \
+                 document.readyState === \"loading\" ? addEventListener(\"DOMContentLoaded\", run) : run(); }}"
+            )
+        };
+        for source in &sources {
+            scripts.push(match found.run_at {
+                RunAt::Start => format!("if (location.origin === {origin}) {{ {source}\n}}"),
+                RunAt::End => at_end(source),
+            });
+        }
+        for style in &styles {
+            scripts.push(at_end(&format!(
+                "const style = document.createElement(\"style\"); style.textContent = {}; document.head.append(style);",
+                json!(style)
+            )));
+        }
+        let shares_page = found.world == World::Isolated;
+        tracing::info!(activity_mod = %found.id, app = %application_id, shares_page, "activity mod loaded");
+    }
+    scripts
 }
 
 #[cfg(test)]
