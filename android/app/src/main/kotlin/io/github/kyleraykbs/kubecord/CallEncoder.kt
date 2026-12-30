@@ -63,7 +63,7 @@ class VideoEncoder(
     init {
         try {
             val abilities = codec.codecInfo.getCapabilitiesForType(H264)
-            codec.setCallback(object : MediaCodec.Callback() {
+            val events = object : MediaCodec.Callback() {
                 override fun onInputBufferAvailable(codec: MediaCodec, index: Int) = Unit
                 override fun onOutputFormatChanged(codec: MediaCodec, format: MediaFormat) = Unit
                 override fun onError(codec: MediaCodec, error: MediaCodec.CodecException) {
@@ -73,8 +73,17 @@ class VideoEncoder(
                 override fun onOutputBufferAvailable(codec: MediaCodec, index: Int, info: MediaCodec.BufferInfo) {
                     if (!closed) take(index, info)
                 }
-            }, handler)
-            configure(abilities, size, fps, kbps)
+            }
+            codec.setCallback(events, handler)
+            try {
+                configure(abilities, size, fps, kbps, true)
+            } catch (_: IllegalArgumentException) {
+                // Android's own encoder in software refuses to put the header
+                // before every keyframe; `take` does it then.
+                codec.reset()
+                codec.setCallback(events, handler)
+                configure(abilities, size, fps, kbps, false)
+            }
             surface = codec.createInputSurface()
             codec.start()
         } catch (error: Exception) {
@@ -83,7 +92,7 @@ class VideoEncoder(
         }
     }
 
-    private fun configure(abilities: CodecCapabilities, size: Extent, fps: Int, kbps: Int) {
+    private fun configure(abilities: CodecCapabilities, size: Extent, fps: Int, kbps: Int, headers: Boolean) {
         val profiles = abilities.profileLevels.map { it.profile }
         val profile = listOf(CodecProfileLevel.AVCProfileConstrainedBaseline, CodecProfileLevel.AVCProfileBaseline).find { it in profiles }
         val format = MediaFormat.createVideoFormat(H264, size.width, size.height).apply {
@@ -92,7 +101,7 @@ class VideoEncoder(
             setInteger(MediaFormat.KEY_FRAME_RATE, fps)
             // None after the first but those asked for.
             setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, -1)
-            setInteger(MediaFormat.KEY_PREPEND_HEADER_TO_SYNC_FRAMES, 1)
+            if (headers) setInteger(MediaFormat.KEY_PREPEND_HEADER_TO_SYNC_FRAMES, 1)
             setInteger(MediaFormat.KEY_MAX_B_FRAMES, 0)
             setInteger(MediaFormat.KEY_LATENCY, 1)
             setInteger(MediaFormat.KEY_PRIORITY, 0)
