@@ -14,6 +14,7 @@ use serde_json::Value;
 
 use kc_core::Snowflake;
 use kc_http::cdn;
+use kc_state::recent::{Recent, Sign};
 use kc_state::{Relationship, permissions};
 
 use crate::content::StateResolver;
@@ -423,13 +424,15 @@ impl AppState {
         // Activity and mutuals; your own profile has no mutuals.
         let stack = adw::ViewStack::new();
         stack.set_vexpand(true);
+        let doing = gtk::Box::new(gtk::Orientation::Vertical, 8);
+        doing.set_valign(gtk::Align::Start);
         if !activities.is_empty() {
-            stack.add_titled(
-                &scrolled(&activity_list(&activities)),
-                Some("activity"),
-                "Activity",
-            );
+            doing.append(&activity_list(&activities));
         }
+        let lately = list_box();
+        lately.append(&crate::widgets::list_loader());
+        doing.append(&lately);
+        stack.add_titled(&scrolled(&doing), Some("activity"), "Activity");
         let friends = list_box();
         let servers = list_box();
         if !is_me {
@@ -448,9 +451,7 @@ impl AppState {
                 };
                 stack.add_titled(&scrolled(&groups), Some("groups"), &title);
             }
-            stack.set_visible_child_name("friends");
         }
-        let has_side = !activities.is_empty() || !is_me;
         let switcher = adw::InlineViewSwitcher::new();
         switcher.set_stack(Some(&stack));
         switcher.add_css_class("flat");
@@ -471,9 +472,7 @@ impl AppState {
         body.set_margin_start(AROUND);
         body.set_margin_end(AROUND);
         body.append(&profile.parts.place);
-        if has_side {
-            body.append(&side);
-        }
+        body.append(&side);
         let close = gtk::Button::from_icon_name("window-close-symbolic");
         close.add_css_class("circular");
         close.add_css_class("osd");
@@ -498,7 +497,6 @@ impl AppState {
         overlay.set_child(Some(window));
         dialog.set_child(Some(&overlay));
         close_on_blank(&overlay, &profile.parts.card, &dialog);
-        let width = if has_side { width } else { card_width + 2 * AROUND };
         dialog.set_content_width(width + 2 * ROOM_BESIDE);
         dialog.set_content_height(WINDOW_HEIGHT + 2 * ROOM_ABOVE);
 
@@ -529,10 +527,13 @@ impl AppState {
                 }
             }
         };
+        let recent_list = lately.clone();
         let not_loaded: Rc<dyn Fn(&str)> = Rc::new(move |message: &str| {
             clear_box(&friends);
             clear_box(&servers);
+            clear_box(&lately);
             friends.append(&placeholder(message));
+            lately.append(&placeholder(message));
         });
         // The note comes separately (as the web client fetches it, each time
         // a profile opens), and with it the badges (the account's own as
@@ -557,14 +558,32 @@ impl AppState {
             let http = http.clone();
             spawn_local(self, async move { http.badges(None).await }, |_, _| {});
         }
+        let fill_recent = {
+            let (weak, http, lately) = (Rc::downgrade(&profile), http.clone(), recent_list);
+            let alone = activities.is_empty();
+            move |app: &Rc<Self>| {
+                spawn_local(app, async move { http.user_outbox(user_id).await }, move |_, result| {
+                    let Some(profile) = weak.upgrade() else { return };
+                    match result {
+                        Ok(outbox) => profile.show_recent(&outbox, &lately, alone),
+                        Err(_) => {
+                            clear_box(&lately);
+                            lately.append(&placeholder("Could not load the recent activity"));
+                        }
+                    }
+                });
+            }
+        };
         // Shown in the last few minutes: no need to ask Discord again.
         if let Some(data) = http.cached_profile(user_id, guild) {
+            fill_recent(self);
             show(&data);
             return;
         }
         let fetch = {
             let not_loaded = not_loaded.clone();
             move |app: &Rc<Self>| {
+                fill_recent(app);
                 spawn_local(
                     app,
                     async move { http.open_profile(user_id, kind).await },
@@ -2096,6 +2115,86 @@ impl Profile {
         groups.len()
     }
 
+    /// The cards of what they did lately, once their pictures' addresses are
+    /// known. `alone`: nothing stands above them.
+    fn show_recent(self: &Rc<Self>, outbox: &Value, list: &gtk::Box, alone: bool) {
+        let user_id = self.model.borrow().user_id;
+        let Some((_, _, store)) = self.app.active() else { return };
+        let activities =
+            store.read(|state| state.presence(user_id).map(|presence| presence.activities.clone()).unwrap_or_default());
+        let cards = kc_state::recent::recent(outbox, &activities, kc_state::time::unix_millis_now());
+        if cards.is_empty() {
+            clear_box(list);
+            if alone {
+                list.append(&placeholder("No recent activity"));
+            }
+            return;
+        }
+        let apps = cards.iter().filter(|card| card.picture.is_none()).filter_map(|card| card.application).collect();
+        let (weak, list) = (Rc::downgrade(self), list.clone());
+        self.app.with_app_info(apps, move || {
+            let Some(profile) = weak.upgrade() else { return };
+            clear_box(&list);
+            list.append(&heading("Recent activity"));
+            for card in &cards {
+                list.append(&profile.recent_card(card));
+            }
+        });
+    }
+
+    fn recent_card(&self, card: &Recent) -> gtk::Box {
+        const PICTURE: i32 = 48;
+        let picture = gtk::Image::from_icon_name("applications-games-symbolic");
+        picture.set_pixel_size(PICTURE);
+        picture.set_overflow(gtk::Overflow::Hidden);
+        picture.add_css_class("kc-recent-picture");
+        let icon = || {
+            let app = card.application?;
+            Some(cdn::app_icon(app, &crate::activities::app_icon(app)?, 128))
+        };
+        if let Some(address) = card.picture.clone().or_else(icon) {
+            self.app.images.set_image(&picture, &address);
+        }
+        let text = gtk::Box::new(gtk::Orientation::Vertical, 2);
+        text.set_valign(gtk::Align::Center);
+        text.set_hexpand(true);
+        let line = |shown: &str, classes: &[&str]| {
+            let label = gtk::Label::new(Some(shown));
+            label.set_xalign(0.0);
+            label.set_ellipsize(gtk::pango::EllipsizeMode::End);
+            label.set_tooltip_text(Some(shown));
+            for class in classes {
+                label.add_css_class(class);
+            }
+            label
+        };
+        text.append(&line(&card.title, &["heading"]));
+        if let Some(subtitle) = &card.subtitle {
+            text.append(&line(subtitle, &["caption"]));
+        }
+        let badges = adw::WrapBox::new();
+        badges.set_child_spacing(10);
+        badges.set_line_spacing(2);
+        for badge in &card.badges {
+            let shown = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+            let sign = gtk::Image::from_icon_name(sign_icon(badge.sign));
+            sign.set_pixel_size(12);
+            shown.append(&sign);
+            let label = gtk::Label::new(Some(&badge.text));
+            label.add_css_class("caption");
+            shown.append(&label);
+            shown.add_css_class("dim-label");
+            badges.append(&shown);
+        }
+        text.append(&badges);
+        let whole = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+        whole.add_css_class("card");
+        whole.add_css_class("kc-recent");
+        whole.append(&picture);
+        whole.append(&text);
+        whole
+    }
+
     fn mutual_row(&self, mutual: &Mutual) -> gtk::Button {
         let avatar = self
             .app
@@ -2221,6 +2320,44 @@ fn activity_list(activities: &[(String, String)]) -> gtk::Box {
         list.append(&item);
     }
     list
+}
+
+/// For the demo: one card of every sort.
+pub(crate) fn made_up_outbox() -> Value {
+    let id = |hours: u64| ((kc_state::time::unix_millis_now() - hours * 3_600_000 - 1_420_070_400_000) << 22).to_string();
+    let game = |hours: u64, name: &str, traits: Value| {
+        serde_json::json!({"id": id(hours), "content_type": 1, "traits": traits, "extra": {"game_name": name, "application_id": "1"}})
+    };
+    serde_json::json!({"entries": [
+        {"id": id(3), "content_type": 5, "traits": [], "extra": {"entries": [
+            {"media": {"title": "Pay & Display", "artists": [{"name": "Lovejoy"}]}}]}},
+        game(48, "Risk of Rain 2", serde_json::json!([{"type": 8, "streak_count_days": 6}])),
+        game(96, "Playrooms", serde_json::json!([{"type": 1, "first_time": true}])),
+        game(170, "Island Beekeeper", serde_json::json!([{"type": 2, "duration_seconds": 14400}, {"type": 6, "marathon": true}])),
+        game(340, "A Game With a Very Long Name That Does Not Fit Beside Its Picture at All",
+            serde_json::json!([{"type": 1, "first_time": true}, {"type": 9, "trending": 1}, {"type": 2, "duration_seconds": 90000},
+                {"type": 6, "marathon": true}])),
+        {"id": id(30), "content_type": 2, "traits": [], "extra": {"media_title": "Overgeared", "media_subtitle": "Comrades in the Guild",
+            "media_assets_large_text": "Season 1, Episode 9"}},
+        {"id": "1", "content_type": 3, "traits": [{"type": 2, "duration_seconds": 142000}], "extra": {"game_name": "Deadlock", "application_id": "1"}}
+    ]})
+}
+
+fn sign_icon(sign: Sign) -> &'static str {
+    match sign {
+        Sign::Game => "applications-games-symbolic",
+        Sign::App => "application-x-addon-symbolic",
+        Sign::Music => "audio-x-generic-symbolic",
+        Sign::Screen => "video-display-symbolic",
+        Sign::NewRelease => "star-new-symbolic",
+        Sign::NewPlayer => "contact-new-symbolic",
+        Sign::Streak => "kc-streak-symbolic",
+        Sign::Trending => "kc-trending-symbolic",
+        Sign::Returned => "kc-returned-symbolic",
+        Sign::Marathon => "preferences-system-time-symbolic",
+        Sign::Trophy => "kc-trophy-symbolic",
+        Sign::Episode => "view-list-bullet-symbolic",
+    }
 }
 
 fn list_box() -> gtk::Box {

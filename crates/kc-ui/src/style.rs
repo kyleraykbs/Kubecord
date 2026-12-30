@@ -2221,6 +2221,14 @@ dialog.kc-profile sheet {
     padding: 0 6px;
 }
 
+.kc-recent {
+    padding: 10px;
+}
+
+.kc-recent-picture {
+    border-radius: 8px;
+}
+
 .kc-profile-row {
     padding: 6px 8px;
     border-radius: 8px;

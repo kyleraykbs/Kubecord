@@ -1886,6 +1886,7 @@ impl AppState {
                     for guild in [None, Some(Snowflake::new(GUILD))] {
                         http.seed_profile(Snowflake::new(ADA), guild, profile.clone());
                     }
+                    http.seed_outbox(Snowflake::new(ADA), crate::profile::made_up_outbox());
                 }
                 self.open_channel(general);
                 let app = self.clone();

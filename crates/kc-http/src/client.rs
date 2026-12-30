@@ -170,6 +170,8 @@ pub struct HttpClient {
     locale: String,
     limiter: RateLimiter,
     profiles: ProfileCache,
+    /// What people did lately, by user, with when it was fetched.
+    outboxes: std::sync::Arc<std::sync::Mutex<HashMap<Snowflake, (std::time::Instant, Value)>>>,
     /// The token the last ack's answer carried; the next ack sends it back,
     /// as the web client does (`null` until there is one).
     ack_token: std::sync::Arc<std::sync::Mutex<Option<String>>>,
@@ -260,6 +262,7 @@ impl HttpClient {
             locale: "en-US".to_owned(),
             limiter: RateLimiter::default(),
             profiles: ProfileCache::default(),
+            outboxes: std::sync::Arc::default(),
             ack_token: Default::default(),
             cookies,
         }
@@ -1447,6 +1450,30 @@ impl HttpClient {
             self.user_profile(user_id, ProfileKind::Sidebar),
         );
         sidebar
+    }
+
+    /// What `user_id` played, heard and watched in the last 30 days, for the
+    /// Activity tab (read with `kc_state::recent`). The web client asks when
+    /// it opens someone's full profile, unless it did so less than a minute
+    /// ago (captures `03-navigation`, `08-profile-settings`).
+    pub async fn user_outbox(&self, user_id: Snowflake) -> Result<Value> {
+        const KEEP: std::time::Duration = std::time::Duration::from_secs(60);
+        if let Ok(mut kept) = self.outboxes.lock() {
+            kept.retain(|_, (fetched, _)| fetched.elapsed() < KEEP);
+            if let Some((_, outbox)) = kept.get(&user_id) {
+                return Ok(outbox.clone());
+            }
+        }
+        let outbox = self.get(&format!("/content-inventory/users/{user_id}/outbox")).await?;
+        self.seed_outbox(user_id, outbox.clone());
+        Ok(outbox)
+    }
+
+    /// Keeps `outbox` as if just fetched: see [`Self::seed_profile`].
+    pub fn seed_outbox(&self, user_id: Snowflake, outbox: Value) {
+        if let Ok(mut kept) = self.outboxes.lock() {
+            kept.insert(user_id, (std::time::Instant::now(), outbox));
+        }
     }
 
     /// The profile fetched for `user_id` (in `guild_id`) in the last few

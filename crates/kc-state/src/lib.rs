@@ -15,6 +15,7 @@ pub mod notify;
 pub mod permissions;
 pub mod privacy;
 mod queries;
+pub mod recent;
 mod serde_util;
 pub mod settings;
 pub mod settings_proto;

@@ -389,7 +389,7 @@ pub(crate) fn known_app_name(id: Snowflake) -> Option<String> {
 }
 
 /// An Activity's icon hash, if known.
-fn app_icon(id: Snowflake) -> Option<String> {
+pub(crate) fn app_icon(id: Snowflake) -> Option<String> {
     APPS.with_borrow(|apps| apps.get(&id).cloned().flatten().and_then(|(_, icon)| icon))
 }
 
@@ -791,6 +791,33 @@ impl AppState {
             },
         );
         true
+    }
+
+    /// Looks up the names and icons of the `ids` not known yet, all in one
+    /// request as the web client does, then calls `then`.
+    pub(crate) fn with_app_info(self: &Rc<Self>, ids: Vec<Snowflake>, then: impl FnOnce() + 'static) {
+        let mut unknown: Vec<Snowflake> =
+            APPS.with_borrow(|apps| ids.into_iter().filter(|id| !matches!(apps.get(id), Some(Some(_)))).collect());
+        let mut seen = std::collections::HashSet::new();
+        unknown.retain(|id| seen.insert(*id));
+        let Some((_, http, _)) = self.active().filter(|_| !unknown.is_empty()) else {
+            return then();
+        };
+        crate::video_setup::spawn_local(
+            self,
+            async move { http.public_applications(&unknown).await },
+            move |_, result| {
+                APPS.with_borrow_mut(|apps| {
+                    for found in result.ok().as_ref().and_then(Value::as_array).into_iter().flatten() {
+                        if let Some(id) = snowflake(&found["id"]) {
+                            let name = found["name"].as_str().unwrap_or("Activity").to_owned();
+                            apps.insert(id, Some((name, found["icon"].as_str().map(str::to_owned))));
+                        }
+                    }
+                });
+                then();
+            },
+        );
     }
 
     /// Looks up an Activity's name and icon the first time it is seen
