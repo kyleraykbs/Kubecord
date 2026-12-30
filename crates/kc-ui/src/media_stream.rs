@@ -857,7 +857,9 @@ mod tests {
             drop(stream);
             player.set_media_stream(gtk::MediaStream::NONE);
             let began = Instant::now();
-            while (weak.upgrade().is_some() || cache.upgrade().is_some()) && began.elapsed() < Duration::from_secs(60) {
+            // Its pipeline is stopped on a thread of its own.
+            let over = || weak.upgrade().is_none() && cache.upgrade().is_none() && pipeline.current_state() == gst::State::Null;
+            while !over() && began.elapsed() < Duration::from_secs(60) {
                 glib::MainContext::default().iteration(false);
                 std::thread::sleep(Duration::from_millis(2));
             }
