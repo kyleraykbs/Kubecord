@@ -457,6 +457,19 @@
   {
     "type": "archive",
     "archive-type": "tar-gzip",
+    "url": "https://static.crates.io/crates/block2/block2-0.6.2.crate",
+    "sha256": "cdeb9d870516001442e364c5220d3574d2da8dc765554b4a617230d33fa58ef5",
+    "dest": "cargo/vendor/block2-0.6.2"
+  },
+  {
+    "type": "inline",
+    "contents": "{\"package\": \"cdeb9d870516001442e364c5220d3574d2da8dc765554b4a617230d33fa58ef5\", \"files\": {}}",
+    "dest": "cargo/vendor/block2-0.6.2",
+    "dest-filename": ".cargo-checksum.json"
+  },
+  {
+    "type": "archive",
+    "archive-type": "tar-gzip",
     "url": "https://static.crates.io/crates/brotli/brotli-7.0.0.crate",
     "sha256": "cc97b8f16f944bba54f0433f07e30be199b6dc2bd25937444bbad560bcea29bd",
     "dest": "cargo/vendor/brotli-7.0.0"
@@ -1050,6 +1063,19 @@
     "type": "inline",
     "contents": "{\"package\": \"e01a3366d27ee9890022452ee61b2b63a67e6f13f58900b651ff5665f0bb1fab\", \"files\": {}}",
     "dest": "cargo/vendor/dirs-sys-0.5.0",
+    "dest-filename": ".cargo-checksum.json"
+  },
+  {
+    "type": "archive",
+    "archive-type": "tar-gzip",
+    "url": "https://static.crates.io/crates/dispatch2/dispatch2-0.3.1.crate",
+    "sha256": "1e0e367e4e7da84520dedcac1901e4da967309406d1e51017ae1abfb97adbd38",
+    "dest": "cargo/vendor/dispatch2-0.3.1"
+  },
+  {
+    "type": "inline",
+    "contents": "{\"package\": \"1e0e367e4e7da84520dedcac1901e4da967309406d1e51017ae1abfb97adbd38\", \"files\": {}}",
+    "dest": "cargo/vendor/dispatch2-0.3.1",
     "dest-filename": ".cargo-checksum.json"
   },
   {
@@ -3455,6 +3481,227 @@
     "type": "inline",
     "contents": "{\"package\": \"071dfc062690e90b734c0b2273ce72ad0ffa95f0c74596bc250dcfd960262841\", \"files\": {}}",
     "dest": "cargo/vendor/num-traits-0.2.19",
+    "dest-filename": ".cargo-checksum.json"
+  },
+  {
+    "type": "archive",
+    "archive-type": "tar-gzip",
+    "url": "https://static.crates.io/crates/objc2/objc2-0.6.5.crate",
+    "sha256": "08849bbd4767dfae9457696856ae1c84fe4e0281bbe4a7abff2d0e06fb7981f8",
+    "dest": "cargo/vendor/objc2-0.6.5"
+  },
+  {
+    "type": "inline",
+    "contents": "{\"package\": \"08849bbd4767dfae9457696856ae1c84fe4e0281bbe4a7abff2d0e06fb7981f8\", \"files\": {}}",
+    "dest": "cargo/vendor/objc2-0.6.5",
+    "dest-filename": ".cargo-checksum.json"
+  },
+  {
+    "type": "archive",
+    "archive-type": "tar-gzip",
+    "url": "https://static.crates.io/crates/objc2-app-kit/objc2-app-kit-0.3.2.crate",
+    "sha256": "d49e936b501e5c5bf01fda3a9452ff86dc3ea98ad5f283e1455153142d97518c",
+    "dest": "cargo/vendor/objc2-app-kit-0.3.2"
+  },
+  {
+    "type": "inline",
+    "contents": "{\"package\": \"d49e936b501e5c5bf01fda3a9452ff86dc3ea98ad5f283e1455153142d97518c\", \"files\": {}}",
+    "dest": "cargo/vendor/objc2-app-kit-0.3.2",
+    "dest-filename": ".cargo-checksum.json"
+  },
+  {
+    "type": "archive",
+    "archive-type": "tar-gzip",
+    "url": "https://static.crates.io/crates/objc2-av-foundation/objc2-av-foundation-0.3.2.crate",
+    "sha256": "478ae33fcac9df0a18db8302387c666b8ef08a3e2d62b510ca4fc278a384b6c0",
+    "dest": "cargo/vendor/objc2-av-foundation-0.3.2"
+  },
+  {
+    "type": "inline",
+    "contents": "{\"package\": \"478ae33fcac9df0a18db8302387c666b8ef08a3e2d62b510ca4fc278a384b6c0\", \"files\": {}}",
+    "dest": "cargo/vendor/objc2-av-foundation-0.3.2",
+    "dest-filename": ".cargo-checksum.json"
+  },
+  {
+    "type": "archive",
+    "archive-type": "tar-gzip",
+    "url": "https://static.crates.io/crates/objc2-core-audio/objc2-core-audio-0.3.2.crate",
+    "sha256": "e1eebcea8b0dbff5f7c8504f3107c68fc061a3eb44932051c8cf8a68d969c3b2",
+    "dest": "cargo/vendor/objc2-core-audio-0.3.2"
+  },
+  {
+    "type": "inline",
+    "contents": "{\"package\": \"e1eebcea8b0dbff5f7c8504f3107c68fc061a3eb44932051c8cf8a68d969c3b2\", \"files\": {}}",
+    "dest": "cargo/vendor/objc2-core-audio-0.3.2",
+    "dest-filename": ".cargo-checksum.json"
+  },
+  {
+    "type": "archive",
+    "archive-type": "tar-gzip",
+    "url": "https://static.crates.io/crates/objc2-core-audio-types/objc2-core-audio-types-0.3.2.crate",
+    "sha256": "5a89f2ec274a0cf4a32642b2991e8b351a404d290da87bb6a9a9d8632490bd1c",
+    "dest": "cargo/vendor/objc2-core-audio-types-0.3.2"
+  },
+  {
+    "type": "inline",
+    "contents": "{\"package\": \"5a89f2ec274a0cf4a32642b2991e8b351a404d290da87bb6a9a9d8632490bd1c\", \"files\": {}}",
+    "dest": "cargo/vendor/objc2-core-audio-types-0.3.2",
+    "dest-filename": ".cargo-checksum.json"
+  },
+  {
+    "type": "archive",
+    "archive-type": "tar-gzip",
+    "url": "https://static.crates.io/crates/objc2-core-foundation/objc2-core-foundation-0.3.2.crate",
+    "sha256": "2a180dd8642fa45cdb7dd721cd4c11b1cadd4929ce112ebd8b9f5803cc79d536",
+    "dest": "cargo/vendor/objc2-core-foundation-0.3.2"
+  },
+  {
+    "type": "inline",
+    "contents": "{\"package\": \"2a180dd8642fa45cdb7dd721cd4c11b1cadd4929ce112ebd8b9f5803cc79d536\", \"files\": {}}",
+    "dest": "cargo/vendor/objc2-core-foundation-0.3.2",
+    "dest-filename": ".cargo-checksum.json"
+  },
+  {
+    "type": "archive",
+    "archive-type": "tar-gzip",
+    "url": "https://static.crates.io/crates/objc2-core-graphics/objc2-core-graphics-0.3.2.crate",
+    "sha256": "e022c9d066895efa1345f8e33e584b9f958da2fd4cd116792e15e07e4720a807",
+    "dest": "cargo/vendor/objc2-core-graphics-0.3.2"
+  },
+  {
+    "type": "inline",
+    "contents": "{\"package\": \"e022c9d066895efa1345f8e33e584b9f958da2fd4cd116792e15e07e4720a807\", \"files\": {}}",
+    "dest": "cargo/vendor/objc2-core-graphics-0.3.2",
+    "dest-filename": ".cargo-checksum.json"
+  },
+  {
+    "type": "archive",
+    "archive-type": "tar-gzip",
+    "url": "https://static.crates.io/crates/objc2-core-media/objc2-core-media-0.3.2.crate",
+    "sha256": "05ec576860167a15dd9fce7fbee7512beb4e31f532159d3482d1f9c6caedf31d",
+    "dest": "cargo/vendor/objc2-core-media-0.3.2"
+  },
+  {
+    "type": "inline",
+    "contents": "{\"package\": \"05ec576860167a15dd9fce7fbee7512beb4e31f532159d3482d1f9c6caedf31d\", \"files\": {}}",
+    "dest": "cargo/vendor/objc2-core-media-0.3.2",
+    "dest-filename": ".cargo-checksum.json"
+  },
+  {
+    "type": "archive",
+    "archive-type": "tar-gzip",
+    "url": "https://static.crates.io/crates/objc2-core-video/objc2-core-video-0.3.2.crate",
+    "sha256": "d425caf1df73233f29fd8a5c3e5edbc30d2d4307870f802d18f00d83dc5141a6",
+    "dest": "cargo/vendor/objc2-core-video-0.3.2"
+  },
+  {
+    "type": "inline",
+    "contents": "{\"package\": \"d425caf1df73233f29fd8a5c3e5edbc30d2d4307870f802d18f00d83dc5141a6\", \"files\": {}}",
+    "dest": "cargo/vendor/objc2-core-video-0.3.2",
+    "dest-filename": ".cargo-checksum.json"
+  },
+  {
+    "type": "archive",
+    "archive-type": "tar-gzip",
+    "url": "https://static.crates.io/crates/objc2-encode/objc2-encode-4.1.0.crate",
+    "sha256": "ef25abbcd74fb2609453eb695bd2f860d389e457f67dc17cafc8b8cbc89d0c33",
+    "dest": "cargo/vendor/objc2-encode-4.1.0"
+  },
+  {
+    "type": "inline",
+    "contents": "{\"package\": \"ef25abbcd74fb2609453eb695bd2f860d389e457f67dc17cafc8b8cbc89d0c33\", \"files\": {}}",
+    "dest": "cargo/vendor/objc2-encode-4.1.0",
+    "dest-filename": ".cargo-checksum.json"
+  },
+  {
+    "type": "archive",
+    "archive-type": "tar-gzip",
+    "url": "https://static.crates.io/crates/objc2-foundation/objc2-foundation-0.3.2.crate",
+    "sha256": "e3e0adef53c21f888deb4fa59fc59f7eb17404926ee8a6f59f5df0fd7f9f3272",
+    "dest": "cargo/vendor/objc2-foundation-0.3.2"
+  },
+  {
+    "type": "inline",
+    "contents": "{\"package\": \"e3e0adef53c21f888deb4fa59fc59f7eb17404926ee8a6f59f5df0fd7f9f3272\", \"files\": {}}",
+    "dest": "cargo/vendor/objc2-foundation-0.3.2",
+    "dest-filename": ".cargo-checksum.json"
+  },
+  {
+    "type": "archive",
+    "archive-type": "tar-gzip",
+    "url": "https://static.crates.io/crates/objc2-io-surface/objc2-io-surface-0.3.2.crate",
+    "sha256": "180788110936d59bab6bd83b6060ffdfffb3b922ba1396b312ae795e1de9d81d",
+    "dest": "cargo/vendor/objc2-io-surface-0.3.2"
+  },
+  {
+    "type": "inline",
+    "contents": "{\"package\": \"180788110936d59bab6bd83b6060ffdfffb3b922ba1396b312ae795e1de9d81d\", \"files\": {}}",
+    "dest": "cargo/vendor/objc2-io-surface-0.3.2",
+    "dest-filename": ".cargo-checksum.json"
+  },
+  {
+    "type": "archive",
+    "archive-type": "tar-gzip",
+    "url": "https://static.crates.io/crates/objc2-metal/objc2-metal-0.3.2.crate",
+    "sha256": "a0125f776a10d00af4152d74616409f0d4a2053a6f57fa5b7d6aa2854ac04794",
+    "dest": "cargo/vendor/objc2-metal-0.3.2"
+  },
+  {
+    "type": "inline",
+    "contents": "{\"package\": \"a0125f776a10d00af4152d74616409f0d4a2053a6f57fa5b7d6aa2854ac04794\", \"files\": {}}",
+    "dest": "cargo/vendor/objc2-metal-0.3.2",
+    "dest-filename": ".cargo-checksum.json"
+  },
+  {
+    "type": "archive",
+    "archive-type": "tar-gzip",
+    "url": "https://static.crates.io/crates/objc2-screen-capture-kit/objc2-screen-capture-kit-0.3.2.crate",
+    "sha256": "74b7c5390f477482f001bc354d6571a70db7e4f8d5288e860c45521fbce11394",
+    "dest": "cargo/vendor/objc2-screen-capture-kit-0.3.2"
+  },
+  {
+    "type": "inline",
+    "contents": "{\"package\": \"74b7c5390f477482f001bc354d6571a70db7e4f8d5288e860c45521fbce11394\", \"files\": {}}",
+    "dest": "cargo/vendor/objc2-screen-capture-kit-0.3.2",
+    "dest-filename": ".cargo-checksum.json"
+  },
+  {
+    "type": "archive",
+    "archive-type": "tar-gzip",
+    "url": "https://static.crates.io/crates/objc2-uniform-type-identifiers/objc2-uniform-type-identifiers-0.3.2.crate",
+    "sha256": "7902ac02859fc1f7045f8b598c63f1ae0cc7efeaa06a9bc9f3d9a3c955974fa4",
+    "dest": "cargo/vendor/objc2-uniform-type-identifiers-0.3.2"
+  },
+  {
+    "type": "inline",
+    "contents": "{\"package\": \"7902ac02859fc1f7045f8b598c63f1ae0cc7efeaa06a9bc9f3d9a3c955974fa4\", \"files\": {}}",
+    "dest": "cargo/vendor/objc2-uniform-type-identifiers-0.3.2",
+    "dest-filename": ".cargo-checksum.json"
+  },
+  {
+    "type": "archive",
+    "archive-type": "tar-gzip",
+    "url": "https://static.crates.io/crates/objc2-user-notifications/objc2-user-notifications-0.3.2.crate",
+    "sha256": "9df9128cbbfef73cda168416ccf7f837b62737d748333bfe9ab71c245d76613e",
+    "dest": "cargo/vendor/objc2-user-notifications-0.3.2"
+  },
+  {
+    "type": "inline",
+    "contents": "{\"package\": \"9df9128cbbfef73cda168416ccf7f837b62737d748333bfe9ab71c245d76613e\", \"files\": {}}",
+    "dest": "cargo/vendor/objc2-user-notifications-0.3.2",
+    "dest-filename": ".cargo-checksum.json"
+  },
+  {
+    "type": "archive",
+    "archive-type": "tar-gzip",
+    "url": "https://static.crates.io/crates/objc2-web-kit/objc2-web-kit-0.3.2.crate",
+    "sha256": "b2e5aaab980c433cf470df9d7af96a7b46a9d892d521a2cbbb2f8a4c16751e7f",
+    "dest": "cargo/vendor/objc2-web-kit-0.3.2"
+  },
+  {
+    "type": "inline",
+    "contents": "{\"package\": \"b2e5aaab980c433cf470df9d7af96a7b46a9d892d521a2cbbb2f8a4c16751e7f\", \"files\": {}}",
+    "dest": "cargo/vendor/objc2-web-kit-0.3.2",
     "dest-filename": ".cargo-checksum.json"
   },
   {

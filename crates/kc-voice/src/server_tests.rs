@@ -76,6 +76,31 @@ impl Server {
         .await;
     }
 
+    /// As [`Self::media`], while every heartbeat is answered: for what takes
+    /// a slow computer longer than a server may be silent.
+    async fn media_kept_alive(&mut self) -> (RtpHeader, Vec<u8>) {
+        let srtp = Srtp::new(Mode::Aes256GcmRtpsize, &KEY).unwrap();
+        let mut buffer = [0u8; 2048];
+        loop {
+            tokio::select! {
+                got = self.udp.recv_from(&mut buffer) => {
+                    let length = got.unwrap().0;
+                    if let Some((header, _)) = RtpHeader::parse(&buffer[..length]) {
+                        return (header, srtp.decrypt(&buffer[..length]).unwrap());
+                    }
+                }
+                message = self.ws.next() => {
+                    let message = message.expect("the client is there").expect("a whole message");
+                    let Message::Text(text) = message else { continue };
+                    let value: Value = serde_json::from_str(&text).unwrap();
+                    if value["op"] == 3 {
+                        self.say(json!({"op": 6, "d": {"t": value["d"]["t"]}})).await;
+                    }
+                }
+            }
+        }
+    }
+
     /// The next media packet: its header and what it carried.
     async fn media(&self, wait: Duration) -> Option<(RtpHeader, Vec<u8>)> {
         let srtp = Srtp::new(Mode::Aes256GcmRtpsize, &KEY).unwrap();
@@ -217,8 +242,7 @@ async fn video_leaves_whole_and_in_order_with_sound_in_between() {
     let (handle, mut events, mut server) = meet().await;
     server.welcome().await;
     event(&mut events, ready).await;
-    // Part of a stream, shorter than this server may leave heartbeats
-    // unanswered: frames of a delimiter and four slices every 50 ms, as a
+    // Part of a stream: frames of a delimiter and four slices every 50 ms, as a
     // hardware encoder makes them, and sound every 20 ms.
     let sender = tokio::spawn(async move {
         let mut frame = vec![0, 0, 0, 1, 0x09, 0x10];
@@ -238,12 +262,18 @@ async fn video_leaves_whole_and_in_order_with_sound_in_between() {
         handle
     });
     let mut video: Vec<(u16, u32)> = Vec::new();
-    while let Some((header, _)) = server.media(Duration::from_millis(400)).await {
+    while video.len() < 14 * 5 {
+        let next = timeout(Duration::from_secs(20), server.media_kept_alive()).await;
+        let (header, _) = next.unwrap_or_else(|_| panic!("only {} packets came", video.len()));
         if header.payload_type == PT_H264 {
             video.push((header.sequence, header.timestamp));
         }
     }
-    sender.await.unwrap();
+    // And nothing after.
+    let _handle = sender.await.unwrap();
+    while let Some((header, _)) = server.media(Duration::from_millis(300)).await {
+        assert_ne!(header.payload_type, PT_H264);
+    }
     assert_eq!(video.len(), 14 * 5);
     assert!(video.windows(2).all(|pair| pair[1].0 == pair[0].0.wrapping_add(1)));
 }

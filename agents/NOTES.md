@@ -2603,4 +2603,5 @@ time tries again, or measures how long it really took.
 - A release is offered only once the file for that kind is attached, with the SHA-256 GitHub gives for it. The notes of all versions skipped are shown.
 - Windows: the installer started with `/UPDATE` asks nothing, waits for Kubecord to end and opens it again. `scripts/windows-tests install` updates a running one. An AppImage is replaced in place.
 - Debug builds ask `KUBECORD_UPDATES_FROM` instead of GitHub; demo `update` has a GitHub of its own (`KUBECORD_UPDATE_KIND=flatpak`, `KUBECORD_UPDATE_FETCH=1` for pictures).
-- A release: the version in `Cargo.toml`, `flake.nix`, the AUR files and the metainfo; `docs/releases/<version>.md`; `flatpak/cargo-sources.py` in the dev shell; then the tag.
+- A release: the version in `Cargo.toml`, `flake.nix`, the AUR files and the metainfo; `docs/releases/<version>.md`; `flatpak/cargo-sources.py` in the dev shell; the Windows and Mac builds, tested; the tag; then `scripts/release-files`.
+- The Mac app is replaced from `Kubecord-macOS.zip` (`bundle.py --zip`, only with our key), unpacked beside it, its signature checked, then renamed.

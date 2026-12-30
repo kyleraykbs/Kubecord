@@ -3,12 +3,12 @@
 its plugins need, from nixpkgs' Mac packages, signed.
 
     nix develop .#macos -c python3 packaging/macos/bundle.py \\
-        target/aarch64-apple-darwin/release/kubecord target/macos
+        target/aarch64-apple-darwin/release/kubecord target/macos [--zip]
 
 The shell sets where the libraries are (MACOS_*). Only libraries something here
 really links are copied, so nothing has to be listed by hand.
 """
-import os, pathlib, plistlib, re, shutil, struct, subprocess, sys, tomllib
+import os, pathlib, plistlib, re, shutil, stat, struct, subprocess, sys, tomllib, zipfile
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 APP = "io.github.kyleraykbs.Kubecord"
@@ -230,6 +230,21 @@ def main():
             sys.exit(f"could not sign {path}:\n{done.stderr[-1500:]}")
     files = [path for path in app.rglob("*") if path.is_file()]
     print(f"{app}: {len(files)} files, {sum(path.stat().st_size for path in files) / 1e6:.0f} MB")
+    if "--zip" in sys.argv:
+        if not by:
+            sys.exit("not for others: it is signed by nobody")
+        archive = out / "Kubecord-macOS.zip"
+        with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as target:
+            for path in sorted(app.rglob("*")):
+                name = str(path.relative_to(out))
+                if path.is_symlink():
+                    link = zipfile.ZipInfo(name)
+                    link.create_system = 3
+                    link.external_attr = (stat.S_IFLNK | 0o755) << 16
+                    target.writestr(link, os.readlink(path))
+                elif path.is_file():
+                    target.write(path, name)
+        print(archive, f"{archive.stat().st_size / 1e6:.0f} MB")
 
 
 main()

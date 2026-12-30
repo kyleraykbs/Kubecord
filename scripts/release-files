@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+# Adds the Windows installer and the Mac app, built and tested here, to the
+# release on GitHub that the version's tag made (.github/workflows/release.yml):
+#
+#   scripts/release-files 3.0.0
+#
+# Needs gh, signed in. Kubecord offers a version once its file is there.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+version=${1:?which version}
+grep -qx "version = \"$version\"" Cargo.toml || { echo "Cargo.toml has another version" >&2; exit 1; }
+files=(target/windows/Kubecord-Setup.exe target/macos/Kubecord-macOS.zip)
+for file in "${files[@]}"; do
+    [ -s "$file" ] || { echo "no $file: build it first" >&2; exit 1; }
+    [ "$file" -nt Cargo.toml ] || { echo "$file is older than the version" >&2; exit 1; }
+done
+gh release upload "v$version" "${files[@]}"
+gh release view "v$version" --json assets --jq '.assets[] | "\(.name)  \(.size)  \(.digest)"'

@@ -28,7 +28,11 @@ enum Kind {
     Setup,
     /// Windows, unpacked from the zip by hand.
     Unpacked,
+    /// An app in a folder.
     Mac,
+    /// One that cannot be replaced where it is: started from the download, or
+    /// no app at all.
+    LooseMac,
     AppImage,
     Flatpak,
     /// The .deb: from no repository, so nothing else tells of a new one.
@@ -62,9 +66,16 @@ fn kind() -> Kind {
         return if folder.is_some_and(|folder| folder.join("uninstall.exe").exists()) { Kind::Setup } else { Kind::Unpacked };
     }
     if cfg!(target_os = "macos") {
-        return Kind::Mac;
+        let app = app_of(&program);
+        return if app.is_some_and(|app| !app.starts_with("/private/var/folders")) { Kind::Mac } else { Kind::LooseMac };
     }
     kind_on_linux(&program, |file| Path::new(file).exists(), std::env::var_os("APPIMAGE").is_some())
+}
+
+/// The `.app` the program is in.
+fn app_of(program: &Path) -> Option<&Path> {
+    let app = program.parent()?.parent()?.parent()?;
+    app.extension().is_some_and(|ending| ending == "app").then_some(app)
 }
 
 impl Kind {
@@ -72,7 +83,7 @@ impl Kind {
     fn file(self) -> &'static str {
         match self {
             Self::Setup | Self::Unpacked => "Kubecord-Setup.exe",
-            Self::Mac => "Kubecord-macOS.zip",
+            Self::Mac | Self::LooseMac => "Kubecord-macOS.zip",
             Self::Flatpak => "Kubecord.flatpak",
             Self::AppImage | Self::Deb | Self::Packaged => "Kubecord-x86_64.AppImage",
         }
@@ -80,16 +91,17 @@ impl Kind {
 
     /// Whether Kubecord can put the new version in its own place.
     fn installs(self) -> bool {
-        matches!(self, Self::Setup | Self::AppImage)
+        matches!(self, Self::Setup | Self::AppImage | Self::Mac)
     }
 
     /// What the dialog says of the way there, and its button.
     fn way(self) -> (&'static str, &'static str) {
         match self {
-            Self::Setup | Self::AppImage => ("Kubecord closes, updates and opens again.", "Update"),
+            Self::Setup | Self::AppImage | Self::Mac => ("Kubecord closes, updates and opens again.", "Update"),
             Self::Flatpak => ("Update it in your software app, or copy the command for a terminal.", "Copy Update Command"),
             Self::Packaged => ("Update it the way you installed it.", "Open Download Page"),
-            Self::Unpacked | Self::Mac | Self::Deb => ("Download it and install it over this one.", "Open Download Page"),
+            Self::LooseMac => ("Download it and put it in Applications.", "Open Download Page"),
+            Self::Unpacked | Self::Deb => ("Download it and install it over this one.", "Open Download Page"),
         }
     }
 }
@@ -130,6 +142,39 @@ fn replace(new: &Path, own: &Path) -> std::io::Result<()> {
     if done.is_err() {
         let _ = std::fs::remove_file(&beside);
     }
+    done
+}
+
+/// Puts the app in the archive `new` where the app `own` is. The old one goes
+/// only once the new one is there.
+fn replace_app(new: &Path, own: &Path) -> std::io::Result<()> {
+    // Beside it, so that it only has to be renamed.
+    let beside = own.with_extension("update");
+    let _ = std::fs::remove_dir_all(&beside);
+    let done = || {
+        std::fs::create_dir(&beside)?;
+        // Apple's own unpacker keeps links, rights and the signature.
+        let unpack = if cfg!(target_os = "macos") {
+            std::process::Command::new("/usr/bin/ditto").args(["-x", "-k"]).arg(new).arg(&beside).output()?
+        } else {
+            std::process::Command::new("unzip").arg("-q").arg(new).arg("-d").arg(&beside).output()?
+        };
+        let unpacked = beside.join("Kubecord.app");
+        if !unpack.status.success() || !unpacked.join("Contents/MacOS/kubecord").is_file() {
+            return Err(std::io::Error::other("the archive could not be unpacked"));
+        }
+        if cfg!(target_os = "macos") {
+            let whole = std::process::Command::new("/usr/bin/codesign").args(["--verify", "--deep"]).arg(&unpacked).output()?;
+            if !whole.status.success() {
+                return Err(std::io::Error::other("its signature is wrong"));
+            }
+        }
+        let old = beside.join("old.app");
+        std::fs::rename(own, &old)?;
+        std::fs::rename(&unpacked, own).inspect_err(|_| _ = std::fs::rename(&old, own))
+    };
+    let done = done();
+    let _ = std::fs::remove_dir_all(&beside);
     done
 }
 
@@ -333,16 +378,22 @@ impl AppState {
     /// one's place), which waits for Kubecord to end; and ends it.
     async fn install_update(&self, kind: Kind, file: &Path) -> Result<(), String> {
         tracing::info!(file = %file.display(), "updating");
-        if kind == Kind::AppImage {
-            let own = std::env::var_os("APPIMAGE").map(PathBuf::from).ok_or("this is no AppImage")?;
+        if matches!(kind, Kind::AppImage | Kind::Mac) {
+            let own = match kind {
+                Kind::Mac => std::env::current_exe().ok().as_deref().and_then(app_of).map(Path::to_owned),
+                _ => std::env::var_os("APPIMAGE").map(PathBuf::from),
+            };
+            let own = own.ok_or("it is not where it was started from")?;
             let file = file.to_owned();
             // Its new process may only start once this one is gone, or it
             // would bring this one's window up and end.
-            let wait = "while kill -0 \"$1\" 2>/dev/null; do sleep 0.2; done; exec \"$0\"";
+            let start = if kind == Kind::Mac { "exec /usr/bin/open \"$0\"" } else { "exec \"$0\"" };
+            let wait = format!("while kill -0 \"$1\" 2>/dev/null; do sleep 0.2; done; {start}");
             let begin = move || {
-                replace(&file, &own).map_err(|error| format!("{} could not be replaced ({error})", own.display()))?;
+                let done = if kind == Kind::Mac { replace_app(&file, &own) } else { replace(&file, &own) };
+                done.map_err(|error| format!("{} could not be replaced ({error})", own.display()))?;
                 let mut next = std::process::Command::new("sh");
-                next.args(["-c", wait]).arg(&own).arg(std::process::id().to_string());
+                next.args(["-c", &wait]).arg(&own).arg(std::process::id().to_string());
                 next.spawn().map_err(|error| error.to_string())
             };
             gtk::gio::spawn_blocking(begin).await.map_err(|_| "it stopped")??;
@@ -536,6 +587,35 @@ mod tests {
         assert_eq!(kind("/home/a/target/release/kubecord", &[], false), Kind::Packaged);
         // Started from an AppImage of another program.
         assert_eq!(kind("/nix/store/abc-kubecord/bin/kubecord", &[], true), Kind::Packaged);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_app_is_replaced_whole_or_stays() {
+        let zip = |folder: &Path, content: &str| {
+            let app = folder.join("made/Kubecord.app/Contents/MacOS");
+            std::fs::create_dir_all(&app).unwrap();
+            std::fs::write(app.join(content), "new").unwrap();
+            std::process::Command::new("zip").current_dir(folder.join("made")).args(["-qry", "../new.zip", "Kubecord.app"]).status()
+        };
+        let folder = std::env::temp_dir().join(format!("kubecord-app-{}", std::process::id()));
+        for (content, right) in [("something", false), ("kubecord", true)] {
+            let program = folder.join("Kubecord.app/Contents/MacOS/kubecord");
+            std::fs::create_dir_all(program.parent().unwrap()).unwrap();
+            std::fs::write(&program, "old").unwrap();
+            if !cfg!(target_os = "linux") || zip(&folder, content).is_err() {
+                eprintln!("skipped: no zip");
+                break;
+            }
+            let own = app_of(&program).unwrap();
+            assert_eq!(replace_app(&folder.join("new.zip"), own).is_ok(), right);
+            assert_eq!(std::fs::read_to_string(&program).unwrap(), if right { "new" } else { "old" });
+            assert!(!folder.join("Kubecord.update").exists());
+            let _ = std::fs::remove_dir_all(folder.join("made"));
+            let _ = std::fs::remove_file(folder.join("new.zip"));
+        }
+        let _ = std::fs::remove_dir_all(folder);
+        assert_eq!(app_of(Path::new("/usr/local/bin/kubecord")), None);
     }
 
     #[cfg(unix)]
