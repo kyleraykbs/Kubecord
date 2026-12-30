@@ -38,6 +38,7 @@ sealed interface Sheet {
     data object AddServer : Sheet
     data class OfServer(val id: String) : Sheet
     data class ServerNotifications(val id: String) : Sheet
+    data class OfPrivacy(val id: String) : Sheet
     data class OfChannel(val id: String) : Sheet
     data class OfDm(val dm: DmRow) : Sheet
     data class Invite(val server: String, val channel: String?) : Sheet

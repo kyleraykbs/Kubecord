@@ -139,6 +139,7 @@ class AppModel(
 
     /** What people with Nitro look like. */
     val nitro = NitroModel(scope, order, bridge)
+    val privacy = PrivacyModel(scope, order, bridge)
 
     /** Profiles, friends, member lists, server menus and the inbox. */
     val people = PeopleModel(scope, order, bridge, noticeQueue::send, ::openChannel) {
@@ -181,6 +182,10 @@ class AppModel(
         }
     }
 
+    /** This run's log or the last one's; none when nothing was kept. */
+    suspend fun logText(last: Boolean): LogText? = withContext(Dispatchers.IO) { json.decodeFromString(bridge.ask("logText", "last" to last)) }
+    suspend fun logFile(path: String): Boolean = withContext(Dispatchers.IO) { bridge.ask("logFile", "path" to path) == "true" }
+
     private fun soundWishes() = JSONObject().put("on", Prefs.callSounds).put("joining", Prefs.joinSounds).put("muting", Prefs.muteSounds)
         .put("calling", Prefs.ringSounds).put("streams", Prefs.streamSounds).put("pack", Prefs.soundPack.key).put("seasonal", Prefs.seasonalSounds)
 
@@ -190,7 +195,7 @@ class AppModel(
     override fun onEvent(event: String) {
         val text = event
         val event = json.decodeFromString<Event>(event)
-        if (calls.onEvent(event.type, text) || talk.onEvent(event.type, text) || people.onEvent(event.type, text)) return
+        if (privacy.onEvent(event.type) || calls.onEvent(event.type, text) || talk.onEvent(event.type, text) || people.onEvent(event.type, text)) return
         // Saved at once, even if the app is about to be closed.
         when (event.type) {
             "signedIn" -> tokens.save(event.account, event.token, event.name)

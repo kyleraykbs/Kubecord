@@ -77,11 +77,13 @@ enum class SettingsPage(val title: String, val about: String, val body: @Composa
     CHAT("Chat", "GIFs, typing, time", { ChatPage(it) }),
     NITRO("Nitro", "Profiles, avatars and names of people who have it", { NitroPage() }),
     NOTIFICATIONS("Notifications", "What makes a sound, running in the background", { NotificationsPage() }),
+    PRIVACY("Privacy", "Who may write to you, see what you play and add you", { PrivacyPage(it) }),
     LOG("Message Log", "Deleted and edited messages, and how long they are kept", { LogPage(it) }),
     VOICE("Voice and Video", "Microphone, output, camera and screen share quality", { VoicePage(it) }),
     SOUNDS("Call Sounds", "Joining, muting, calling, seasonal sounds", { SoundsPage(it) }),
     STORAGE("Storage", "Pictures kept on this phone", { StoragePage() }),
     UPDATES("Updates", "New versions of Kubecord", { UpdatesPage() }),
+    DEBUG("Debug", "The log of this run and of the last", { DebugPage(it) }),
 }
 
 @Composable

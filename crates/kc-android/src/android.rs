@@ -28,7 +28,8 @@ pub extern "system" fn Java_io_github_kyleraykbs_kubecord_Core_start(
         let config: String = env.get_string(&config)?.into();
         let vm = env.get_java_vm()?;
         let listener = env.new_global_ref(listener)?;
-        log_to_logcat();
+        let cache = serde_json::from_str::<serde_json::Value>(&config).ok().and_then(|config| Some(config["cache"].as_str()?.to_owned()));
+        start_logging(cache.as_deref());
         let app = App::start(&config, move |event| {
             if tell(&vm, listener.as_obj(), event).is_err() {
                 tracing::warn!("an event did not reach the interface");
@@ -121,14 +122,25 @@ pub extern "system" fn Java_io_github_kyleraykbs_kubecord_Core_mediaPart(
     bytes.map_or(std::ptr::null_mut(), |array| array.into_raw())
 }
 
-/// Warnings go to logcat under the tag `kubecord`.
-fn log_to_logcat() {
-    let _ = tracing_subscriber::fmt()
-        .with_env_filter(tracing_subscriber::EnvFilter::new("warn"))
-        .with_ansi(false)
-        .without_time()
-        .with_writer(|| Logcat)
-        .try_init();
+/// Warnings go to logcat under the tag `kubecord`; what happens, to the log
+/// file in `cache`.
+fn start_logging(cache: Option<&str>) {
+    use tracing_subscriber::layer::SubscriberExt;
+    use tracing_subscriber::util::SubscriberInitExt;
+    use tracing_subscriber::{EnvFilter, Layer, fmt};
+
+    if let Some(cache) = cache {
+        crate::logging::begin(std::path::Path::new(cache));
+    }
+    const FILE: &str = "warn,kubecord=info,kc_app=info,kc_core=info,kc_http=info,kc_gateway=info,kc_voice=info,kc_audio=info,kc_video=info,kc_state=info";
+    let logcat = fmt::layer().with_ansi(false).without_time().with_writer(|| Logcat).with_filter(EnvFilter::new("warn"));
+    let file = fmt::layer().with_ansi(false).with_writer(|| crate::logging::Writer).with_filter(EnvFilter::new(FILE));
+    let _ = tracing_subscriber::registry().with(logcat).with(file).try_init();
+    let usual = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |panic| {
+        tracing::error!(place = panic.location().map(ToString::to_string), "a part of the program failed: {}", panic.payload_as_str().unwrap_or("no reason given"));
+        usual(panic);
+    }));
 }
 
 struct Logcat;

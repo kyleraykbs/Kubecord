@@ -31,6 +31,7 @@ fun PeopleOverlays(model: AppModel) {
                     Sheet.AddServer -> AddServerView(people)
                     is Sheet.OfServer -> ServerMenuView(model)
                     is Sheet.ServerNotifications -> ServerNotificationsView(people)
+                    is Sheet.OfPrivacy -> ServerPrivacyView(model, sheet.id)
                     is Sheet.OfChannel -> ChannelMenuView(model)
                     is Sheet.Invite -> InviteView(people, sheet)
                     is Sheet.Admin -> AdminSheet(model, sheet.place)

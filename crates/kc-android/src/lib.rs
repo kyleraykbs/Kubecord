@@ -9,6 +9,7 @@ pub mod admin;
 pub mod app;
 pub mod notify;
 pub mod people;
+mod logging;
 pub mod looks;
 mod words;
 mod updates;

@@ -1,7 +1,9 @@
 package io.github.kyleraykbs.kubecord
 
+import android.app.ActivityManager
 import android.app.Application
 import android.content.Context
+import android.os.Build
 import org.json.JSONObject
 import java.util.TimeZone
 
@@ -19,6 +21,21 @@ open class KubecordApp : Application() {
         LivePictures.source = CallVideo::next
         CallVideo.use(calls.capture)
         Core.start(config, ::onEvent)
+        logEnds()
+    }
+
+    /** Puts why the last run ended, and what ends this one, in the log. */
+    private fun logEnds() {
+        if (Build.VERSION.SDK_INT >= 30) runCatching {
+            getSystemService(ActivityManager::class.java).getHistoricalProcessExitReasons(packageName, 0, 1).firstOrNull()?.let {
+                Core.ask("log", "text" to "the last run ended: reason ${it.reason}, status ${it.status}, ${it.description.orEmpty()}")
+            }
+        }
+        val usual = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { thread, error ->
+            runCatching { Core.ask("log", "text" to "${thread.name} failed: ${error.stackTraceToString().take(8000)}") }
+            usual?.uncaughtException(thread, error)
+        }
     }
 
     lateinit var tokens: TokenStore

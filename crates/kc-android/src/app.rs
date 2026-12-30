@@ -43,6 +43,7 @@ mod log;
 mod nitro;
 mod people;
 mod servers;
+mod privacy;
 mod share;
 mod soundboard;
 mod threads;
@@ -122,6 +123,13 @@ enum Request {
     LookForUpdate,
     FetchUpdate { path: std::path::PathBuf },
     StopUpdate,
+
+    /// Something Kotlin wants in the log.
+    Log { text: String },
+    /// This run's log, or the last one's: `{"text", "cut"}`, or none.
+    LogText { last: bool },
+    /// Both in one file.
+    LogFile { path: std::path::PathBuf },
 
     /// Whether the app is in front.
     Focus { focused: bool },
@@ -224,6 +232,8 @@ enum Request {
     Admin(admin::Request),
     #[serde(untagged)]
     Call(calls::Request),
+    #[serde(untagged)]
+    Privacy(privacy::Request),
     #[serde(untagged)]
     Soundboard(soundboard::Request),
     #[serde(untagged)]
@@ -338,6 +348,8 @@ struct Inner {
     shop: nitro::Shop,
     /// The sounds to play in a call.
     board: soundboard::Board,
+    /// The privacy settings on their way to Discord.
+    privacy: HashMap<AccountId, privacy::Saving>,
     servers: servers::Servers,
     admin: admin::Admin,
 }
@@ -429,6 +441,7 @@ impl App {
                 people: Default::default(),
                 shop: Default::default(),
                 board: Default::default(),
+                privacy: Default::default(),
                 servers: Default::default(),
                 admin: Default::default(),
             }),
@@ -689,6 +702,14 @@ impl Shared {
             Request::Server(request) => return self.server_request(request),
             Request::Admin(request) => return self.admin_request(request),
             Request::Call(request) => return self.call_request(request),
+            // Not a word of it waits for a lock: the app may be going down.
+            Request::Log { text } => tracing::warn!("{text}"),
+            Request::LogText { last } => match crate::logging::text(last) {
+                Ok((text, cut)) => return json!({"text": text, "cut": cut}),
+                Err(_) => return Value::Null,
+            },
+            Request::LogFile { path } => return Value::Bool(crate::logging::both(&path).is_ok()),
+            Request::Privacy(request) => return self.privacy_request(request),
             Request::Soundboard(request) => return self.soundboard_request(request),
             Request::Thread(request) => return self.thread_request(request),
             Request::Talk(request) => return self.chat_request(request),
@@ -1133,6 +1154,9 @@ impl Shared {
     fn store_event(self: &Arc<Self>, account: AccountId, event: StoreEvent) {
         self.call_store_event(account, &event);
         self.admin_event(&event);
+        if matches!(event, StoreEvent::SettingsUpdated | StoreEvent::Ready) && self.lock().account == Some(account) {
+            self.say(json!({"type": "privacyChanged"}));
+        }
         if !matches!(event, StoreEvent::HistoryLoaded(_)) {
             self.chat_store_event(&event);
         }

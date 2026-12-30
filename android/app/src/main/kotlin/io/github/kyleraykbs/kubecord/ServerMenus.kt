@@ -60,6 +60,7 @@ fun ServerMenuView(model: AppModel) {
         if (server.canInvite) SheetRow("Invite People") { people.show(Sheet.Invite(server.id, null)) }
         MuteRow("Server", server.muted, server.mutedUntil) { people.muteServer(server.id, it) }
         SheetRow("Notification Settings") { people.show(Sheet.ServerNotifications(server.id)) }
+        SheetRow("Privacy Settings") { people.show(Sheet.OfPrivacy(server.id)) }
         if (server.settings) SheetRow("Server Settings") { people.open(Page.Admin(place("server", "server" to server.id))) }
         if (server.channels) {
             SheetRow("Create Channel") { people.show(Sheet.Admin(place("newChannel", "server" to server.id))) }
