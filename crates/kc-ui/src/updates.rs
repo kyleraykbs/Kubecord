@@ -145,6 +145,15 @@ fn replace(new: &Path, own: &Path) -> std::io::Result<()> {
     done
 }
 
+/// What `codesign -d -r-` says a later version of an app has to be signed
+/// with. None for an app signed with no certificate: that one names only
+/// itself.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn requirement(told: &str) -> Option<&str> {
+    let ours = told.lines().find_map(|line| line.trim_start_matches("# ").strip_prefix("designated => "))?.trim();
+    ours.contains("certificate").then_some(ours)
+}
+
 /// Puts the app in the archive `new` where the app `own` is. The old one goes
 /// only once the new one is there.
 fn replace_app(new: &Path, own: &Path) -> std::io::Result<()> {
@@ -164,9 +173,18 @@ fn replace_app(new: &Path, own: &Path) -> std::io::Result<()> {
             return Err(std::io::Error::other("the archive could not be unpacked"));
         }
         if cfg!(target_os = "macos") {
-            let whole = std::process::Command::new("/usr/bin/codesign").args(["--verify", "--deep"]).arg(&unpacked).output()?;
+            // By whoever signed the one that runs, not just by somebody.
+            let ours = std::process::Command::new("/usr/bin/codesign").args(["-d", "-r-"]).arg(own).output()?;
+            let ours = String::from_utf8_lossy(&ours.stdout);
+            let ours = requirement(&ours)
+                .ok_or_else(|| std::io::Error::other("this Kubecord is not signed, so an update cannot be checked"))?;
+            let whole = std::process::Command::new("/usr/bin/codesign")
+                .args(["--verify", "--deep", "--strict"])
+                .arg(format!("-R={ours}"))
+                .arg(&unpacked)
+                .output()?;
             if !whole.status.success() {
-                return Err(std::io::Error::other("its signature is wrong"));
+                return Err(std::io::Error::other("it is not signed by who made this Kubecord"));
             }
         }
         let old = beside.join("old.app");
@@ -576,6 +594,14 @@ impl AppState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_update_has_to_be_signed_as_this_one_is() {
+        let ours = r#"identifier "io.github.kyleraykbs.Kubecord" and certificate root = H"65f9""#;
+        assert_eq!(requirement(&format!("Executable=/x\ndesignated => {ours}\n")), Some(ours));
+        assert_eq!(requirement("# designated => cdhash H\"65f9\"\n"), None);
+        assert_eq!(requirement(""), None);
+    }
 
     #[test]
     fn it_looks_by_itself_only_where_nothing_else_updates_it() {
