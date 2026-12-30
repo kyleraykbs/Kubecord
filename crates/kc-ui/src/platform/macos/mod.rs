@@ -35,8 +35,27 @@ pub(crate) async fn picker_parent(_: &adw::ApplicationWindow) -> Option<kc_media
     None
 }
 
-/// The desktop's own font is right.
-pub(crate) fn set_font() {}
+/// Uses the Mac's font at a size that goes with the rest: its own is 13
+/// pixels, and everything here (icons, avatars, emoji in the message box) is
+/// laid out around text of about 15, as on the other systems.
+pub(crate) fn set_font() {
+    const LARGER: f64 = 15.0 / 13.0;
+    let Some(settings) = gtk::Settings::default() else { return };
+    let before = settings.gtk_font_name().unwrap_or_default();
+    let mut font = gtk::pango::FontDescription::from_string(&before);
+    if font.size() <= 0 {
+        return;
+    }
+    let size = (f64::from(font.size()) * LARGER).round();
+    if font.is_size_absolute() {
+        font.set_absolute_size(size);
+    } else {
+        font.set_size(size as i32);
+    }
+    let name = font.to_str();
+    tracing::info!(%before, %name, dpi = settings.gtk_xft_dpi() / 1024, "font");
+    settings.set_gtk_font_name(Some(&name));
+}
 
 /// GLib makes sure there is only one Kubecord.
 pub(crate) const UNIQUE: gio::ApplicationFlags = gio::ApplicationFlags::empty();

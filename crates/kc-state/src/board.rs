@@ -44,12 +44,16 @@ pub struct Widget {
 }
 
 /// A game's name and pictures, from `GET /games`.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct GameInfo {
     pub id: Snowflake,
     pub name: String,
     pub cover: Option<String>,
     pub icon: Option<String>,
+    pub about: Option<String>,
+    /// Who made it and the year it came out: "ConcernedApe · 2016".
+    pub made: Option<String>,
+    pub themes: Vec<String>,
 }
 
 fn tag(name: &str) -> Option<&'static str> {
@@ -119,15 +123,41 @@ pub fn widgets(profile: &Value) -> Vec<Widget> {
         .collect()
 }
 
+/// A game's cover: by its address, or by the hash of one Discord keeps.
+fn cover(id: Snowflake, media: &Value) -> Option<String> {
+    let by_hash = |hash: &str| format!("https://cdn.discordapp.com/app-icons/{id}/{hash}.webp?size=256&keep_aspect_ratio=true");
+    let text = |value: &Value| value.as_str().filter(|text| !text.is_empty()).map(str::to_owned);
+    let value = text(&media["cover"]["value"]);
+    match media["cover"]["type"].as_str() {
+        Some("url") if value.is_some() => value,
+        Some("hash") if value.is_some() => value.as_deref().map(by_hash),
+        _ => text(&media["cover_url"]).or_else(|| text(&media["cover_hash"]).as_deref().map(by_hash)),
+    }
+}
+
+fn made(game: &Value) -> Option<String> {
+    const DEVELOPER: u64 = 2;
+    let maker = list(&game["companies"])
+        .find(|company| list(&company["roles"]).any(|role| role.as_u64() == Some(DEVELOPER)))
+        .and_then(|company| company["name"].as_str());
+    let year = game["first_release_date"].as_str().and_then(|date| date.get(..4));
+    let parts: Vec<&str> = [maker, year].into_iter().flatten().collect();
+    (!parts.is_empty()).then(|| parts.join(" · "))
+}
+
 /// The games of an answer to `GET /games`.
 pub fn games(answer: &Value) -> Vec<GameInfo> {
     list(answer)
         .filter_map(|game| {
+            let id = id(&game["id"])?;
             Some(GameInfo {
-                id: id(&game["id"])?,
+                id,
                 name: game["name"].as_str()?.to_owned(),
-                cover: game["media"]["cover_url"].as_str().map(str::to_owned),
+                cover: cover(id, &game["media"]),
                 icon: game["icon_hash"].as_str().map(str::to_owned),
+                about: game["description"].as_str().map(str::trim).filter(|text| !text.is_empty()).map(str::to_owned),
+                made: made(game),
+                themes: list(&game["themes"]).filter_map(|theme| Some(theme.as_str()?.to_owned())).collect(),
             })
         })
         .collect()
@@ -154,6 +184,17 @@ mod tests {
         assert_eq!(board[0].games.len(), 2, "each game once");
         assert_eq!(board[1].games, [Game { id: Snowflake::new(7), comment: Some("the best".to_owned()), tags: vec!["Love it", "n00b"] }]);
         assert!(widgets(&json!({})).is_empty() && widgets(&json!({"widgets": null})).is_empty());
+    }
+
+    #[test]
+    fn a_cover_kept_by_its_hash_is_found() {
+        let found = games(&json!([{"id": "5", "name": "Valley", "icon_hash": "a", "description": " Farm. ",
+            "companies": [{"name": "Seller", "roles": [1]}, {"name": "Maker", "roles": [1, 2]}],
+            "first_release_date": "2016-02-26T00:00:00+00:00", "themes": ["Sandbox"],
+            "media": {"cover_hash": "ff", "cover": {"type": "hash", "value": "ff"}}}]));
+        assert_eq!(found[0].cover.as_deref(), Some("https://cdn.discordapp.com/app-icons/5/ff.webp?size=256&keep_aspect_ratio=true"));
+        assert_eq!((found[0].made.as_deref(), found[0].about.as_deref()), (Some("Maker · 2016"), Some("Farm.")));
+        assert_eq!(found[0].themes, ["Sandbox"]);
     }
 
     #[test]
