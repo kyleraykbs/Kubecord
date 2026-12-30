@@ -221,13 +221,20 @@ private fun Cover(game: BoardGame, width: Dp, modifier: Modifier = Modifier) = B
         .clearAndSetSemantics { contentDescription = game.name },
     Alignment.Center,
 ) {
-    Text(
-        game.name, Modifier.padding(6.dp), style = MaterialTheme.typography.labelMedium, textAlign = TextAlign.Center,
-        maxLines = 4, overflow = TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.onSurfaceVariant,
-    )
-    if (game.cover != null) RemotePicture(
-        game.cover, null, if (game.small) Modifier.size(minOf(64.dp, width * 2 / 3)) else Modifier.fillMaxSize(), ContentScale.Crop, still = true,
-    )
+    val name = @Composable { lines: Int ->
+        Text(
+            game.name, Modifier.padding(6.dp), style = MaterialTheme.typography.labelMedium, textAlign = TextAlign.Center,
+            maxLines = lines, overflow = TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+    // Only an icon: whole, with the name below it. A cover goes over the name.
+    if (game.cover != null && game.small) Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        RemotePicture(game.cover, null, Modifier.size(minOf(56.dp, width / 2)), ContentScale.Crop, still = true)
+        name(2)
+    } else {
+        name(4)
+        if (game.cover != null) RemotePicture(game.cover, null, Modifier.fillMaxSize(), ContentScale.Crop, still = true)
+    }
 }
 
 /** What is known of a game. */
