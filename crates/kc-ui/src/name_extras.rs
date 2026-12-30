@@ -95,8 +95,15 @@ fn file_of(dir: &Path, font: &Font) -> PathBuf {
     dir.join(format!("name-{}.ttf", font.id))
 }
 
-/// The letters of `name`, each in the colour that `colors` have there.
-fn in_colors(name: &str, colors: &NameColors, dark: bool) -> String {
+/// What takes a font's space between letters off the first and the last one.
+/// Pango counts what lies outside of them when it looks whether a line fits,
+/// but not in how wide it says the line is: a name given just that was cut
+/// off, or went on in a second line.
+const AT_END: &str = " letter_spacing=\"0\"";
+
+/// The letters of `name`, each in the colour that `colors` have there;
+/// `spaced` with a font that has space between them.
+fn in_colors(name: &str, colors: &NameColors, dark: bool, spaced: bool) -> String {
     let stops: Vec<[f32; 3]> = colors.stops.iter().map(|color| rgb(readable(*color, dark, 2.5))).collect();
     let (count, last) = (name.chars().count(), stops.len().saturating_sub(1));
     let mut text = String::new();
@@ -109,7 +116,8 @@ fn in_colors(name: &str, colors: &NameColors, dark: bool) -> String {
         let from = (at as usize).min(last);
         let to = (from + 1).min(last);
         let color = std::array::from_fn(|part| stops[from][part] + (stops[to][part] - stops[from][part]) * at.fract());
-        text.push_str(&format!("<span foreground=\"{}\">{}</span>", hex_color(number(color)), glib::markup_escape_text(&letter.to_string())));
+        let end = if spaced && (n == 0 || n + 1 == count) { AT_END } else { "" };
+        text.push_str(&format!("<span foreground=\"{}\"{end}>{}</span>", hex_color(number(color)), glib::markup_escape_text(&letter.to_string())));
     }
     text
 }
@@ -117,7 +125,20 @@ fn in_colors(name: &str, colors: &NameColors, dark: bool) -> String {
 /// `name` in `font` (when that is there), `color` and `weight` ("" is as its
 /// surroundings are).
 fn markup(name: &str, font: Option<&Font>, color: Option<u32>, weight: &str) -> String {
-    marked(&glib::markup_escape_text(name), font, color, weight)
+    // Each letter at an end, unless it may be part of a longer sign, such as
+    // an emoji or a letter with its accents apart.
+    let spaced = font.is_some_and(|font| font.spacing != 0);
+    let mut letters: Vec<char> = name.chars().collect();
+    let alone = |letter: Option<&char>| spaced && letter.is_some_and(|letter| letter.is_alphanumeric());
+    let last = if alone(letters.last()) { letters.pop() } else { None };
+    let first = if alone(letters.first()) && letters.get(1).is_none_or(|next| next.is_alphanumeric() || next.is_ascii()) {
+        Some(letters.remove(0))
+    } else {
+        None
+    };
+    let end = |letter: Option<char>| letter.map(|letter| format!("<span{AT_END}>{letter}</span>")).unwrap_or_default();
+    let between: String = letters.into_iter().collect();
+    marked(&format!("{}{}{}", end(first), glib::markup_escape_text(&between), end(last)), font, color, weight)
 }
 
 fn marked(name: &str, font: Option<&Font>, color: Option<u32>, weight: &str) -> String {
@@ -163,7 +184,7 @@ impl AppState {
     pub(crate) fn name_markup(self: &Rc<Self>, name: &str, look: &NameLook, color: Option<u32>, weight: &str) -> String {
         let font = self.name_font(look.font);
         match look.colors.as_ref().filter(|colors| !colors.stops.is_empty() && self.capture.borrow().name_effects) {
-            Some(colors) => marked(&in_colors(name, colors, adw::StyleManager::default().is_dark()), font, None, weight),
+            Some(colors) => marked(&in_colors(name, colors, adw::StyleManager::default().is_dark(), font.is_some_and(|font| font.spacing != 0)), font, None, weight),
             None => markup(name, font, color, weight),
         }
     }
@@ -546,13 +567,13 @@ mod tests {
         assert_eq!(markup("a<b", None, None, ""), "a&lt;b");
         assert_eq!(markup("ada", None, Some(0xff0000), "bold"), "<span foreground=\"#ff0000\" weight=\"bold\">ada</span>");
         let font = FONTS.iter().find(|font| font.id == 12);
-        assert_eq!(markup("ada", font, None, "bold"), "<span face=\"Tempo\" weight=\"600\" letter_spacing=\"353\">ada</span>");
+        assert_eq!(markup("ada", font, None, "bold"), "<span face=\"Tempo\" weight=\"600\" letter_spacing=\"353\"><span letter_spacing=\"0\">a</span>d<span letter_spacing=\"0\">a</span></span>");
         // Red to blue: the ends are nearly those, the middle is between.
         let colors = NameColors { stops: vec![0xff4040, 0x4040ff], every: None };
-        let text = in_colors("a<c", &colors, false);
+        let text = in_colors("a<c", &colors, false, false);
         assert!(text.contains("&lt;") && text.contains("#a040a0"), "{text}");
         let again = NameColors { stops: vec![0xff4040, 0x4040ff, 0xff4040], every: Some(2) };
-        let text = in_colors("abab", &again, false);
+        let text = in_colors("abab", &again, false, false);
         assert_eq!((text.matches("#ff4040").count(), text.matches("#4040ff").count()), (2, 2), "{text}");
         for font in &FONTS {
             let text = markup("ada", Some(font), Some(1), "");

@@ -149,6 +149,46 @@ impl AppState {
         Some(())
     }
 
+    /// Sixty DMs; every other one is with somebody whose name has a font and
+    /// colours of its own.
+    fn many_named_dms(self: &Rc<Self>) {
+        let Some(store) = self.with_session(|session| session.store.clone()) else { return };
+        for n in 0..60u64 {
+            let mut who = json!({"id": (8_810_000 + n).to_string(), "username": format!("person{n}"), "global_name": format!("Person {n}")});
+            if n % 2 == 1 {
+                who["global_name"] = json!(format!("★ | named {n}"));
+                let font = [3, 6, 7, 8, 10, 12, 14][n as usize / 2 % 7];
+                let colors: &[u32] = if n % 4 == 1 { &[0x5bcefa, 0xb080ff] } else { &[] };
+                who["display_name_styles"] = json!({"font_id": font, "effect_id": 2, "colors": colors});
+            }
+            store.apply("CHANNEL_CREATE", &json!({"id": (8_820_000 + n).to_string(), "type": 1, "last_message_id": (9_100_000_000_100 - n).to_string(), "recipients": [who]}));
+        }
+        self.names_changed();
+        // None is cut off: there is room for all of them.
+        let app = self.clone();
+        glib::timeout_add_local_once(std::time::Duration::from_secs(3), move || {
+            fn labels(widget: &gtk::Widget, found: &mut Vec<gtk::Label>) {
+                if let Some(label) = widget.downcast_ref::<gtk::Label>().filter(|label| label.has_css_class("kc-channel-name")) {
+                    found.push(label.clone());
+                }
+                let mut child = widget.first_child();
+                while let Some(widget) = child {
+                    labels(&widget, found);
+                    child = widget.next_sibling();
+                }
+            }
+            let mut found = Vec::new();
+            labels(app.window.upcast_ref(), &mut found);
+            let cut: Vec<_> = found.iter().filter(|label| label.layout().is_ellipsized()).collect();
+            for label in &cut {
+                let other = label.create_pango_layout(None);
+                other.set_markup(&label.label());
+                eprintln!("nitro: cut off: {} given {} wants {:?}, its letters {:?} of 1024", label.text(), label.width(), label.measure(gtk::Orientation::Horizontal, -1), other.size());
+            }
+            eprintln!("nitro: {} of {} names are cut off: {}", cut.len(), found.len(), if cut.is_empty() { "ok" } else { "FAULT" });
+        });
+    }
+
     /// Demo `nitro`: the profile of someone with a moving banner and avatar,
     /// a decoration, two colours, an effect and a frame. Everything must
     /// play, and nothing be left of it once the profile is closed. Ends with
@@ -191,7 +231,11 @@ impl AppState {
             };
             check("the pictures were made", made);
             // Only the list, for a mouse of its own (`KUBECORD_NITRO_LIST`).
-            if std::env::var_os("KUBECORD_NITRO_LIST").is_some() {
+            if let Ok(how) = std::env::var("KUBECORD_NITRO_LIST") {
+                // `many`: a long one, every other person with a name in a font.
+                if how == "many" {
+                    app.many_named_dms();
+                }
                 return;
             }
             if std::env::var_os("KUBECORD_NITRO_LOOK").is_some() {

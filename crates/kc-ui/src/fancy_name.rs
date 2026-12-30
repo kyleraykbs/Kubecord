@@ -38,6 +38,8 @@ mod imp {
         pub(super) colors: RefCell<Vec<Rgb>>,
         pub(super) layout: RefCell<Option<pango::Layout>>,
         pub(super) letters: RefCell<Vec<Letter>>,
+        /// Which fonts there were when it was given its room.
+        pub(super) fonts: Cell<u32>,
         pub(super) began: Cell<Option<i64>>,
         /// What is drawn now, to draw only what changed.
         pub(super) pose: Cell<Pose>,
@@ -60,7 +62,11 @@ mod imp {
         fn measure(&self, orientation: gtk::Orientation, other: i32) -> (i32, i32, i32, i32) {
             let layout = self.obj().make_layout();
             if orientation == gtk::Orientation::Horizontal {
-                return (0, layout.pixel_size().0, -1, -1);
+                // Rounded up, and a pixel for the space after the last letter,
+                // which Pango counts only when it looks whether a line fits:
+                // else the name goes onto a second line nobody left room for.
+                let width = (layout.size().0 + pango::SCALE - 1) / pango::SCALE + 1;
+                return (0, width, -1, -1);
             }
             if other > 0 {
                 layout.set_width(other * pango::SCALE);
@@ -73,6 +79,7 @@ mod imp {
             self.parent_size_allocate(width, height, baseline);
             let layout = self.obj().make_layout();
             layout.set_width(width * pango::SCALE);
+            self.fonts.set(self.obj().pango_context().serial());
             self.layout.replace(Some(layout));
             self.letters.borrow_mut().clear();
         }
@@ -106,6 +113,15 @@ mod imp {
         }
 
         fn snapshot(&self, snapshot: &gtk::Snapshot) {
+            // Other fonts since it was given its room: it may need more.
+            if self.fonts.get() != self.obj().pango_context().serial() {
+                let weak = self.obj().downgrade();
+                glib::idle_add_local_once(move || {
+                    if let Some(name) = weak.upgrade() {
+                        name.queue_resize();
+                    }
+                });
+            }
             self.obj().draw(snapshot);
         }
     }
@@ -373,6 +389,26 @@ impl FancyName {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A name with all the room it asks for stays on one line, whatever its
+    /// letters are and however much space its font has between them.
+    #[gtk::test]
+    fn a_name_with_its_room_is_on_one_line() {
+        if !gtk::is_initialized() {
+            return;
+        }
+        let style = NameStyle { font_id: 3, effect_id: NameStyle::GRADIENT, colors: vec![0x5bcefa, 0xb080ff] };
+        for spacing in [0, 117, 235, 353, 471] {
+            for n in 0..120 {
+                let around = (format!("<span letter_spacing=\"{spacing}\">"), "</span>".to_owned());
+                let name = FancyName::new(&format!("★ | na{}", "i1w".repeat(n % 7) + &n.to_string()), &style, around, true);
+                let width = name.measure(gtk::Orientation::Horizontal, -1).1;
+                let (_, wide, ..) = name.measure(gtk::Orientation::Vertical, 2000);
+                let (_, given, ..) = name.measure(gtk::Orientation::Vertical, width);
+                assert_eq!(given, wide, "{} with {spacing}", name.imp().name.borrow());
+            }
+        }
+    }
 
     #[test]
     fn effects_start_and_end_at_rest() {
