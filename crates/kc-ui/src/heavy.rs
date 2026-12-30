@@ -19,6 +19,11 @@ use crate::shell::AppState;
 
 /// The first server of the big login, with its text channels.
 const GUILD: u64 = 1_000_000;
+thread_local! {
+    /// The picture in the messages.
+    static PICTURE: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
+}
+
 const CHANNELS: std::ops::RangeInclusive<u64> = GUILD + 2..=GUILD + 7;
 const DMS: std::ops::Range<u64> = 60_000_000..60_000_006;
 
@@ -242,7 +247,20 @@ impl AppState {
 
     /// Opens channel `id` as a click does and waits until a frame with its
     /// messages was painted, which is to say until the click did something.
+    fn load_as_discord_would(&self, store: &kc_state::Store, channel: u64) {
+        crate::stalls::step("the demo", || {
+            let path = PICTURE.with_borrow(Clone::clone);
+            let messages = (0..50).filter_map(|n| serde_json::from_value(message(channel, n, &path)).ok()).collect();
+            store.load_history(Snowflake::new(channel), messages);
+        });
+        self.with_session_mut(|session| session.fetched.insert(Snowflake::new(channel)));
+    }
+
     async fn open_and_see(self: &Rc<Self>, store: &kc_state::Store, id: u64, part: &str) {
+        // Unloaded since (`Session::visit`): nobody answers here.
+        if store.read(|state| state.messages(Snowflake::new(id)).is_empty()) {
+            self.load_as_discord_would(store, id);
+        }
         let id = Snowflake::new(id);
         let Some(channel) = store.read(|state| state.channels.get(&id).cloned()) else {
             eprintln!("heavy: FAULT {part}: channel {id} is not there");
@@ -395,14 +413,9 @@ impl AppState {
             let dir = std::env::temp_dir().join(format!("kubecord-heavy-{}", std::process::id()));
             let _ = std::fs::create_dir_all(&dir);
             let path = crate::stalls::step("the demo", || picture(&dir));
+            PICTURE.with_borrow_mut(|picture| picture.clone_from(&path));
             for channel in CHANNELS.chain(DMS) {
-                crate::stalls::step("the demo", || {
-                    let messages = (0..50)
-                        .filter_map(|n| serde_json::from_value(message(channel, n, &path)).ok())
-                        .collect();
-                    store.load_history(Snowflake::new(channel), messages);
-                });
-                app.with_session_mut(|session| session.fetched.insert(Snowflake::new(channel)));
+                app.load_as_discord_would(&store, channel);
             }
             if std::env::var("KUBECORD_DEMO").as_deref() == Ok("servers") {
                 app.time_servers(&store).await;
