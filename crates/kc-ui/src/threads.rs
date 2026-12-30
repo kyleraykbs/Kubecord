@@ -1159,6 +1159,14 @@ impl AppState {
                             wait(250).await;
                             eprintln!("forums:   scrolled with {} posts: longest layout {:.1}, frame {:.1}", list.built.borrow().len(), ms(seen.get().1), ms(seen.get().2));
                         }
+                        // A few come with each frame, and a busy computer draws
+                        // few: on to the end, however long that takes.
+                        let adjustment = list.scroll.vadjustment();
+                        crate::steady::until(|| {
+                            adjustment.set_value(adjustment.upper());
+                            list.built.borrow().len() == 60
+                        })
+                        .await;
                         for dear in crate::widgets::dear_text::find(&list.root) {
                             faults += 1;
                             eprintln!("forums: FAULT: a text is laid out many times over: {dear}");
