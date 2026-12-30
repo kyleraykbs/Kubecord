@@ -570,7 +570,8 @@ impl AppState {
         page.append(&crate::settings_panel::section_title("Updates"));
         let group = adw::PreferencesGroup::new();
 
-        let there = adw::ActionRow::new();
+        // Named also while there is none, for the search in Settings.
+        let there = adw::ActionRow::builder().title("Install an Update").build();
         let get = gtk::Button::new();
         get.set_valign(gtk::Align::Center);
         get.add_css_class("suggested-action");
