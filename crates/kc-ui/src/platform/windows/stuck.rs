@@ -10,9 +10,9 @@
 use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::HANDLE;
-use windows::Win32::System::Diagnostics::Debug::{CONTEXT, CONTEXT_FULL_AMD64, GetThreadContext, RtlLookupFunctionEntry};
+use windows::Win32::System::Diagnostics::Debug::{CONTEXT, CONTEXT_FULL_AMD64, GetThreadContext, ReadProcessMemory, RtlLookupFunctionEntry};
 use windows::Win32::System::Threading::{
-    GetCurrentThreadId, GetCurrentThreadStackLimits, OpenThread, ResumeThread, SuspendThread, THREAD_GET_CONTEXT, THREAD_SUSPEND_RESUME,
+    GetCurrentProcess, GetCurrentThreadId, GetCurrentThreadStackLimits, OpenThread, ResumeThread, SuspendThread, THREAD_GET_CONTEXT, THREAD_SUSPEND_RESUME,
 };
 
 /// A turn this long is looked into.
@@ -31,8 +31,8 @@ struct State(CONTEXT);
 
 struct Main {
     thread: HANDLE,
-    /// The end of its stack.
-    top: usize,
+    /// Its stack, which grows from the end to the start.
+    stack: std::ops::Range<usize>,
     copy: Vec<u64>,
 }
 
@@ -48,24 +48,24 @@ impl Main {
             GetCurrentThreadStackLimits(&mut low, &mut high);
             OpenThread(THREAD_GET_CONTEXT | THREAD_SUSPEND_RESUME, false, GetCurrentThreadId())?
         };
-        Ok(Self { thread, top: high, copy: vec![0; STACK] })
+        Ok(Self { thread, stack: low..high, copy: vec![0; STACK] })
     }
 
     /// The calls it is in now, the innermost first.
     fn calls(&mut self) -> Vec<u64> {
         let mut state = State(CONTEXT { ContextFlags: CONTEXT_FULL_AMD64, ..Default::default() });
-        // SAFETY: between the two nothing is called that waits or allocates,
-        // as the thread may hold any lock; what is copied is its stack from
-        // its innermost call on, all of it in use.
+        // SAFETY: between the two only the system itself is called, which waits
+        // for no lock of the thread's. It copies, as it says no where nothing
+        // is to be read: the thread may be on another stack for a while.
         let words = unsafe {
             if SuspendThread(self.thread) == u32::MAX {
                 return Vec::new();
             }
             let from = GetThreadContext(self.thread, &mut state.0).map_or(0, |()| state.0.Rsp as usize);
-            let words = if from != 0 && from % 8 == 0 && from < self.top { ((self.top - from) / 8).min(STACK) } else { 0 };
-            std::ptr::copy_nonoverlapping(from as *const u64, self.copy.as_mut_ptr(), words);
+            let words = if from % 8 == 0 && self.stack.contains(&from) { ((self.stack.end - from) / 8).min(STACK) } else { 0 };
+            let copied = words != 0 && ReadProcessMemory(GetCurrentProcess(), from as *const _, self.copy.as_mut_ptr().cast(), words * 8, None).is_ok();
             ResumeThread(self.thread);
-            words
+            if copied { words } else { 0 }
         };
         if words == 0 {
             return Vec::new();
