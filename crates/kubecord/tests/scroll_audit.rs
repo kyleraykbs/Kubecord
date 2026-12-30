@@ -238,6 +238,12 @@ fn a_channel_is_where_it_was_left_even_unloaded() {
     demo("left-places", 60, &[]);
 }
 
+/// A video whose channel was left, or whose viewer was closed, is over.
+#[test]
+fn a_video_ends_with_what_showed_it() {
+    demo("video-ends", 90, &[]);
+}
+
 #[test]
 fn an_avatar_opens_from_a_profile_and_leads_back() {
     demo("profile-avatar", 60, &[]);

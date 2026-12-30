@@ -2525,3 +2525,10 @@ time tries again, or measures how long it really took.
 - A picture nothing shows is let go after three minutes (`Kept::drop_unused`), besides the limit of 96 MB. One held by a widget stays, or it would be loaded a second time beside itself.
 - Tests are not heard: `scripts/headless` and `scripts/windows-tests` hide the sound server (`KC_SOUND=1` for `headless` undoes it). A hidden display does not hide sound.
 - A video that is closed stops being fetched at once, not after the piece it waits for (`a_closed_video_is_over`).
+
+## Videos end with what showed them (2026-12-29)
+
+- Demo and test `video-ends`: five clicks on a video make one player; its channel left, or the viewer closed (while it plays, right after the click, while it loads), there is none 2.5 s later.
+- On Windows a video without a working sound card waited for its sound for ever. `heard_on` asks `wasapi2sink` to go on without one, as calls do.
+- Wine at 150 % makes a maximized window 5760 wide on a screen of 3840, a plain one too, and restores ours to a wrong size; at 100 % both are right. Do not chase window sizes there.
+- The Windows tests need the computer to themselves: beside a deploy, `frame-*` and `slow-frames` failed and passed alone after.

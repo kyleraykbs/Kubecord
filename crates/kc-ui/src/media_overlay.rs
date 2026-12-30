@@ -298,6 +298,13 @@ impl AppState {
     }
 }
 
+/// Closes an open viewer as its button does (demos).
+pub(crate) fn close_open() {
+    if let Some(overlay) = OPEN.with_borrow(|open| open.clone()) {
+        overlay.close();
+    }
+}
+
 /// Closes an open viewer at once (another is opening).
 fn close_now() {
     if let Some(overlay) = OPEN.with_borrow(|open| open.clone()) {

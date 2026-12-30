@@ -3533,6 +3533,7 @@ impl AppState {
                 self.open_channel(general.clone());
                 self.demo_menu_holds(Snowflake::new(GENERAL));
             }
+            "video-ends" => self.demo_video_ends(&store),
             "text-menu" => {
                 self.open_channel(general.clone());
                 self.demo_text_menu(Snowflake::new(GENERAL));
