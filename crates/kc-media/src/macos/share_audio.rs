@@ -30,6 +30,9 @@ use objc2_foundation::{NSArray, NSDictionary, NSNumber, NSObject, NSString};
 use crate::audio::Capture;
 use crate::error::{Error, Result};
 
+/// What the names of the devices made here begin with.
+pub(super) const OWN_DEVICE: &str = "kubecord-stream-";
+
 /// Where the stream's sound comes from.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AudioShare {
@@ -67,7 +70,7 @@ fn address(selector: AudioObjectPropertySelector) -> AudioObjectPropertyAddress 
 /// # Safety
 ///
 /// The property is a `T`, and `T` may hold any bytes.
-unsafe fn value<T: Default>(object: AudioObjectID, selector: AudioObjectPropertySelector) -> Option<T> {
+pub(super) unsafe fn value<T: Default>(object: AudioObjectID, selector: AudioObjectPropertySelector) -> Option<T> {
     let (mut address, mut value, mut size) = (address(selector), T::default(), size_of::<T>() as u32);
     // SAFETY: no more than `size` is written.
     let status = unsafe {
@@ -303,7 +306,7 @@ impl Tap {
             let sub_tap =
                 dictionary(&[(kAudioSubTapUIDKey, &tap_uid), (kAudioSubTapDriftCompensationKey, &yes)]);
             let taps = NSArray::from_retained_slice(&[sub_tap]);
-            let uid = NSString::from_str(&format!("kubecord-stream-{tap_uid}"));
+            let uid = NSString::from_str(&format!("{OWN_DEVICE}{tap_uid}"));
             let name = NSString::from_str("Kubecord stream");
             let device = dictionary(&[
                 (kAudioAggregateDeviceUIDKey, &uid),

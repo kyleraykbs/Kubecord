@@ -83,11 +83,10 @@ pub(crate) const OUTPUT: &str = if cfg!(windows) {
 /// What the elements above call the device to use.
 pub(crate) const DEVICE: &str = if cfg!(target_os = "macos") { "unique-id" } else { "device" };
 
-/// What lists the devices the elements above can open.
+/// What lists the devices the elements above can open (on macOS, `macos/devices.rs`).
+#[cfg(not(target_os = "macos"))]
 pub(crate) const DEVICE_PROVIDER: &str = if cfg!(windows) {
     "wasapi2deviceprovider"
-} else if cfg!(target_os = "macos") {
-    "osxaudiodeviceprovider"
 } else {
     "pulsedeviceprovider"
 };

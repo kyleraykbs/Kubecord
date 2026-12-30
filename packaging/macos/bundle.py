@@ -106,6 +106,18 @@ class Bundle:
                 shutil.copyfile(path, target)
 
 
+def thin(path):
+    """Leaves only what is for Apple silicon in a file for both kinds of Mac.
+    Each part has a signature of its own, which stays."""
+    data = path.read_bytes()
+    if data[:4] != b"\xca\xfe\xba\xbe":
+        return
+    for n in range(struct.unpack_from(">I", data, 4)[0]):
+        kind, _, start, size, _ = struct.unpack_from(">5I", data, 8 + 20 * n)
+        if kind == 0x0100000C:
+            path.write_bytes(data[start : start + size])
+
+
 def icon(target):
     """An .icns: PNGs one after another, each with its kind and length."""
     kinds = {b"icp4": 16, b"icp5": 32, b"icp6": 64, b"ic07": 128, b"ic08": 256, b"ic09": 512}
@@ -148,6 +160,17 @@ def main():
         bundle.code(path, f"Frameworks/pixbuf/{name}")
         listed = listed.replace(f'"{path}"', f'"@LOADERS@/{name}"')
     (resources / "loaders.cache").write_text(re.sub(r"^#.*\n", "", listed, flags=re.M))
+
+    helper = resources / "yt-dlp"
+    shutil.copytree(places("MACOS_YT_DLP")[0], helper, symlinks=True)
+    # Read-only, as all in the Nix store: each folder before what is in it.
+    helper.chmod(0o755)
+    for path in helper.rglob("*"):
+        path.is_symlink() or path.chmod(0o755)
+    (helper / "yt-dlp_macos").rename(helper / "yt-dlp")
+    for path in helper.rglob("*"):
+        if path.is_file() and not path.is_symlink():
+            thin(path)
 
     for package in places("MACOS_ICONS"):
         bundle.data(package / "share/icons", "Resources/share/icons")
@@ -193,10 +216,16 @@ def main():
         if left := re.search(rb"/nix/store/[\w./+-]+\.(?:dylib|so)\b", path.read_bytes()):
             sys.exit(f"{path} would open {left[0].decode()}")
 
-    # Signed by nobody in particular, which Apple silicon insists on. Each
-    # library first, then the whole app.
+    # Each library first, then the whole app. By a key of our own, macOS takes
+    # the next version for the same program, and what it was allowed (to
+    # notify, the microphone) stays. Without
+    # one, each build is another program to it.
+    key = pathlib.Path(os.environ.get("KUBECORD_MACOS_KEY") or "~/.local/share/kubecord-signing/macos.pem").expanduser()
+    by = ["--pem-file", str(key)] if key.exists() else []
+    if not by:
+        print(f"signed by nobody: there is no {key} (rcodesign generate-self-signed-certificate)")
     for path in [*bundle.files, app]:
-        done = subprocess.run(["rcodesign", "sign", str(path)], capture_output=True, text=True)
+        done = subprocess.run(["rcodesign", "sign", *by, str(path)], capture_output=True, text=True)
         if done.returncode:
             sys.exit(f"could not sign {path}:\n{done.stderr[-1500:]}")
     files = [path for path in app.rglob("*") if path.is_file()]

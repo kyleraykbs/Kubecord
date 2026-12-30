@@ -7,7 +7,9 @@
 use std::sync::RwLock;
 use std::sync::atomic::{AtomicU32, Ordering};
 
+#[cfg(not(target_os = "macos"))]
 use gstreamer as gst;
+#[cfg(not(target_os = "macos"))]
 use gstreamer::prelude::*;
 
 static INPUT_DEVICE: RwLock<Option<String>> = RwLock::new(None);
@@ -114,7 +116,9 @@ pub fn known() -> (Vec<AudioDevice>, Vec<AudioDevice>) {
 /// the first Settings opens with them ready).
 pub fn refresh_known() {
     std::thread::spawn(|| {
+        let began = std::time::Instant::now();
         let lists = (inputs(), outputs());
+        tracing::debug!(took_ms = began.elapsed().as_millis() as u64, microphones = lists.0.len(), speakers = lists.1.len(), "sound devices");
         if let Ok(mut known) = KNOWN.write() {
             *known = Some(lists);
         }
@@ -123,14 +127,21 @@ pub fn refresh_known() {
 
 /// Lists microphones (and other input sources).
 pub fn inputs() -> Vec<AudioDevice> {
+    #[cfg(target_os = "macos")]
+    return crate::macos::devices::inputs();
+    #[cfg(not(target_os = "macos"))]
     enumerate("Audio/Source")
 }
 
 /// Lists speakers and headphones.
 pub fn outputs() -> Vec<AudioDevice> {
+    #[cfg(target_os = "macos")]
+    return crate::macos::devices::outputs();
+    #[cfg(not(target_os = "macos"))]
     enumerate("Audio/Sink")
 }
 
+#[cfg(not(target_os = "macos"))]
 fn enumerate(classes: &str) -> Vec<AudioDevice> {
     if crate::init().is_err() {
         return Vec::new();
@@ -187,6 +198,7 @@ fn enumerate(classes: &str) -> Vec<AudioDevice> {
 }
 
 /// The name pulsesrc/pulsesink take as `device`.
+#[cfg(not(target_os = "macos"))]
 fn device_name(device: &gst::Device) -> Option<String> {
     if device.find_property("internal-name").is_some()
         && let Ok(name) = device.property_value("internal-name").get::<String>()
@@ -201,8 +213,6 @@ fn device_name(device: &gst::Device) -> Option<String> {
         .or_else(|| props.get::<String>("node.name").ok())
         // WASAPI's; the name of its device is only for people.
         .or_else(|| props.get::<String>("device.id").ok())
-        // Core Audio's.
-        .or_else(|| props.get::<String>("unique-id").ok())
 }
 
 #[cfg(test)]

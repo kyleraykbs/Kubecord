@@ -1,11 +1,12 @@
-//! macOS: GTK's own window frame, and GLib's notifications and single
-//! instance.
+//! macOS: GTK's own window frame, and GLib's single instance.
 
 use std::rc::Rc;
 
 mod captcha;
+mod notices;
 
 pub(crate) use captcha::show_captcha;
+pub(crate) use notices::{Notification, notify, withdraw};
 
 use gtk::gio;
 use gtk::prelude::*;
@@ -66,8 +67,9 @@ pub(crate) fn copy_file(window: &impl IsA<gtk::Widget>, path: &std::path::Path) 
         .map_err(std::io::Error::other)
 }
 
-pub(crate) fn install(_: &Rc<AppState>) {
+pub(crate) fn install(app: &Rc<AppState>) {
     stay_awake();
+    notices::listen(app);
 }
 
 /// Before the first window. After a crash macOS asks whether to open the
@@ -89,35 +91,4 @@ fn stay_awake() {
     );
     // It ends when this is dropped: never.
     std::mem::forget(activity);
-}
-
-/// A notification; clicking it runs the application action `action`.
-pub(crate) struct Notification<'a> {
-    pub id: &'a str,
-    pub title: &'a str,
-    pub body: &'a str,
-    pub action: &'a str,
-    pub target: &'a str,
-    pub icon: Option<std::path::PathBuf>,
-    pub important: bool,
-}
-
-pub(crate) fn notify(application: &gtk::Application, shown: Notification) {
-    let notification = gio::Notification::new(shown.title);
-    notification.set_body(Some(shown.body));
-    if let Some(path) = shown.icon {
-        notification.set_icon(&gio::FileIcon::new(&gio::File::for_path(path)));
-    }
-    notification.set_priority(if shown.important {
-        gio::NotificationPriority::High
-    } else {
-        gio::NotificationPriority::Normal
-    });
-    notification
-        .set_default_action_and_target_value(&format!("app.{}", shown.action), Some(&shown.target.to_variant()));
-    application.send_notification(Some(shown.id), &notification);
-}
-
-pub(crate) fn withdraw(application: &gtk::Application, id: &str) {
-    application.withdraw_notification(id);
 }

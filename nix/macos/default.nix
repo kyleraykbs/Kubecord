@@ -30,6 +30,15 @@ let
     gst-plugins-rs
   ];
 
+  # Plays videos of websites in the chat. Their own build, with a Python in it:
+  # nixpkgs' needs one beside it. In a folder, not the single file, which
+  # unpacks itself for 8 seconds at every start.
+  ytDlp = pkgs.fetchzip {
+    url = "https://github.com/yt-dlp/yt-dlp/releases/download/2026.12.12/yt-dlp_macos.zip";
+    hash = "sha256-GboU2RQ+e7m/8j53RcqmmerFtm/F2U9Hnqw2IrtCFV4=";
+    stripRoot = false;
+  };
+
   libraries =
     with macPkgs;
     [
@@ -244,6 +253,7 @@ in
     # For packaging/macos/bundle.py.
     MACOS_GTK = "${gtk}";
     MACOS_GSTREAMER = lib.concatStringsSep ":" (map lib.getLib gstPlugins);
+    MACOS_YT_DLP = "${ytDlp}";
     MACOS_GIO = "${lib.getLib macPkgs.glib-networking}";
     MACOS_LOADERS = "${lib.getLib macPkgs.librsvg}";
     MACOS_ICONS = "${macPkgs.adwaita-icon-theme}:${macPkgs.hicolor-icon-theme}";

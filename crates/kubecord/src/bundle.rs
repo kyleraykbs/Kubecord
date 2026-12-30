@@ -25,6 +25,12 @@ pub fn find_own_files() {
     set("GST_PLUGIN_SYSTEM_PATH_1_0", &frameworks.join("gstreamer"));
     set("GST_PLUGIN_SCANNER", &contents.join("Helpers/gst-plugin-scanner"));
     set("GIO_MODULE_DIR", &frameworks.join("gio"));
+    // yt-dlp last, so that one of the user's own, which may be newer, is first.
+    let mut programs: Vec<_> = std::env::var_os("PATH").map(|path| std::env::split_paths(&path).collect()).unwrap_or_default();
+    programs.push(resources.join("yt-dlp"));
+    if let Ok(path) = std::env::join_paths(programs) {
+        set("PATH", Path::new(&path));
+    }
     if let Some(list) = picture_loaders(&frameworks, &resources) {
         set("GDK_PIXBUF_MODULE_FILE", &list);
     }
