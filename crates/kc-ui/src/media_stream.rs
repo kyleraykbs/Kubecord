@@ -820,6 +820,10 @@ mod tests {
     /// neither starts later nor goes on unseen, and nothing more is fetched.
     #[gtk::test]
     fn a_closed_video_is_over() {
+        // No display (the sandboxed build): no player to make.
+        if !gtk::is_initialized() {
+            return;
+        }
         let runtime = tokio::runtime::Runtime::new().unwrap();
         // A server that takes the request and says nothing.
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
