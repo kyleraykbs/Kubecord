@@ -18,6 +18,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.unit.IntSize
@@ -251,6 +252,24 @@ class NitroTest : ChatBench() {
         compose.runOnIdle { model.showChat(false) }
         compose.waitUntilAtLeastOneExists(hasText("sam"), 5000)
         picture("nitro-dms")
+    }
+
+    @Test
+    fun roleIconsStandAfterTheName() {
+        val rows = JSONObject(chat)
+        val messages = rows.getJSONArray("messages")
+        messages.getJSONObject(0).put("looks", JSONObject("""{"role": {"name": "Waver", "emoji": "👋"}}"""))
+        messages.getJSONObject(1).put("looks", JSONObject("""{"role": {"name": "Captain", "picture": "role"}, "tag": {"server": "8", "text": "ROSE"}}"""))
+        answers["chat"] = { rows }
+        open()
+        here("role")
+        compose.onNodeWithContentDescription("Captain").assertExists()
+        picture("nitro-role-icons")
+        compose.runOnIdle { Prefs.roleIcons = false }
+        compose.waitForIdle()
+        compose.onNodeWithContentDescription("Captain").assertDoesNotExist()
+        compose.onNodeWithContentDescription("Waver").assertDoesNotExist()
+        Prefs.roleIcons = true
     }
 
     @Test

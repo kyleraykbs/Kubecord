@@ -46,6 +46,7 @@ object Prefs {
     var nameFonts by switch("name-fonts", true)
     var nameEffects by switch("name-effects", true)
     var serverTags by switch("server-tags", true)
+    var roleIcons by switch("role-icons", true)
 
     /** Whether newer versions are looked for. */
     var checkUpdates by switch("check-updates", true)

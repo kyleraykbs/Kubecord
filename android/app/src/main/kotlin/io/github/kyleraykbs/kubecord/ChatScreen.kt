@@ -585,6 +585,7 @@ fun Message(
                     row.name, row.looks, Modifier.weight(1f, fill = false).pressable(onClick = person), roleColor(row.color), FontWeight.SemiBold,
                 )
                 ServerTag(row.looks, opens = export == null)
+                RoleMark(row.looks)
                 if (row.bot) Text(
                     "APP",
                     Modifier.clip(RoundedCornerShape(4.dp)).background(MaterialTheme.colorScheme.primary).padding(horizontal = 4.dp),

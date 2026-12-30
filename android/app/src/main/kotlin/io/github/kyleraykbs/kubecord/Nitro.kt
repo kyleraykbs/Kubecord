@@ -37,6 +37,8 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -68,7 +70,11 @@ data class NameColors(val dark: List<Int> = emptyList(), val light: List<Int> = 
 data class Tag(val server: String, val text: String, val badge: String? = null)
 
 @Immutable @Serializable
-data class Looks(val font: Int? = null, val colors: NameColors? = null, val around: String? = null, val tag: Tag? = null)
+data class Looks(val font: Int? = null, val colors: NameColors? = null, val around: String? = null, val tag: Tag? = null, val role: RoleIcon? = null)
+
+/** The picture or emoji of someone's highest role that has one. */
+@Immutable @Serializable
+data class RoleIcon(val name: String = "", val picture: String? = null, val emoji: String? = null)
 
 /** A name with an effect that moves, in the profile. */
 @Immutable @Serializable
@@ -302,6 +308,15 @@ fun ServerTag(looks: Looks?, opens: Boolean = false) {
     if (open && model != null) BottomSheet({ open = false }) { ServerCardView(model, tag.server) { open = false } }
 }
 
+/** After a name in chat, as on the desktop. */
+@Composable
+fun RoleMark(looks: Looks?) {
+    val role = looks?.role?.takeIf { Prefs.roleIcons } ?: return
+    val described = Modifier.semantics { contentDescription = role.name }
+    if (role.picture != null) RemotePicture(role.picture, role.name, Modifier.size(18.dp), ContentScale.Fit, still = true)
+    else if (role.emoji != null) Text(role.emoji, described, fontSize = 14.sp, lineHeight = 18.sp)
+}
+
 /** The server behind a tag. */
 @Composable
 fun ColumnScope.ServerCardView(model: AppModel, server: String, close: () -> Unit) {
@@ -350,4 +365,5 @@ fun NitroPage() {
         Prefs.nameEffects,
     ) { Prefs.nameEffects = it }
     SwitchRow("Server Tags", "The tag of the server someone represents, after their name. Tap one to see the server", Prefs.serverTags) { Prefs.serverTags = it }
+    SwitchRow("Role Icons", "The picture or emoji of someone's highest role that has one, after their name in chat", Prefs.roleIcons) { Prefs.roleIcons = it }
 }
