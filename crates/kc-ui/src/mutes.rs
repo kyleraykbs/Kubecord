@@ -215,6 +215,9 @@ impl AppState {
             let menu = show();
             let whole: gtk::Widget = menu.clone().upcast();
             check("the menu opens", until(&|| menu.is_mapped()).await);
+            let at = app.rail_button(guild).and_then(|button| button.compute_bounds(&app.window));
+            let points = menu.pointing_to().1;
+            check("where the click was", at.is_some_and(|at| (points.x() as f32 - at.x() - 30.0).abs() < 2.0 && points.width() == 1));
             // A menu beside one that is not on screen yet is more than some
             // compositors take. Nobody is that quick.
             wait(500).await;

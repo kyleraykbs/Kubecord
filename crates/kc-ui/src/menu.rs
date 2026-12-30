@@ -133,30 +133,41 @@ pub(crate) fn separator() -> gtk::Separator {
     line
 }
 
+/// No menu is made lower than this, however low its window is.
+const LOWEST_MENU: i32 = 480;
+
 /// Makes a menu for a right click at `at` in `window` fit there. It goes below
 /// the pointer, or above it where there is no room; a long one may have room
 /// for neither, and starts further up then. One longer than the window
-/// scrolls: GTK closes a menu at once, before it is seen, when it gets less room
-/// than it needs.
+/// scrolls. It never asks for more than there is: a desktop may put it where
+/// next to nothing is left and give it only that, and GTK closes a menu at
+/// once, before it is seen, when it gets less room than it needs.
 fn fit_menu(popover: &gtk::Popover, at: (i32, i32), window: &glib::WeakRef<gtk::Widget>) {
     let Some(child) = popover.child() else { return };
-    if !child.is::<gtk::ScrolledWindow>() {
+    let scroller = child.downcast::<gtk::ScrolledWindow>().unwrap_or_else(|child| {
         popover.set_child(None::<&gtk::Widget>);
         let scroller = gtk::ScrolledWindow::new();
         scroller.set_hscrollbar_policy(gtk::PolicyType::Never);
         scroller.set_propagate_natural_width(true);
         scroller.set_propagate_natural_height(true);
         scroller.set_child(Some(&child));
-        // Comes back here, with the scroller.
         popover.set_child(Some(&scroller));
-        return;
-    }
+        scroller
+    });
     let (x, mut y) = at;
-    // (Itself it has no size before it is shown, what is in it does.)
-    let tall = popover.first_child().map_or(0, |inside| inside.measure(gtk::Orientation::Vertical, -1).1);
     let room = window.upgrade().map_or(0, |window| window.height());
-    if y + tall > room && tall > y {
-        y = (room - tall).max(0);
+    // (Itself it has no size before it is shown, what is in it does.)
+    let tall = |widget: &gtk::Widget| widget.measure(gtk::Orientation::Vertical, -1).1;
+    let inside = popover.first_child().unwrap_or_else(|| scroller.clone().upcast());
+    scroller.set_max_content_height(-1);
+    let (all, most) = (tall(&inside), room.max(LOWEST_MENU));
+    if all > most {
+        let around = all - tall(scroller.upcast_ref());
+        scroller.set_max_content_height((most - around).max(1));
+    }
+    let all = all.min(most);
+    if y + all > room && all > y {
+        y = (room - all).max(0);
     }
     popover.set_pointing_to(Some(&gdk::Rectangle::new(x, y, 1, 1)));
 }
