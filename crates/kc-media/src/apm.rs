@@ -11,9 +11,9 @@
 //! 18 dB (`tests/webrtc_apm_echo.rs`).
 //!
 //! One processor serves the whole process, made when first needed and
-//! reconfigured when the settings change. It runs on mono: the microphone
-//! is mono anyway (its two channels are copies), and the call's mix is
-//! downmixed for the canceller to listen to.
+//! reconfigured when the settings change. The microphone is one channel, or
+//! two when it is sent in stereo; the call's mix is downmixed for the
+//! canceller to listen to.
 
 use std::sync::Arc;
 
@@ -29,8 +29,8 @@ const HALF: usize = 480;
 struct Apm {
     /// `None` while the settings ask for nothing.
     processor: Option<Arc<Processor>>,
-    /// The settings it was set up for: (noise, echo, gain).
-    settings: (NoiseSuppression, bool, bool),
+    /// The settings it was set up for: (noise, echo, gain, one channel).
+    settings: (NoiseSuppression, bool, bool, bool),
     /// Kept across settings that ask for nothing, to be reused.
     spare: Option<Arc<Processor>>,
 }
@@ -38,7 +38,7 @@ struct Apm {
 static APM: Mutex<Option<Apm>> = Mutex::new(None);
 
 /// What the library is asked to do for `settings`: `None` when nothing.
-fn config_for(settings: &VoiceProcessing) -> Option<config::Config> {
+fn config_for(settings: &VoiceProcessing, mono: bool) -> Option<config::Config> {
     let noise = match settings.noise_suppression {
         NoiseSuppression::Off => None,
         NoiseSuppression::Standard => Some(config::NoiseSuppressionLevel::Moderate),
@@ -49,6 +49,7 @@ fn config_for(settings: &VoiceProcessing) -> Option<config::Config> {
         return None;
     }
     Some(config::Config {
+        pipeline: config::Pipeline { multi_channel_capture: !mono, ..Default::default() },
         high_pass_filter: Some(config::HighPassFilter::default()),
         echo_canceller: settings.echo_cancellation.then(config::EchoCanceller::default),
         noise_suppression: noise.map(|level| config::NoiseSuppression {
@@ -66,7 +67,8 @@ fn config_for(settings: &VoiceProcessing) -> Option<config::Config> {
 /// again only when the settings that matter to it change.
 fn processor() -> Option<Arc<Processor>> {
     let settings = crate::processing::current();
-    let key = (settings.noise_suppression, settings.echo_cancellation, settings.auto_gain);
+    let mono = crate::audio::mono();
+    let key = (settings.noise_suppression, settings.echo_cancellation, settings.auto_gain, mono);
     let mut apm = APM.lock();
     if let Some(current) = apm.as_ref()
         && current.settings == key
@@ -74,7 +76,7 @@ fn processor() -> Option<Arc<Processor>> {
         return current.processor.clone();
     }
     let spare = apm.take().and_then(|old| old.processor.or(old.spare));
-    let processor = match config_for(&settings) {
+    let processor = match config_for(&settings, mono) {
         None => None,
         Some(config) => {
             let processor = match spare.clone() {
@@ -133,25 +135,22 @@ pub(crate) fn render(frame: &[i16]) {
 /// Processes a 20 ms interleaved stereo microphone frame in place.
 pub(crate) fn capture(frame: &mut [i16]) {
     if let Some(processor) = processor() {
-        process(&processor, frame);
+        process(&processor, frame, crate::audio::mono());
     }
 }
 
-fn process(processor: &Processor, frame: &mut [i16]) {
+fn process(processor: &Processor, frame: &mut [i16], mono: bool) {
     for half in frame.as_chunks_mut::<{ HALF * 2 }>().0 {
-        let mut mono: Vec<f32> = half
-            .as_chunks::<2>()
-            .0
-            .iter()
-            .map(|[left, _]| f32::from(*left) / 32_768.0)
-            .collect();
-        if let Err(error) = processor.process_capture_frame([&mut mono[..]]) {
+        let side = |side: usize| -> Vec<f32> { half.iter().skip(side).step_by(2).map(|sample| f32::from(*sample) / 32_768.0).collect() };
+        let mut sides = if mono { vec![side(0)] } else { vec![side(0), side(1)] };
+        if let Err(error) = processor.process_capture_frame(sides.iter_mut()) {
             tracing::debug!(?error, "microphone frame not processed");
             continue;
         }
-        for (pair, sample) in half.as_chunks_mut::<2>().0.iter_mut().zip(mono) {
-            let value = (sample * 32_768.0).clamp(f32::from(i16::MIN), f32::from(i16::MAX)) as i16;
-            *pair = [value, value];
+        let whole = |sample: f32| (sample * 32_768.0).clamp(f32::from(i16::MIN), f32::from(i16::MAX)) as i16;
+        let (left, right) = (&sides[0], sides.last().unwrap_or(&sides[0]));
+        for (pair, (left, right)) in half.as_chunks_mut::<2>().0.iter_mut().zip(left.iter().zip(right)) {
+            *pair = [whole(*left), whole(*right)];
         }
     }
 }
@@ -160,8 +159,8 @@ fn process(processor: &Processor, frame: &mut [i16]) {
 #[cfg(test)]
 pub(crate) fn process_all(settings: &VoiceProcessing, samples: &mut [i16]) {
     let processor = Processor::new(RATE).unwrap();
-    processor.set_config(config_for(settings).unwrap());
-    process(&processor, samples);
+    processor.set_config(config_for(settings, true).unwrap());
+    process(&processor, samples, true);
 }
 
 #[cfg(test)]
@@ -169,14 +168,37 @@ mod tests {
     use super::*;
 
     #[test]
+    fn left_and_right_stay_apart_in_stereo() {
+        let settings = VoiceProcessing {
+            auto_gain: false,
+            noise_suppression: NoiseSuppression::Standard,
+            echo_cancellation: true,
+            ..VoiceProcessing::default()
+        };
+        // Speech-like bursts on the left, nothing on the right.
+        let mut samples: Vec<i16> = (0..RATE as usize * 2)
+            .map(|n| {
+                let time = (n / 2) as f32 / RATE as f32;
+                let burst = (time * 3.0 * std::f32::consts::TAU).sin().max(0.0);
+                if n % 2 == 0 { ((time * 300.0 * std::f32::consts::TAU).sin() * burst * 12_000.0) as i16 } else { 0 }
+            })
+            .collect();
+        let processor = Processor::new(RATE).unwrap();
+        processor.set_config(config_for(&settings, false).unwrap());
+        process(&processor, &mut samples, false);
+        let level = |side: usize| crate::processing::level_db(&samples.iter().skip(side).step_by(2).copied().collect::<Vec<_>>());
+        assert!(level(0) > -40.0 && level(0) - level(1) > 20.0, "left {} right {}", level(0), level(1));
+    }
+
+    #[test]
     fn only_what_is_asked_for_is_configured() {
         let off = VoiceProcessing::default();
-        assert!(config_for(&off).is_none());
+        assert!(config_for(&off, true).is_none());
         let echo = VoiceProcessing {
             echo_cancellation: true,
             ..VoiceProcessing::default()
         };
-        let config = config_for(&echo).unwrap();
+        let config = config_for(&echo, true).unwrap();
         assert!(config.echo_canceller.is_some());
         assert!(config.noise_suppression.is_none());
         assert!(config.gain_controller.is_none());
@@ -184,6 +206,6 @@ mod tests {
             noise_suppression: NoiseSuppression::Standard,
             ..VoiceProcessing::default()
         };
-        assert!(config_for(&standard).unwrap().noise_suppression.is_some());
+        assert!(config_for(&standard, true).unwrap().noise_suppression.is_some());
     }
 }

@@ -2892,6 +2892,14 @@ impl AppState {
             "Applied to your microphone before it is sent, and in Mic Test. Changes apply at once, also in a call.",
         ));
 
+        group.add(&self.pref_switch(
+            "Mono Audio",
+            "Sends your voice as one channel, the same in both ears; turn it off to send stereo. Stereo is for a stereo microphone, an instrument or music. Stereo shares the same bitrate, so raise that too if it sounds thin.",
+            |prefs| prefs.mono_microphone,
+            |prefs, on| prefs.mono_microphone = on,
+            "mono_microphone",
+        ));
+
         let noise = adw::ComboRow::new();
         noise.set_title("Noise Suppression");
         mark_declared(&noise, "noise_suppression");

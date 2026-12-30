@@ -2592,3 +2592,7 @@ time tries again, or measures how long it really took.
 - `KUBECORD_DEMO=nitro` checks it with made-up pictures and no requests; `KUBECORD_NITRO_LOOK=1` leaves the profile open, `KUBECORD_NITRO_EFFECT=2..8` picks the name's effect, `KUBECORD_NITRO_TIMES=1` prints frame times. Measure those with `KC_HZ=120 KC_RENDERER=gl` and a release build: the hidden display draws with the processor otherwise (641 ms for a frame that takes 11 on a card).
 - A first opening that stutters is a shader being compiled: `GSK_DEBUG=shaders` prints each one, and `shader_warmup.rs` should have made it at the start. Its samples must be clear of the window's round corners and overlap what they are faded with, or GTK compiles other variants than the interface uses.
 - Fontconfig drops fonts added by the program when it reads its folders again. `theme::keep_added_fonts` pins Pango's font map to its first setup (Linux).
+
+## Mono and stereo microphone
+
+- Settings → Voice → Mono Audio (on by default; `audio::Sending::mono`). On: both channels are mixed before any processing and a mono Opus encoder sends them. Off: a stereo encoder, and WebRTC's processing and RNNoise work on left and right apart. Opus says mono or stereo in each packet, so nothing changes in the call's setup.

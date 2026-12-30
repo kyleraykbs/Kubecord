@@ -146,12 +146,26 @@ impl Strong {
             }
         }
     }
+
+    /// Cleans one side of interleaved stereo.
+    fn process_side(&mut self, samples: &mut [i16], side: usize) {
+        for chunk in samples.chunks_exact_mut(FRAME * 2) {
+            let mut one = [0.0; FRAME];
+            for (sample, pair) in one.iter_mut().zip(chunk.chunks_exact(2)) {
+                *sample = f32::from(pair[side]);
+            }
+            let out = self.frame(&one);
+            for (sample, pair) in out.iter().zip(chunk.chunks_exact_mut(2)) {
+                pair[side] = sample.clamp(-32_768.0, 32_767.0) as i16;
+            }
+        }
+    }
 }
 
 /// The Strong suppression of one microphone capture, there while it is
-/// chosen.
+/// chosen: one for both channels, or for each its own in stereo.
 #[derive(Default)]
-pub(crate) struct Denoise(Option<Strong>);
+pub(crate) struct Denoise(Vec<Strong>);
 
 impl Denoise {
     /// Cleans a frame if Strong is chosen; what was learned is forgotten
@@ -159,9 +173,20 @@ impl Denoise {
     pub(crate) fn capture(&mut self, samples: &mut [i16]) {
         use crate::processing::{NoiseSuppression, current};
         if current().noise_suppression == NoiseSuppression::Strong {
-            self.0.get_or_insert_with(Strong::new).process(samples);
+            let channels = if crate::audio::mono() { 1 } else { 2 };
+            if self.0.len() != channels {
+                self.0 = (0..channels).map(|_| Strong::new()).collect();
+            }
+            match &mut self.0[..] {
+                [one] => one.process(samples),
+                sides => {
+                    for (side, one) in sides.iter_mut().enumerate() {
+                        one.process_side(samples, side);
+                    }
+                }
+            }
         } else {
-            self.0 = None;
+            self.0.clear();
         }
     }
 }

@@ -217,6 +217,8 @@ pub struct CapturePreferences {
     pub send_bitrate_kbps: u32,
     /// Loss the microphone's encoder plans for (recovery data), percent.
     pub send_loss_percent: u32,
+    /// The microphone goes out as one channel, not left and right.
+    pub mono_microphone: bool,
     /// Interface motion (menus popping in, page changes, effects). The
     /// system's reduce-motion setting wins when it asks for none.
     pub animations: bool,
@@ -539,6 +541,7 @@ impl Default for CapturePreferences {
             soundboard_volume: 1.0,
             send_bitrate_kbps: 0,
             send_loss_percent: 10,
+            mono_microphone: true,
             animations: true,
             motion_speed: crate::motion::MotionSpeed::Normal,
             drag_wobble: crate::motion::DragWobble::Normal,
@@ -817,6 +820,7 @@ impl CapturePreferences {
         kc_media::audio::set_sending(kc_media::audio::Sending {
             bitrate_kbps: self.send_bitrate_kbps,
             loss_percent: self.send_loss_percent,
+            mono: self.mono_microphone,
         });
         kc_media::receive::set_buffering(self.playback_buffering());
         kc_media::devices::set_input_device(

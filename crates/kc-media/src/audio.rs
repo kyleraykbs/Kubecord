@@ -76,6 +76,9 @@ impl Capture {
     pub fn start(mut on_frame: impl FnMut(Vec<i16>) + Send + 'static) -> Result<Self> {
         let mut denoise = crate::denoise::Denoise::default();
         Self::start_rebuilding(Box::new(microphone_line), move |mut frame: Vec<i16>| {
+            if mono() {
+                to_middle(&mut frame);
+            }
             // Echo, noise and gain, when Kubecord does them itself.
             #[cfg(feature = "webrtc-apm")]
             crate::apm::capture(&mut frame);
@@ -574,12 +577,15 @@ pub struct Sending {
     /// recovery data in each packet, so listeners can rebuild packets that
     /// never arrive. 0 turns the recovery data off.
     pub loss_percent: u32,
+    /// One channel, as a voice has it. Else left and right go out apart.
+    pub mono: bool,
 }
 
 impl Sending {
     pub const DEFAULT: Self = Self {
         bitrate_kbps: 0,
         loss_percent: 10,
+        mono: true,
     };
 }
 
@@ -597,6 +603,59 @@ pub fn set_channel_bitrate(bits: u32) {
     CHANNEL_BITRATE.store(bits, Ordering::Relaxed);
 }
 
+/// Whether the microphone goes out as one channel.
+pub(crate) fn mono() -> bool {
+    SENDING.read().mono
+}
+
+/// Both channels of interleaved stereo as what is in the middle of them.
+fn to_middle(frame: &mut [i16]) {
+    for pair in frame.as_chunks_mut::<2>().0 {
+        let middle = ((i32::from(pair[0]) + i32::from(pair[1])) / 2) as i16;
+        *pair = [middle; 2];
+    }
+}
+
+/// Encodes the microphone as the settings have it, and follows them.
+struct MicEncoder {
+    inner: Encoder,
+    mono: bool,
+    /// The bitrate and loss it was set up for.
+    applied: Option<(i32, i32)>,
+}
+
+impl MicEncoder {
+    fn new(mono: bool) -> Result<Self> {
+        // `Voip` favours speech. Who sends both channels may play music.
+        let (channels, application) =
+            if mono { (Channels::Mono, Application::Voip) } else { (Channels::Stereo, Application::Audio) };
+        let inner = Encoder::new(SAMPLE_RATE, channels, application)
+            .map_err(|error| Error::Message(format!("opus encoder: {error}")))?;
+        Ok(Self { inner, mono, applied: None })
+    }
+
+    /// Encodes a frame of interleaved stereo.
+    fn encode(&mut self, frame: &[i16], mono: bool, (bits, loss): (i32, i32)) -> Result<Vec<u8>> {
+        if self.mono != mono {
+            *self = Self::new(mono)?;
+        }
+        if self.applied != Some((bits, loss)) {
+            let _ = self.inner.set_bitrate(opus2::Bitrate::Bits(bits));
+            let _ = self.inner.set_inband_fec(loss > 0);
+            let _ = self.inner.set_packet_loss_perc(loss);
+            tracing::info!(bits, loss, mono, "microphone encoder set");
+            self.applied = Some((bits, loss));
+        }
+        let packet = if mono {
+            let one: Vec<i16> = frame.as_chunks::<2>().0.iter().map(|pair| pair[0]).collect();
+            self.inner.encode_vec(&one, 4000)
+        } else {
+            self.inner.encode_vec(frame, 4000)
+        };
+        packet.map_err(|error| Error::Message(format!("opus encode: {error}")))
+    }
+}
+
 /// The encoder settings now: bitrate (bits per second) and loss percent.
 fn sending_now() -> (i32, i32) {
     let sending = *SENDING.read();
@@ -612,13 +671,9 @@ impl VoiceAudio {
     /// starts or stops speaking.
     pub fn start(voice: VoiceHandle, on_speaking: impl Fn(bool) + Send + 'static) -> Result<Self> {
         let remote = RemoteAudio::start()?;
-        let encoder = Arc::new(Mutex::new(
-            Encoder::new(SAMPLE_RATE, Channels::Stereo, Application::Voip)
-                .map_err(|error| Error::Message(format!("opus encoder: {error}")))?,
-        ));
         // Set from the Sending settings on the first frame, and again when
         // they change.
-        let mut applied: Option<(i32, i32)> = None;
+        let mut encoder = MicEncoder::new(mono())?;
 
         let mic_enabled = Arc::new(AtomicBool::new(true));
         let capture_enabled = mic_enabled.clone();
@@ -657,17 +712,7 @@ impl VoiceAudio {
             if !std::mem::replace(&mut speaking, true) {
                 on_speaking(true);
             }
-            let mut encoder = encoder.lock();
-            let wanted = sending_now();
-            if applied != Some(wanted) {
-                let (bits, loss) = wanted;
-                let _ = encoder.set_bitrate(opus2::Bitrate::Bits(bits));
-                let _ = encoder.set_inband_fec(loss > 0);
-                let _ = encoder.set_packet_loss_perc(loss);
-                tracing::info!(bits, loss, "microphone encoder set");
-                applied = Some(wanted);
-            }
-            match encoder.encode_vec(&frame, 4000) {
+            match encoder.encode(&frame, mono(), sending_now()) {
                 Ok(packet) => {
                     if first_packet.swap(false, Ordering::Relaxed) {
                         tracing::info!(bytes = packet.len(), "first microphone opus frame");
@@ -1026,6 +1071,36 @@ mod tests {
         assert!(loudest > -20.0, "plain again: {loudest} dB");
         drop(capture);
         playback.set_state(gst::State::Null).unwrap();
+    }
+
+    /// The microphone hears something on its left side alone.
+    #[test]
+    fn a_microphone_is_sent_as_one_channel_or_as_two() {
+        let left: Vec<i16> = (0..FRAME_INTERLEAVED)
+            .map(|n| if n % 2 == 0 { ((n as f32 * 0.03).sin() * 12_000.0) as i16 } else { 0 })
+            .collect();
+        let mut encoder = MicEncoder::new(true).unwrap();
+        // The switch is turned while it runs, and back.
+        for mono in [true, false, true] {
+            let mut decoder = Decoder::new(SAMPLE_RATE, Channels::Stereo).unwrap();
+            let mut heard = vec![0i16; FRAME_INTERLEAVED];
+            for _ in 0..10 {
+                let mut frame = left.clone();
+                if mono {
+                    to_middle(&mut frame);
+                }
+                let packet = encoder.encode(&frame, mono, (64_000, 10)).unwrap();
+                assert_eq!((packet[0] >> 2) & 1 == 1, !mono, "the packet says so itself");
+                decoder.decode(&packet, &mut heard, false).unwrap();
+            }
+            let level = |side: usize| crate::processing::level_db(&heard.iter().skip(side).step_by(2).copied().collect::<Vec<_>>());
+            assert!(level(0) > -20.0, "mono {mono}: {}", level(0));
+            if mono {
+                assert!((level(0) - level(1)).abs() < 0.5, "the same on both sides");
+            } else {
+                assert!(level(0) - level(1) > 20.0, "left {} right {}", level(0), level(1));
+            }
+        }
     }
 
     #[test]
