@@ -183,6 +183,12 @@ fn index_of(what: &'static str) -> usize {
     }) + 1
 }
 
+#[cfg(windows)]
+fn step_name(step: usize) -> &'static str {
+    let steps = STEPS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    step.checked_sub(1).and_then(|step| steps.get(step)).map_or("something unnamed", |what| short(what))
+}
+
 /// Does `work`, which a hang during it is put down to. `what` never holds
 /// contents or names.
 pub(crate) fn step<T>(what: &'static str, work: impl FnOnce() -> T) -> T {
@@ -229,6 +235,13 @@ pub(crate) fn watch() {
     unsafe { g_main_context_set_poll_func(g_main_context_default(), Some(poll)) };
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     let main = crate::stuck::Thread::this();
+    #[cfg(windows)]
+    crate::platform::watch_slow_moments(|| {
+        let turn = TURN.load(Ordering::Relaxed);
+        let lasted = (began().elapsed().as_millis() as u64).saturating_sub(turn);
+        let step = STEP.load(Ordering::Relaxed);
+        (turn != 0).then(|| (Duration::from_millis(lasted), step_name(step)))
+    });
     let watching = std::thread::Builder::new().name("kc-watchdog".to_owned()).spawn(move || {
         let mut told = 0;
         #[cfg(all(target_os = "linux", target_env = "gnu"))]
