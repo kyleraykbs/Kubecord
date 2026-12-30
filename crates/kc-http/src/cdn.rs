@@ -396,7 +396,7 @@ mod tests {
     async fn a_paused_video_goes_on() {
         let read = undisturbed(async || {
             let url = slow_server(4, Some(40)).await;
-            let mut piece = fetch_range_with(&client(), &url, &[], 0, 39).await?;
+            let mut piece = fetch_range_with(&client(), &url, &[], 0, Some(39)).await?;
             let mut read = piece.next().await?.map_or(0, |bytes| bytes.len());
             tokio::time::sleep(SILENCE * 2).await;
             while let Some(bytes) = piece.next().await? {

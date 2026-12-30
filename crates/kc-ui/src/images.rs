@@ -19,6 +19,11 @@ use libadwaita as adw;
 /// least recently used go first. One on screen stays loaded all the same:
 /// its widget holds it. By size: by number, 1500 of them could be over 1 GB.
 const MEMORY_BYTES: usize = 96 * 1024 * 1024;
+/// One that nothing shows is let go after this long without being asked for;
+/// the copy on the disk brings it back.
+const UNUSED_FOR: Duration = Duration::from_secs(3 * 60);
+/// So many at once, to never hold a frame.
+const LET_GO_AT_ONCE: usize = 200;
 /// Disk cache entries untouched for this long are deleted at startup.
 const DISK_MAX_AGE: Duration = Duration::from_secs(14 * 24 * 60 * 60);
 /// A URL that failed is not requested again for this long. Media posted a
@@ -39,11 +44,13 @@ pub(crate) struct Kept<T> {
     size: usize,
     turn: u64,
     entries: HashMap<String, (T, usize, u64)>,
+    /// The turns a while ago, to tell how old one is.
+    turns: VecDeque<(Instant, u64)>,
 }
 
 impl<T: Clone> Kept<T> {
     pub(crate) fn new(most: usize) -> Self {
-        Self { most, size: 0, turn: 0, entries: HashMap::new() }
+        Self { most, size: 0, turn: 0, entries: HashMap::new(), turns: VecDeque::new() }
     }
 
     pub(crate) fn get(&mut self, key: &str) -> Option<T> {
@@ -51,6 +58,37 @@ impl<T: Clone> Kept<T> {
         let (value, _, used) = self.entries.get_mut(key)?;
         *used = self.turn;
         Some(value.clone())
+    }
+
+    /// Drops what was not asked for in `unused` before `now` and is not in
+    /// use elsewhere, the oldest first, `most` at a time. Call it regularly:
+    /// ages are told from the calls.
+    pub(crate) fn drop_unused(&mut self, now: Instant, unused: Duration, most: usize, in_use: impl Fn(&T) -> bool) -> usize {
+        self.turns.push_back((now, self.turn));
+        let mut before = None;
+        while let Some((at, turn)) = self.turns.front().copied()
+            && now.duration_since(at) >= unused
+        {
+            before = Some((at, turn));
+            self.turns.pop_front();
+        }
+        let Some((at, turn)) = before else { return 0 };
+        // For what was too much this time.
+        self.turns.push_front((at, turn));
+        let mut old: Vec<(u64, String)> = self
+            .entries
+            .iter()
+            .filter(|(_, (value, _, used))| *used <= turn && !in_use(value))
+            .map(|(key, (_, _, used))| (*used, key.clone()))
+            .collect();
+        old.sort_unstable();
+        old.truncate(most);
+        for (_, key) in &old {
+            if let Some((_, size, _)) = self.entries.remove(key) {
+                self.size -= size;
+            }
+        }
+        old.len()
     }
 
     /// Keeps only the last used, up to this total size.
@@ -171,6 +209,14 @@ impl ImageCache {
         glib::MainContext::default().spawn_local(async move {
             while let Ok((url, texture)) = receiver.recv().await {
                 let Some(inner) = weak.upgrade() else { break };
+                if let Some(texture) = &texture {
+                    LOADED.with_borrow_mut(|loaded| {
+                        if loaded.len() % 256 == 255 {
+                            loaded.retain(|texture| texture.upgrade().is_some());
+                        }
+                        loaded.push(texture.downgrade());
+                    });
+                }
                 // Tests and demos can hold an image back, as a slow network
                 // would.
                 let delay = DELIVERY_DELAY.get().map_or(0, |delay| delay(&url));
@@ -194,6 +240,13 @@ impl ImageCache {
     pub(crate) fn kept(&self) -> (usize, usize) {
         let memory = self.inner.memory.borrow();
         (memory.entries.len(), memory.size)
+    }
+
+    /// Lets go of pictures nothing showed or asked for in a while.
+    pub(crate) fn let_go_of_unused(&self) -> usize {
+        // One held elsewhere too is shown: dropped here, it would be loaded
+        // a second time beside itself.
+        self.inner.memory.borrow_mut().drop_unused(Instant::now(), UNUSED_FOR, LET_GO_AT_ONCE, |texture| texture.ref_count() > 1)
     }
 
     /// Lets go of the pictures used longest ago, down to a third.
@@ -250,7 +303,7 @@ impl ImageCache {
     /// path, or `None` when the download failed. Used for media that is
     /// played rather than decoded (GIF-style videos).
     pub fn file(&self, url: &str, extension: &str, done: impl FnOnce(Option<PathBuf>) + 'static) {
-        if let Some(local) = local_path(url) {
+        if let Some(local) = stand_in(url).or_else(|| local_path(url)) {
             done(local.exists().then_some(local));
             return;
         }
@@ -495,7 +548,31 @@ impl Inner {
     }
 }
 
+/// Dev aid: `KUBECORD_STAND_IN=<path of a picture>` is what every custom
+/// emoji and sticker looks like, with nothing asked of Discord.
+fn stand_in(url: &str) -> Option<PathBuf> {
+    static FILE: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+    let file = FILE.get_or_init(|| std::env::var_os("KUBECORD_STAND_IN").map(PathBuf::from)).as_ref()?;
+    (url.contains("/emojis/") || url.contains("/stickers/")).then(|| file.clone())
+}
+
+thread_local! {
+    /// Every picture that was loaded, to count those still there.
+    static LOADED: RefCell<Vec<gdk::glib::WeakRef<gdk::Texture>>> = const { RefCell::new(Vec::new()) };
+}
+
+/// How many loaded pictures are in memory, whoever holds them.
+pub(crate) fn live() -> usize {
+    LOADED.with_borrow_mut(|loaded| {
+        loaded.retain(|texture| texture.upgrade().is_some());
+        loaded.len()
+    })
+}
+
 async fn fetch_texture(url: &str, path: Option<PathBuf>) -> Option<gdk::Texture> {
+    if let Some(file) = stand_in(url) {
+        return decode(tokio::fs::read(file).await.ok()?).await;
+    }
     // A copy kept on disk (the message log's media): read it in place.
     if let Some(local) = local_path(url) {
         return decode(tokio::fs::read(local).await.ok()?).await;
@@ -610,6 +687,24 @@ fn prune(directory: &std::path::Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_is_not_used_goes_after_a_while() {
+        let mut kept = super::Kept::new(1000);
+        let (start, minute) = (std::time::Instant::now(), std::time::Duration::from_secs(60));
+        for n in 0..5 {
+            kept.put(&n.to_string(), n, 10);
+        }
+        let pass = |kept: &mut super::Kept<i32>, minutes: u32| kept.drop_unused(start + minute * minutes, minute * 3, 2, |n| *n == 0);
+        assert_eq!((pass(&mut kept, 0), pass(&mut kept, 2)), (0, 0));
+        // Asked for again since: stays. 0 is in use: stays.
+        assert_eq!(kept.get("4"), Some(4));
+        assert_eq!((pass(&mut kept, 3), pass(&mut kept, 4)), (2, 1));
+        assert_eq!((kept.get("0"), kept.get("1"), kept.get("3"), kept.get("4")), (Some(0), None, None, Some(4)));
+        assert_eq!(kept.size, 20);
+        // Used at the fourth minute: gone after the seventh.
+        assert_eq!((pass(&mut kept, 5), pass(&mut kept, 9)), (0, 1));
+    }
 
     #[test]
     fn pictures_are_kept_by_size_the_least_used_going_first() {

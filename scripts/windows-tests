@@ -45,6 +45,8 @@ freeze=${KC_FREEZE_MS:-250}
 # The most memory after 150 channels of pictures, in MB.
 memory=${KC_MEMORY_MB:-550}
 out=$(mktemp -d "${TMPDIR:-/tmp}/kubecord-windows.XXXXXX") || exit 2
+# Nothing is heard of it.
+export PULSE_SERVER=unix:/nonexistent PIPEWIRE_REMOTE=kc-no-sound ALSA_CONFIG_PATH=/dev/null
 export WINEDEBUG=-all WINEDLLOVERRIDES="winemenubuilder.exe=d;mscoree=d;mshtml=d" PATH=$(dirname "$wine"):$PATH
 unset GDK_BACKEND GST_PLUGIN_SYSTEM_PATH_1_0 GIO_EXTRA_MODULES XDG_DATA_DIRS DISPLAY
 

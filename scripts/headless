@@ -8,6 +8,7 @@
 # KC_RENDERER=gl draws with the graphics card, as a real desktop does.
 # KC_HZ=120 is how often the hidden display takes a frame.
 # KC_ON_DESKTOP=1 shows them after all.
+# Nor is anything heard: no sound server is found. KC_SOUND=1 plays it.
 as_runner=
 if [ "$1" = --cargo ]; then
     as_runner=1
@@ -17,6 +18,9 @@ if [ -n "$KC_ON_DESKTOP" ] || { [ -n "$as_runner" ] && [[ "$1" != */deps/* ]]; }
     exec "$@"
 fi
 unset DISPLAY WAYLAND_DISPLAY
+if [ -z "$KC_SOUND" ]; then
+    export PULSE_SERVER=unix:/nonexistent PIPEWIRE_REMOTE=kc-no-sound ALSA_CONFIG_PATH=/dev/null
+fi
 if [ -z "$XDG_RUNTIME_DIR" ] || ! command -v weston > /dev/null; then
     [ -n "$as_runner" ] && exec "$@"
     echo "headless: needs weston (nix develop) and XDG_RUNTIME_DIR" >&2

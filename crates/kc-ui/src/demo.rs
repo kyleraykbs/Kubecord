@@ -3533,6 +3533,10 @@ impl AppState {
                 self.open_channel(general.clone());
                 self.demo_menu_holds(Snowflake::new(GENERAL));
             }
+            "text-menu" => {
+                self.open_channel(general.clone());
+                self.demo_text_menu(Snowflake::new(GENERAL));
+            }
             "rail-folder" => self.demo_rail_folder(&store),
             "rail-hover" => self.demo_rail_hover(&store),
             // Opens the account menu and leaves it open.

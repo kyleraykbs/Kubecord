@@ -61,6 +61,11 @@ fn refresh_all() {
     }
 }
 
+/// How many GIF players there are.
+pub(crate) fn live() -> usize {
+    PLAYERS.with_borrow(|players| players.iter().filter(|player| player.strong_count() > 0).count())
+}
+
 /// Lets go of the animation in `picture`: it is far from the view, and gets
 /// a new one when it is loaded again.
 pub(crate) fn let_go(picture: &gtk::Picture) {

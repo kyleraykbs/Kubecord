@@ -218,6 +218,9 @@ let
       ./gtk/drag-where-the-pointer-is.patch
       ./gtk/say-when-a-popup-jumps.patch
       ./gtk/read-clicks-again.patch
+      ./gtk/popup-moves-once.patch
+      ./gtk/maximized-keeps-its-size.patch
+      ./gtk/popup-stays-where-it-is.patch
     ];
     nativeBuildInputs = [
       pkgs.meson

@@ -96,6 +96,8 @@ mod imp {
     #[derive(Default)]
     pub struct UriStream {
         pub pipeline: RefCell<Option<gst::Pipeline>>,
+        /// Counted off already.
+        pub gone: Cell<bool>,
         pub paintable: RefCell<Option<gdk::Paintable>>,
         pub watch: RefCell<Option<gst::bus::BusWatchGuard>>,
         pub ticker: RefCell<Option<glib::SourceId>>,
@@ -130,10 +132,14 @@ mod imp {
     impl ObjectImpl for UriStream {
         fn constructed(&self) {
             self.parent_constructed();
+            super::LIVE.with(|live| live.set(live.get() + 1));
             self.audio.lock().unwrap().volume = 1.0;
         }
 
         fn dispose(&self) {
+            if !self.gone.replace(true) {
+                super::LIVE.with(|live| live.set(live.get() - 1));
+            }
             if let Some(ticker) = self.ticker.take() {
                 ticker.remove();
             }
@@ -568,6 +574,16 @@ pub struct SiteStream {
 }
 
 thread_local! {
+    /// How many streams there are.
+    static LIVE: Cell<usize> = const { Cell::new(0) };
+}
+
+/// How many videos have a player, playing or not.
+pub(crate) fn live() -> usize {
+    LIVE.get()
+}
+
+thread_local! {
     static RESOLVED: RefCell<HashMap<String, (Instant, Vec<SiteStream>)>> = RefCell::new(HashMap::new());
 }
 
@@ -798,6 +814,39 @@ mod tests {
         drop(stream);
         let _ = std::fs::remove_file(file);
         assert!(shown > 500_000 && ahead < 200_000, "it shows {shown} µs; it was {ahead} µs ahead");
+    }
+
+    /// Closed while it still loads, or while it plays, a video is gone: it
+    /// neither starts later nor goes on unseen, and nothing more is fetched.
+    #[gtk::test]
+    fn a_closed_video_is_over() {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        // A server that takes the request and says nothing.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/v.mp4", listener.local_addr().unwrap());
+        for _ in 0..3 {
+            let player = crate::video_controls::Player::new();
+            let stream = UriStream::fetched(&runtime, &url).unwrap();
+            player.set_media_stream(Some(&stream));
+            stream.play();
+            let (pipeline, cache) = (stream.imp().pipeline.borrow().clone().unwrap(), stream.imp().kept.borrow().as_ref().map(|kept| Arc::downgrade(&kept.cache)).unwrap());
+            for _ in 0..50 {
+                glib::MainContext::default().iteration(false);
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            let weak = stream.downgrade();
+            drop(stream);
+            player.set_media_stream(gtk::MediaStream::NONE);
+            let began = Instant::now();
+            while (weak.upgrade().is_some() || cache.upgrade().is_some()) && began.elapsed() < Duration::from_secs(60) {
+                glib::MainContext::default().iteration(false);
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            eprintln!("closed, and gone after {} ms", began.elapsed().as_millis());
+            assert!(weak.upgrade().is_none(), "the stream is kept");
+            assert!(cache.upgrade().is_none(), "it is still fetched");
+            assert_eq!(pipeline.current_state(), gst::State::Null);
+        }
     }
 
     /// Plays `KC_VIDEO_URL` for `KC_VIDEO_SECS` and says how it went:

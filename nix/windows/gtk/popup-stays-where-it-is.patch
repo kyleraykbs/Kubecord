@@ -1,0 +1,34 @@
+A menu that fades in was placed anew in each frame, some fifteen times, where
+it was already and as large as it was. Windows is only asked when either
+changed.
+
+diff --git a/gdk/win32/gdksurface-win32.c b/gdk/win32/gdksurface-win32.c
+index 5cabbde..0dffd5c 100644
+--- a/gdk/win32/gdksurface-win32.c
++++ b/gdk/win32/gdksurface-win32.c
+@@ -1323,6 +1323,7 @@ gdk_win32_surface_layout_popup (GdkSurface     *surface,
+       POINT to = { origin.x + gdk_win32_to_pixels (final_rect.x, scale),
+                    origin.y + gdk_win32_to_pixels (final_rect.y, scale) };
+       static int trace = -1;
++      RECT now;
+ 
+       if (trace < 0)
+         trace = g_getenv ("KUBECORD_POPUP_TRACE") != NULL;
+@@ -1349,7 +1350,16 @@ gdk_win32_surface_layout_popup (GdkSurface     *surface,
+       impl->popup_placed = TRUE;
+ 
+       get_outer_rect (surface, MAX (final_rect.width, 1), MAX (final_rect.height, 1), &outer);
+-      API_CALL (SetWindowPos, (GDK_SURFACE_HWND (surface),
++
++      /* While it fades in it is placed in each frame, mostly where it is */
++      if (IsWindowVisible (GDK_SURFACE_HWND (surface)) &&
++          GetWindowRect (GDK_SURFACE_HWND (surface), &now) &&
++          now.right - now.left == outer.right - outer.left &&
++          now.bottom - now.top == outer.bottom - outer.top &&
++          (impl->popup_moves || (now.left == to.x && now.top == to.y)))
++        ;
++      else
++        API_CALL (SetWindowPos, (GDK_SURFACE_HWND (surface),
+                                SWP_NOZORDER_SPECIFIED,
+                                origin.x + gdk_win32_to_pixels (final_rect.x, scale),
+                                origin.y + gdk_win32_to_pixels (final_rect.y, scale),

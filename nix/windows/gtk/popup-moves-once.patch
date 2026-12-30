@@ -1,0 +1,104 @@
+A menu that is open while the window's layout changes was seen jumping between
+two or three heights. The layout of one frame can take several rounds, with
+what the menu points at in another place in each, and the menu's window was
+moved in every one of them, at once, while the rest was only drawn at the end.
+It is moved once a frame now, just before the painting, to where it ends up.
+`KUBECORD_POPUP_TRACE=1` tells each move ("A popup moves to").
+
+diff --git a/gdk/win32/gdksurface-win32.c b/gdk/win32/gdksurface-win32.c
+index 6d29ffd..e092cd2 100644
+--- a/gdk/win32/gdksurface-win32.c
++++ b/gdk/win32/gdksurface-win32.c
+@@ -65,6 +65,8 @@ static void gdk_win32_surface_set_transient_for (GdkSurface *surface,
+                                                  GdkSurface *parent);
+ static void gdk_win32_push_modal_surface        (GdkSurface *surface);
+ static void gdk_win32_remove_modal_surface      (GdkSurface *surface);
++static void move_popup_before_paint (GdkFrameClock *clock,
++                                     GdkSurface    *surface);
+ static void gdk_win32_impl_frame_clock_after_paint (GdkFrameClock *clock,
+                                                     gpointer       unused);
+ 
+@@ -596,6 +598,12 @@ gdk_win32_surface_constructed (GObject *object)
+       dwStyle |= WS_POPUP;
+       owner = GDK_SURFACE_HWND (parent);
+       frame_clock = g_object_ref (gdk_surface_get_frame_clock (parent));
++      /* Before its own painting, which is connected below */
++      g_signal_connect_object (frame_clock,
++                               "paint",
++                               G_CALLBACK (move_popup_before_paint),
++                               impl,
++                               G_CONNECT_DEFAULT);
+     }
+   else
+     {
+@@ -1192,6 +1200,33 @@ static void gdk_win32_surface_set_shadow_width (GdkSurface *surface,
+                                                 int         top,
+                                                 int         bottom);
+ 
++/* The layout of a frame may take several rounds, in which what a popup points
++ * at is in places it is not drawn in. Moved in each, the popup was seen
++ * jumping. So it goes where it is in the end, just before the painting.
++ */
++static void
++move_popup_before_paint (GdkFrameClock *clock,
++                         GdkSurface    *surface)
++{
++  GdkWin32Surface *impl = GDK_WIN32_SURFACE (surface);
++
++  if (!impl->popup_moves || GDK_SURFACE_DESTROYED (surface))
++    return;
++
++  impl->popup_moves = FALSE;
++  if (impl->popup_at.x == impl->popup_to.x && impl->popup_at.y == impl->popup_to.y)
++    return;
++
++  if (g_getenv ("KUBECORD_POPUP_TRACE") != NULL)
++    g_message ("A popup moves to %ld,%ld", impl->popup_to.x, impl->popup_to.y);
++
++  impl->popup_at = impl->popup_to;
++  API_CALL (SetWindowPos, (GDK_SURFACE_HWND (surface),
++                           SWP_NOZORDER_SPECIFIED,
++                           impl->popup_at.x, impl->popup_at.y, 0, 0,
++                           SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOZORDER));
++}
++
+ static void
+ gdk_win32_surface_layout_popup (GdkSurface     *surface,
+                                 int             width,
+@@ -1305,7 +1340,12 @@ gdk_win32_surface_layout_popup (GdkSurface     *surface,
+                    anchor->x, anchor->y, anchor->width, anchor->height,
+                    bounds.x, bounds.y, bounds.width, bounds.height);
+       impl->popup_origin = origin;
+-      impl->popup_at = to;
++      impl->popup_to = to;
++      impl->popup_moves = impl->popup_placed && IsWindowVisible (GDK_SURFACE_HWND (surface));
++      if (impl->popup_moves)
++        gdk_frame_clock_request_phase (gdk_surface_get_frame_clock (surface), GDK_FRAME_CLOCK_PHASE_PAINT);
++      else
++        impl->popup_at = to;
+       impl->popup_placed = TRUE;
+ 
+       get_outer_rect (surface, MAX (final_rect.width, 1), MAX (final_rect.height, 1), &outer);
+@@ -1315,7 +1355,7 @@ gdk_win32_surface_layout_popup (GdkSurface     *surface,
+                                origin.y + gdk_win32_to_pixels (final_rect.y, scale),
+                                outer.right - outer.left,
+                                outer.bottom - outer.top,
+-                               SWP_NOACTIVATE | SWP_NOZORDER));
++                               SWP_NOACTIVATE | SWP_NOZORDER | (impl->popup_moves ? SWP_NOMOVE : 0)));
+     }
+   gdk_surface_request_layout (surface);
+ }
+diff --git a/gdk/win32/gdksurface-win32.h b/gdk/win32/gdksurface-win32.h
+index 7eb3bad..a5cd072 100644
+--- a/gdk/win32/gdksurface-win32.h
++++ b/gdk/win32/gdksurface-win32.h
+@@ -143,6 +143,9 @@ struct _GdkWin32Surface
+   POINT popup_at;
+   POINT popup_origin;
+   gboolean popup_placed;
++  /* Where it goes once the layout is done */
++  POINT popup_to;
++  gboolean popup_moves;
+ 
+   HICON   hicon_big;
+   HICON   hicon_small;

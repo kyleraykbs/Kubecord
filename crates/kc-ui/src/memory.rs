@@ -183,6 +183,7 @@ impl AppState {
         if tight {
             self.images.trim();
         }
+        let freed = freed + self.images.let_go_of_unused();
         if freed > 0 || tight {
             tracing::debug!(freed, tight, "unloaded channels");
             give_back();
@@ -422,6 +423,48 @@ impl AppState {
         // `KUBECORD_WANDER=<path of an MP4>`: each message one of those
         // videos that stand for a GIF.
         let film = std::env::var("KUBECORD_WANDER").ok().filter(|path| path.starts_with('/'));
+        // `KUBECORD_WANDER=varied`: as in real servers, other letters,
+        // emoji and members in each.
+        // `KUBECORD_WANDER=everything`: also with custom emoji, stickers,
+        // pictures, GIFs, videos and cards, all of them different ones.
+        // `KUBECORD_WANDER_FILM=<path of an MP4>` and `KUBECORD_STAND_IN`.
+        let everything = std::env::var("KUBECORD_WANDER").as_deref() == Ok("everything");
+        let varied = everything || std::env::var("KUBECORD_WANDER").as_deref() == Ok("varied");
+        let clip = std::env::var("KUBECORD_WANDER_FILM").unwrap_or_default();
+        let still = std::env::var("KUBECORD_STAND_IN").unwrap_or_default();
+        let dress = |message: kc_state::Message, seed: u64| -> Option<kc_state::Message> {
+            let mut message = serde_json::to_value(message).ok()?;
+            let at = |file: &str, part: u64| format!("file://{file}?{seed}-{part}");
+            let words = message["content"].as_str().unwrap_or_default().to_owned();
+            let emoji: String = (0..4).map(|k| format!("<:e{k}:{}> ", 900_000 + seed * 4 + k)).collect();
+            message["content"] = format!("{words} 😀🎉 {emoji}").into();
+            match seed % 5 {
+                0 => message["sticker_items"] = serde_json::json!([{"id": (800_000 + seed).to_string(), "name": "s", "format_type": 1}]),
+                1 => message["attachments"] = serde_json::json!([{"id": (810_000 + seed).to_string(), "filename": "p.png", "size": 50_000, "url": at(&still, 1), "proxy_url": "",
+                    "content_type": "image/png", "width": 400, "height": 300}]),
+                2 => message["embeds"] = serde_json::json!([{"type": "gifv", "url": format!("https://example.invalid/{seed}"),
+                    "video": {"url": at(&clip, 2), "proxy_url": at(&clip, 2), "width": 498, "height": 280}, "thumbnail": {"url": at(&still, 2), "width": 498, "height": 280}}]),
+                3 => message["attachments"] = serde_json::json!([{"id": (820_000 + seed).to_string(), "filename": "v.mp4", "size": 900_000, "url": at(&clip, 3), "proxy_url": "",
+                    "content_type": "video/mp4", "width": 640, "height": 360}]),
+                _ => message["embeds"] = serde_json::json!([{"type": "rich", "title": format!("Card {seed}"), "description": words, "color": (seed * 9999) % 0xff_ffff,
+                    "image": {"url": at(&still, 4), "width": 400, "height": 300}, "thumbnail": {"url": at(&still, 5), "width": 80, "height": 80}}]),
+            }
+            serde_json::from_value(message).ok()
+        };
+        const SCRIPTS: [(u32, u32); 14] = [(0x4e00, 6000), (0xac00, 6000), (0x3041, 180), (0x1f300, 700), (0x1d400, 900), (0x410, 64), (0x391, 60), (0x5d0, 27), (0x627, 36),
+            (0xe01, 58), (0x905, 53), (0x2200, 250), (0x2500, 250), (0xa1, 500)];
+        let odd = |seed: u64, count: u64| -> String {
+            (0..count)
+                .filter_map(|k| {
+                    let mix = (seed * 1_000_003 + k).wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 33;
+                    let (from, many) = SCRIPTS[(seed as usize) % SCRIPTS.len()];
+                    char::from_u32(from + (mix % u64::from(many)) as u32)
+                })
+                .collect()
+        };
+        // The first channel's, to time the same one each time: by then it may
+        // have been unloaded, and nobody here sends it again.
+        let mut first_messages: Vec<kc_state::Message> = Vec::new();
         for n in 0..120u64 {
             let channel = WANDER + n;
             store.apply(
@@ -429,7 +472,7 @@ impl AppState {
                 &serde_json::json!({"id": channel.to_string(), "type": 0, "guild_id": crate::demo::GUILD.to_string(),
                     "name": format!("wander-{n}"), "position": 100 + n}),
             );
-            let messages = (0..15u64)
+            let messages: Vec<kc_state::Message> = (0..15u64)
                 .filter_map(|m| {
                     if let Some(film) = &film {
                         return serde_json::from_value(serde_json::json!({
@@ -438,6 +481,15 @@ impl AppState {
                             "embeds": [{"type": "gifv", "url": format!("https://example.invalid/{n}-{m}"),
                                 "video": {"url": format!("file://{film}?{n}-{m}"), "proxy_url": format!("file://{film}?{n}-{m}"), "width": 498, "height": 280},
                                 "thumbnail": {"url": format!("file://{film}.png?{n}"), "width": 498, "height": 280}}],
+                        }))
+                        .ok();
+                    }
+                    if varied {
+                        let seed = n * 15 + m;
+                        return serde_json::from_value(serde_json::json!({
+                            "id": (((channel * 100 + m) << 22).to_string()), "channel_id": channel.to_string(),
+                            "content": format!("{} and **{}** or *{}* `{}`", odd(seed, 24), odd(seed + 1, 8), odd(seed + 2, 8), odd(seed + 3, 6)),
+                            "timestamp": "2026-12-12T19:08:00+00:00", "author": {"id": (60_000 + seed).to_string(), "username": odd(seed, 9)},
                         }))
                         .ok();
                     }
@@ -450,6 +502,10 @@ impl AppState {
                     .ok()
                 })
                 .collect();
+            let messages = if everything { messages.into_iter().enumerate().filter_map(|(m, message)| dress(message, n * 15 + m as u64)).collect() } else { messages };
+            if n == 0 {
+                first_messages = messages.clone();
+            }
             store.load_history(Snowflake::new(channel), messages);
             self.with_session_mut(|session| session.fetched.insert(Snowflake::new(channel)));
         }
@@ -460,11 +516,41 @@ impl AppState {
                 self.open_channel(channel);
             }
         };
+        let mut shown_ms = Vec::new();
         for n in 0..count {
+            if varied {
+                let mut items = vec![serde_json::json!({"group": {"id": "online", "count": 99}})];
+                items.extend((0..99u64).map(|m| {
+                    let id = (70_000 + n * 100 + m).to_string();
+                    serde_json::json!({"member": {"user": {"id": id, "username": odd(n * 99 + m, 10)}, "roles": [], "presence": {"user": {"id": id}, "status": "online", "activities": []}}})
+                }));
+                store.apply("GUILD_MEMBER_LIST_UPDATE", &serde_json::json!({"guild_id": crate::demo::GUILD.to_string(), "id": "everyone", "member_count": 5000, "online_count": 99,
+                    "groups": [{"id": "online", "count": 99}], "ops": [{"op": "SYNC", "range": [0, 99], "items": items}]}));
+            }
+            let began = std::time::Instant::now();
             open(first_channel + n);
-            glib::timeout_future(Duration::from_millis(220)).await;
+            let shown = Rc::new(Cell::new(None));
+            if let Some(clock) = self.window.frame_clock() {
+                let seen = shown.clone();
+                let watch = clock.connect_after_paint(move |_| {
+                    if seen.get().is_none() {
+                        seen.set(Some(began.elapsed().as_secs_f64() * 1000.0));
+                    }
+                });
+                glib::timeout_future(Duration::from_millis(220)).await;
+                clock.disconnect(watch);
+            }
+            shown_ms.extend(shown.get());
             if n % 20 != 0 && n + 1 != count {
                 continue;
+            }
+            shown_ms.sort_by(f64::total_cmp);
+            eprintln!("wander: a channel shows after {:.1} ms, of {}", shown_ms.get(shown_ms.len() / 2).copied().unwrap_or_default(), shown_ms.len());
+            shown_ms.clear();
+            let first = Snowflake::new(first_channel);
+            if first_channel == WANDER && store.read(|state| state.messages(first).is_empty()) {
+                store.load_history(first, first_messages.clone());
+                self.with_session_mut(|session| session.fetched.insert(first));
             }
             open(first_channel);
             glib::timeout_future(Duration::from_millis(1500)).await;
@@ -532,6 +618,13 @@ impl AppState {
                 self.players.borrow().iter().filter(|gif| gif.upgrade().is_some_and(|gif| gif.is_loaded())).count(),
                 heap_used().unwrap_or_default() / MB,
                 self.memory_line().map(|(_, line)| line).unwrap_or_default()
+            );
+            eprintln!(
+                "wander: {} opened, still there: {} pictures, {} GIF players, {} video players",
+                n + 1,
+                crate::images::live(),
+                crate::animation::live(),
+                crate::media_stream::live()
             );
         }
     }

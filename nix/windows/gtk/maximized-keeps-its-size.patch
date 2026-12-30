@@ -1,0 +1,30 @@
+With a menu or another popup open, a maximized window was laid out twice in
+each frame: as large as it would be restored, and as large as it is. What the
+menu points at was in two places so, and the menu jumped between them with
+nobody touching anything; it cost two layouts of everything a frame as well.
+The popup shares its parent's frame clock: a layout it asks for reaches the
+parent too, which had no size noted for it and took GTK's own.
+
+diff --git a/gdk/win32/gdksurface-win32.c b/gdk/win32/gdksurface-win32.c
+index e092cd2..5cabbde 100644
+--- a/gdk/win32/gdksurface-win32.c
++++ b/gdk/win32/gdksurface-win32.c
+@@ -3879,6 +3879,18 @@ gdk_win32_toplevel_compute_size (GdkSurface *surface)
+       impl->next_layout.configured_height = 0;
+     }
+ 
++  /* A layout that a popup asked for, on the clock it shares with its parent:
++   * nobody noted how large this window is. A maximized one was laid out as if
++   * restored then, and again as it is, in every frame with a menu open.
++   */
++  if (impl->native_frame && !impl->force_recompute_size &&
++      impl->next_layout.configured_width == 0 && impl->next_layout.configured_height == 0 &&
++      (surface->state & (GDK_TOPLEVEL_STATE_MAXIMIZED |
++                         GDK_TOPLEVEL_STATE_FULLSCREEN |
++                         GDK_TOPLEVEL_STATE_TILED)) &&
++      !IsIconic (GDK_SURFACE_HWND (surface)))
++    _gdk_win32_surface_request_layout (surface);
++
+   compute_toplevel_size (surface,
+                          TRUE,
+                          impl->next_layout.configured_width,

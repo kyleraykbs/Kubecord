@@ -2516,3 +2516,12 @@ time tries again, or measures how long it really took.
 - `read-clicks-again.patch`: `native-frame.patch` reads no messages while Windows moves the window. A tester's window took no clicks any more and got Windows' own title bar, as one that hangs does. Not reproduced; `GetGUIThreadInfo` now says whether a move is still on, and the log tells ("A move of the window had ended without a word"). `DisableProcessWindowsGhosting`: Windows never puts that bar over us.
 - A text file's name is a link as before; the magnifier beside it opens the viewer.
 - The Windows demos `slow-frames` and `slow-driver` run `kubecord.exe`, which `scripts/windows-tests build` does not build.
+
+## A menu that jumped by itself, and what is kept (2026-12-29)
+
+- A popup shares its parent's frame clock. A layout it asks for reaches the parent too, which on Windows had no size noted for that and took GTK's own: with a menu open, a maximized window was laid out at its restored size and at its real one in every frame. The menu follows what it points at, so it jumped with nobody touching anything. `maximized-keeps-its-size.patch` ends it, `popup-moves-once.patch` moves a popup once a frame, before the painting. Demo `text-menu` with `KUBECORD_POPUP_TRACE=1` shows each placement; "its window ... is" must never be the restored size.
+- `KUBECORD_WANDER=everything` (demo `wander`) opens 120 channels with custom emoji, stickers, pictures, GIFs, videos and cards, all different, and counts what is still there. It needs `KUBECORD_STAND_IN=<png>` and `KUBECORD_WANDER_FILM=<mp4>`. Frames took 1.1 to 1.4 ms in Wine through 81 channels, twice.
+- A single run of `wander` proves nothing about slowing down: one went from 1.0 to 3.4 ms, the next stayed at 1.2. Run it twice, with nothing else running. GTK's sheets of letters doubled in a run that did not slow.
+- A picture nothing shows is let go after three minutes (`Kept::drop_unused`), besides the limit of 96 MB. One held by a widget stays, or it would be loaded a second time beside itself.
+- Tests are not heard: `scripts/headless` and `scripts/windows-tests` hide the sound server (`KC_SOUND=1` for `headless` undoes it). A hidden display does not hide sound.
+- A video that is closed stops being fetched at once, not after the piece it waits for (`a_closed_video_is_over`).

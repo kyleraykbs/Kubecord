@@ -3416,6 +3416,81 @@ impl AppState {
         });
     }
 
+    /// Demo `text-menu`: opens the menu of a message's text (Copy, Select
+    /// All) again and again while messages change and the window grows and
+    /// shrinks. On Windows `KUBECORD_POPUP_TRACE=1` tells each move of it.
+    pub(crate) fn demo_text_menu(self: &Rc<Self>, channel: Snowflake) {
+        // Plain text is a label, text with emoji a text view.
+        fn text_in(widget: &gtk::Widget) -> Option<gtk::Widget> {
+            let text = widget.is::<gtk::TextView>() || widget.downcast_ref::<gtk::Label>().is_some_and(|label| label.is_selectable());
+            if text && widget.is_mapped() {
+                return Some(widget.clone());
+            }
+            let mut child = widget.first_child();
+            while let Some(at) = child {
+                if let Some(view) = text_in(&at) {
+                    return Some(view);
+                }
+                child = at.next_sibling();
+            }
+            None
+        }
+        let app = self.clone();
+        glib::spawn_future_local(async move {
+            let wait = |ms| glib::timeout_future(std::time::Duration::from_millis(ms));
+            let find = || {
+                let chat = app.chat.borrow();
+                chat.rows.iter().rev().find_map(|entry| text_in(entry.row.upcast_ref()).map(|view| (entry.id, view)))
+            };
+            for _ in 0..60 {
+                if find().is_some() {
+                    break;
+                }
+                wait(250).await;
+            }
+            wait(1500).await;
+            for turn in 0..6 {
+                let found = find();
+                if found.is_none() {
+                    eprintln!("text-menu: {} rows", app.chat.borrow().rows.len());
+                }
+                let Some((id, view)) = found else { return eprintln!("text-menu: FAULT: no text") };
+                eprintln!("text-menu: opening {turn}");
+                if view.activate_action("menu.popup", None).is_err() {
+                    return eprintln!("text-menu: FAULT: no menu");
+                }
+                wait(300).await;
+                eprintln!("text-menu: window {turn}");
+                if turn % 2 == 0 { app.window.maximize() } else { app.window.unmaximize() }
+                for _ in 0..3 {
+                    wait(200).await;
+                    app.message_overlay.queue_allocate();
+                }
+                app.message_updated(channel, id);
+                wait(400).await;
+            }
+            // Another kind of popup, in a window that is maximized, and one
+            // that fills the screen.
+            for full in [false, true] {
+                if full { app.window.fullscreen() } else { app.window.maximize() }
+                wait(1000).await;
+                let last = app.chat.borrow().rows.len().saturating_sub(1);
+                app.demo_hover(last);
+                wait(400).await;
+                eprintln!("text-menu: toolbar {}", if full { "fullscreen" } else { "maximized" });
+                let Some(button) = app.toolbar.last_child().and_downcast::<gtk::MenuButton>() else {
+                    return eprintln!("text-menu: FAULT: no toolbar");
+                };
+                button.popup();
+                wait(700).await;
+                button.popdown();
+                wait(300).await;
+            }
+            eprintln!("text-menu: done");
+            app.window.close();
+        });
+    }
+
     fn hover_message(self: &Rc<Self>, message_id: Snowflake, anchor: &gtk::Box) {
         // Choosing messages to share: no message actions; a deleted
         // message has its own (right-click) menu.

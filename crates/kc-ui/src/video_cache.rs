@@ -89,7 +89,14 @@ impl VideoCache {
             }),
             changed: Notify::new(),
         });
-        runtime.spawn(cache.clone().fetch_front());
+        let fetching = cache.clone();
+        runtime.spawn(async move {
+            // Closed, it is let go in the middle of whatever it waits for.
+            tokio::select! {
+                () = fetching.closed() => {}
+                () = fetching.fetch_front() => {}
+            }
+        });
         Ok(cache)
     }
 
@@ -101,6 +108,18 @@ impl VideoCache {
     pub(crate) fn close(&self) {
         self.state().closed = true;
         self.changed.notify_waiters();
+    }
+
+    async fn closed(&self) {
+        loop {
+            let changed = self.changed.notified();
+            tokio::pin!(changed);
+            changed.as_mut().enable();
+            if self.state().closed {
+                return;
+            }
+            changed.await;
+        }
     }
 
     /// The whole length and kind, once the server has said. `None` if it
@@ -199,7 +218,11 @@ impl VideoCache {
             bytes.truncate(wanted);
             Ok::<_, kc_http::Error>(bytes)
         };
-        match got.await {
+        let got = tokio::select! {
+            () = self.closed() => return,
+            got = got => got,
+        };
+        match got {
             Ok(bytes) => {
                 for (block, bytes) in blocks.iter().zip(bytes.chunks(BLOCK as usize)) {
                     if bytes.len() as u64 == (total - block * BLOCK).min(BLOCK) {
@@ -214,7 +237,7 @@ impl VideoCache {
         self.changed.notify_waiters();
     }
 
-    async fn fetch_front(self: Arc<Self>) {
+    async fn fetch_front(&self) {
         let mut failures = 0;
         loop {
             // Where to go on, once there is something to fetch.
