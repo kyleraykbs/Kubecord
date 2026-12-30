@@ -27,6 +27,8 @@ mod imp {
     pub struct RichText {
         /// The height last answered with.
         answered: Cell<i32>,
+        /// The width and height the window was last laid out again for.
+        asked: Cell<(i32, i32)>,
         /// That was wrong for the width given since.
         wrong: Cell<bool>,
         after_layout: RefCell<Option<(gtk::gdk::FrameClock, glib::SignalHandlerId)>>,
@@ -57,7 +59,7 @@ mod imp {
             let needed = self.parent_measure(gtk::Orientation::Vertical, width).0;
             // Compared with the answer, not the height given: a parent may
             // well give more than was asked for.
-            if needed != self.answered.get() {
+            if asks_again(&self.asked, (width, needed), self.answered.get()) {
                 self.wrong.set(true);
                 if let Some(clock) = self.obj().frame_clock() {
                     clock.request_phase(gtk::gdk::FrameClockPhase::LAYOUT);
@@ -98,6 +100,18 @@ mod imp {
             self.parent_unrealize();
         }
     }
+}
+
+/// Whether a text of this width and height, whose height was last `answered`
+/// as something else, has the window laid out again. Once for each: when it
+/// comes out the same, its parent asked about another width last, and once
+/// more would not help. `asked`: what it was done for last.
+fn asks_again(asked: &std::cell::Cell<(i32, i32)>, size: (i32, i32), answered: i32) -> bool {
+    if size.1 == answered {
+        asked.set((0, 0));
+        return false;
+    }
+    asked.replace(size) != size
 }
 
 glib::wrapper! {
@@ -175,5 +189,18 @@ mod tests {
         assert!(view.height() < heights[0]);
         assert!(worst.get() <= 1, "a frame showed {} px between the text and what follows", worst.get());
         window.destroy();
+    }
+
+    /// A parent that asks about one width and gives another had the window
+    /// laid out four times in every frame that touched it.
+    #[test]
+    fn it_asks_for_the_same_height_once() {
+        let asked = Cell::new((0, 0));
+        assert!(asks_again(&asked, (300, 120), 40), "the answer was for another width");
+        assert!(!asks_again(&asked, (300, 120), 40), "asking did not help");
+        assert!(asks_again(&asked, (300, 160), 40), "the text changed");
+        assert!(!asks_again(&asked, (300, 160), 160), "it came right");
+        assert!(asks_again(&asked, (300, 160), 40), "and is wrong anew");
+        assert!(asks_again(&asked, (500, 90), 160));
     }
 }

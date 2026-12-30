@@ -208,6 +208,8 @@ struct Profile {
     card: gtk::Box,
     view: Cell<View>,
     model: RefCell<Model>,
+    /// Closed for the avatar's viewer, and back once that closes.
+    away: Cell<bool>,
 }
 
 impl AppState {
@@ -261,6 +263,7 @@ impl AppState {
                 View::Global
             }),
             model: RefCell::new(model),
+            away: Cell::new(false),
         });
         profile.render();
 
@@ -349,6 +352,10 @@ impl AppState {
         // The widgets hold the profile weakly; this keeps it until closed.
         let holder = RefCell::new(Some(profile.clone()));
         dialog.connect_closed(move |_| {
+            // Only out of the way of the avatar's viewer: it comes back.
+            if holder.borrow().as_ref().is_some_and(|profile| profile.away.get()) {
+                return;
+            }
             holder.borrow_mut().take();
         });
         dialog.present(Some(&self.window));
@@ -594,6 +601,51 @@ impl AppState {
     }
 }
 
+impl AppState {
+    /// Development aid (`profile-avatar`): clicks the avatar of the open
+    /// profile, closes the viewer, and checks the profile is back.
+    pub(crate) fn profile_avatar_check(self: &Rc<Self>) {
+        let app = self.clone();
+        glib::spawn_future_local(async move {
+            use libadwaita::prelude::AdwApplicationWindowExt;
+            let mut good = true;
+            let mut check = |what: &str, ok: bool| {
+                eprintln!("profile-avatar: {}{what}", if ok { "" } else { "FAULT: " });
+                good &= ok;
+            };
+            let under = |class: &str| {
+                crate::rail::descendants(app.window.upcast_ref())
+                    .into_iter()
+                    .find(|widget| widget.has_css_class(class) && widget.is_mapped())
+            };
+            let open = || app.window.visible_dialog().is_some();
+            app.capture.borrow_mut().media_in_window = true;
+            check("the profile is open", crate::steady::until(|| open() && under("kc-profile-status").is_some()).await);
+            let click = under("kc-profile-status").and_then(|ring| {
+                let all = ring.observe_controllers();
+                (0..all.n_items()).filter_map(|n| all.item(n).and_downcast::<gtk::GestureClick>()).find(|click| click.button() == 1)
+            });
+            check("the avatar can be clicked", click.is_some());
+            if let Some(click) = click {
+                click.emit_by_name::<()>("released", &[&1i32, &5.0f64, &5.0f64]);
+            }
+            check("its viewer is there, with nothing over it", crate::steady::until(|| under("kc-media-viewer").is_some() && !open()).await);
+            if std::env::var_os("KUBECORD_VIEW_HOLD").is_some() {
+                return;
+            }
+            app.demo_media_overlay("close");
+            check("closed, the profile is back", crate::steady::until(|| under("kc-media-viewer").is_none() && open()).await);
+            check("and its avatar", crate::steady::until(|| under("kc-profile-status").is_some()).await);
+            if let Some(dialog) = app.window.visible_dialog() {
+                dialog.close();
+            }
+            check("and closes for good", crate::steady::until(|| !open()).await);
+            eprintln!("profile-avatar: {}", if good { "PASS" } else { "FAIL" });
+            app.window.close();
+        });
+    }
+}
+
 impl Profile {
     /// Rebuilds the card for the current view.
     fn render(self: &Rc<Self>) {
@@ -638,6 +690,7 @@ impl Profile {
         avatar.add_css_class("kc-profile-avatar");
         let ring = avatar_with_status(&avatar, &model.status);
         ring.add_css_class("kc-profile-status");
+        self.avatar_opens(&ring, &look.avatar);
         ring.set_halign(gtk::Align::Start);
         ring.set_valign(gtk::Align::Start);
         ring.set_margin_start(16);
@@ -684,6 +737,56 @@ impl Profile {
             Some(gtk::gdk::Rectangle::new(x, y, width, height))
         });
         header
+    }
+
+    /// A click on the avatar shows it at its full size, as media in the
+    /// chat is; a right click has the same menu.
+    fn avatar_opens(self: &Rc<Self>, ring: &impl IsA<gtk::Widget>, shown: &str) {
+        use crate::media_menu::{MediaLinks, MediaType};
+        let (url, moves) = cdn::full_size(shown);
+        let links = MediaLinks {
+            link: url.clone(),
+            file: Some(url.clone()),
+            kind: if moves { MediaType::Gif } else { MediaType::Image },
+        };
+        self.app.attach_media_menu(ring, links.clone());
+        ring.set_cursor_from_name(Some("pointer"));
+        ring.set_tooltip_text(Some("View Avatar"));
+        let click = gtk::GestureClick::new();
+        let (weak, preview) = (Rc::downgrade(self), shown.to_owned());
+        click.connect_released(move |_, _, _, _| {
+            if let Some(profile) = weak.upgrade() {
+                profile.view_avatar(&url, &preview, moves, links.clone());
+            }
+        });
+        ring.add_controller(click);
+    }
+
+    fn view_avatar(self: &Rc<Self>, url: &str, preview: &str, moves: bool, links: crate::media_menu::MediaLinks) {
+        use crate::media_overlay::{ItemKind, MediaItem};
+        if !self.app.media_in_window() {
+            return self.app.show_image(url, preview);
+        }
+        let item = MediaItem {
+            kind: if moves { ItemKind::AnimatedGif } else { ItemKind::Image },
+            url: url.to_owned(),
+            preview: preview.to_owned(),
+            size: None,
+            links,
+            hidden: None,
+        };
+        // Dialogs are over the viewer, so this one waits until it closes.
+        let profile = self.clone();
+        let opened = self.app.open_picture_overlay(item, move || {
+            profile.away.set(false);
+            profile.dialog.present(Some(&profile.app.window));
+        });
+        if opened {
+            self.away.set(true);
+            self.dialog.force_close();
+        } else {
+            self.app.show_image(url, preview);
+        }
     }
 
     fn body(self: &Rc<Self>, model: &Model, view: View) -> gtk::Box {

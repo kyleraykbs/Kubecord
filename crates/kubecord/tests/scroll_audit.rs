@@ -227,6 +227,16 @@ fn dms_and_friends_are_found_by_name() {
     demo("name-search", 60, &[]);
 }
 
+#[test]
+fn a_channel_is_where_it_was_left_even_unloaded() {
+    demo("left-places", 60, &[]);
+}
+
+#[test]
+fn an_avatar_opens_from_a_profile_and_leads_back() {
+    demo("profile-avatar", 60, &[]);
+}
+
 /// What arrives in a chat in view is not announced as new.
 #[test]
 fn only_messages_out_of_sight_are_new() {

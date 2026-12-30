@@ -190,6 +190,8 @@ struct MediaOverlay {
     /// Hides the arrows once the pointer rests.
     linger: RefCell<Option<glib::SourceId>>,
     fade: RefCell<Option<adw::TimedAnimation>>,
+    /// Done once it closes.
+    after: RefCell<Option<Box<dyn FnOnce()>>>,
 }
 
 impl AppState {
@@ -237,12 +239,34 @@ impl AppState {
             index = 0;
         }
 
+        self.present_overlay(page, items, index, owner.as_deref(), None);
+        true
+    }
+
+    /// Opens one picture that is in no message (an avatar) over the window;
+    /// `after` is done once it closes. False when the window has no room.
+    pub(crate) fn open_picture_overlay(self: &Rc<Self>, item: MediaItem, after: impl FnOnce() + 'static) -> bool {
+        let Some(page) = self.window.content().and_downcast::<gtk::Overlay>() else {
+            return false;
+        };
+        self.present_overlay(page, vec![Rc::new(item)], 0, None, Some(Box::new(after)));
+        true
+    }
+
+    fn present_overlay(
+        self: &Rc<Self>,
+        page: gtk::Overlay,
+        items: Vec<Rc<MediaItem>>,
+        index: usize,
+        owner: Option<&MediaOwner>,
+        after: Option<Box<dyn FnOnce()>>,
+    ) {
         close_now();
-        let overlay = MediaOverlay::build(self, page, items, owner.as_deref());
+        let overlay = MediaOverlay::build(self, page, items, owner);
+        overlay.after.replace(after);
         OPEN.with_borrow_mut(|open| *open = Some(overlay.clone()));
         overlay.show(index);
         overlay.appear();
-        true
     }
 
     /// Development aid: the open viewer's zoom, Left/Right and Pop Out.
@@ -377,6 +401,7 @@ impl MediaOverlay {
             closing: Cell::new(false),
             linger: RefCell::new(None),
             fade: RefCell::new(None),
+            after: RefCell::new(None),
         });
 
         let weak = Rc::downgrade(&overlay);
@@ -815,6 +840,9 @@ impl MediaOverlay {
                     GtkWindowExt::set_focus(&app.window, gtk::Widget::NONE);
                 }
             }
+        }
+        if let Some(after) = self.after.take() {
+            after();
         }
         self.root.set_can_target(false);
         if let Some(fade) = self.fade.take() {

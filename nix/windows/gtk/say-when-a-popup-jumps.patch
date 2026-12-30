@@ -1,0 +1,83 @@
+Popups (the GIF picker, the inbox, menus) were seen elsewhere on the screen
+for a frame, about where they would be at 100 % on a screen at 150 %. Nothing
+but us puts them anywhere now, and the log says when something else tries, or
+when one that is shown is placed far from where it was while its window stays.
+Neither in the log: it is only drawn there, by the graphics driver.
+`KUBECORD_POPUP_TRACE=1` tells every placement.
+
+diff --git a/gdk/win32/gdkevents-win32.c b/gdk/win32/gdkevents-win32.c
+index 2c06718..fa44afa 100644
+--- a/gdk/win32/gdkevents-win32.c
++++ b/gdk/win32/gdkevents-win32.c
+@@ -3109,6 +3109,21 @@ gdk_event_translate (MSG *msg,
+                                     GetNextWindow (msg->hwnd, GW_HWNDPREV))));
+       }
+ 
++      /* A popup is only ever put where we say */
++      if (GDK_IS_POPUP (surface) && GDK_WIN32_SURFACE (surface)->popup_placed)
++        {
++          POINT at = GDK_WIN32_SURFACE (surface)->popup_at;
++
++          hwndpos = (WINDOWPOS *) msg->lParam;
++          if (!(hwndpos->flags & SWP_NOMOVE) && (hwndpos->x != at.x || hwndpos->y != at.y))
++            {
++              g_message ("A popup was to be moved from %ld,%ld to %d,%d by something else (flags 0x%x)",
++                         at.x, at.y, hwndpos->x, hwndpos->y, hwndpos->flags);
++              hwndpos->x = at.x;
++              hwndpos->y = at.y;
++            }
++        }
++
+       if (GDK_SURFACE_IS_MAPPED (surface))
+         {
+ 
+diff --git a/gdk/win32/gdksurface-win32.c b/gdk/win32/gdksurface-win32.c
+index 718d105..6d29ffd 100644
+--- a/gdk/win32/gdksurface-win32.c
++++ b/gdk/win32/gdksurface-win32.c
+@@ -1285,6 +1285,29 @@ gdk_win32_surface_layout_popup (GdkSurface     *surface,
+    */
+   if (!GDK_SURFACE_DESTROYED (surface))
+     {
++      POINT to = { origin.x + gdk_win32_to_pixels (final_rect.x, scale),
++                   origin.y + gdk_win32_to_pixels (final_rect.y, scale) };
++      static int trace = -1;
++
++      if (trace < 0)
++        trace = g_getenv ("KUBECORD_POPUP_TRACE") != NULL;
++
++      /* One on the screen that goes elsewhere though its window stays */
++      if (trace ||
++          (IsWindowVisible (GDK_SURFACE_HWND (surface)) &&
++           impl->popup_origin.x == origin.x && impl->popup_origin.y == origin.y &&
++           ABS (to.x - impl->popup_at.x) + ABS (to.y - impl->popup_at.y) > 150))
++        g_message ("A popup of %dx%d goes from %ld,%ld to %ld,%ld: scale %g, its window at %ld,%ld is %dx%d, "
++                   "anchor %d,%d %dx%d, room %d,%d %dx%d",
++                   final_rect.width, final_rect.height,
++                   impl->popup_at.x, impl->popup_at.y, to.x, to.y,
++                   scale, origin.x, origin.y, surface->parent->width, surface->parent->height,
++                   anchor->x, anchor->y, anchor->width, anchor->height,
++                   bounds.x, bounds.y, bounds.width, bounds.height);
++      impl->popup_origin = origin;
++      impl->popup_at = to;
++      impl->popup_placed = TRUE;
++
+       get_outer_rect (surface, MAX (final_rect.width, 1), MAX (final_rect.height, 1), &outer);
+       API_CALL (SetWindowPos, (GDK_SURFACE_HWND (surface),
+                                SWP_NOZORDER_SPECIFIED,
+diff --git a/gdk/win32/gdksurface-win32.h b/gdk/win32/gdksurface-win32.h
+index b610740..6e391ee 100644
+--- a/gdk/win32/gdksurface-win32.h
++++ b/gdk/win32/gdksurface-win32.h
+@@ -139,6 +139,11 @@ struct _GdkWin32Surface
+   /* Frames to draw again after showing, whether or not anything changes */
+   guint frames_after_show;
+ 
++  /* Where this popup was put last, and its parent then */
++  POINT popup_at;
++  POINT popup_origin;
++  gboolean popup_placed;
++
+   HICON   hicon_big;
+   HICON   hicon_small;
+ 

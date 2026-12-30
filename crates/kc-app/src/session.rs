@@ -116,6 +116,9 @@ pub struct Session {
     pub slowmode_until: HashMap<Snowflake, Instant>,
     /// Channels whose history has already been requested this run.
     pub fetched: HashSet<Snowflake>,
+    /// The channels loaded, the last opened first, and when each was left
+    /// (see [`Session::visit`]).
+    pub visited: Vec<(Snowflake, Instant)>,
     /// Guilds whose channel lists were requested through REST.
     pub loaded_guild_channels: HashSet<Snowflake>,
     pub loading_guild_channels: HashSet<Snowflake>,
@@ -179,7 +182,57 @@ pub enum FriendsTab {
     Blocked,
 }
 
+/// How many of the channels left last stay loaded, and for how long.
+pub const LOADED_KEPT: usize = 5;
+const LOADED_FOR: std::time::Duration = std::time::Duration::from_secs(10 * 60);
+
 impl Session {
+    /// Notes that a channel is opened, and unloads those left before the last
+    /// few. One unloaded loads again when it is opened, like any other.
+    pub fn visit(&mut self, channel: Snowflake) {
+        let now = Instant::now();
+        if let Some(left) = self.visited.first_mut() {
+            left.1 = now;
+        }
+        self.visited.retain(|(visited, _)| *visited != channel);
+        self.visited.insert(0, (channel, now));
+        self.unload_channels(LOADED_KEPT, now);
+    }
+
+    /// Unloads the channels not in use, but for the `keep` left last, and
+    /// those of them left long before `now`. How many.
+    pub fn unload_channels(&mut self, keep: usize, now: Instant) -> usize {
+        let in_call = self.voice.as_ref().map(|voice| voice.channel_id);
+        let (selected, mut kept) = (self.selected_channel, 0);
+        let mut old = Vec::new();
+        for (channel, left) in &mut self.visited {
+            let channel = *channel;
+            if Some(channel) == selected {
+                // Not left yet.
+                *left = (*left).max(now);
+            }
+            let loading = self.history.get(&channel).is_some_and(|history| history.loading);
+            if Some(channel) == selected || Some(channel) == in_call || loading {
+                continue;
+            }
+            if kept < keep && now.saturating_duration_since(*left) < LOADED_FOR {
+                kept += 1;
+                continue;
+            }
+            old.push(channel);
+        }
+        if old.is_empty() {
+            return 0;
+        }
+        for channel in &old {
+            self.fetched.remove(channel);
+            self.history.remove(channel);
+        }
+        self.visited.retain(|(visited, _)| !old.contains(visited));
+        self.store.write(|state| state.unload(&old));
+        old.len()
+    }
+
     pub fn new(account: Account) -> Self {
         Self {
             http: HttpClient::new(account.token.clone()),
@@ -194,6 +247,7 @@ impl Session {
             last_typing: None,
             slowmode_until: HashMap::new(),
             fetched: HashSet::new(),
+            visited: Vec::new(),
             loading_guild_channels: HashSet::new(),
             loaded_guild_channels: HashSet::new(),
             connection: ConnState::Connecting,
@@ -4134,6 +4188,80 @@ async fn send_http_error(
             message: describe_http_error(error),
         })
         .await;
+}
+
+#[cfg(test)]
+mod unloading {
+    use super::*;
+
+    fn message(channel: u64, id: u64) -> kc_state::Message {
+        serde_json::from_value(serde_json::json!({
+            "id": id.to_string(), "channel_id": channel.to_string(), "content": "hello",
+            "timestamp": "2026-12-12T19:08:00+00:00", "author": {"id": "2", "username": "ada"},
+        }))
+        .unwrap()
+    }
+
+    fn open(session: &mut Session, channel: u64) {
+        let id = Snowflake::new(channel);
+        session.selected_channel = Some(id);
+        session.visit(id);
+        if session.fetched.insert(id) {
+            session.store.load_history(id, (1..=50).map(|n| message(channel, channel * 1000 + n)).collect());
+        }
+    }
+
+    fn kept(session: &Session, channel: u64) -> usize {
+        session.store.read(|state| state.messages(Snowflake::new(channel)).len())
+    }
+
+    #[test]
+    fn looking_through_a_server_does_not_keep_all_of_it() {
+        let mut session = Session::new(Account { user_id: None, token: String::new().into(), label: None });
+        for channel in 1..=200 {
+            open(&mut session, channel);
+        }
+        assert_eq!((session.fetched.len(), session.visited.len()), (LOADED_KEPT + 1, LOADED_KEPT + 1));
+        assert_eq!((kept(&session, 200), kept(&session, 195)), (50, 50), "the open one and the last five");
+        assert_eq!(session.store.read(|state| state.messages.len()), LOADED_KEPT + 1, "and nothing of the rest");
+        // One of them loads again.
+        open(&mut session, 100);
+        assert_eq!(kept(&session, 100), 50);
+    }
+
+    #[test]
+    fn channels_left_long_ago_go_by_themselves() {
+        let mut session = Session::new(Account { user_id: None, token: String::new().into(), label: None });
+        for channel in 1..=4 {
+            open(&mut session, channel);
+        }
+        let now = Instant::now();
+        assert_eq!(session.unload_channels(LOADED_KEPT, now), 0);
+        assert_eq!(session.unload_channels(LOADED_KEPT, now + LOADED_FOR), 3);
+        session.selected_channel = None;
+        assert_eq!(session.unload_channels(LOADED_KEPT, now + LOADED_FOR), 0, "just left");
+        session.selected_channel = Some(Snowflake::new(4));
+        assert_eq!(kept(&session, 4), 50, "the open one stays");
+        assert_eq!(session.store.read(|state| state.messages.len()), 1);
+    }
+
+    #[test]
+    fn what_is_in_use_stays() {
+        let mut session = Session::new(Account { user_id: None, token: String::new().into(), label: None });
+        open(&mut session, 1);
+        open(&mut session, 2);
+        session.history.entry(Snowflake::new(2)).or_default().loading = true;
+        let mut unsent = message(3, 9_999_999);
+        unsent.send_state = kc_state::SendState::Failed;
+        open(&mut session, 3);
+        session.store.add_pending(Snowflake::new(3), unsent);
+        for channel in 10..=30 {
+            open(&mut session, channel);
+        }
+        assert_eq!(kept(&session, 1), 0);
+        assert_eq!(kept(&session, 2), 50, "being loaded");
+        assert_eq!(kept(&session, 3), 1, "a message that failed to go");
+    }
 }
 
 #[cfg(test)]

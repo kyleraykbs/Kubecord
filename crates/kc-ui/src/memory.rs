@@ -13,6 +13,37 @@ use crate::shell::AppState;
 
 const MB: u64 = 1024 * 1024;
 
+/// Kubecord is to stay under 800 MB in all. Above this, everything that can
+/// be loaded again and is not shown is let go of.
+const TIGHT: u64 = 650 * MB;
+
+/// Gives what was let go of back to the system: the allocator keeps it for
+/// itself otherwise. Beside the main loop.
+fn give_back() {
+    std::thread::spawn(|| {
+        #[cfg(target_os = "linux")]
+        // SAFETY: may be called from any thread at any time.
+        unsafe {
+            libc::malloc_trim(0)
+        };
+        #[cfg(windows)]
+        {
+            use windows::Win32::System::Memory::{HEAP_INFORMATION_CLASS, HeapSetInformation};
+            #[repr(C)]
+            struct Optimize {
+                version: u32,
+                flags: u32,
+            }
+            let optimize = Optimize { version: 1, flags: 0 };
+            // SAFETY: HeapOptimizeResources (3) for all heaps, with the
+            // structure it takes: caches are emptied, unused pages given back.
+            let _ = unsafe {
+                HeapSetInformation(None, HEAP_INFORMATION_CLASS(3), Some((&raw const optimize).cast()), size_of::<Optimize>())
+            };
+        }
+    });
+}
+
 /// What the process uses, in bytes: in physical memory now, and its own
 /// (not shared with other programs).
 #[cfg(target_os = "linux")]
@@ -141,6 +172,23 @@ pub(crate) fn heap_used() -> Option<u64> {
 }
 
 impl AppState {
+    /// Lets go of channels left a while ago, and of all that is not shown when
+    /// much is used. Every half minute.
+    fn free_unused(self: &Rc<Self>) {
+        // The open channel is in use until it is left.
+        let now = std::time::Instant::now();
+        let tight = in_use().is_some_and(|(resident, _)| resident > TIGHT);
+        let keep = if tight { 0 } else { crate::session::LOADED_KEPT };
+        let freed: usize = self.model.borrow_mut().sessions.values_mut().map(|session| session.unload_channels(keep, now)).sum();
+        if tight {
+            self.images.trim();
+        }
+        if freed > 0 || tight {
+            tracing::debug!(freed, tight, "unloaded channels");
+            give_back();
+        }
+    }
+
     /// One line of what is used and kept.
     ///
     /// The first number is for telling whether it changed.
@@ -173,6 +221,7 @@ impl AppState {
         let every = std::env::var("KUBECORD_MEMORY_EVERY").ok().and_then(|every| every.parse::<u32>().ok());
         glib::timeout_add_seconds_local(every.unwrap_or(30).max(1), move || {
             let Some(app) = app.upgrade() else { return glib::ControlFlow::Break };
+            app.free_unused();
             if let Some((used, line)) = app.memory_line()
                 && (every.is_some() || used.abs_diff(last.get()) >= (last.get() / 20).max(MB))
             {
@@ -238,6 +287,11 @@ impl AppState {
                 }
             };
             say(&app, "start");
+            if std::env::var("KUBECORD_DEMO").as_deref() == Ok("wander") {
+                app.wander(&store).await;
+                let _ = std::fs::remove_dir_all(&dir);
+                std::process::exit(0);
+            }
             for round in 1..=3 {
                 for id in FIRST..FIRST + CHANNELS {
                     let channel = store.read(|state| state.channels.get(&Snowflake::new(id)).cloned());
@@ -254,6 +308,208 @@ impl AppState {
             let _ = std::fs::remove_dir_all(&dir);
             std::process::exit(0);
         });
+    }
+}
+
+impl AppState {
+    /// Development aid (`left-places`), checks itself: a channel left scrolled up
+    /// is there again on coming back, loaded still or loaded anew.
+    pub(crate) fn demo_left_places(self: &Rc<Self>, store: &kc_state::Store) {
+        const FIRST: u64 = 7_100_000;
+        let page = |channel: u64, which: std::ops::RangeInclusive<u64>| -> Vec<kc_state::Message> {
+            which
+                .filter_map(|m| {
+                    serde_json::from_value(serde_json::json!({
+                        "id": (((channel * 1000 + m) << 22).to_string()), "channel_id": channel.to_string(),
+                        "content": format!("message {m} {}", "words and more words ".repeat(1 + (m as usize * 7) % 23)),
+                        "timestamp": "2026-12-12T19:08:00+00:00", "author": {"id": if m % 2 == 0 { "2" } else { "3" }, "username": "ada"},
+                    }))
+                    .ok()
+                })
+                .collect()
+        };
+        for n in 0..8 {
+            store.apply(
+                "CHANNEL_CREATE",
+                &serde_json::json!({"id": (FIRST + n).to_string(), "type": 0, "guild_id": crate::demo::GUILD.to_string(),
+                    "name": format!("places-{n}"), "position": 100 + n, "last_message_id": (((FIRST + n) * 1000 + 100) << 22).to_string()}),
+            );
+        }
+        let (app, store) = (self.clone(), store.clone());
+        glib::spawn_future_local(async move {
+            let mut good = true;
+            let mut check = |what: String, ok: bool| {
+                eprintln!("left-places: {}{what}", if ok { "" } else { "FAULT: " });
+                good &= ok;
+            };
+            let id = Snowflake::new(FIRST);
+            // Loads as Discord's answers would (the demo asks for nothing).
+            let open = async |n: u64, around: Option<u64>| {
+                let channel = Snowflake::new(FIRST + n);
+                let loaded = store.read(|state| state.messages.contains_key(&channel));
+                app.with_session_mut(|session| {
+                    session.fetched.insert(channel);
+                    session.history.entry(channel).or_default().loading = !loaded;
+                });
+                if let Some(found) = store.read(|state| state.channels.get(&channel).cloned()) {
+                    app.open_channel(found);
+                }
+                if !loaded {
+                    glib::timeout_future(Duration::from_millis(100)).await;
+                    match around {
+                        Some(m) => store.write(|state| state.load_around(channel, page(FIRST + n, m - 15..=m + 15))),
+                        None => store.write(|state| state.load_history(channel, page(FIRST + n, 1..=100))),
+                    }
+                    app.history_loaded(channel);
+                }
+                glib::timeout_future(Duration::from_millis(700)).await;
+            };
+            // The row at the top of the view, and where it is.
+            let top = || {
+                let chat = app.chat.borrow();
+                let scroll = app.messages_scroll.clone();
+                chat.rows.iter().find_map(|entry| {
+                    let bounds = entry.row.compute_bounds(&scroll)?;
+                    (entry.row.is_mapped() && bounds.y() + bounds.height() > 0.0).then(|| ((entry.id.get() >> 22) % 1000, bounds.y()))
+                })
+            };
+            let same = |a: Option<(u64, f32)>, b: Option<(u64, f32)>| matches!((a, b), (Some(a), Some(b)) if a.0 == b.0 && (a.1 - b.1).abs() <= 1.0);
+            open(0, None).await;
+            let from_end = || {
+                let adjustment = app.messages_scroll.vadjustment();
+                adjustment.upper() - adjustment.page_size() - adjustment.value()
+            };
+            check("it opens at the end".into(), crate::steady::until(|| from_end().abs() < 1.0).await);
+            open(1, None).await;
+            open(0, None).await;
+            check("left at the end, it is there again".into(), crate::steady::until(|| from_end().abs() < 1.0).await);
+            for up in [900.0, 3000.0] {
+                let adjustment = app.messages_scroll.vadjustment();
+                let end = adjustment.upper() - adjustment.page_size();
+                adjustment.set_value((end - up).max(0.0));
+                glib::timeout_future(Duration::from_millis(500)).await;
+                let left = top();
+                let now = adjustment.upper() - adjustment.page_size() - adjustment.value();
+                check(format!("scrolled up from {end:.0}, now {now:.0} above the end"), now > up / 2.0);
+                open(1, None).await;
+                open(0, None).await;
+                check(format!("{up} up, loaded still: left at {left:?}, back at {:?}", top()), same(left, top()));
+                for n in 1..8 {
+                    open(n, None).await;
+                }
+                check("it was unloaded".into(), store.read(|state| !state.messages.contains_key(&id)));
+                check("its place is known".into(), app.left_at(id).map(|at| (at.get() >> 22) % 1000) == left.map(|left| left.0));
+                open(0, left.map(|left| left.0)).await;
+                check(format!("{up} up, loaded anew: left at {left:?}, back at {:?}", top()), same(left, top()));
+                // Whole again for the next.
+                store.write(|state| state.load_newer(id, page(FIRST, 1..=100), false));
+                app.redraw_times();
+                glib::timeout_future(Duration::from_millis(500)).await;
+                app.jump_to_end_for_test();
+                glib::timeout_future(Duration::from_millis(700)).await;
+            }
+            eprintln!("left-places: {}", if good { "PASS" } else { "FAIL" });
+            app.window.close();
+        });
+    }
+
+    /// Development aid (`wander`): looks through many channels of one
+    /// server (`KUBECORD_WANDER=pictures`: of `memory`'s, 15 pictures in
+    /// each), and after every 20 returns to the first and times the same
+    /// whole frames there. They must not take longer the more were opened.
+    async fn wander(self: &Rc<Self>, store: &kc_state::Store) {
+        const WANDER: u64 = 7_000_000;
+        // `KUBECORD_WANDER=<path of an MP4>`: each message one of those
+        // videos that stand for a GIF.
+        let film = std::env::var("KUBECORD_WANDER").ok().filter(|path| path.starts_with('/'));
+        for n in 0..120u64 {
+            let channel = WANDER + n;
+            store.apply(
+                "CHANNEL_CREATE",
+                &serde_json::json!({"id": channel.to_string(), "type": 0, "guild_id": crate::demo::GUILD.to_string(),
+                    "name": format!("wander-{n}"), "position": 100 + n}),
+            );
+            let messages = (0..15u64)
+                .filter_map(|m| {
+                    if let Some(film) = &film {
+                        return serde_json::from_value(serde_json::json!({
+                            "id": (((channel * 100 + m) << 22).to_string()), "channel_id": channel.to_string(), "content": "",
+                            "timestamp": "2026-12-12T19:08:00+00:00", "author": {"id": "2", "username": "ada"},
+                            "embeds": [{"type": "gifv", "url": format!("https://example.invalid/{n}-{m}"),
+                                "video": {"url": format!("file://{film}?{n}-{m}"), "proxy_url": format!("file://{film}?{n}-{m}"), "width": 498, "height": 280},
+                                "thumbnail": {"url": format!("file://{film}.png?{n}"), "width": 498, "height": 280}}],
+                        }))
+                        .ok();
+                    }
+                    serde_json::from_value(serde_json::json!({
+                        "id": (((channel * 100 + m) << 22).to_string()), "channel_id": channel.to_string(),
+                        "content": format!("**{n}** in `code {m}` says *something* <:blob:{}> 😀 {}", 9000 + n * 20 + m, "words and more words ".repeat(1 + (m as usize * 7 + n as usize) % 9)),
+                        "timestamp": "2026-12-12T19:08:00+00:00", "author": {"id": if m % 2 == 0 { "2" } else { "3" }, "username": "ada"},
+                        "embeds": [{"title": format!("Card {n} {m}"), "description": "A card", "color": (n * 9999 + m * 77) % 0xff_ffff}],
+                    }))
+                    .ok()
+                })
+                .collect();
+            store.load_history(Snowflake::new(channel), messages);
+            self.with_session_mut(|session| session.fetched.insert(Snowflake::new(channel)));
+        }
+        let first_channel = if std::env::var("KUBECORD_WANDER").as_deref() == Ok("pictures") { 78_000 } else { WANDER };
+        let count = if first_channel == WANDER { 120 } else { 50 };
+        let open = |id: u64| {
+            if let Some(channel) = store.read(|state| state.channels.get(&Snowflake::new(id)).cloned()) {
+                self.open_channel(channel);
+            }
+        };
+        for n in 0..count {
+            open(first_channel + n);
+            glib::timeout_future(Duration::from_millis(220)).await;
+            if n % 20 != 0 && n + 1 != count {
+                continue;
+            }
+            open(first_channel);
+            glib::timeout_future(Duration::from_millis(1500)).await;
+            let Some(clock) = self.window.frame_clock() else { return };
+            let (began, times) = (Rc::new(Cell::new(None)), Rc::new(std::cell::RefCell::new(Vec::new())));
+            // Whole frames only with `GSK_DEBUG=full-redraw`.
+            let start = began.clone();
+            let first = clock.connect_before_paint(move |_| start.set(Some(std::time::Instant::now())));
+            let all = times.clone();
+            let last = clock.connect_after_paint(move |_| {
+                if let Some(began) = began.take() {
+                    all.borrow_mut().push(began.elapsed().as_secs_f64() * 1000.0);
+                }
+            });
+            for _ in 0..60 {
+                self.window.queue_draw();
+                glib::timeout_future(Duration::from_millis(18)).await;
+            }
+            clock.disconnect(first);
+            clock.disconnect(last);
+            let shown = |app: &Self| {
+                let all = crate::rail::descendants(app.messages_scroll.upcast_ref());
+                all.into_iter().filter_map(|widget| widget.downcast::<gtk::Picture>().ok()).filter(|picture| picture.paintable().is_some()).count()
+            };
+            let before = shown(self);
+            let adjustment = self.messages_scroll.vadjustment();
+            adjustment.set_value(0.0);
+            glib::timeout_future(Duration::from_millis(900)).await;
+            let up = shown(self);
+            adjustment.set_value(adjustment.upper());
+            glib::timeout_future(Duration::from_millis(900)).await;
+            eprintln!("wander: pictures held: {before} at the end, {up} at the top, {} back at the end", shown(self));
+            let mut times = times.take();
+            times.sort_by(f64::total_cmp);
+            let widgets = crate::rail::descendants(self.window.upcast_ref()).len();
+            eprintln!(
+                "wander: {} channels opened: a frame takes {:.1} ms (of {}), {widgets} widgets, {} GIFs loaded, heap {} MB, {}",
+                n + 1,
+                times.get(times.len() / 2).copied().unwrap_or_default(),
+                times.len(),
+                self.players.borrow().iter().filter(|gif| gif.upgrade().is_some_and(|gif| gif.is_loaded())).count(),
+                heap_used().unwrap_or_default() / MB,
+                self.memory_line().map(|(_, line)| line).unwrap_or_default()
+            );
+        }
     }
 }
 

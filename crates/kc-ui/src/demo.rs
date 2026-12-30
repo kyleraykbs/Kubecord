@@ -197,7 +197,7 @@ use crate::session::{self, ConnState, Session, VoiceUiState};
 use crate::shell::AppState;
 
 const ME: u64 = 1;
-const GUILD: u64 = 500;
+pub(crate) const GUILD: u64 = 500;
 const GENERAL: u64 = 601;
 const LOUNGE: u64 = 690;
 const EMPTY_VOICE: u64 = 691;
@@ -1861,7 +1861,7 @@ impl AppState {
                     });
                 }
             }
-            "profile" => {
+            "profile" | "profile-avatar" => {
                 // Ada's profile: on her phone and the web (the phone for a
                 // dot, "Mobile, Web" under her name), a bio, and linked
                 // accounts (made up; the demo asks Discord for nothing).
@@ -1889,9 +1889,13 @@ impl AppState {
                 }
                 self.open_channel(general);
                 let app = self.clone();
+                let avatar = mode == "profile-avatar";
                 glib::timeout_add_local_once(Duration::from_millis(1200), move || {
                     let anchor = app.window.clone().upcast::<gtk::Widget>();
                     app.show_profile(Snowflake::new(ADA), &anchor);
+                    if avatar {
+                        app.profile_avatar_check();
+                    }
                     // `KUBECORD_DEMO_SCROLL`: the card scrolled to its end
                     // (Connections) for the screenshot.
                     if std::env::var_os("KUBECORD_DEMO_SCROLL").is_some() {
@@ -1952,7 +1956,7 @@ impl AppState {
                 );
                 self.open_home();
             }
-            "rail" | "rail-sorted" | "rail-drop" => {
+            "rail" | "rail-sorted" | "rail-drop" | "rail-drag" => {
                 // More servers, in folders: "Games" (red, closed, three
                 // servers), an unnamed open folder of two, and two loose.
                 let names = ["Rust", "Gaming Night", "Speedrun", "Minecraft", "Art Club", "NixOS", "Music"];
@@ -1982,6 +1986,15 @@ impl AppState {
                 self.with_session_mut(|session| {
                     session.open_folders.insert(8);
                 });
+                // Ten times a second: which server a drag marks, and where
+                // the pointer is (`scripts/windows/drag.c` drags one).
+                if mode == "rail-drag" {
+                    let app = self.clone();
+                    glib::timeout_add_local(Duration::from_millis(100), move || {
+                        app.say_rail_marks();
+                        glib::ControlFlow::Continue
+                    });
+                }
                 // Servers as a drag over them shows them (pictures).
                 if mode == "rail-drop" {
                     let app = self.clone();
@@ -3552,7 +3565,8 @@ impl AppState {
             // `row-heights`: no blank space left in messages (see there too).
             "row-heights" => self.row_heights(&store),
             // `memory`: see `memory`.
-            "memory" => self.demo_memory(&store),
+            "memory" | "wander" => self.demo_memory(&store),
+            "left-places" => self.demo_left_places(&store),
             // `person-settings`: Ada's settings dialog (from the cog on her
             // profile), with her messages kept forever.
             "person-settings" => {

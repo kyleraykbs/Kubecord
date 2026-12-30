@@ -64,6 +64,19 @@ pub fn user_avatar(user_id: Snowflake, avatar: Option<&str>, pixels: u32) -> Str
     }
 }
 
+/// The picture at `url` (one of the addresses made here) as large as there
+/// is, and whether it moves.
+pub fn full_size(url: &str) -> (String, bool) {
+    let Some((path, _)) = url.split_once("?size=") else {
+        return (url.to_owned(), false);
+    };
+    let name = path.rsplit('/').next().unwrap_or_default();
+    match path.strip_suffix(".png").filter(|_| is_animated_hash(name)) {
+        Some(still) => (format!("{still}.gif?size=4096"), true),
+        None => (format!("{path}?size=4096"), false),
+    }
+}
+
 /// Default avatar for users on the new username system: `(id >> 22) % 6`.
 pub fn default_avatar(user_id: Snowflake) -> String {
     format!("{CDN_BASE}/embed/avatars/{}.png", (user_id.get() >> 22) % 6)
@@ -280,6 +293,17 @@ async fn fetch_range_with(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_picture_at_its_full_size() {
+        let id = Snowflake::new(5);
+        let still = full_size(&user_avatar(id, Some("abc"), 160));
+        assert_eq!(still, (format!("{CDN_BASE}/avatars/5/abc.png?size=4096"), false));
+        let moving = full_size(&member_avatar(Snowflake::new(7), id, "a_bc", 160));
+        assert_eq!(moving, (format!("{CDN_BASE}/guilds/7/users/5/avatars/a_bc.gif?size=4096"), true));
+        // The default ones have one size.
+        assert_eq!(full_size(&default_avatar(id)), (default_avatar(id), false));
+    }
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
     /// A server for one request: ten bytes in each of `pieces`, a quarter

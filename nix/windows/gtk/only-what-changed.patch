@@ -1,0 +1,226 @@
+Only what changed is drawn, as on Linux. `draw-on-the-card.patch` had to draw
+every frame whole, as nobody knows what a window's own buffer holds after a
+swap: a blinking cursor cost a whole 4K window. Now frames are drawn into a
+picture of our own, which keeps, and that is copied to the window.
+
+`KUBECORD_WHOLE_FRAMES=1` draws them whole again. Also counts, for the log,
+what drawing takes and how much of the window it is.
+
+diff --git a/gdk/win32/gdkglcontext-win32-wgl.c b/gdk/win32/gdkglcontext-win32-wgl.c
+index 3a48d30..8d4f36b 100644
+--- a/gdk/win32/gdkglcontext-win32-wgl.c
++++ b/gdk/win32/gdkglcontext-win32-wgl.c
+@@ -57,6 +57,15 @@ struct _GdkWin32GLContextWGL
+   } swap_method;
+   gboolean swaps_at_once;
+ 
++  /* Our own picture of the window: what it holds stays after a swap, so
++   * only what changed is drawn. */
++  GLuint picture;
++  GLuint picture_fbo;
++  guint picture_width;
++  guint picture_height;
++  gboolean picture_whole;    /* it holds the last frame */
++  gboolean picture_refused;  /* the driver would not have it */
++
+   glAddSwapHintRectWIN_t ptr_glAddSwapHintRectWIN;
+ };
+ 
+@@ -132,6 +141,79 @@ draws_whole_frames (GdkWin32GLContextWGL *self)
+          GDK_WIN32_GL_CONTEXT (self)->handle == GDK_SURFACE_HWND (surface);
+ }
+ 
++/* Makes the picture as large as the window. A new one holds nothing yet. */
++static void
++ensure_picture (GdkWin32GLContextWGL *self)
++{
++  GdkGLContext *context = GDK_GL_CONTEXT (self);
++  guint width, height;
++  GLint texture;
++
++  if (self->picture_refused || !draws_whole_frames (self))
++    return;
++
++  gdk_draw_context_get_buffer_size (GDK_DRAW_CONTEXT (self), &width, &height);
++  if (self->picture_fbo && self->picture_width == width && self->picture_height == height)
++    return;
++
++  gdk_gl_context_make_current (context);
++
++  if (g_getenv ("KUBECORD_WHOLE_FRAMES") || !gdk_gl_context_check_version (context, "3.0", "3.0"))
++    {
++      self->picture_refused = TRUE;
++      return;
++    }
++
++  self->picture_whole = FALSE;
++  glGetIntegerv (GL_TEXTURE_BINDING_2D, &texture);
++  if (!self->picture_fbo)
++    {
++      glGenTextures (1, &self->picture);
++      glGenFramebuffers (1, &self->picture_fbo);
++    }
++  glBindTexture (GL_TEXTURE_2D, self->picture);
++  glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);
++  glTexImage2D (GL_TEXTURE_2D, 0, GL_RGBA8, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
++  glBindTexture (GL_TEXTURE_2D, texture);
++  glBindFramebuffer (GL_FRAMEBUFFER, self->picture_fbo);
++  glFramebufferTexture2D (GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, self->picture, 0);
++  if (glCheckFramebufferStatus (GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE)
++    {
++      g_message ("Drawing whole frames: no picture of %u x %u", width, height);
++      glBindFramebuffer (GL_FRAMEBUFFER, 0);
++      glDeleteFramebuffers (1, &self->picture_fbo);
++      glDeleteTextures (1, &self->picture);
++      self->picture_fbo = self->picture = 0;
++      self->picture_refused = TRUE;
++      return;
++    }
++  glBindFramebuffer (GL_FRAMEBUFFER, 0);
++  self->picture_width = width;
++  self->picture_height = height;
++}
++
++/* Into the window, whole: its own buffer holds anything after a swap */
++static void
++show_picture (GdkWin32GLContextWGL *self)
++{
++  glDisable (GL_SCISSOR_TEST);
++  glBindFramebuffer (GL_READ_FRAMEBUFFER, self->picture_fbo);
++  glBindFramebuffer (GL_DRAW_FRAMEBUFFER, 0);
++  glBlitFramebuffer (0, 0, self->picture_width, self->picture_height,
++                     0, 0, self->picture_width, self->picture_height,
++                     GL_COLOR_BUFFER_BIT, GL_NEAREST);
++  glBindFramebuffer (GL_FRAMEBUFFER, 0);
++  self->picture_whole = TRUE;
++}
++
++static guint
++gdk_win32_gl_context_wgl_get_default_framebuffer (GdkGLContext *context)
++{
++  GdkWin32GLContextWGL *self = GDK_WIN32_GL_CONTEXT_WGL (context);
++
++  return draws_whole_frames (self) ? self->picture_fbo : 0;
++}
++
+ static void
+ gdk_win32_gl_context_wgl_end_frame (GdkDrawContext *draw_context,
+                                     gpointer        context_data,
+@@ -153,6 +235,9 @@ gdk_win32_gl_context_wgl_end_frame (GdkDrawContext *draw_context,
+       context_wgl->swaps_at_once = TRUE;
+     }
+ 
++  if (draws_whole_frames (context_wgl) && context_wgl->picture_fbo)
++    show_picture (context_wgl);
++
+   /* context->old_updated_area[0] contains this frame's updated region
+    * (what actually changed since the previous frame) */
+   if (!draws_whole_frames (context_wgl) &&
+@@ -206,6 +291,10 @@ gdk_win32_gl_context_wgl_get_damage (GdkGLContext *gl_context)
+     {
+       guint width, height;
+ 
++      ensure_picture (self);
++      if (self->picture_fbo && self->picture_whole)
++        return cairo_region_create ();
++
+       gdk_draw_context_get_buffer_size (GDK_DRAW_CONTEXT (gl_context), &width, &height);
+       return cairo_region_create_rectangle (&(cairo_rectangle_int_t) { 0, 0, width, height });
+     }
+@@ -1158,6 +1247,7 @@ gdk_win32_gl_context_wgl_class_init (GdkWin32GLContextWGLClass *klass)
+   context_class->clear_current = gdk_win32_gl_context_wgl_clear_current;
+   context_class->is_current = gdk_win32_gl_context_wgl_is_current;
+   context_class->get_damage = gdk_win32_gl_context_wgl_get_damage;
++  context_class->get_default_framebuffer = gdk_win32_gl_context_wgl_get_default_framebuffer;
+ 
+   draw_context_class->end_frame = gdk_win32_gl_context_wgl_end_frame;
+   draw_context_class->surface_attach = gdk_win32_gl_context_wgl_surface_attach;
+diff --git a/gsk/gpu/gskgpuframe.c b/gsk/gpu/gskgpuframe.c
+index 0498719..da64f94 100644
+--- a/gsk/gpu/gskgpuframe.c
++++ b/gsk/gpu/gskgpuframe.c
+@@ -862,6 +862,59 @@ gsk_gpu_frame_submit (GskGpuFrame       *self,
+                                           priv->first_op);
+ }
+ 
++/* What drawing took since the last call, of all windows: the frames, then in
++ * microseconds preparing and sending to the driver, then how many steps and
++ * uploads that were, and the pixels drawn of those there are.
++ */
++#ifdef G_OS_WIN32
++__declspec(dllexport)
++#endif
++void kubecord_take_draw_parts (guint64 out[7]);
++
++static guint64 draw_parts[7];
++
++void
++kubecord_take_draw_parts (guint64 out[7])
++{
++  memcpy (out, draw_parts, sizeof (draw_parts));
++  memset (draw_parts, 0, sizeof (draw_parts));
++}
++
++static void
++count_frame (GskGpuFrame *self,
++             guint64      preparing,
++             guint64      sending)
++{
++  GskGpuFramePrivate *priv = gsk_gpu_frame_get_instance_private (self);
++  GskGpuOp *op;
++
++  draw_parts[0]++;
++  draw_parts[1] += preparing;
++  draw_parts[2] += sending;
++  for (op = priv->first_op; op; op = op->next)
++    {
++      draw_parts[3]++;
++      if (op->op_class->stage == GSK_GPU_STAGE_UPLOAD)
++        draw_parts[4]++;
++    }
++}
++
++/* Before the frame is recorded, which lets go of the region */
++static void
++count_pixels (GskGpuImage          *target,
++              const cairo_region_t *clip)
++{
++  cairo_rectangle_int_t rect;
++  int i;
++
++  for (i = 0; i < cairo_region_num_rectangles (clip); i++)
++    {
++      cairo_region_get_rectangle (clip, i, &rect);
++      draw_parts[5] += (guint64) rect.width * rect.height;
++    }
++  draw_parts[6] += (guint64) gsk_gpu_image_get_width (target) * gsk_gpu_image_get_height (target);
++}
++
+ void
+ gsk_gpu_frame_render (GskGpuFrame            *self,
+                       gint64                  timestamp,
+@@ -873,15 +926,24 @@ gsk_gpu_frame_render (GskGpuFrame            *self,
+                       GdkTexture            **texture)
+ {
+   GskRenderPassType pass_type = texture ? GSK_RENDER_PASS_EXPORT : GSK_RENDER_PASS_PRESENT;
++  gint64 began, recorded;
+ 
+   node = gsk_render_node_replace_copy_paste (gsk_render_node_ref (node));
+ 
+   gsk_gpu_frame_cleanup (self);
+ 
++  if (!texture)
++    count_pixels (target, clip);
++
++  began = g_get_monotonic_time ();
+   gsk_gpu_frame_record (self, timestamp, target, target_color_state, clip, node, viewport, texture);
+ 
++  recorded = g_get_monotonic_time ();
+   gsk_gpu_frame_submit (self, pass_type);
+ 
++  if (!texture)
++    count_frame (self, recorded - began, g_get_monotonic_time () - recorded);
++
+   gsk_render_node_unref (node);
+ }
+ 

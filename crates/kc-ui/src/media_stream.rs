@@ -238,6 +238,18 @@ mod imp {
                     .property("ring-buffer-max-size", 64u64 * 1024 * 1024)
                     .build()
                     .ok()?;
+                // A lost connection is made anew where it was, over about a
+                // minute. As it comes, all tries are used up at once, and the
+                // video ends with "Internal data stream error".
+                decode.connect("source-setup", false, |values| {
+                    let source = values.get(1)?.get::<gst::Element>().ok()?;
+                    if source.has_property("retry-backoff-factor") {
+                        source.set_property("retries", 12i32);
+                        source.set_property("retry-backoff-factor", 0.1f64);
+                        source.set_property("retry-backoff-max", 8.0f64);
+                    }
+                    None
+                });
                 pipeline.add(&decode).ok()?;
                 let pipeline_weak = pipeline.downgrade();
                 let sink = sink.clone();

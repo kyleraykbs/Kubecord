@@ -131,6 +131,33 @@ impl MessageBuffer {
         }
     }
 
+    /// Back to a channel nobody has opened. Only messages on their way out,
+    /// or that failed to go, stay.
+    fn unload(&mut self) {
+        self.messages.retain(|message| message.send_state != SendState::Sent);
+        self.messages.shrink_to_fit();
+        self.detached = false;
+        self.opened = false;
+    }
+
+    /// Lets go of what is more than `after` messages newer than `id`: they
+    /// load again on the way down. The message it has there: that one, or
+    /// the next when it was deleted.
+    pub fn end_near(&mut self, id: Snowflake, after: usize) -> Option<Snowflake> {
+        let at = self.messages.partition_point(|message| message.id < id);
+        // Older than all there is: not here.
+        if at == 0 && self.messages.first().is_none_or(|first| first.id != id) {
+            return None;
+        }
+        let found = self.messages.get(at)?.id;
+        let end = at + 1 + after;
+        if end < self.messages.len() && self.messages[end..].iter().all(|message| message.send_state == SendState::Sent) {
+            self.messages.truncate(end);
+            self.detached = true;
+        }
+        Some(found)
+    }
+
     /// Caps the window by dropping the newest messages (the bottom), which
     /// detaches it from the present. Used when scrolling far back: older pages
     /// grow the top, so the distant ones to drop are the newest.
@@ -1830,6 +1857,18 @@ impl State {
         // the distant end to drop is the newest. This never fires on the first
         // page or after a jump (the window is small then).
         buffer.cap_newest();
+    }
+
+    /// Lets go of what opening these channels loaded.
+    pub fn unload(&mut self, channels: &[Snowflake]) {
+        for channel in channels {
+            if let Some(buffer) = self.messages.get_mut(channel) {
+                buffer.unload();
+                if buffer.messages.is_empty() {
+                    self.messages.remove(channel);
+                }
+            }
+        }
     }
 
     /// Replaces a channel's window with the page around an older message.

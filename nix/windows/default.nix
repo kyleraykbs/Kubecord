@@ -214,6 +214,9 @@ let
       ../gtk/popover-outline.patch
       ../gtk/share-styles.patch
       ./gtk/tooltip-at-once.patch
+      ./gtk/only-what-changed.patch
+      ./gtk/drag-where-the-pointer-is.patch
+      ./gtk/say-when-a-popup-jumps.patch
     ];
     nativeBuildInputs = [
       pkgs.meson

@@ -90,6 +90,17 @@ fn time_paints(clock: &gdk::FrameClock) {
         if let Some(steps) = paint_steps() {
             tracing::info!(steps, "steps of painting, on average and at most, in ms");
         }
+        if let Some([frames, preparing, sending, steps, uploads, drawn, all]) = draw_parts() {
+            let each = |all: u64| all as f32 / frames as f32;
+            tracing::info!(
+                preparing_ms = each(preparing) / 1000.0,
+                sending_ms = each(sending) / 1000.0,
+                steps = each(steps),
+                uploads = each(uploads),
+                of_the_window_percent = drawn as f32 / all.max(1) as f32 * 100.0,
+                "drawing a frame, on average"
+            );
+        }
         took.clear();
         since.set(Instant::now());
         every.set(Duration::from_secs(60));
@@ -129,6 +140,12 @@ fn paint_steps() -> Option<String> {
         .map(|(step, took)| format!("{step} {:.1} ({:.0})", took[0] as f64 / counted[0] as f64 / 1000.0, took[1] as f64 / 1000.0))
         .collect();
     Some(told.join(", "))
+}
+
+/// Frames, microseconds preparing and sending them, steps, uploads, and the
+/// pixels drawn of those there were (`only-what-changed.patch`).
+fn draw_parts() -> Option<[u64; 7]> {
+    counted(windows::core::s!("kubecord_take_draw_parts"))
 }
 
 /// Logs each time the window was resized for a while: how often it was

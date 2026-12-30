@@ -14,6 +14,10 @@ use crate::{Message, State};
 /// People kept, most recent first.
 const KEPT: usize = 5000;
 
+/// The start of 2015, when Discord began: a time before it is none (its
+/// status updates may say 0, which read "57 years ago").
+const EARLIEST: u64 = 1_420_070_400_000;
+
 /// Unix milliseconds by person.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct LastSeen {
@@ -27,6 +31,9 @@ impl LastSeen {
     }
 
     pub fn note(&mut self, user: Snowflake, at: u64) {
+        if at < EARLIEST {
+            return;
+        }
         let seen = self.seen.entry(user).or_default();
         if at > *seen {
             *seen = at;
@@ -63,7 +70,7 @@ impl State {
     pub(crate) fn presence_changes(&mut self, user: Snowflake, now: &str, at: Option<u64>) {
         let was_on = self.presences.get(&user).is_some_and(|presence| presence.status() != "offline");
         if was_on && now == "offline" {
-            self.last_seen.note(user, at.unwrap_or_else(crate::time::unix_millis_now));
+            self.last_seen.note(user, at.filter(|at| *at >= EARLIEST).unwrap_or_else(crate::time::unix_millis_now));
         }
     }
 
@@ -120,7 +127,7 @@ mod tests {
     use serde_json::json;
 
     fn presence(status: &str, at: u64) -> serde_json::Value {
-        json!({"user": {"id": "2"}, "status": status, "activities": [], "client_status": {}, "processed_at_timestamp": at})
+        json!({"user": {"id": "2"}, "status": status, "activities": [], "client_status": {}, "processed_at_timestamp": EARLIEST + at})
     }
 
     #[test]
@@ -134,7 +141,20 @@ mod tests {
         assert_eq!(seen(&store), None, "still there");
         store.apply("PRESENCE_UPDATE", &presence("offline", 3000));
         store.apply("PRESENCE_UPDATE", &presence("offline", 9000));
-        assert_eq!(seen(&store), Some(3000));
+        assert_eq!(seen(&store), Some(EARLIEST + 3000));
+    }
+
+    #[test]
+    fn a_time_of_zero_is_now() {
+        let store = Store::new();
+        let update = |status: &str| json!({"user": {"id": "2"}, "status": status, "activities": [], "client_status": {}, "processed_at_timestamp": 0});
+        store.apply("PRESENCE_UPDATE", &update("online"));
+        store.apply("PRESENCE_UPDATE", &update("offline"));
+        let seen = store.read(|state| state.last_seen(Snowflake(2))).unwrap();
+        assert!(crate::time::unix_millis_now() - seen < 60_000);
+        // One kept by an older version is not taken over.
+        store.write(|state| state.last_seen.note(Snowflake(3), 0));
+        assert_eq!(store.read(|state| state.last_seen(Snowflake(3))), None);
     }
 
     #[test]
@@ -153,8 +173,8 @@ mod tests {
         let store = Store::new();
         store.apply("RELATIONSHIP_ADD", &json!({"id": "2", "type": 1, "user": {"id": "2", "username": "ada"}}));
         store.apply("PRESENCE_UPDATE", &presence("dnd", 1000));
-        store.write(|state| state.note_online(7000));
-        assert_eq!(store.read(|state| state.last_seen.get(Snowflake(2))), Some(7000));
+        store.write(|state| state.note_online(EARLIEST + 7000));
+        assert_eq!(store.read(|state| state.last_seen.get(Snowflake(2))), Some(EARLIEST + 7000));
         assert!(store.write(|state| state.last_seen.take_changed()) && !store.write(|state| state.last_seen.take_changed()));
     }
 

@@ -1280,6 +1280,7 @@ impl Shared {
                 }
             }
             session.selected_channel = Some(id);
+            session.visit(id);
             if !already_open {
                 session.last_typing = None;
             }

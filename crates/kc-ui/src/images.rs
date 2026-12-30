@@ -53,6 +53,22 @@ impl<T: Clone> Kept<T> {
         Some(value.clone())
     }
 
+    /// Keeps only the last used, up to this total size.
+    pub(crate) fn trim(&mut self, most: usize) {
+        let mut newest: Vec<(u64, String)> = self.entries.iter().map(|(key, (_, _, used))| (*used, key.clone())).collect();
+        newest.sort_unstable_by(|a, b| b.cmp(a));
+        let mut size = 0;
+        for (_, key) in newest {
+            let one = self.entries.get(&key).map_or(0, |(_, size, _)| *size);
+            if size + one > most {
+                self.entries.remove(&key);
+                self.size -= one;
+            } else {
+                size += one;
+            }
+        }
+    }
+
     pub(crate) fn put(&mut self, key: &str, value: T, size: usize) {
         self.turn += 1;
         if let Some((_, old, _)) = self.entries.insert(key.to_owned(), (value, size, self.turn)) {
@@ -178,6 +194,11 @@ impl ImageCache {
     pub(crate) fn kept(&self) -> (usize, usize) {
         let memory = self.inner.memory.borrow();
         (memory.entries.len(), memory.size)
+    }
+
+    /// Lets go of the pictures used longest ago, down to a third.
+    pub(crate) fn trim(&self) {
+        self.inner.memory.borrow_mut().trim(MEMORY_BYTES / 3);
     }
 
     /// For demos: `url` is `texture`, without asking anyone.

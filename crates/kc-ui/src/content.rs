@@ -19,7 +19,6 @@ use kc_state::{Attachment, State};
 use crate::discord_emoji::Segment;
 use crate::fitted::Fitted;
 use crate::markdown::format_size;
-use crate::player::LoopingVideo;
 use crate::rich::{self, Piece};
 use crate::shell::AppState;
 use crate::widgets::{first_icon, hex_color, icon_button, label, max_width, open_uri, status_dot};
@@ -1559,7 +1558,8 @@ impl AppState {
                 if animated {
                     // Animate from the original GIF, exactly like the picker tiles
                     // (which do animate). A single-frame GIF shows as a still.
-                    app.images.set_animated_picture(&picture, &animate_url);
+                    let (images, url) = (app.images.clone(), animate_url.clone());
+                    app.load_near(&picture, move |picture| images.set_animated_picture(picture, &url));
                 } else if gif_video.is_some() {
                     // The still is only a placeholder: when the video (often
                     // cached) is quicker, the still must not cover it, which
@@ -1577,7 +1577,8 @@ impl AppState {
                     // to render a poster, so take the file's first frame.
                     local_video_poster(&picture, &still);
                 } else {
-                    app.images.set_picture(&picture, &still);
+                    let (images, url) = (app.images.clone(), still.clone());
+                    app.load_near(&picture, move |picture| images.set_picture(picture, &url));
                 }
                 if let Some(video_url) = &gif_video {
                     app.play_gif(&picture, video_url);
@@ -1777,16 +1778,7 @@ impl AppState {
                 let (Some(app), Some(picture)) = (app.upgrade(), picture.upgrade()) else {
                     return;
                 };
-                let shown = picture.downgrade();
-                let player = LoopingVideo::new(&path, move |paintable| {
-                    if let Some(picture) = shown.upgrade() {
-                        picture.set_paintable(Some(&paintable));
-                    }
-                });
-                match player {
-                    Some(player) => app.register_player(picture.upcast_ref(), player),
-                    None => tracing::debug!("gif playback unavailable; showing the still"),
-                }
+                app.register_gif(&picture, path);
             });
         });
     }

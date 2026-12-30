@@ -2,7 +2,7 @@
 //! providers such as Tenor and Klipy serve as short MP4s): muted, looping,
 //! and running only while visible in a focused window.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::path::Path;
 use std::rc::{Rc, Weak};
 
@@ -130,6 +130,89 @@ impl Drop for LoopingVideo {
     }
 }
 
+/// How far from the view a GIF is loaded, and let go again, in heights of the
+/// view.
+const LOAD_AWAY: f32 = 0.5;
+const UNLOAD_AWAY: f32 = 1.5;
+/// How many are loaded at most, those nearest the view. Each takes about 10 MB
+/// and several threads, playing or not.
+const MOST_LOADED: usize = 16;
+
+/// A GIF that is a video, in a picture. Its video is there only near the view;
+/// farther away the picture has the still again.
+pub(crate) struct GifVideo {
+    picture: glib::WeakRef<gtk::Picture>,
+    path: std::path::PathBuf,
+    still: RefCell<Option<gdk::Paintable>>,
+    video: RefCell<Option<Rc<LoopingVideo>>>,
+}
+
+impl GifVideo {
+    pub(crate) fn is_loaded(&self) -> bool {
+        self.video.borrow().is_some()
+    }
+
+    fn load(self: &Rc<Self>, app: &Rc<AppState>) {
+        let weak = Rc::downgrade(self);
+        let video = LoopingVideo::new(&self.path, move |paintable| {
+            if let Some(gif) = weak.upgrade()
+                && let Some(picture) = gif.picture.upgrade()
+            {
+                gif.still.replace(picture.paintable());
+                picture.set_paintable(Some(&paintable));
+            }
+        });
+        if video.is_none() {
+            // It will not play the next time either.
+            tracing::debug!("gif playback unavailable; showing the still");
+            app.players.borrow_mut().retain(|gif| !std::ptr::eq(gif.as_ptr(), Rc::as_ptr(self)));
+        }
+        self.video.replace(video);
+    }
+
+    fn unload(&self) {
+        let Some(video) = self.video.take() else { return };
+        if let Some(still) = self.still.take()
+            && let Some(picture) = self.picture.upgrade()
+        {
+            picture.set_paintable(Some(&still));
+        }
+        drop(video);
+    }
+}
+
+/// The same for a picture in a message: far from the view it shows nothing
+/// (its place keeps its size), and it is loaded again on the way back.
+const LOAD_PICTURE_AWAY: f32 = 1.5;
+const UNLOAD_PICTURE_AWAY: f32 = 3.0;
+/// How often those are looked at, and how many are loaded again each time.
+const LOOK_EVERY: std::time::Duration = std::time::Duration::from_millis(100);
+const PICTURES_AT_ONCE: usize = 4;
+
+pub(crate) struct FarPicture {
+    picture: glib::WeakRef<gtk::Picture>,
+    load: Box<dyn Fn(&gtk::Picture)>,
+    gone: Cell<bool>,
+}
+
+/// How far `widget` is from the view of the scrolled window it is in, in
+/// heights of that view: 0 when some of it shows, `None` when it is not up.
+fn screens_away(widget: &gtk::Widget) -> Option<f32> {
+    if !widget.is_mapped() {
+        return None;
+    }
+    let Some(scroller) = widget.ancestor(gtk::ScrolledWindow::static_type()) else {
+        return Some(0.0);
+    };
+    let bounds = widget.compute_bounds(&scroller)?;
+    let away = |start: f32, length: f32, view: f32| (start - view).max(-(start + length)).max(0.0) / view.max(1.0);
+    let across = away(bounds.x(), bounds.width(), scroller.width() as f32);
+    let down = away(bounds.y(), bounds.height(), scroller.height() as f32);
+    let most = across.max(down);
+    // Just touching the edge is not showing.
+    Some(if most == 0.0 && !on_screen(widget) { f32::EPSILON } else { most })
+}
+
 /// Whether `widget` intersects the viewport of the scrolled window it is in.
 /// Widgets outside any scrolled window count as visible while mapped.
 pub(crate) fn on_screen(widget: &gtk::Widget) -> bool {
@@ -149,22 +232,78 @@ pub(crate) fn on_screen(widget: &gtk::Widget) -> bool {
 }
 
 impl AppState {
-    /// Starts managing a player shown in `widget`. The widget keeps the
-    /// player alive; when the widget is gone, so is the pipeline.
-    pub(crate) fn register_player(self: &Rc<Self>, widget: &gtk::Widget, player: Rc<LoopingVideo>) {
-        self.players
-            .borrow_mut()
-            .push((widget.downgrade(), Rc::downgrade(&player)));
-        // The handler owns the strong reference for the widget's lifetime.
-        widget.connect_unrealize(move |_| {
-            let _ = &player;
+    /// Plays the video at `path` in `picture` while that is on screen. It is
+    /// loaded only near there (see [`GifVideo`]).
+    pub(crate) fn register_gif(self: &Rc<Self>, picture: &gtk::Picture, path: std::path::PathBuf) {
+        let gif = Rc::new(GifVideo {
+            picture: picture.downgrade(),
+            path,
+            still: RefCell::default(),
+            video: RefCell::default(),
         });
+        self.players.borrow_mut().push(Rc::downgrade(&gif));
+        // The picture owns it: gone with it.
+        picture.connect_unrealize(move |_| gif.unload());
         let app = Rc::downgrade(self);
-        widget.connect_map(move |_| queue_update(&app));
+        picture.connect_map(move |_| queue_update(&app));
         let app = Rc::downgrade(self);
-        widget.connect_unmap(move |_| queue_update(&app));
-        self.watch_scroller(widget);
+        picture.connect_unmap(move |_| queue_update(&app));
+        self.watch_scroller(picture.upcast_ref());
         self.queue_players_update();
+    }
+
+    /// Fills `picture` with `load`, now and whenever it comes near the view
+    /// again after it was let go of.
+    pub(crate) fn load_near(self: &Rc<Self>, picture: &gtk::Picture, load: impl Fn(&gtk::Picture) + 'static) {
+        load(picture);
+        let far = Rc::new(FarPicture { picture: picture.downgrade(), load: Box::new(load), gone: Cell::new(false) });
+        self.far_pictures.borrow_mut().push(Rc::downgrade(&far));
+        let app = Rc::downgrade(self);
+        picture.connect_map(move |picture| {
+            if let Some(app) = app.upgrade() {
+                app.watch_scroller(picture.upcast_ref());
+            }
+        });
+        // The picture owns it: gone with it.
+        picture.connect_destroy(move |_| {
+            let _ = &far;
+        });
+    }
+
+    fn update_pictures(self: &Rc<Self>) {
+        if self.far_pictures.borrow().is_empty() || self.pictures_looked_at.replace(true) {
+            return;
+        }
+        let app = Rc::downgrade(self);
+        glib::timeout_add_local_once(LOOK_EVERY, move || {
+            let Some(app) = app.upgrade() else { return };
+            app.pictures_looked_at.set(false);
+            let mut back = Vec::new();
+            app.far_pictures.borrow_mut().retain(|far| {
+                let Some(far) = far.upgrade() else { return false };
+                let Some(picture) = far.picture.upgrade() else { return false };
+                // Not up (another page shows): as it is.
+                let Some(away) = screens_away(picture.upcast_ref()) else { return true };
+                if far.gone.get() {
+                    if away <= LOAD_PICTURE_AWAY {
+                        back.push((away, far, picture));
+                    }
+                } else if away > UNLOAD_PICTURE_AWAY && picture.paintable().is_some() {
+                    far.gone.set(true);
+                    crate::animation::let_go(&picture);
+                    picture.set_paintable(gdk::Paintable::NONE);
+                }
+                true
+            });
+            back.sort_by(|a, b| a.0.total_cmp(&b.0));
+            if back.len() > PICTURES_AT_ONCE {
+                app.queue_players_update();
+            }
+            for (_, far, picture) in back.into_iter().take(PICTURES_AT_ONCE) {
+                far.gone.set(false);
+                (far.load)(&picture);
+            }
+        });
     }
 
     /// Re-checks which players are on screen whenever the scrolled window
@@ -195,17 +334,42 @@ impl AppState {
         queue_update(&Rc::downgrade(self));
     }
 
-    fn update_players(&self) {
+    fn update_players(self: &Rc<Self>) {
         // Unfocused windows pause looping videos too, unless the setting keeps
         // GIF-style media running.
         let active = crate::animation::app_focused() || crate::animation::animate_unfocused();
-        self.players.borrow_mut().retain(|(widget, player)| {
-            let (Some(widget), Some(player)) = (widget.upgrade(), player.upgrade()) else {
-                return false;
-            };
-            player.set_playing(active && on_screen(&widget));
+        self.update_pictures();
+        let mut gifs: Vec<(f32, Rc<GifVideo>)> = Vec::new();
+        self.players.borrow_mut().retain(|gif| {
+            let Some(gif) = gif.upgrade() else { return false };
+            let Some(picture) = gif.picture.upgrade() else { return false };
+            gifs.push((screens_away(picture.upcast_ref()).unwrap_or(f32::MAX), gif));
             true
         });
+        gifs.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let (mut room, mut started) = (MOST_LOADED, false);
+        for (away, gif) in &gifs {
+            let loaded = gif.video.borrow().is_some();
+            // Loaded a little before it is seen, and kept a little longer, so
+            // scrolling to and fro does not load it over and over.
+            if room == 0 || *away > if loaded { UNLOAD_AWAY } else { LOAD_AWAY } {
+                gif.unload();
+                continue;
+            }
+            room -= 1;
+            if !loaded {
+                // One a frame.
+                if started {
+                    self.queue_players_update();
+                    break;
+                }
+                gif.load(self);
+                started = true;
+            }
+            if let Some(video) = &*gif.video.borrow() {
+                video.set_playing(active && *away <= 0.0);
+            }
+        }
     }
 }
 

@@ -2,6 +2,9 @@
 //   drag.exe <part of its title> <pixels below its top>...
 // Each time it goes one way and then back. Prints "ok" or "FAULT" for each
 // and exits 1 when the window did not come along or changed its size.
+//   drag.exe <part of its title> inside <x> <y> <y to>
+// drags what is there down inside the window (in pixels of the screen),
+// slowly, and lets go where it began.
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -39,6 +42,25 @@ int main(int count, char **args) {
         return 1;
     }
     Sleep(3500);
+    if (!strcmp(args[2], "inside") && count == 6) {
+        POINT at = {atoi(args[3]), atoi(args[4])};
+        int down = atoi(args[5]) - at.y;
+        ClientToScreen(found, &at);
+        mouse(MOUSEEVENTF_MOVE, at.x, at.y);
+        Sleep(300);
+        mouse(MOUSEEVENTF_LEFTDOWN, at.x, at.y);
+        Sleep(100);
+        for (int step = 1; step <= 300; step++) {
+            mouse(MOUSEEVENTF_MOVE, at.x, at.y + down * step / 300);
+            Sleep(20);
+        }
+        Sleep(1000);
+        mouse(MOUSEEVENTF_MOVE, at.x, at.y);
+        Sleep(500);
+        mouse(MOUSEEVENTF_LEFTUP, at.x, at.y);
+        Sleep(500);
+        return 0;
+    }
     for (int i = 2; i < count; i++)
         for (int back = 0; back < 2; back++) {
             RECT before, after;

@@ -2485,3 +2485,25 @@ time tries again, or measures how long it really took.
 
 - `text_viewer.rs` (dialog, demo `text-viewer`) and `text_pieces.rs` (which files, decoding, colouring, Markdown by `pulldown-cmark`): a worker sends styled pieces over a bounded channel, the window puts in 3 ms of them a frame. Lines over 2,000 bytes are broken for GTK's sake; Copy gives the file whole. Pictures in Markdown are links: loading them would tell their host who reads it.
 - The blue bar is for what arrived out of sight only (`note_arrival`: `GtkWindow:suspended`), or was unread when the channel was opened. In view, focused or not, scrolled up or not, nothing is announced. Marking read has not changed (focused and at the bottom).
+
+## A tester's log: slower and larger with every channel (2026-12-29)
+
+- One session on Windows went from 400 MB to 1.5 GB and from 8 to 51 ms a frame. Kubecord is to stay under 800 MB in all, and to use less again when left alone.
+- `Session::visit` / `unload_channels`: loaded are the open channel and the five left last, each for ten minutes at most; `AppState::free_unused` looks every half minute and, over 650 MB resident, keeps only the open one, trims the pictures and gives memory back (`malloc_trim`, `HeapOptimizeResources`). Not in the call, not while loading; unsent messages stay. "Unload Distant Messages" is only about one channel's window.
+- Of a channel unloaded only the place is kept (`ChatView::places`, message and offset, never written down). Back in it, 30 messages around that one are asked for, as for a jump. Demo `left-places` checks itself.
+- A GIF that is a video takes about 10 MB and several threads loaded, playing or not, and every row of the open channel had one. `player.rs` loads those within half a view of the screen, one a frame, 16 at most, and lets go past one and a half. Demo `wander` with `KUBECORD_WANDER=<an MP4>` (645 MB before, 428 after); `GSK_DEBUG=full-redraw` for whole frames.
+- Pictures and `.gif` files of messages go too, three views away, and load again (from the disk) at one and a half: `AppState::load_near`. A video played stays until its channel is left, so as not to lose its place.
+- `hold_scroll_through_resize` undid a scroll made in its 30 frames.
+- A video ended with "Internal data stream error" from `souphttpsrc` and no other message: it had used up its three tries at once. Now twelve, spread over about a minute. The log's "graphics card's decoder failed" was wrong about the cause.
+
+## Windows: whole frames, drags, popups (2026-12-29)
+
+- `only-what-changed.patch`: `draw-on-the-card.patch` had every frame draw the whole window (a 4K one). Frames are now drawn into a picture of our own and copied to the window. `KUBECORD_WHOLE_FRAMES=1` for the old way. The log's "drawing a frame, on average" tells how much of the window that is. `clip` is gone once the frame is recorded: count before.
+- `drag-where-the-pointer-is.patch`: a tester with screens at 150, 100 and 300 % saw drops marked far above the pointer. The pointer is asked for (`GetCursorPos`). Wine never tells the source which window the drag is over, so GTK did not know its own drags there; now it does. `scripts/windows/drag.c … inside` with the demo `rail-drag`; not reproduced with one screen.
+- `say-when-a-popup-jumps.patch`: popups were seen elsewhere for a frame. Not reproduced; nothing but us places them now, and the log tells of a jump. `KUBECORD_POPUP_TRACE=1`.
+- `RichText` asked for its height again and again when its parent measured it for one width and gave it another ("layout continuously requested"); now once.
+
+## Avatars at full size, last seen (2026-12-29)
+
+- A click on the avatar in a profile opens it in the media viewer (`Profile::view_avatar`, `cdn::full_size`); the profile is back when that closes, without asking anew. Demo `profile-avatar`.
+- "Last seen 57 years ago": Discord sends `processed_at_timestamp: 0`. Times before Discord began count as now, and saved ones are dropped.

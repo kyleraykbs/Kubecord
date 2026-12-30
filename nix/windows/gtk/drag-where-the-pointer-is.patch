@@ -1,0 +1,102 @@
+Where something dragged would land was marked far above the pointer on a
+computer with screens at 150, 100 and 300 %. The place of a drag goes through
+a thread of its own and Windows' OLE; the pointer itself is asked
+instead, which is where the card is shown.
+
+diff --git a/gdk/win32/gdkdrag-win32.c b/gdk/win32/gdkdrag-win32.c
+index ee1b0f1..70213d2 100644
+--- a/gdk/win32/gdkdrag-win32.c
++++ b/gdk/win32/gdkdrag-win32.c
+@@ -858,6 +858,14 @@ gdk_win32_find_drag_for_dest_surface (GdkSurface *surface)
+     if (ddd->src_context->dest_window_handle == GDK_SURFACE_HWND (surface))
+       return GDK_DRAG (drag_win32);
+ 
++  /* The window it is over was not told of (Wine never does): with a drag of
++   * ours under way, nobody else can drag anything here.
++   */
++  g_hash_table_iter_init (&iter, clipdrop->active_source_drags);
++  while (g_hash_table_iter_next (&iter, (gpointer *) &drag_win32, (gpointer *) &ddd))
++    if (drag_win32->grab_seat != NULL)
++      return GDK_DRAG (drag_win32);
++
+   return NULL;
+ }
+ 
+diff --git a/gdk/win32/gdkdrop-win32.c b/gdk/win32/gdkdrop-win32.c
+index 9da4dd8..b2b3178 100644
+--- a/gdk/win32/gdkdrop-win32.c
++++ b/gdk/win32/gdkdrop-win32.c
+@@ -81,6 +81,7 @@ struct _GdkWin32Drop
+   double           scale;          /* Temporarily caches the HiDPI scale */
+   int              last_x;         /* Coordinates from last event, in GDK space */
+   int              last_y;
++  gboolean         place_was_off;
+   DWORD            last_key_state; /* Key state from last event */
+ 
+   /* Just like GdkDrop->formats, but an array, and with format IDs
+@@ -438,6 +439,32 @@ unscaled_screen_to_client (GdkSurface* surface,
+   *client_y = screen_y - client_origin.y;
+ }
+ 
++/* Where the pointer is: the place that comes with a drag went through the
++ * drag's own thread, and was far off on a computer whose screens have
++ * different scales. Says so once a drag, for the log.
++ */
++static void
++ask_for_the_pointer (GdkDrop *drop,
++                     POINTL  *pt)
++{
++  GdkWin32Drop *drop_win32 = GDK_WIN32_DROP (drop);
++  POINT at;
++
++  if (!GetCursorPos (&at))
++    return;
++
++  if (!drop_win32->place_was_off &&
++      ABS (at.x - pt->x) + ABS (at.y - pt->y) > 40)
++    {
++      drop_win32->place_was_off = TRUE;
++      g_message ("A drag was said to be at %ld,%ld with the pointer at %ld,%ld, scale %g",
++                 pt->x, pt->y, at.x, at.y, drop_win32->scale);
++    }
++
++  pt->x = at.x;
++  pt->y = at.y;
++}
++
+ /* The pdwEffect here initially points
+  * to a DWORD that contains the value of dwOKEffects argument in DoDragDrop,
+  * i.e. the drag action that the drag source deems acceptable.
+@@ -504,6 +531,7 @@ idroptarget_dragenter (LPDROPTARGET This,
+                                               grfKeyState);
+ 
+   set_data_object (&ctx->data_object, pDataObj);
++  ask_for_the_pointer (drop, &pt);
+   pt_x = pt.x / drop_win32->scale;
+   pt_y = pt.y / drop_win32->scale;
+ 
+@@ -544,11 +572,14 @@ idroptarget_dragover (LPDROPTARGET This,
+ {
+   drop_target_context *ctx = (drop_target_context *) This;
+   GdkWin32Drop *drop_win32 = GDK_WIN32_DROP (ctx->drop);
+-  int pt_x = pt.x / drop_win32->scale;
+-  int pt_y = pt.y / drop_win32->scale;
++  int pt_x, pt_y;
+   GdkDragAction source_actions;
+   GdkDragAction dest_actions;
+ 
++  ask_for_the_pointer (ctx->drop, &pt);
++  pt_x = pt.x / drop_win32->scale;
++  pt_y = pt.y / drop_win32->scale;
++
+   source_actions = actions_for_drop_effects (*pdwEffect_and_dwOKEffects);
+ 
+   GDK_NOTE (DND, g_print ("idroptarget_dragover %p @ %d : %d"
+@@ -637,6 +668,7 @@ idroptarget_drop (LPDROPTARGET This,
+ 
+   drop_win32->drop_finished = FALSE;
+ 
++  ask_for_the_pointer (ctx->drop, &pt);
+   unscaled_screen_to_client (ctx->surface, pt.x, pt.y, &x, &y);
+   x /= drop_win32->scale;
+   y /= drop_win32->scale;

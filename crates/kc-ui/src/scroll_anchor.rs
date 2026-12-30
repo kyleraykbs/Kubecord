@@ -160,6 +160,13 @@ impl Keeper {
         self.anchor.as_ref().filter(|anchor| anchor.row.upgrade().is_some())
     }
 
+    /// Holds `row`, laid out now, with its top `offset` below the view's.
+    pub(crate) fn hold_row(&mut self, row: &gtk::ListBoxRow, offset: f64, value: f64) {
+        self.anchor = Some(Anchor { row: row.downgrade(), offset });
+        self.at = value;
+        self.stale = false;
+    }
+
     /// Forgets the anchor (a different list is shown).
     pub(crate) fn clear(&mut self) {
         *self = Self::default();

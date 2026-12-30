@@ -395,6 +395,34 @@ impl AppState {
         slot.add_controller(drop);
     }
 
+    /// Development aid (`rail-drag`): what a drag marks, against where the
+    /// pointer is as the system says.
+    pub(crate) fn say_rail_marks(&self) {
+        let window = self.window.upcast_ref::<gtk::Widget>();
+        let place = |widget: &gtk::Widget| widget.compute_bounds(window).map(|bounds| (f64::from(bounds.y()), f64::from(bounds.y() + bounds.height())));
+        let all = crate::rail::descendants(window);
+        let Some(surface) = self.window.surface() else { return };
+        let Some(pointer) = surface.display().default_seat().and_then(|seat| seat.pointer()) else { return };
+        let Some((x, y, _)) = surface.device_position(&pointer) else { return };
+        let (off_x, off_y) = self.window.surface_transform();
+        let (x, y) = (x - off_x, y - off_y);
+        if !all.iter().any(|widget| widget.has_css_class("kc-dragging")) {
+            let first = all.iter().find(|widget| widget.has_css_class("kc-rail-slot")).and_then(place);
+            eprintln!("rail-drag: nothing dragged, the pointer at {x:.0},{y:.0}, the first server at {first:?}");
+            return;
+        }
+        let marked = |widget: &&gtk::Widget| ["kc-drop-above", "kc-drop-into", "kc-drop-below"].iter().any(|class| widget.has_css_class(class));
+        if !all.iter().any(|widget| marked(&widget)) {
+            eprintln!("rail-drag: dragged, nothing marked, the pointer at {x:.0},{y:.0}");
+        }
+        for slot in all.iter().filter(|widget| widget.has_css_class("kc-rail-slot")) {
+            let Some(mark) = ["kc-drop-above", "kc-drop-into", "kc-drop-below"].into_iter().find(|class| slot.has_css_class(class)) else { continue };
+            let Some((top, bottom)) = place(slot) else { continue };
+            let right = y >= top - 6.0 && y <= bottom + 6.0;
+            eprintln!("rail-drag: {}{mark} at {top:.0}..{bottom:.0}, the pointer at {x:.0},{y:.0}", if right { "" } else { "FAULT " });
+        }
+    }
+
     /// Shows `folders` as the rail at once and saves it to Discord shortly
     /// after (a burst of drags or pins is one save).
     pub(crate) fn save_guild_folders(self: &Rc<Self>, folders: Vec<GuildFolder>) {

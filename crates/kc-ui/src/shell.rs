@@ -14,7 +14,6 @@ use kc_core::{AccountStore, Snowflake};
 
 use crate::chat::ChatView;
 use crate::images::ImageCache;
-use crate::player::LoopingVideo;
 use crate::session::{AccountId, Command, Session, UiEvent};
 use crate::settings::{CapturePreferences, SIDEBAR_MAX, SIDEBAR_MIN};
 use crate::widgets::{first_icon, icon_available, icon_button, toggle_icon_button};
@@ -276,7 +275,10 @@ pub(crate) struct AppState {
     /// change instead of recreating one per server.
     pub(crate) rail_pieces: RefCell<HashMap<crate::rail::Piece, (u64, gtk::Widget)>>,
     /// Inline GIF players and the widgets showing them.
-    pub players: RefCell<Vec<(glib::WeakRef<gtk::Widget>, std::rc::Weak<LoopingVideo>)>>,
+    pub players: RefCell<Vec<std::rc::Weak<crate::player::GifVideo>>>,
+    /// Pictures of messages, let go of far from the view.
+    pub far_pictures: RefCell<Vec<std::rc::Weak<crate::player::FarPicture>>>,
+    pub pictures_looked_at: Cell<bool>,
     pub players_update_queued: Cell<bool>,
 }
 
@@ -1195,6 +1197,8 @@ impl AppState {
             dm_rows: RefCell::default(),
             rail_pieces: RefCell::default(),
             players: RefCell::new(Vec::new()),
+            far_pictures: RefCell::default(),
+            pictures_looked_at: Cell::new(false),
             players_update_queued: Cell::new(false),
         })
     }

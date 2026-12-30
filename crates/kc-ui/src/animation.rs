@@ -61,6 +61,18 @@ fn refresh_all() {
     }
 }
 
+/// Lets go of the animation in `picture`: it is far from the view, and gets
+/// a new one when it is loaded again.
+pub(crate) fn let_go(picture: &gtk::Picture) {
+    let players: Vec<_> = PLAYERS.with_borrow(|players| players.iter().filter_map(Weak::upgrade).collect());
+    for player in players {
+        if player.picture.upgrade().as_ref() == Some(picture) {
+            player.stop();
+            player.iter.take();
+        }
+    }
+}
+
 /// Whether any of the app's windows has the focus (the image viewer and the
 /// other pop-out windows count: a GIF opened in the viewer plays there).
 pub(crate) fn app_focused() -> bool {
@@ -206,7 +218,8 @@ fn frame_delay(iter: &PixbufAnimationIter) -> Duration {
 /// (see [`attach`](Self::attach)).
 pub(crate) struct GifPlayer {
     picture: glib::WeakRef<gtk::Picture>,
-    iter: PixbufAnimationIter,
+    /// `None` once let go of ([`let_go`]).
+    iter: RefCell<Option<PixbufAnimationIter>>,
     /// Virtual clock, advanced by each frame's delay. Using a fixed epoch
     /// start keeps playback independent of the wall clock (and testable).
     clock: Cell<SystemTime>,
@@ -234,7 +247,7 @@ impl GifPlayer {
         }
         let player = Rc::new(Self {
             picture: picture.downgrade(),
-            iter,
+            iter: RefCell::new(Some(iter)),
             clock: Cell::new(start),
             source: RefCell::new(None),
             running: Cell::new(false),
@@ -289,7 +302,7 @@ impl GifPlayer {
     }
 
     fn start(self: &Rc<Self>) {
-        if self.running.replace(true) {
+        if self.iter.borrow().is_none() || self.running.replace(true) {
             return;
         }
         tracing::debug!("gif player started");
@@ -306,7 +319,7 @@ impl GifPlayer {
     }
 
     fn schedule_next(self: &Rc<Self>) {
-        let delay = frame_delay(&self.iter);
+        let Some(delay) = self.iter.borrow().as_ref().map(frame_delay) else { return };
         let weak = Rc::downgrade(self);
         let source = glib::timeout_add_local_once(delay, move || {
             if let Some(player) = weak.upgrade() {
@@ -327,10 +340,11 @@ impl GifPlayer {
         // Advance the virtual clock past this frame and move the iterator to
         // whatever should now be shown (it wraps on its own for a looping
         // GIF). Repaint only when the displayed frame actually changed.
-        let next = self.clock.get() + frame_delay(&self.iter) + Duration::from_millis(1);
+        let Some(iter) = self.iter.borrow().clone() else { return };
+        let next = self.clock.get() + frame_delay(&iter) + Duration::from_millis(1);
         self.clock.set(next);
-        if self.iter.advance(next)
-            && let Some(texture) = pixbuf_texture(&self.iter.pixbuf())
+        if iter.advance(next)
+            && let Some(texture) = pixbuf_texture(&iter.pixbuf())
         {
             picture.set_paintable(Some(&texture));
         }

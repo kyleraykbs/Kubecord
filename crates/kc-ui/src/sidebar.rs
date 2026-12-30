@@ -1793,13 +1793,16 @@ impl AppState {
     }
 
     /// Asks for the newest messages of a channel not opened before.
-    fn fetch_first_page(self: &Rc<Self>, channel: Snowflake) {
+    pub(crate) fn fetch_first_page(self: &Rc<Self>, channel: Snowflake) {
         let Some((account, http, store)) = self.active() else { return };
         self.with_session_mut(|session| {
             let history = session.history.entry(channel).or_default();
             history.loading = true;
             history.failed = false;
         });
+        if let Some(message) = self.left_at(channel) {
+            return self.fetch_place(channel, message);
+        }
         let limit = crate::chat::initial_page(self.window.height());
         let _ = self.cmd_tx.try_send(Command::FetchHistory { account, http, store, channel, limit });
     }
@@ -1843,6 +1846,7 @@ impl AppState {
             .with_session_mut(|session| {
                 let already_selected = session.selected_channel == Some(channel.id);
                 session.selected_channel = Some(channel.id);
+                session.visit(channel.id);
                 if !already_selected {
                     session.last_typing = None;
                     session.reply_to = None;

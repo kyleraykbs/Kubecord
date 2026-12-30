@@ -57,6 +57,9 @@ pub(crate) struct Hover {
 const TOOLBAR_GRACE: std::time::Duration = std::time::Duration::from_millis(150);
 
 /// The rows currently in the message list, oldest first.
+/// How many messages stay loaded below the place a channel is opened at.
+const ROWS_BELOW_PLACE: usize = 20;
+
 #[derive(Default)]
 pub(crate) struct ChatView {
     pub channel: Option<Snowflake>,
@@ -100,6 +103,12 @@ pub(crate) struct ChatView {
     /// (images, embeds, wrapped text) and older messages load above it, or
     /// until the user scrolls. By id: its row can be rebuilt meanwhile.
     pin: Option<(Snowflake, std::time::Instant)>,
+    /// Where each channel was left scrolled up: the message at the top of
+    /// the view, and how far below its top. Only while Kubecord runs. It is
+    /// all that is kept of a channel unloaded (`Session::visit`).
+    places: std::collections::HashMap<Snowflake, (Snowflake, f64)>,
+    /// The place to go back to once its row is laid out.
+    back_to: Option<(Snowflake, f64)>,
     /// The message jumped to and when its highlight began; a row rebuilt for
     /// it meanwhile takes the highlight up where it was.
     flash: Option<(Snowflake, std::time::Instant)>,
@@ -674,11 +683,19 @@ impl AppState {
             })
             .flatten();
         let left = std::cell::Cell::new(FRAMES);
+        let list = self.chat.borrow().list_epoch;
         let app = Rc::downgrade(self);
         self.messages_scroll.add_tick_callback(move |_, _| {
             let Some(app) = app.upgrade() else {
                 return glib::ControlFlow::Break;
             };
+            // Scrolled up meanwhile, or another channel: not to be undone.
+            {
+                let chat = app.chat.borrow();
+                if chat.list_epoch != list || (at_bottom && !chat.at_bottom) {
+                    return glib::ControlFlow::Break;
+                }
+            }
             let adjustment = app.messages_scroll.vadjustment();
             match &anchor {
                 Some((row, offset)) => {
@@ -724,6 +741,7 @@ impl AppState {
             if let Some((account, ..)) = self.active() {
                 crate::logger::set_viewed(account, None);
             }
+            self.note_place();
             self.chat.borrow_mut().channel = None;
             if dm_mode {
                 crate::stalls::step("friends page", || self.content_stack.set_visible_child_name("friends"));
@@ -744,6 +762,7 @@ impl AppState {
         // above its chat.
         match self.call_layout(channel_id) {
             crate::voice::CallLayout::Only => {
+                self.note_place();
                 self.chat.borrow_mut().channel = None;
                 self.render_voice_view(channel_id);
                 return;
@@ -797,7 +816,48 @@ impl AppState {
         self.message_stack.set_visible_child_name("messages");
     }
 
+    /// For demos: at the newest message, as if it had been scrolled there.
+    pub(crate) fn jump_to_end_for_test(self: &Rc<Self>) {
+        {
+            let mut chat = self.chat.borrow_mut();
+            if let Some(channel) = chat.channel {
+                chat.places.remove(&channel);
+            }
+        }
+        self.scroll_to_bottom();
+    }
+
+    /// Remembers where the channel shown is scrolled to, before it is left.
+    fn note_place(&self) {
+        let mut chat = self.chat.borrow_mut();
+        let Some(channel) = chat.channel else { return };
+        // Left again before it was back there: that still stands.
+        if chat.back_to.is_some() || chat.rows.is_empty() {
+            return;
+        }
+        let place = {
+            let keeper = chat.keeper.borrow();
+            keeper.anchor().and_then(|anchor| {
+                let row = anchor.row.upgrade()?;
+                let entry = chat.rows.iter().find(|entry| entry.row == row)?;
+                Some((entry.id, anchor.offset))
+            })
+        };
+        match place.filter(|_| !chat.at_bottom) {
+            Some(place) => chat.places.insert(channel, place),
+            None => chat.places.remove(&channel),
+        };
+    }
+
+    /// The message a channel was left at, if it was scrolled up.
+    pub(crate) fn left_at(&self, channel: Snowflake) -> Option<Snowflake> {
+        self.chat.borrow().places.get(&channel).map(|(message, _)| *message)
+    }
+
     fn rebuild_messages(self: &Rc<Self>, channel_id: Snowflake) {
+        if self.chat.borrow().channel != Some(channel_id) {
+            self.note_place();
+        }
         self.share_channel_changed(channel_id);
         crate::autoscroll::stop();
         crate::smooth_scroll::stop(&self.messages_scroll);
@@ -826,10 +886,16 @@ impl AppState {
             chat.list_epoch += 1;
             chat.keeper.borrow_mut().clear();
             chat.at_bottom = true;
+            chat.back_to = None;
         }
         let Some((_, _, store)) = self.active() else {
             return;
         };
+        let place = self.chat.borrow().places.get(&channel_id).copied().and_then(|(message, offset)| {
+            // What is far below goes, rather than all of it being built now.
+            let found = store.write(|state| state.messages.get_mut(&channel_id)?.end_near(message, ROWS_BELOW_PLACE));
+            Some((found?, offset))
+        });
         let (loading, failed) = self
             .with_session(|session| {
                 session
@@ -887,6 +953,12 @@ impl AppState {
         self.chat.borrow_mut().rows = entries;
         self.set_history_loading(loading);
         self.scroll_to_bottom();
+        if let Some((message, _)) = place {
+            self.build_down_to(message);
+            let mut chat = self.chat.borrow_mut();
+            chat.at_bottom = false;
+            chat.back_to = place;
+        }
         self.update_present();
         self.sync_new_bar();
         if unbuilt {
@@ -1015,7 +1087,12 @@ impl AppState {
         // sent, say) are kept and merge with the page fetched below. The rows
         // on screen stay until that page is in.
         store.write(|state| state.messages.remove(&channel_id));
-        self.chat.borrow_mut().channel = None;
+        {
+            let mut chat = self.chat.borrow_mut();
+            chat.channel = None;
+            chat.back_to = None;
+            chat.places.remove(&channel_id);
+        }
         self.with_session_mut(|session| {
             session.history.insert(channel_id, Default::default());
         });
@@ -1351,8 +1428,17 @@ impl AppState {
     fn settle_scroll_after_layout(&self) {
         use crate::scroll_anchor::{hold, settle};
         let (how, keeper) = {
-            let chat = self.chat.borrow();
+            let mut chat = self.chat.borrow_mut();
             let pinned = chat.pin.is_some_and(|(_, until)| std::time::Instant::now() < until);
+            let back = chat.back_to.and_then(|(id, offset)| {
+                let row = chat.rows.iter().find(|entry| entry.id == id)?.row.clone();
+                (row.is_mapped() && row.height() > 1).then_some((row, offset))
+            });
+            if let Some((row, offset)) = back {
+                chat.keeper.borrow_mut().hold_row(&row, offset, self.messages_scroll.vadjustment().value());
+                chat.back_to = None;
+                chat.at_bottom = false;
+            }
             let anchored = chat.keeper.borrow().anchor().is_some();
             (hold(pinned, chat.at_bottom && !self.gliding_up(), anchored), chat.keeper.clone())
         };
@@ -1820,6 +1906,7 @@ impl AppState {
         let now = std::time::Instant::now();
         let near_top = {
             let mut chat = self.chat.borrow_mut();
+            chat.back_to = None;
             chat.at_bottom = false;
             // Held in the middle while the rows around it settle.
             chat.pin = Some((message_id, now + PIN_TIME));
@@ -3577,6 +3664,25 @@ impl AppState {
             self.chat.borrow_mut().pending_jump = None;
             self.jump_or_fetch(channel, message);
         }
+    }
+
+    /// Asks for the messages around where a channel was left, as for a jump.
+    /// Without them, the newest are asked for.
+    pub(crate) fn fetch_place(self: &Rc<Self>, channel_id: Snowflake, message_id: Snowflake) {
+        let Some((_, http, store)) = self.active() else { return };
+        self.spawn(
+            async move { http.messages_around(channel_id, 30, message_id).await },
+            move |app, result| match result {
+                Ok(messages) if !messages.is_empty() => {
+                    store.write(|state| state.load_around(channel_id, messages));
+                    app.history_loaded(channel_id);
+                }
+                _ => {
+                    app.chat.borrow_mut().places.remove(&channel_id);
+                    app.fetch_first_page(channel_id);
+                }
+            },
+        );
     }
 
     pub(crate) fn jump_or_fetch(self: &Rc<Self>, channel_id: Snowflake, message_id: Snowflake) {
