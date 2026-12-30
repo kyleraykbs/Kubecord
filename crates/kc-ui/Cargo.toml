@@ -57,6 +57,13 @@ gdk4-wayland = { version = "0.11", features = ["wayland_crate"] }
 wayland-client = "0.31"
 wayland-protocols-plasma = { version = "0.3", features = ["client"] }
 
+[target.'cfg(target_os = "macos")'.dependencies]
+libc.workspace = true
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSObject", "NSProcessInfo", "NSUserDefaults", "NSString", "NSGeometry", "NSNotification", "NSURL", "objc2-core-foundation"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSResponder", "NSWindow", "NSView", "NSGraphics", "objc2-core-foundation"] }
+objc2-web-kit = { version = "0.3", default-features = false, features = ["std", "objc2-app-kit", "objc2-core-foundation", "WKWebView", "WKWebViewConfiguration", "WKUserContentController", "WKScriptMessage", "WKScriptMessageHandler", "WKWebsiteDataStore", "WKNavigation"] }
+
 # Toasts, finding a Kubecord that is already open, and the captcha view.
 [target.'cfg(windows)'.dependencies]
 webview2-com = "0.39"

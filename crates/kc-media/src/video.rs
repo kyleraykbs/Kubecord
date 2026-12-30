@@ -441,8 +441,18 @@ fn keyframe_distance(settings: &VideoSettings) -> u32 {
     }
 }
 
+/// The graphics card's encoder; Apple's own chip's on a Mac.
+const HARDWARE_ENCODER: &str = if cfg!(target_os = "macos") { "vtenc_h264_hw" } else { "vah264enc" };
+
 fn hardware_available() -> bool {
-    crate::init().is_ok() && gst::ElementFactory::find("vah264enc").is_some()
+    crate::init().is_ok() && gst::ElementFactory::find(HARDWARE_ENCODER).is_some()
+}
+
+/// What the profile of `encoder`'s frames is called on the way out. Apple's
+/// encoder makes the same frames as the others, without marking them as
+/// constrained.
+fn profile_of(encoder: &str) -> &'static str {
+    if encoder.starts_with("vtenc") { "baseline" } else { "constrained-baseline" }
 }
 
 /// The most frames `vah264enc` takes between keyframes. Asked for more, it
@@ -463,7 +473,13 @@ fn x264_threads() -> usize {
 }
 
 fn encoder_chain(settings: &VideoSettings, hardware: bool) -> String {
-    if hardware {
+    if hardware && cfg!(target_os = "macos") {
+        format!(
+            "vtenc_h264_hw name=enc bitrate={bitrate} max-keyframe-interval={keyint} realtime=true allow-frame-reordering=false rate-control=cbr ! capsfilter caps=video/x-h264,profile=baseline",
+            bitrate = settings.bitrate_kbps,
+            keyint = keyframe_distance(settings),
+        )
+    } else if hardware {
         format!(
             "vah264enc name=enc bitrate={bitrate} key-int-max={keyint} b-frames=0 rate-control=cbr target-usage=7 num-slices={HARDWARE_SLICES}",
             bitrate = settings.bitrate_kbps,
@@ -508,12 +524,13 @@ fn pipeline_downstream_with(settings: &VideoSettings, format: &str, encoder: &st
          ! capsfilter name=rate caps=video/x-raw,format={format},width={width},height={height},framerate={fps}/1,colorimetry={colorimetry} \
          ! {encoder} \
          ! h264parse config-interval=-1 \
-         ! capsfilter caps=video/x-h264,profile=constrained-baseline,stream-format=byte-stream,alignment=au \
+         ! capsfilter caps=video/x-h264,profile={profile},stream-format=byte-stream,alignment=au \
          ! appsink name=sink sync=false max-buffers=8 drop=true",
         width = settings.width,
         height = settings.height,
         fps = settings.fps,
         colorimetry = limited_range(settings.height),
+        profile = profile_of(encoder),
         leaky = queue_properties(settings),
     )
 }
@@ -635,6 +652,7 @@ fn screen_description(settings: &VideoSettings, hardware: bool) -> String {
 
 /// A screen's pipeline; `source` captures it.
 fn screen_description_from(source: &str, settings: &VideoSettings, hardware: bool) -> String {
+    let encoder = encoder_chain(settings, hardware);
     format!(
         "{source} \
          ! videorate name=pace skip-to-first=true \
@@ -645,13 +663,13 @@ fn screen_description_from(source: &str, settings: &VideoSettings, hardware: boo
          ! capsfilter name=size caps=video/x-raw,format={format},width={width},height={height} \
          ! {encoder} \
          ! h264parse config-interval=-1 \
-         ! capsfilter caps=video/x-h264,profile=constrained-baseline,stream-format=byte-stream,alignment=au \
+         ! capsfilter caps=video/x-h264,profile={profile},stream-format=byte-stream,alignment=au \
          ! appsink name=sink sync=false max-buffers=8 drop=true",
         fps = settings.fps,
         width = settings.width,
         height = settings.height,
         format = if hardware { "NV12" } else { "I420" },
-        encoder = encoder_chain(settings, hardware),
+        profile = profile_of(&encoder),
         leaky = queue_properties(settings),
     )
 }
@@ -1418,6 +1436,88 @@ impl VideoSource {
             }
         }
         Err(last_error.unwrap_or_else(|| Error::Message("no pipewire source variant".into())))
+    }
+}
+
+#[cfg(target_os = "macos")]
+impl VideoSource {
+    /// Captures the chosen screen or window.
+    pub fn screen(
+        mut screen: crate::portal::ScreenCast,
+        settings: VideoSettings,
+        on_frame: impl FnMut(EncodedFrame) + Send + 'static,
+    ) -> Result<Self> {
+        // The capture's rate stays and the stream's can change, up to the 60
+        // most streams stay in.
+        const GRAB_FPS: u32 = 60;
+        let descriptions = encoder_descriptions(&settings, |hardware| {
+            screen_description_from(
+                "appsrc name=src is-live=true do-timestamp=true format=time max-buffers=3 leaky-type=downstream",
+                &settings,
+                hardware,
+            )
+        });
+        let size = (settings.width, settings.height);
+        let capture = Mutex::new(None);
+        let mut source = Self::start_with_fallback(descriptions, 1000 / settings.fps.max(1), on_frame, |pipeline| {
+            let into = pipeline
+                .by_name("src")
+                .and_then(|source| source.downcast::<gstreamer_app::AppSrc>().ok())
+                .ok_or_else(|| Error::Message("screen appsrc missing".into()))?;
+            let started = crate::macos::screen::Capture::start(&screen.chosen, into, size, settings.fps.max(GRAB_FPS))?;
+            if let Ok(mut capture) = capture.lock() {
+                *capture = Some(started);
+            }
+            Ok(())
+        })?;
+        screen.capture = capture.into_inner().ok().flatten();
+        source._portal = Some(screen);
+        Ok(source)
+    }
+
+    /// Captures a camera. The first time, macOS asks whether Kubecord may.
+    pub fn camera_portal(
+        camera: crate::portal::CameraCast,
+        settings: VideoSettings,
+        on_frame: impl FnMut(EncodedFrame) + Send + 'static,
+    ) -> Result<Self> {
+        let on_frame = Arc::new(std::sync::Mutex::new(on_frame));
+        // AVFoundation gives raw video whatever the camera itself sends.
+        let raw = VideoSettings { camera_format: CameraFormat::Raw, ..settings.clone() };
+        let mut last_error = None;
+        for input in camera_inputs(&raw) {
+            let source = format!("avfvideosrc device-index={} do-timestamp=true ! {input}", camera.node_id);
+            let callback = on_frame.clone();
+            let callback = move |frame| {
+                if let Ok(mut callback) = callback.lock() {
+                    callback(frame);
+                }
+            };
+            let descriptions =
+                encoder_descriptions(&settings, |hardware| camera_description(&source, &settings, hardware));
+            let started = Self::start_with_fallback(descriptions, 1000 / settings.fps.max(1), callback, |_| Ok(()))
+                .map_err(StartFailure::Refused)
+                .and_then(|video| video.wait_for_first_frame(CAMERA_FORMAT_WAIT).map(|()| video));
+            match started {
+                Ok(mut video) => {
+                    tracing::info!(input, "camera format selected");
+                    video._camera = Some(camera);
+                    return Ok(video);
+                }
+                Err(StartFailure::Refused(error)) => {
+                    tracing::debug!(input, %error, "camera format refused");
+                    last_error = Some(error);
+                }
+                // Another format would be as silent: no permission, most
+                // likely.
+                Err(StartFailure::Silent) => {
+                    return Err(Error::Message(
+                        "The camera sent no picture. Check that Kubecord may use it in System Settings → Privacy & Security → Camera.".into(),
+                    ));
+                }
+            }
+        }
+        Err(last_error.unwrap_or_else(|| Error::Message("no camera format worked".into())))
     }
 }
 

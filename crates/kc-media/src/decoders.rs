@@ -82,7 +82,7 @@ fn working() -> Vec<String> {
     if tried(DECODER) == Some(true) { vec![DECODER.to_owned()] } else { Vec::new() }
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
 use linux::working;
 #[cfg(target_os = "linux")]
 pub use linux::{helper, try_later, use_only};

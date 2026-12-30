@@ -26,6 +26,14 @@ fn give_back() {
         unsafe {
             libc::malloc_trim(0)
         };
+        #[cfg(target_os = "macos")]
+        {
+            unsafe extern "C" {
+                fn malloc_zone_pressure_relief(zone: *mut std::ffi::c_void, goal: usize) -> usize;
+            }
+            // SAFETY: no zone means all of them, no goal as much as there is.
+            unsafe { malloc_zone_pressure_relief(std::ptr::null_mut(), 0) };
+        }
         #[cfg(windows)]
         {
             use windows::Win32::System::Memory::{HEAP_INFORMATION_CLASS, HeapSetInformation};
@@ -68,6 +76,24 @@ fn in_use() -> Option<(u64, u64)> {
         K32GetProcessMemoryInfo(GetCurrentProcess(), (&raw mut counters).cast::<PROCESS_MEMORY_COUNTERS>(), size)
     };
     done.as_bool().then_some((counters.WorkingSetSize as u64, counters.PrivateUsage as u64))
+}
+
+/// The second is the number Activity Monitor shows.
+#[cfg(target_os = "macos")]
+fn in_use() -> Option<(u64, u64)> {
+    // SAFETY: plain numbers, for which zero is a value.
+    let mut usage: libc::rusage_info_v2 = unsafe { std::mem::zeroed() };
+    // SAFETY: the structure is the one this flavor fills.
+    let done = unsafe {
+        libc::proc_pid_rusage(std::process::id() as i32, libc::RUSAGE_INFO_V2, (&raw mut usage).cast())
+    };
+    (done == 0).then_some((usage.ri_resident_size, usage.ri_phys_footprint))
+}
+
+/// Not told apart on macOS.
+#[cfg(target_os = "macos")]
+fn parts() -> Option<String> {
+    None
 }
 
 /// What the program's own memory is made of, for the log. Walks the whole

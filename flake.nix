@@ -164,6 +164,14 @@
             rlottieSrc = rlottie.src;
           };
 
+          macos = import ./nix/macos {
+            inherit pkgs;
+            macPkgs = import inputs.nixpkgs { system = "aarch64-darwin"; };
+            rustToolchain = pkgs.rust-bin.stable.latest.default.override {
+              targets = [ "aarch64-apple-darwin" ];
+            };
+          };
+
           kubecord = craneLib.buildPackage (
             commonArgs
             // {
@@ -295,6 +303,10 @@
           # Building for Windows: `nix develop .#windows` (nix/windows).
           devShells.windows = windows.shell;
           packages.gtk-windows = windows.gtk;
+
+          # Building for macOS, on Linux: `nix develop .#macos` (nix/macos).
+          devShells.macos = macos.shell;
+          packages.gtk-macos = macos.gtk;
 
           formatter = pkgs.nixfmt;
 

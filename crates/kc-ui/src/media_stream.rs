@@ -146,8 +146,12 @@ mod imp {
             self.watch.take();
             // First: a source waiting for what does not come is let go.
             self.kept.take();
+            // Not on this thread: a source that hangs would take the window
+            // with it.
             if let Some(pipeline) = self.pipeline.take() {
-                let _ = pipeline.set_state(gst::State::Null);
+                std::thread::spawn(move || {
+                    let _ = pipeline.set_state(gst::State::Null);
+                });
             }
         }
     }
@@ -845,6 +849,12 @@ mod tests {
             eprintln!("closed, and gone after {} ms", began.elapsed().as_millis());
             assert!(weak.upgrade().is_none(), "the stream is kept");
             assert!(cache.upgrade().is_none(), "it is still fetched");
+            // Stopped on a thread of its own, so not at once, but soon.
+            let stopping = Instant::now();
+            while pipeline.current_state() != gst::State::Null && stopping.elapsed() < Duration::from_secs(5) {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            eprintln!("stopped after {} ms more", stopping.elapsed().as_millis());
             assert_eq!(pipeline.current_state(), gst::State::Null);
         }
     }

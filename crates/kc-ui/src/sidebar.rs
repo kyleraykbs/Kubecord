@@ -1703,6 +1703,7 @@ impl AppState {
     }
 
     pub(crate) fn select_guild(self: &Rc<Self>, guild_id: Snowflake) {
+        tracing::info!(guild = %guild_id, "a server opens");
         crate::autoscroll::stop();
         crate::stalls::step("noting the server", || self.note_server_opened(guild_id));
         // The web client asks for the server's voice channel statuses as it

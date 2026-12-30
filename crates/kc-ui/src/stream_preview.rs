@@ -192,7 +192,15 @@ impl AppState {
         let (leave_turn, leave_hide) = (turn.clone(), hide.clone());
         motion.connect_leave(move |_| {
             leave_turn.set(leave_turn.get() + 1);
-            leave_hide();
+            // Not while GTK still tells who the pointer left: the preview is
+            // among them if the pointer was on it. And not if it came back.
+            let (turn, hide, left) = (leave_turn.clone(), leave_hide.clone(), leave_turn.get());
+            glib::idle_add_local_full(glib::Priority::HIGH_IDLE, move || {
+                if turn.get() == left {
+                    hide();
+                }
+                glib::ControlFlow::Break
+            });
         });
         row.add_controller(motion);
         // A redraw of the list takes the row away under the pointer.

@@ -66,6 +66,9 @@ pub(crate) struct ChatView {
     pub rows: Vec<RowEntry>,
     /// The view follows new messages while the user is at the bottom.
     pub at_bottom: bool,
+    /// When fingers on a touchpad (or a wheel) last scrolled up, with no
+    /// scroll down since: see `gliding_up`.
+    pub(crate) scrolled_up: Option<std::time::Instant>,
     /// The message being read and where it sits, kept in place whenever
     /// the content's height changes (see `scroll_anchor`). Its own cell:
     /// moving the view to keep it runs the scroll handlers, which borrow
@@ -580,6 +583,9 @@ impl AppState {
         let app = Rc::downgrade(self);
         let scrolled = Rc::new(move |up: bool| {
             let_go();
+            if let Some(app) = app.upgrade() {
+                app.chat.borrow_mut().scrolled_up = up.then(std::time::Instant::now);
+            }
             // At the very top a scroll up moves nothing, so nothing else
             // would ask again after a page that did not come.
             if up
@@ -662,6 +668,8 @@ impl AppState {
         crate::smooth_scroll::glide_state(&self.messages_scroll)
             .is_some_and(|(target, _)| target < self.messages_scroll.vadjustment().value() - 1.0)
             || crate::autoscroll::going_up(&self.messages_scroll)
+            // A touchpad's, which GTK moves by itself.
+            || self.chat.borrow().scrolled_up.is_some_and(|at| at.elapsed() < std::time::Duration::from_millis(300))
     }
 
     /// Keeps what is on screen in place while the chat's width changes (a
@@ -1459,6 +1467,8 @@ impl AppState {
     /// [`crate::scroll_anchor::settle`]).
     fn settle_scroll_after_layout(&self) {
         use crate::scroll_anchor::{hold, settle};
+        // Before the chat is borrowed: it looks there too.
+        let gliding_up = self.gliding_up();
         let (how, keeper) = {
             let mut chat = self.chat.borrow_mut();
             let pinned = chat.pin.is_some_and(|(_, until)| std::time::Instant::now() < until);
@@ -1472,7 +1482,7 @@ impl AppState {
                 chat.at_bottom = false;
             }
             let anchored = chat.keeper.borrow().anchor().is_some();
-            (hold(pinned, chat.at_bottom && !self.gliding_up(), anchored), chat.keeper.clone())
+            (hold(pinned, chat.at_bottom && !gliding_up, anchored), chat.keeper.clone())
         };
         if how == crate::scroll_anchor::Hold::Pinned {
             // Here and not a moment later: older messages going in above

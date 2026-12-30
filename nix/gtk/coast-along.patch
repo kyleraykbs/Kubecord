@@ -1,0 +1,96 @@
+A flick on a touchpad coasts between places worked out when it began. When the
+application moved the view meanwhile (the chat does, to keep what is read in
+place while older messages go in above), the next frame put it back: the view
+jumped up, more messages were loaded, and so on without end.
+
+--- a/gtk/gtkkineticscrolling.c	2026-12-29 19:26:55.863163972 -0800
++++ b/gtk/gtkkineticscrolling.c	2026-12-29 19:43:12.460210016 -0800
+@@ -259,3 +259,46 @@
+       data->position = round (data->position);
+     }
+ }
++
++/* The content moved by @by under the view: go on from there, as fast. */
++void
++gtk_kinetic_scrolling_shift (GtkKineticScrolling *data,
++                             gint64               frame_time,
++                             double               by)
++{
++  gboolean springing_back = data->position < data->equilibrium_position ? data->velocity > 0 : data->velocity < 0;
++
++  data->position += by;
++
++  switch (data->phase)
++    {
++    case GTK_KINETIC_SCROLLING_PHASE_DECELERATING:
++      data->c1 += by;
++      break;
++
++    case GTK_KINETIC_SCROLLING_PHASE_OVERSHOOTING:
++      /* No longer past an end: there is more to scroll now. */
++      if (data->position >= data->lower && data->position <= data->upper)
++        {
++          /* Nor is there an end left to spring back from. */
++          if (springing_back)
++            {
++              data->phase = GTK_KINETIC_SCROLLING_PHASE_FINISHED;
++              data->velocity = 0;
++              break;
++            }
++
++          data->phase = GTK_KINETIC_SCROLLING_PHASE_DECELERATING;
++          data->c1 = data->velocity / data->decel_friction + data->position;
++          data->c2 = -data->velocity / data->decel_friction;
++          data->t = frame_time;
++        }
++      else
++        data->equilibrium_position = data->position < data->lower ? data->lower : data->upper;
++      break;
++
++    case GTK_KINETIC_SCROLLING_PHASE_FINISHED:
++    default:
++      break;
++    }
++}
+--- a/gtk/gtkkineticscrollingprivate.h	2026-12-29 19:26:55.863190062 -0800
++++ b/gtk/gtkkineticscrollingprivate.h	2026-12-29 19:26:56.370766319 -0800
+@@ -50,6 +50,10 @@
+                                                      double               *position,
+                                                      double               *velocity);
+ 
++void                     gtk_kinetic_scrolling_shift (GtkKineticScrolling *data,
++                                                      gint64               frame_time,
++                                                      double               by);
++
+ void                     gtk_kinetic_scrolling_stop (GtkKineticScrolling  *data);
+ 
+ G_END_DECLS
+--- a/gtk/gtkscrolledwindow.c	2026-12-29 19:26:55.868376155 -0800
++++ b/gtk/gtkscrolledwindow.c	2026-12-29 19:26:56.371083006 -0800
+@@ -3666,7 +3666,25 @@
+ 
+   /* Allow overshooting for kinetic scrolling operations */
+   if (priv->deceleration_id)
+-    return;
++    {
++      gboolean vertical = adjustment == gtk_scrollbar_get_adjustment (GTK_SCROLLBAR (priv->vscrollbar));
++      GtkKineticScrolling *scrolling = vertical ? priv->vscrolling : priv->hscrolling;
++      double *unclamped = vertical ? &priv->unclamped_vadj_value : &priv->unclamped_hadj_value;
++      double lower = gtk_adjustment_get_lower (adjustment);
++      double upper = MAX (lower, gtk_adjustment_get_upper (adjustment) - gtk_adjustment_get_page_size (adjustment));
++      double by = gtk_adjustment_get_value (adjustment) - CLAMP (*unclamped, lower, upper);
++
++      /* Not what the deceleration set: the application moved the view, to
++       * keep what is read in place while content above it changes. Without
++       * this the next frame moves it back.
++       */
++      if (scrolling && fabs (by) > 0.5)
++        {
++          *unclamped += by;
++          gtk_kinetic_scrolling_shift (scrolling, priv->last_deceleration_time, by);
++        }
++      return;
++    }
+ 
+   /* Ensure GtkAdjustment and unclamped values are in sync */
+   if (adjustment == gtk_scrollbar_get_adjustment (GTK_SCROLLBAR (priv->hscrollbar)))

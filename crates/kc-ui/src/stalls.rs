@@ -212,20 +212,33 @@ pub(crate) async fn after_a_frame() {
 
 /// Times each turn of the main loop from here on: GLib asks the system for
 /// something to do through a function that can be replaced, and what lies
-/// between two of those is a turn.
+/// between two of those is a turn. On macOS GTK has a function of its own
+/// there, so this is called once GTK is up, and hands on to that one:
+/// otherwise all of its waiting would count as a hang.
 pub(crate) fn watch() {
-    use glib::ffi::{GPollFD, g_main_context_default, g_main_context_set_poll_func, g_poll};
+    use glib::ffi::{GPollFD, GPollFunc, g_main_context_default, g_main_context_get_poll_func, g_main_context_set_poll_func, g_poll};
+
+    static WAITS: OnceLock<GPollFunc> = OnceLock::new();
 
     unsafe extern "C" fn poll(fds: *mut GPollFD, count: u32, timeout: i32) -> i32 {
         end_turn();
         // SAFETY: what GLib calls it with otherwise.
-        let ready = unsafe { g_poll(fds, count, timeout) };
+        let ready = unsafe {
+            match WAITS.get().copied().flatten() {
+                Some(waits) => waits(fds, count, timeout),
+                None => g_poll(fds, count, timeout),
+            }
+        };
         TURN.store(began().elapsed().as_millis() as u64, Ordering::Relaxed);
         ready
     }
 
     began();
-    // SAFETY: the default context is this thread's; the function lives on.
+    // SAFETY: the default context is this thread's; the functions live on.
+    if WAITS.set(unsafe { g_main_context_get_poll_func(g_main_context_default()) }).is_err() {
+        return;
+    }
+    // SAFETY: as above.
     unsafe { g_main_context_set_poll_func(g_main_context_default(), Some(poll)) };
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     let main = crate::stuck::Thread::this();

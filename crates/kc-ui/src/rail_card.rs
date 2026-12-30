@@ -68,6 +68,22 @@ fn hide() {
     }
 }
 
+/// The same once GTK is done telling who the pointer left. The card is among
+/// them when the pointer was on it, as it can be on a Mac: taken away right
+/// then, it ended Kubecord.
+fn hide_soon() {
+    let Some(card) = SHOWN.with_borrow(Clone::clone) else { return };
+    card.popdown();
+    let card = card.downgrade();
+    glib::idle_add_local_full(glib::Priority::HIGH_IDLE, move || {
+        // Unless another has taken its place.
+        if card.upgrade().is_some_and(|card| SHOWN.with_borrow(|shown| shown.as_ref() == Some(&card))) {
+            hide();
+        }
+        glib::ControlFlow::Break
+    });
+}
+
 fn show(beside: &gtk::Widget, inside: &gtk::Widget) {
     hide();
     let card = gtk::Popover::new();
@@ -107,12 +123,17 @@ pub(crate) fn attach(button: &gtk::Button, name: &str, make: impl Fn() -> gtk::W
             glib::ControlFlow::Break
         });
     });
-    motion.connect_leave(|_| hide());
+    motion.connect_leave(|_| hide_soon());
     button.add_controller(motion);
     let press = gtk::GestureClick::new();
     press.set_button(0);
     press.set_propagation_phase(gtk::PropagationPhase::Capture);
-    press.connect_pressed(|_, _, _, _| hide());
+    // Beside "a server opens": which presses came to nothing.
+    press.connect_pressed(|press, _, _, _| {
+        let what = press.widget().map(|button| button.widget_name());
+        tracing::info!(what = what.as_deref().unwrap_or_default(), "pressed on the rail");
+        hide();
+    });
     button.add_controller(press);
     // The rail is made anew under a resting pointer: the card goes with it.
     button.connect_unmap(|button| {

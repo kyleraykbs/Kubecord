@@ -201,6 +201,8 @@ fn device_name(device: &gst::Device) -> Option<String> {
         .or_else(|| props.get::<String>("node.name").ok())
         // WASAPI's; the name of its device is only for people.
         .or_else(|| props.get::<String>("device.id").ok())
+        // Core Audio's.
+        .or_else(|| props.get::<String>("unique-id").ok())
 }
 
 #[cfg(test)]
