@@ -98,7 +98,10 @@ jobs:
           flatpak build-update-repo --generate-static-deltas --prune \
             --gpg-sign="$KEY" --gpg-homedir="$GNUPGHOME" \
             "$GITHUB_WORKSPACE/public/repo"
+          # With the repository's address and key, so that it gets updates too.
           flatpak build-bundle --runtime-repo=https://dl.flathub.org/repo/flathub.flatpakrepo \
+            --repo-url=https://kyleraykbs.github.io/Kubecord/repo/ \
+            --gpg-keys="$GITHUB_WORKSPACE/packaging/flatpak-repo/kubecord-repo.gpg" \
             "$GITHUB_WORKSPACE/public/repo" "$GITHUB_WORKSPACE/Kubecord.flatpak" \
             io.github.kyleraykbs.Kubecord stable
       - name: Add the repository's files and page

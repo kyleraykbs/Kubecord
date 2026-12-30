@@ -4,11 +4,12 @@
 
 # Kubecord
 
-**A Discord client for Linux, built from scratch in Rust.**
+**A Discord client for Linux, Windows, macOS and Android, built from scratch in Rust.**
 
-Native GTK4/libadwaita. No Electron, no webview, no patched official client, FULL screen-share support.
+Native on every one of them: GTK4/libadwaita on the desktop, Jetpack Compose on Android. No Electron, no webview, no patched official client, FULL screen-share support.
 
 [![License: GPL v3](https://img.shields.io/badge/license-GPL--3.0--only-blue.svg)](LICENSE)
+![Platforms](https://img.shields.io/badge/platforms-Linux%20%7C%20Windows%20%7C%20macOS%20%7C%20Android-5865f2.svg)
 ![Rust](https://img.shields.io/badge/rust-1.92%2B-orange.svg)
 ![GTK4](https://img.shields.io/badge/GTK-4%20%2B%20libadwaita-4a86cf.svg)
 ![Nix](https://img.shields.io/badge/built%20with-Nix-5277c3.svg)
@@ -55,8 +56,8 @@ Pick the one for your system and open it for the steps.
 
 <br>
 
-Download `Kubecord-Setup.exe` from the latest
-[release](https://github.com/kyleraykbs/Kubecord/releases) and open it.
+Download [`Kubecord-Setup.exe`](https://github.com/kyleraykbs/Kubecord/releases/latest/download/Kubecord-Setup.exe) and open it.
+Windows may warn that it does not know the app: choose More info → Run anyway.
 Kubecord tells you of new versions and installs them when you say so.
 
 </details>
@@ -66,8 +67,7 @@ Kubecord tells you of new versions and installs them when you say so.
 
 <br>
 
-Download `Kubecord-macOS.zip` from the latest
-[release](https://github.com/kyleraykbs/Kubecord/releases), open it and move
+Download [`Kubecord-macOS.zip`](https://github.com/kyleraykbs/Kubecord/releases/latest/download/Kubecord-macOS.zip), open it and move
 Kubecord into Applications. Apple does not know the app, so the first start is
 refused: allow it under System Settings → Privacy & Security → Open Anyway.
 Kubecord updates itself from then on.
@@ -79,8 +79,7 @@ Kubecord updates itself from then on.
 
 <br>
 
-Download `Kubecord-Android.apk` from the latest
-[release](https://github.com/kyleraykbs/Kubecord/releases) on the phone and
+Download [`Kubecord-Android.apk`](https://github.com/kyleraykbs/Kubecord/releases/latest/download/Kubecord-Android.apk) on the phone and
 open it. Android asks whether your browser may install apps. Kubecord tells you
 of new versions, and Android asks once more before the first one is installed.
 
@@ -109,7 +108,8 @@ flatpak install --user kubecord io.github.kyleraykbs.Kubecord
 Updates are signed with the repository's key. Each
 [release](https://github.com/kyleraykbs/Kubecord/releases) also has a
 `Kubecord.flatpak` file you can install directly with
-`flatpak install --user Kubecord.flatpak` (without automatic updates).
+`flatpak install --user Kubecord.flatpak`;
+from 3.0.0 on it gets its updates from the repository too.
 
 </details>
 
@@ -460,11 +460,20 @@ The smaller differences are listed in
 - **Other people's profiles**: view anyone's, with their status, bio and notes,
   the devices they're on (a phone replaces the status dot for people on
   mobile), and their linked accounts with each service's logo.
+- **The Board**: favorite games, games in rotation and more, with what people
+  say about them. Point at a game (or tap it on the phone) to read about it.
+- **Activity**: what someone does right now, with a clock, and what they did
+  lately.
+- **Nitro looks**: animated banners, avatars, decorations, profile effects and
+  frames, profile colors, the fonts, colors and effects of names, server tags
+  and role icons. Each has its own switch in the settings.
 - **Mutuals**: friends and servers you share.
-- **Activities**: basic activity support.
 
 ### The app
-- **No Electron**: native GTK4 and libadwaita, the biggest feature of them all!
+- **No Electron**: native GTK4 and libadwaita (Compose on Android), the biggest
+  feature of them all!
+- **Updates**: Kubecord tells you when there is a new version and what is new
+  in it, and installs it when you say so on Windows, macOS and Android.
 - **Multiple accounts**: with a default account to open on.
 - **Notifications**: desktop notifications, with per-server and per-channel
   settings.
@@ -482,7 +491,14 @@ The smaller differences are listed in
 - Server events
 - Sending super reactions
 - AutoMod and onboarding settings
-- Animated profile overlays
+
+**On Android** there is also no:
+
+- Activities (Discord's games in calls)
+- Pinned servers, or sorting servers by use
+- Noise suppression, input sensitivity and mono settings (Android's own voice
+  processing is used)
+- Discord's emoji artwork and square icons
 
 ## Building
 
@@ -508,22 +524,40 @@ Flatpak repository's files). Pushing a `v*` tag runs
 `.github/workflows/release.yml`, which builds the .deb, AppImage and Flatpak,
 publishes the Flatpak repository on GitHub Pages and makes a release.
 `scripts/release-files <version>` then adds the Windows installer, the Mac app
-and the Android app, built here. Before the tag, set the version in `Cargo.toml` and
+and the Android app, which are all built on Linux, as below. Before the tag, set the version in `Cargo.toml` and
 write `docs/releases/<version>.md`: Kubecord shows it to people when it offers
 them the update.
 
 ### For Windows
 
-From Linux, with Nix. This makes `target/windows/Kubecord-windows-x86_64.zip`;
-unpack it anywhere and start `bin\kubecord.exe`:
+From Linux, with Nix. This makes the installer, `target/windows/Kubecord-Setup.exe`
+(`--zip` instead makes a folder to unpack anywhere):
 
 ```sh
 nix develop .#windows -c cargo build --release -p kubecord --no-default-features
 nix develop .#windows -c python3 packaging/windows/bundle.py \
-    target/x86_64-pc-windows-gnullvm/release/kubecord.exe target/windows --zip
+    target/x86_64-pc-windows-gnullvm/release/kubecord.exe target/windows --installer
 ```
 
-This is new and has only been run under Wine so far.
+### For macOS
+
+From Linux too, with Nix. This makes `target/macos/Kubecord-macOS.zip`; more
+is in [docs/macos.md](docs/macos.md):
+
+```sh
+nix develop .#macos -c cargo build --release --no-default-features \
+    --features webrtc-apm -p kubecord
+nix develop .#macos -c python3 packaging/macos/bundle.py \
+    target/aarch64-apple-darwin/release/kubecord target/macos --zip
+```
+
+### For Android
+
+With Nix. This makes `android/app/build/outputs/apk/release/app-release.apk`:
+
+```sh
+nix develop .#android -c bash -c 'cd android && gradle :app:assembleRelease'
+```
 
 ## Files
 
@@ -534,15 +568,22 @@ This is new and has only been run under Wine so far.
 | Message log | `$XDG_DATA_HOME/kubecord/logger/` |
 | Image, emoji and font cache; log file | `$XDG_CACHE_HOME/kubecord/` |
 
-Tokens are stored in plain text on purpose (a local, single-user client; a
-keyring would add a daemon requirement), readable only by you.
+That is on Linux. On **Windows** the first two are in `%APPDATA%\kubecord`, the
+message log is in `%LOCALAPPDATA%\kubecord\data` and the cache in
+`%LOCALAPPDATA%\kubecord\cache`. On **macOS** they are in
+`~/Library/Application Support/kubecord` and `~/Library/Caches/kubecord`.
+
+On Linux, Windows and macOS tokens are stored in plain text on purpose (a
+local, single-user client; a keyring would add a daemon requirement). On
+Android they are encrypted with a key in the phone's Keystore.
 
 ## Development
 
 ### How it works
 
-The UI is GTK4/libadwaita and inherits the system Adwaita colors, so it follows
-your GTK theme. Media is GStreamer. Voice uses Discord's UDP voice protocol
+On the desktop the UI is GTK4/libadwaita and inherits the system Adwaita colors,
+so it follows your GTK theme. The Android app is Kotlin with Jetpack Compose,
+over the same Rust code as the desktop. Media is GStreamer. Voice uses Discord's UDP voice protocol
 directly: SRTP with `aead_xchacha20_poly1305_rtpsize` (or AES-256-GCM when
 offered) and DAVE end-to-end encryption through the `davey` crate. Each account
 has its own gateway connection, REST client and at most one voice connection.
@@ -556,7 +597,10 @@ crates/kc-gateway   user gateway, heartbeat, identify/resume
 crates/kc-state     Discord models and the event reducer
 crates/kc-voice     voice gateway, UDP/SRTP/RTP, DAVE, streams
 crates/kc-media     GStreamer capture, Opus, H.264, rendering
+crates/kc-app       what the desktop and Android apps share
 crates/kc-ui        GTK4/libadwaita application
+crates/kc-android   the Rust side of the Android app
+android/            the Android app (Kotlin, Compose)
 crates/kc-probe     protocol probe CLI
 crates/kubecord     application entry point
 data/               desktop entry and icons
