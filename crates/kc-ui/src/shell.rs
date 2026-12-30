@@ -1454,13 +1454,20 @@ fn fit_composer_height(composer: &gtk::TextView, scroll: &gtk::ScrolledWindow) {
 
     /// The height the box needs for all of its text.
     fn needed(view: &gtk::TextView) -> i32 {
-        let end = view.iter_location(&view.buffer().end_iter());
-        let needed = end.y() + end.height() + view.top_margin() + view.bottom_margin();
+        // The whole line, not the cursor's place in it: beside an emoji
+        // that is only as tall as the emoji.
+        let (top, height) = view.line_yrange(&view.buffer().end_iter());
+        let needed = top + height + view.top_margin() + view.bottom_margin();
         // The view rounds a wrapped paragraph's height as a whole, which can
         // differ from this by a pixel. Its own figure is exact whenever it
         // is current, which it is when the two are this close.
         let (_, measured, ..) = view.measure(gtk::Orientation::Vertical, view.width().max(1));
-        if (measured - needed).abs() <= 2 { measured } else { needed }
+        let needed = if (measured - needed).abs() <= 2 { measured } else { needed };
+        // An emoji alone takes less than a line of words: no jump once one
+        // stands beside it.
+        let line = view.pango_context().metrics(None, None).height();
+        let line = (f64::from(line) / f64::from(gtk::pango::SCALE)).round() as i32;
+        needed.max(line + view.top_margin() + view.bottom_margin())
     }
 
     /// Whether the cursor is on the text's last line.
@@ -1468,7 +1475,8 @@ fn fit_composer_height(composer: &gtk::TextView, scroll: &gtk::ScrolledWindow) {
         let buffer = view.buffer();
         let cursor = view.iter_location(&buffer.iter_at_mark(&buffer.get_insert()));
         let end = view.iter_location(&buffer.end_iter());
-        cursor.y() == end.y()
+        // Beside an emoji it sits a little differently in the same line.
+        cursor.y() + cursor.height() > end.y()
     }
 
     /// With text that fits, the view is never scrolled. Setting the value

@@ -500,13 +500,20 @@ mod imp {
             self.size.get()
         }
 
+        /// Less than it draws: a picture in text stands on the baseline, and
+        /// one as tall as this would push the words beside it down. This is
+        /// as tall as they are; the rest hangs below, where their tails are.
         fn intrinsic_height(&self) -> i32 {
-            self.size.get()
+            self.size.get() * 7 / 10
         }
 
-        fn snapshot(&self, snapshot: &gdk::Snapshot, width: f64, height: f64) {
+        fn snapshot(&self, snapshot: &gdk::Snapshot, width: f64, _height: f64) {
             if let Some(texture) = &*self.texture.borrow() {
-                texture.snapshot(snapshot, width, height);
+                // In the middle of the line: a little above what it takes up.
+                snapshot.save();
+                snapshot.translate(&gtk::graphene::Point::new(0.0, -width as f32 / 20.0));
+                texture.snapshot(snapshot, width, width);
+                snapshot.restore();
             }
         }
     }
