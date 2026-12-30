@@ -439,6 +439,12 @@ impl AppState {
         let store = store.clone();
         glib::spawn_future_local(async move {
             let wait = |ms| glib::timeout_future(std::time::Duration::from_millis(ms));
+            let window = app.window.clone();
+            // It ends whatever is wrong: a test waits for it.
+            let over = move |how: &str| {
+                eprintln!("video-ends: {how}");
+                window.close();
+            };
             let file = std::env::temp_dir().join(format!("kc-video-ends-{}.mkv", std::process::id()));
             let at = file.display().to_string().replace('\\', "/");
             let made = gtk::gio::spawn_blocking({
@@ -461,7 +467,7 @@ impl AppState {
             })
             .await;
             if !matches!(made, Ok(Some(()))) {
-                return eprintln!("video-ends: FAULT: no video was made");
+                return over("FAULT: no video was made");
             }
             let uri = format!("file://{at}");
             for channel in [WITH, WITHOUT] {
@@ -500,8 +506,9 @@ impl AppState {
             // Left while it plays, and right after the click.
             for (what, plays_for) in [("playing", 1500u64), ("just clicked", 0), ("playing again", 1500)] {
                 open(WITH);
-                wait(1200).await;
-                let Some(frame) = frame() else { return eprintln!("video-ends: FAULT: no video in the chat") };
+                crate::steady::until(|| frame().is_some()).await;
+                wait(300).await;
+                let Some(frame) = frame() else { return over("FAULT: no video in the chat") };
                 for _ in 0..5 {
                     app.play_inline(&frame, Vec::new(), InlineSource::Direct(uri.clone()), uri.clone());
                 }
@@ -517,10 +524,11 @@ impl AppState {
             // The viewer, closed while it loads and while it plays.
             for shown_for in [0u64, 60, 1500] {
                 open(WITH);
-                wait(1200).await;
-                let Some(frame) = frame() else { return eprintln!("video-ends: FAULT: no video in the chat") };
+                crate::steady::until(|| frame().is_some()).await;
+                wait(300).await;
+                let Some(frame) = frame() else { return over("FAULT: no video in the chat") };
                 if !app.open_media_overlay(frame.upcast_ref()) {
-                    return eprintln!("video-ends: FAULT: no viewer");
+                    return over("FAULT: no viewer");
                 }
                 drop(frame);
                 wait(shown_for).await;
