@@ -287,6 +287,8 @@ mod imp {
         pub(super) always: Cell<bool>,
         pub(super) hovered: Cell<bool>,
         pub(super) talking: Cell<bool>,
+        /// The avatar it lies on, whose picture goes while this one moves.
+        pub(super) over: glib::WeakRef<libadwaita::Avatar>,
         pub(super) playing: RefCell<Vec<glib::JoinHandle<()>>>,
     }
 
@@ -406,6 +408,23 @@ impl Scene {
         scene
     }
 
+    /// Says which avatar it lies on.
+    pub(crate) fn lie_over(&self, avatar: &libadwaita::Avatar) {
+        self.imp().over.set(Some(avatar));
+    }
+
+    /// What moves may be see-through: the still picture under it would show.
+    /// Only the picture goes, the ring around the avatar is the avatar's own.
+    fn hide_what_is_under(&self) {
+        let Some(avatar) = self.imp().over.upgrade() else { return };
+        let moves = self.imp().layers.borrow().iter().any(|(layer, shown)| layer.place == Place::Face && shown.now.is_some());
+        let mut child = avatar.first_child();
+        while let Some(part) = child {
+            part.set_opacity(if moves { 0.0 } else { 1.0 });
+            child = part.next_sibling();
+        }
+    }
+
     pub(crate) fn set_hovered(&self, on: bool) {
         self.imp().hovered.set(on);
         self.update();
@@ -442,6 +461,7 @@ impl Scene {
         for (_, shown) in &mut *self.imp().layers.borrow_mut() {
             shown.now = None;
         }
+        self.hide_what_is_under();
         self.queue_draw();
     }
 
@@ -486,6 +506,7 @@ impl Scene {
         if let Some((_, shown)) = self.imp().layers.borrow_mut().get_mut(n) {
             shown.now = texture;
         }
+        self.hide_what_is_under();
         self.queue_draw();
     }
 }

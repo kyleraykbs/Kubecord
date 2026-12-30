@@ -49,6 +49,7 @@ impl AppState {
         let Some(scene) = self.worn(avatar.size(), url, around, always) else {
             return avatar.clone().upcast();
         };
+        scene.lie_over(avatar);
         let worn = gtk::Overlay::new();
         worn.set_child(Some(avatar));
         worn.add_overlay(&scene);

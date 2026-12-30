@@ -1801,7 +1801,7 @@ impl AppState {
                     ("Profile Effects", "What plays over a profile when it opens, and goes on while it is open.", |prefs| prefs.profile_effects, |prefs, on| prefs.profile_effects = on, "profile_effects"),
                     ("Profile Frames", "The frame around a profile, which can stick out of it.", |prefs| prefs.profile_frames, |prefs, on| prefs.profile_frames = on, "profile_frames"),
                     ("Animated Banners", "Banners that move. Off, they show their first picture.", |prefs| prefs.moving_banners, |prefs, on| prefs.moving_banners = on, "moving_banners"),
-                    ("Banner Behind Profiles", "The banner again, faded, behind the whole profile.", |prefs| prefs.profile_backdrop, |prefs, on| prefs.profile_backdrop = on, "profile_backdrop"),
+                    ("Profile Background Image", "The faded picture behind the whole profile, made from their banner.", |prefs| prefs.profile_backdrop, |prefs, on| prefs.profile_backdrop = on, "profile_backdrop"),
                 ],
             ),
             (

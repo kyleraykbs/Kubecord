@@ -117,7 +117,9 @@ impl AppState {
         pretend(&still, banner);
         let face = draw(folder.join("face.png"), (128, 128), 12, |x, y, along| {
             let turned = (y - 0.5).atan2(x - 0.5) + along * 6.28;
-            [0.5 + 0.5 * turned.sin(), 0.45, 0.5 + 0.5 * turned.cos(), 1.0]
+            // See-through but for a part that goes round.
+            let there = if turned.sin() > 0.0 { 1.0 } else { 0.0 };
+            [0.5 + 0.5 * turned.sin(), 0.45, 0.5 + 0.5 * turned.cos(), there]
         })?;
         for size in [32, 40, 44, 48, 64, 80, 96, 128, 160, 240, 256] {
             let still = cdn::user_avatar(user, Some(hash), size);
@@ -230,6 +232,8 @@ impl AppState {
             check("all that belongs to it is there", crate::steady::until(|| scenes().len() == 5).await);
             check("banner, avatar and effect move", crate::steady::until(|| scenes().iter().filter(|scene| scene.moves_now()).count() == 3).await);
             let find = |class: &str| crate::rail::descendants(app.window.upcast_ref()).into_iter().find(|widget| widget.has_css_class(class) && widget.is_mapped());
+            let still_shows = |avatar: &gtk::Widget| avatar.first_child().is_some_and(|picture| picture.opacity() > 0.0);
+            check("the still avatar is not behind the moving one", find("kc-profile-avatar").is_some_and(|avatar| !still_shows(&avatar)));
             check("it has its owner's colours", find("kc-profile-tinted").is_some());
             if let (Some(window), Some(card)) = (find("kc-profile-window"), find("kc-profile-card")) {
                 let place = card.compute_bounds(&window).map(|at| (at.x() as i32, at.y() as i32, at.width() as i32, at.height() as i32));
@@ -249,6 +253,16 @@ impl AppState {
             check("and nothing of it is left", crate::steady::until(|| crate::moving::live() <= before).await);
             crate::steady::wait(500).await;
             told("closed", &times.take());
+            // In a list: gone while it moves, back once it does not.
+            let listed = crate::rail::descendants(app.window.upcast_ref()).into_iter().filter_map(|widget| widget.downcast::<Scene>().ok());
+            let listed = listed.filter(|scene| scene.is_mapped()).find_map(|scene| Some((scene.parent()?.first_child()?.downcast::<libadwaita::Avatar>().ok()?, scene)));
+            check("someone with a moving avatar is in a list", listed.is_some());
+            if let Some((avatar, scene)) = listed {
+                scene.set_hovered(true);
+                check("pointed at, it moves and the still is gone", crate::steady::until(|| scene.moves_now() && !still_shows(avatar.upcast_ref())).await);
+                scene.set_hovered(false);
+                check("and is back after", !scene.moves_now() && still_shows(avatar.upcast_ref()));
+            }
             // A switch takes effect the next time.
             switch(false);
             app.show_profile(user, &anchor);

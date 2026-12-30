@@ -264,6 +264,7 @@ impl AppState {
                 // On the picture, not on the room around it for the ring.
                 let picture = cdn::user_avatar(user.id, user.avatar.as_deref(), 128);
                 if let Some(scene) = self.worn(self.user_avatar.size(), Some(&picture), user.avatar_decoration_data, false) {
+                    scene.lie_over(&self.user_avatar);
                     scene.set_margin_top(3);
                     scene.set_margin_bottom(3);
                     scene.set_margin_start(3);

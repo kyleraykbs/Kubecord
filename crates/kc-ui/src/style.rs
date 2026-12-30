@@ -2160,6 +2160,12 @@ dialog.kc-profile sheet {
     box-shadow: 0 0 0 6px var(--kc-card);
 }
 
+/* A picture with nothing in some places has the card behind it, not the
+   banner, which Discord cuts out there. */
+.kc-profile-avatar {
+    background: var(--kc-card);
+}
+
 .kc-profile-heading {
     font-weight: bold;
     font-size: 0.85em;
