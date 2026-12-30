@@ -3,7 +3,8 @@
 
 Reads MSYS2's CLANG64 package list, follows the dependencies of WANTED and
 writes packages.json (file name and SHA-256 of each), which windows.nix
-downloads. Run it to update them: `python3 nix/windows/lock.py`.
+downloads. Run it to update them: `python3 nix/windows/lock.py`. With `--keep`
+those pinned already stay as they are, and only what is missing is added.
 """
 import io, json, pathlib, re, subprocess, sys, tarfile, urllib.request
 
@@ -14,6 +15,8 @@ WANTED = [
     "gstreamer", "gst-plugins-base", "gst-plugins-good", "gst-plugins-bad",
     "gst-plugins-ugly", "gst-plugins-rs", "gst-libav",
     "glib-networking", "webview2-loader",
+    # Reads the captions of GIFs.
+    "tesseract-ocr", "tesseract-data-eng",
     # The C runtime, its headers and the C++ library.
     "crt", "headers", "winpthreads", "libc++", "compiler-rt", "libunwind",
 ]
@@ -67,6 +70,13 @@ def main():
         for _, info in sorted(picked.items())
     ]
     path = pathlib.Path(__file__).with_name("packages.json")
+    if "--keep" in sys.argv:
+        # "name-version-release-any.pkg.tar.zst"
+        name = lambda package: package["file"].rsplit("-", 3)[0]
+        kept = {name(package): package for package in json.loads(path.read_text())}
+        print("added:", *(package["file"] for package in out if name(package) not in kept))
+        kept = {name(package): package for package in out} | kept
+        out = [kept[key] for key in sorted(kept)]
     path.write_text(json.dumps(out, indent=1) + "\n")
     size = lambda key: sum(int(i[key][0]) for i in picked.values()) / 1e6
     print(f"{len(out)} packages, {size('CSIZE'):.0f} MB to download, {size('ISIZE'):.0f} MB installed")

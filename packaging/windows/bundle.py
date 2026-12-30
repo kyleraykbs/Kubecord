@@ -37,6 +37,8 @@ HELPERS = [
     "bin/gspawn-win64-helper.exe",
     "bin/gspawn-win64-helper-console.exe",
     "libexec/gstreamer-1.0/gst-plugin-scanner.exe",
+    # Reads the captions of GIFs (gif_captions.rs runs the one beside it).
+    "bin/tesseract.exe",
 ]
 DATA = ["share/icons/Adwaita", "share/icons/hicolor", "share/gtk-4.0", "share/glib-2.0/schemas"]
 
@@ -111,6 +113,8 @@ def main():
             else:
                 system.add(key)
 
+    # Where Tesseract looks first: a folder beside itself.
+    put(SYSROOT / "share/tessdata/eng.traineddata", "bin/tessdata/eng.traineddata")
     put(ROOT / "packaging/windows/loaders.cache", "lib/gdk-pixbuf-2.0/2.10.0/loaders.cache")
     for data in DATA:
         put_all(SYSROOT / data, data)
