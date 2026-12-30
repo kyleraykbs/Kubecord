@@ -5,10 +5,8 @@ use std::rc::{Rc, Weak};
 
 use gtk::prelude::*;
 use kc_core::Snowflake;
-use serde_json::json;
 
 use super::frame::Frame;
-use crate::activity_mods::{RunAt, World};
 use crate::platform::{Events, Setup, WebWindow};
 use crate::shell::AppState;
 
@@ -100,44 +98,6 @@ impl Shown {
     }
 
     pub(super) fn set_mods(&self, enabled: &[String], application_id: Snowflake) {
-        self.0.set_scripts(scripts(enabled, application_id));
+        self.0.set_scripts(crate::activity_mods::as_scripts(enabled, application_id));
     }
-}
-
-/// The switched-on mods for `application_id` as scripts that act only in
-/// the Activity's own frame. WebView2 has no separate world for scripts, so
-/// mods that ask for one share the page's.
-fn scripts(enabled: &[String], application_id: Snowflake) -> Vec<String> {
-    let origin = json!(format!("https://{application_id}.discordsays.com"));
-    let mut scripts = Vec::new();
-    for found in crate::activity_mods::enabled_for(application_id, enabled) {
-        let (sources, styles) = match found.sources() {
-            Ok(sources) => sources,
-            Err(error) => {
-                tracing::warn!(activity_mod = %found.id, %error, "activity mod not loaded");
-                continue;
-            }
-        };
-        let at_end = |body: &str| {
-            format!(
-                "if (location.origin === {origin}) {{ const run = () => {{ {body}\n}}; \
-                 document.readyState === \"loading\" ? addEventListener(\"DOMContentLoaded\", run) : run(); }}"
-            )
-        };
-        for source in &sources {
-            scripts.push(match found.run_at {
-                RunAt::Start => format!("if (location.origin === {origin}) {{ {source}\n}}"),
-                RunAt::End => at_end(source),
-            });
-        }
-        for style in &styles {
-            scripts.push(at_end(&format!(
-                "const style = document.createElement(\"style\"); style.textContent = {}; document.head.append(style);",
-                json!(style)
-            )));
-        }
-        let shares_page = found.world == World::Isolated;
-        tracing::info!(activity_mod = %found.id, app = %application_id, shares_page, "activity mod loaded");
-    }
-    scripts
 }

@@ -70,6 +70,10 @@ pub(crate) const BUNDLED: &[(&str, &str)] = icons![
     "web-browser-symbolic",
     "window-new-symbolic",
     "zoom-fit-best-symbolic",
+    "kc-returned-symbolic",
+    "kc-streak-symbolic",
+    "kc-trending-symbolic",
+    "kc-trophy-symbolic",
 ];
 
 #[cfg(test)]

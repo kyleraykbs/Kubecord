@@ -26,4 +26,4 @@ This makes `target/macos/Kubecord.app`.
   `cargo test --no-run --lib -p kc-media` makes the media tests for the Mac.
 
 Not yet tried in real use: calls, the camera, screen sharing, the captcha view
-and notifications. Not there yet: Activities, hardware decoding, a `.dmg`.
+and notifications. Not there yet: hardware decoding, a `.dmg`.

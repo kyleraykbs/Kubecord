@@ -25,6 +25,9 @@ use crate::session::AccountId;
 use crate::shell::AppState;
 use crate::widgets::clear_box;
 
+#[cfg(not(windows))]
+const NO_WEB_VIEW: &str = "This build of Kubecord has no web view, so it cannot show Activities";
+
 /// How long a fetched shelf is shown before it is fetched again.
 const SHELF_AGE: Duration = Duration::from_secs(10 * 60);
 
@@ -239,7 +242,7 @@ enum Ticket {
     Ready(Option<String>, Instant),
 }
 
-#[cfg(any(windows, feature = "activities"))]
+#[cfg(any(windows, target_os = "macos", feature = "activities"))]
 impl AppState {
     /// Demo `activity`: opens the Activity `KUBECORD_ACTIVITY_APP` in its
     /// window as if it had just started in a call. It gets as far as asking
@@ -330,7 +333,7 @@ fn prefetch_ticket(app: &Rc<AppState>, application_id: Snowflake, channel_id: Sn
 /// Hands `done` the proxy ticket for a window: the one asked for ahead of
 /// the launch (waiting for it if it is on its way), else a new one (joining
 /// an instance this session did not start).
-#[cfg_attr(not(any(windows, feature = "activities")), allow(dead_code))]
+#[cfg_attr(not(any(windows, target_os = "macos", feature = "activities")), allow(dead_code))]
 fn take_ticket(
     app: &Rc<AppState>,
     application_id: Snowflake,
@@ -386,7 +389,7 @@ pub(crate) fn known_app_name(id: Snowflake) -> Option<String> {
 }
 
 /// An Activity's icon hash, if known.
-fn app_icon(id: Snowflake) -> Option<String> {
+pub(crate) fn app_icon(id: Snowflake) -> Option<String> {
     APPS.with_borrow(|apps| apps.get(&id).cloned().flatten().and_then(|(_, icon)| icon))
 }
 
@@ -421,7 +424,6 @@ fn running_in(channel: Snowflake) -> Vec<Instance> {
 }
 
 /// Whether this session just closed `launch_id`'s window.
-#[cfg_attr(not(any(windows, feature = "activities")), allow(dead_code))]
 fn just_left(launch_id: &str) -> bool {
     LEFT.with_borrow_mut(|left| {
         left.retain(|_, (_, when)| when.elapsed() < LEFT_GRACE);
@@ -714,6 +716,9 @@ impl AppState {
     /// its launch (primary entry point) command. The instance, and with it
     /// the window, comes on the gateway.
     pub(crate) fn launch_activity(self: &Rc<Self>, application_id: Snowflake, place: Place) {
+        if !self.can_show_activities() {
+            return;
+        }
         let (channel_id, guild_id) = place;
         forget_left(application_id);
         let Some((account, http, _)) = self.active() else {
@@ -758,15 +763,19 @@ impl AppState {
         );
     }
 
-    /// Joins `application_id` running in `place` (or starts it).
-    pub(crate) fn join_activity(self: &Rc<Self>, application_id: Snowflake, place: Place) {
+    /// Joins `application_id` running in `place` (or starts it). Whether
+    /// Discord was asked to.
+    pub(crate) fn join_activity(self: &Rc<Self>, application_id: Snowflake, place: Place) -> bool {
+        if !self.can_show_activities() {
+            return false;
+        }
         let (channel_id, guild_id) = place;
         forget_left(application_id);
         let Some((account, http, _)) = self.active() else {
-            return;
+            return false;
         };
         let Some(session_id) = crate::session::session_id(account) else {
-            return;
+            return false;
         };
         prefetch_ticket(self, application_id, channel_id);
         crate::video_setup::spawn_local(
@@ -779,6 +788,34 @@ impl AppState {
                 if let Err(error) = result {
                     app.set_status(&format!("Could not join the Activity: {error}"));
                 }
+            },
+        );
+        true
+    }
+
+    /// Looks up the names and icons of the `ids` not known yet, all in one
+    /// request as the web client does, then calls `then`.
+    pub(crate) fn with_app_info(self: &Rc<Self>, ids: Vec<Snowflake>, then: impl FnOnce() + 'static) {
+        let mut unknown: Vec<Snowflake> =
+            APPS.with_borrow(|apps| ids.into_iter().filter(|id| !matches!(apps.get(id), Some(Some(_)))).collect());
+        let mut seen = std::collections::HashSet::new();
+        unknown.retain(|id| seen.insert(*id));
+        let Some((_, http, _)) = self.active().filter(|_| !unknown.is_empty()) else {
+            return then();
+        };
+        crate::video_setup::spawn_local(
+            self,
+            async move { http.public_applications(&unknown).await },
+            move |_, result| {
+                APPS.with_borrow_mut(|apps| {
+                    for found in result.ok().as_ref().and_then(Value::as_array).into_iter().flatten() {
+                        if let Some(id) = snowflake(&found["id"]) {
+                            let name = found["name"].as_str().unwrap_or("Activity").to_owned();
+                            apps.insert(id, Some((name, found["icon"].as_str().map(str::to_owned))));
+                        }
+                    }
+                });
+                then();
             },
         );
     }
@@ -887,11 +924,11 @@ impl AppState {
                     let open = gtk::Button::with_label("Open");
                     open.add_css_class("kc-watch");
                     let launch = instance.launch_id.clone();
-                    #[cfg(any(windows, feature = "activities"))]
+                    #[cfg(any(windows, target_os = "macos", feature = "activities"))]
                     open.connect_clicked(move |_| {
                         frame::present(&launch);
                     });
-                    #[cfg(not(any(windows, feature = "activities")))]
+                    #[cfg(not(any(windows, target_os = "macos", feature = "activities")))]
                     let _ = launch;
                     open.upcast()
                 } else if joined {
@@ -905,8 +942,7 @@ impl AppState {
                     let app = self.clone();
                     let application_id = instance.application_id;
                     join.connect_clicked(move |button| {
-                        button.set_sensitive(false);
-                        app.join_activity(application_id, (channel_id, guild_id));
+                        button.set_sensitive(!app.join_activity(application_id, (channel_id, guild_id)));
                     });
                     join.upcast()
                 } else {
@@ -921,6 +957,53 @@ impl AppState {
                 tile.upcast()
             })
             .collect()
+    }
+
+    /// Whether an Activity could be shown; says why when not. Asked before
+    /// joining one: Discord lists who joins, window or not.
+    fn can_show_activities(self: &Rc<Self>) -> bool {
+        #[cfg(windows)]
+        return !crate::platform::web_view_missing(self, "Activities");
+        #[cfg(not(windows))]
+        {
+            let can = cfg!(any(target_os = "macos", feature = "activities"));
+            if !can {
+                self.set_status(NO_WEB_VIEW);
+            }
+            can
+        }
+    }
+
+    /// Tells Discord that this session is no longer in `instance`: its window
+    /// was closed, or could not be opened.
+    fn leave_activity(self: &Rc<Self>, account: AccountId, instance: &Instance) {
+        // Until the leave lands, updates may still list us: the window must
+        // not come back.
+        LEFT.with_borrow_mut(|left| {
+            left.insert(instance.launch_id.clone(), (instance.application_id, Instant::now()));
+        });
+        let Some((_, http, _)) = self.active().filter(|(active, ..)| *active == account) else {
+            return;
+        };
+        let Some(session_id) = crate::session::session_id(account) else {
+            return;
+        };
+        let instance = instance.clone();
+        let launch = instance.launch_id.clone();
+        crate::video_setup::spawn_local(
+            self,
+            async move {
+                http.leave_activity(instance.application_id, &instance.location_id, &instance.launch_id, &session_id)
+                    .await
+            },
+            move |app, result| match result {
+                Ok(()) => tracing::info!(%launch, "left the activity"),
+                Err(error) => {
+                    tracing::warn!(%error, %launch, "leaving an activity");
+                    app.set_status(&format!("Could not leave the Activity: {error}"));
+                }
+            },
+        );
     }
 
     /// `EMBEDDED_ACTIVITY_UPDATE_V2`: an Activity started, changed hands or
@@ -963,11 +1046,12 @@ impl AppState {
                 self.refresh_game_invites(instance.channel_id);
             }
         }
-        #[cfg(any(windows, feature = "activities"))]
+        #[cfg(any(windows, target_os = "macos", feature = "activities"))]
         frame::update(self, account, instance, mine);
-        #[cfg(not(any(windows, feature = "activities")))]
-        if mine {
-            self.set_status("This build of Kubecord has no web view, so it cannot show Activities");
+        #[cfg(not(any(windows, target_os = "macos", feature = "activities")))]
+        if mine && !just_left(&instance.launch_id) {
+            self.set_status(NO_WEB_VIEW);
+            self.leave_activity(account, &instance);
         }
     }
 }
@@ -1090,6 +1174,9 @@ impl AppState {
                 let app = self.clone();
                 let application_id = application.id;
                 button.connect_clicked(move |button| {
+                    if !app.can_show_activities() {
+                        return;
+                    }
                     button.set_sensitive(false);
                     if action == InviteAction::Launch {
                         app.launch_activity(application_id, (channel_id, guild_id));
@@ -1119,14 +1206,17 @@ impl AppState {
     }
 }
 
-#[cfg(all(not(windows), feature = "activities"))]
+#[cfg(all(not(any(windows, target_os = "macos")), feature = "activities"))]
 #[path = "activity_webkit.rs"]
 mod shown;
 #[cfg(windows)]
 #[path = "activity_webview2.rs"]
 mod shown;
+#[cfg(target_os = "macos")]
+#[path = "activity_wkwebview.rs"]
+mod shown;
 
-#[cfg(any(windows, feature = "activities"))]
+#[cfg(any(windows, target_os = "macos", feature = "activities"))]
 mod frame {
     //! The window an Activity runs in, and the SDK's RPC.
 
@@ -1194,6 +1284,12 @@ mod frame {
     /// Saves a picture of `launch_id`'s window, or says why there is none.
     pub(super) fn picture(app: &Rc<AppState>, launch_id: &str, path: &std::path::Path) -> Result<(), String> {
         let frame = FRAMES.with_borrow(|frames| frames.get(launch_id).cloned()).ok_or("its window is gone")?;
+        #[cfg(target_os = "macos")]
+        {
+            let _ = app;
+            frame.shown.picture(path)
+        }
+        #[cfg(not(target_os = "macos"))]
         crate::app::save_window_png(&frame.shown.parent(app), path)
     }
 
@@ -1209,7 +1305,8 @@ mod frame {
         tracing::info!(app = %instance.application_id, launch = %instance.launch_id, %name, "opening an activity");
         let slot: Rc<RefCell<Weak<Frame>>> = Rc::default();
         let Some(shown) = Shown::open(app, &name, instance.application_id, slot.clone()) else {
-            app.set_status("Activities need a web view, which could not be opened");
+            app.set_status("The Activity's window could not be opened, so you left it");
+            app.leave_activity(account, &instance);
             return;
         };
         let frame = Rc::new(Frame {
@@ -1938,46 +2035,9 @@ frame.src = {src_js};
                 tracing::info!(launch = %instance.launch_id, "activity window closed: the instance let us go");
                 return;
             }
-            // Until the leave lands, updates may still list us: the window
-            // must not come back.
-            super::LEFT.with_borrow_mut(|left| {
-                left.insert(
-                    instance.launch_id.clone(),
-                    (instance.application_id, std::time::Instant::now()),
-                );
-            });
-            let Some(app) = self.app() else {
-                return;
-            };
-            let Some((account, http, _)) = app
-                .active()
-                .filter(|(account, ..)| *account == self.account)
-            else {
-                return;
-            };
-            let Some(session_id) = crate::session::session_id(account) else {
-                return;
-            };
-            let launch = instance.launch_id.clone();
-            crate::video_setup::spawn_local(
-                &app,
-                async move {
-                    http.leave_activity(
-                        instance.application_id,
-                        &instance.location_id,
-                        &instance.launch_id,
-                        &session_id,
-                    )
-                    .await
-                },
-                move |app, result| match result {
-                    Ok(()) => tracing::info!(%launch, "left the activity"),
-                    Err(error) => {
-                        tracing::warn!(%error, %launch, "leaving an activity");
-                        app.set_status(&format!("Could not leave the Activity: {error}"));
-                    }
-                },
-            );
+            if let Some(app) = self.app() {
+                app.leave_activity(self.account, &instance);
+            }
         }
     }
 
@@ -2233,7 +2293,7 @@ mod tests {
         assert_eq!(launch_failure(1), None);
     }
 
-    #[cfg(any(windows, feature = "activities"))]
+    #[cfg(any(windows, target_os = "macos", feature = "activities"))]
     #[test]
     fn the_host_page_frames_the_activity_as_discord_does() {
         let instance = Instance {
