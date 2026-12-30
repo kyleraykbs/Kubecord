@@ -35,11 +35,11 @@ pub(crate) async fn picker_parent(_: &adw::ApplicationWindow) -> Option<kc_media
     None
 }
 
-/// Uses the Mac's font at a size that goes with the rest: its own is 13
-/// pixels, and everything here (icons, avatars, emoji in the message box) is
-/// laid out around text of about 15, as on the other systems.
+/// Uses the Mac's font at a size that goes with the rest: GTK takes
+/// 12 pixels of it, and everything here (icons, avatars, emoji in the message
+/// box) is laid out around text of about 15, as on the other systems.
 pub(crate) fn set_font() {
-    const LARGER: f64 = 15.0 / 13.0;
+    const LARGER: f64 = 14.67 / 12.0;
     let Some(settings) = gtk::Settings::default() else { return };
     let before = settings.gtk_font_name().unwrap_or_default();
     let mut font = gtk::pango::FontDescription::from_string(&before);
