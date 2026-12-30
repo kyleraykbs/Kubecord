@@ -14,7 +14,7 @@ Native on every one of them: GTK4/libadwaita on the desktop, Jetpack Compose on 
 ![GTK4](https://img.shields.io/badge/GTK-4%20%2B%20libadwaita-4a86cf.svg)
 ![Nix](https://img.shields.io/badge/built%20with-Nix-5277c3.svg)
 
-<img width="820" alt="image" src="https://github.com/user-attachments/assets/35548897-e369-4387-ac0c-30f3ad3ef592" alt="Kubecord: a server's channels, a chat and the member list"/>
+<img width="1720" height="1018" alt="image" src="https://github.com/user-attachments/assets/2b5d3bcb-eebc-40bc-a53e-9573532e877b" />
 
 </div>
 
