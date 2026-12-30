@@ -147,7 +147,7 @@ mod imp {
             // First: a source waiting for what does not come is let go.
             self.kept.take();
             if let Some(pipeline) = self.pipeline.take() {
-                let _ = pipeline.set_state(gst::State::Null);
+                super::stop(pipeline);
             }
         }
     }
@@ -443,7 +443,7 @@ mod imp {
                 gst::MessageView::Error(error) => {
                     tracing::warn!(error = %error.error(), debug = ?error.debug(), "video playback failed");
                     if let Some(pipeline) = self.pipeline.borrow().as_ref() {
-                        let _ = pipeline.set_state(gst::State::Null);
+                        super::stop(pipeline.clone());
                     }
                     obj.set_error(error.error());
                 }
@@ -516,7 +516,7 @@ mod imp {
             glib::idle_add_local_once(move || drop(watch));
             // Not on this thread: a driver in trouble may hang.
             std::thread::spawn(move || {
-                let _ = old.set_state(gst::State::Null);
+                super::stop(old);
             });
             *self.has_audio.lock().unwrap() = false;
             *self.has_video.lock().unwrap() = false;
@@ -591,6 +591,33 @@ fn heard_on() -> Option<gst::Element> {
         return Some(sink);
     }
     gst::ElementFactory::make("autoaudiosink").build().ok()
+}
+
+/// Stops `pipeline` for good. One of its parts may refuse, when it was being
+/// put in or started at that moment (one in 800 on a busy computer): all of
+/// it stayed as it was then, with nobody left to stop it.
+fn stop(pipeline: gst::Pipeline) {
+    let stopped = |pipeline: &gst::Pipeline| pipeline.set_state(gst::State::Null).is_ok() && pipeline.current_state() == gst::State::Null;
+    if stopped(&pipeline) {
+        return;
+    }
+    tracing::warn!(state = ?pipeline.current_state(), "a closed video did not stop; trying again");
+    std::thread::spawn(move || {
+        for _ in 0..100 {
+            std::thread::sleep(Duration::from_millis(20));
+            // Each part by itself too: one that refuses holds back the rest.
+            for part in pipeline.iterate_recurse().into_iter().flatten() {
+                let _ = part.set_state(gst::State::Null);
+            }
+            if stopped(&pipeline) {
+                tracing::info!("the closed video stopped");
+                #[cfg(test)]
+                eprintln!("DIAG stopped on another try");
+                return;
+            }
+        }
+        tracing::error!(state = ?pipeline.current_state(), "a closed video does not stop");
+    });
 }
 
 /// How many videos have a player, playing or not.
@@ -857,7 +884,7 @@ mod tests {
             drop(stream);
             player.set_media_stream(gtk::MediaStream::NONE);
             let began = Instant::now();
-            // Its pipeline is stopped on a thread of its own.
+            // One that does not stop at once is told again (`stop`).
             let over = || weak.upgrade().is_none() && cache.upgrade().is_none() && pipeline.current_state() == gst::State::Null;
             while !over() && began.elapsed() < Duration::from_secs(60) {
                 glib::MainContext::default().iteration(false);

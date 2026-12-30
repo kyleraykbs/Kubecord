@@ -2541,3 +2541,5 @@ time tries again, or measures how long it really took.
 - Settings pages are made in the frame after the click, their sections one a frame. The search makes them whole.
 - Rows of the channel list changed at once are made a few a frame, also in a list that is whole.
 - Open: in a server of 970 channels one row put in costs 13 to 22 ms of layout, one taken out 1 ms (demo `channel-list-large`). Maximizing with DMs and friends: 250 ms of layout and 270 of paint on a friend's computer, 30 here.
+- Stopping a player can be refused (`set_state(Null)` gives an error, about one in 800 closed while loading on a busy computer), and the pipeline then stays as it was with nobody left to stop it. `media_stream::stop` tries again until it has stopped. The log says "a closed video did not stop". It may have been the sound of closed videos heard on the desktop; that is not proven.
+- Tried without effect: having GTK only check, not restyle, the rows after one put in (`gtk_css_node_reposition`). The cost in a large channel list is elsewhere.
