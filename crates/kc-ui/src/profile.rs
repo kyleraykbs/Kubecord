@@ -931,8 +931,9 @@ impl Profile {
         let parts = &self.parts;
         parts.plain_color.set(look.color.unwrap_or_else(|| fallback_color(model.user_id)));
         parts.plain.queue_draw();
-        if parts.picture.change(look.banner.clone(), &parts.banner)
-            && let Some(url) = &look.banner
+        let banner = look.banner.clone().filter(|_| self.app.capture.borrow().profile_banners);
+        if parts.picture.change(banner.clone(), &parts.banner)
+            && let Some(url) = &banner
         {
             let moving = cdn::moving(url, 600).filter(|_| self.app.capture.borrow().moving_banners);
             let layer = Layer { moving, still: Some(url.clone()), place: Place::Fill, timing: None };

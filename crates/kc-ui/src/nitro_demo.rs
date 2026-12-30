@@ -204,7 +204,10 @@ impl AppState {
                 app.update_prefs(|prefs| {
                     (prefs.profile_colors, prefs.profile_effects, prefs.profile_frames, prefs.profile_backdrop) = (on, on, on, on);
                     (prefs.moving_banners, prefs.moving_avatars, prefs.avatar_decorations, prefs.name_effects) = (on, on, on, on);
+                    prefs.profile_banners = on;
                 });
+                // As the switches in the settings do.
+                app.names_changed();
             };
             if std::env::var_os("KUBECORD_NITRO_TIMES").is_some() {
                 for (what, on) in [("plain", false), ("plain again", false), ("nitro", true), ("nitro again", true), ("nitro a third time", true)] {
@@ -234,6 +237,11 @@ impl AppState {
             let find = |class: &str| crate::rail::descendants(app.window.upcast_ref()).into_iter().find(|widget| widget.has_css_class(class) && widget.is_mapped());
             let still_shows = |avatar: &gtk::Widget| avatar.first_child().is_some_and(|picture| picture.opacity() > 0.0);
             check("the still avatar is not behind the moving one", find("kc-profile-avatar").is_some_and(|avatar| !still_shows(&avatar)));
+            let behind = || {
+                let Some(dialog) = app.window.visible_dialog() else { return false };
+                crate::rail::descendants(dialog.upcast_ref()).into_iter().filter_map(|widget| widget.downcast::<crate::nitro::Backdrop>().ok()).any(|back| back.has_picture())
+            };
+            check("their banner is behind it too", crate::steady::until(behind).await);
             check("it has its owner's colours", find("kc-profile-tinted").is_some());
             if let (Some(window), Some(card)) = (find("kc-profile-window"), find("kc-profile-card")) {
                 let place = card.compute_bounds(&window).map(|at| (at.x() as i32, at.y() as i32, at.width() as i32, at.height() as i32));
@@ -267,7 +275,11 @@ impl AppState {
             switch(false);
             app.show_profile(user, &anchor);
             crate::steady::wait(1500).await;
-            check("switched off, only the still banner is there", scenes().len() == 1 && decoders() == 0 && find("kc-profile-tinted").is_none());
+            check("switched off, no picture of theirs is left in the profile", scenes().is_empty() && !behind() && find("kc-profile-tinted").is_none());
+            check("nor around avatars elsewhere", crate::steady::until(|| crate::moving::live() == 0 && decoders() == 0).await);
+            if std::env::var_os("KUBECORD_NITRO_OFF").is_some() {
+                return;
+            }
             if let Some(dialog) = app.window.visible_dialog() {
                 dialog.close();
             }

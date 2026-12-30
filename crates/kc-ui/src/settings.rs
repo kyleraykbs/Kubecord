@@ -359,6 +359,8 @@ pub struct CapturePreferences {
     pub avatar_decorations: bool,
     /// Avatars that move, while pointed at and while their owner talks.
     pub moving_avatars: bool,
+    /// The banner at the top of a profile; else a plain colour.
+    pub profile_banners: bool,
     /// Banners of profiles that move.
     pub moving_banners: bool,
     /// Profiles in the two colours their owner picked.
@@ -606,6 +608,7 @@ impl Default for CapturePreferences {
             name_effects: true,
             avatar_decorations: true,
             moving_avatars: true,
+            profile_banners: true,
             moving_banners: true,
             profile_colors: true,
             profile_backdrop: true,

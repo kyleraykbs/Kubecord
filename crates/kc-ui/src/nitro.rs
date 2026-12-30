@@ -350,6 +350,11 @@ impl Backdrop {
         backdrop
     }
 
+    /// Whether a picture is drawn, for tests.
+    pub(crate) fn has_picture(&self) -> bool {
+        self.imp().picture.borrow().is_some()
+    }
+
     pub(crate) fn set_shade(&self, shade: Option<Shade>) {
         if self.imp().shade.replace(shade) != shade {
             self.queue_draw();

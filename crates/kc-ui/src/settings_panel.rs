@@ -1800,6 +1800,7 @@ impl AppState {
                     ("Profile Colors", "Profiles in the two colors their owner picked, the Message button too.", |prefs| prefs.profile_colors, |prefs, on| prefs.profile_colors = on, "profile_colors"),
                     ("Profile Effects", "What plays over a profile when it opens, and goes on while it is open.", |prefs| prefs.profile_effects, |prefs, on| prefs.profile_effects = on, "profile_effects"),
                     ("Profile Frames", "The frame around a profile, which can stick out of it.", |prefs| prefs.profile_frames, |prefs, on| prefs.profile_frames = on, "profile_frames"),
+                    ("Profile Banners", "The picture across the top of a profile. Off, there is a plain color.", |prefs| prefs.profile_banners, |prefs, on| prefs.profile_banners = on, "profile_banners"),
                     ("Animated Banners", "Banners that move. Off, they show their first picture.", |prefs| prefs.moving_banners, |prefs, on| prefs.moving_banners = on, "moving_banners"),
                     ("Profile Background Image", "The faded picture behind the whole profile, made from their banner.", |prefs| prefs.profile_backdrop, |prefs, on| prefs.profile_backdrop = on, "profile_backdrop"),
                 ],
