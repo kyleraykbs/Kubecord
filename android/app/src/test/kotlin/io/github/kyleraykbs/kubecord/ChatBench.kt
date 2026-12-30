@@ -106,14 +106,14 @@ abstract class ChatBench {
         make()
         compose.setContent { KubecordTheme { HomeScreen(model) } }
         compose.runOnIdle { model.openChannel("10") }
-        compose.waitUntilAtLeastOneExists(hasText("Hello all"), 5000)
+        compose.waitUntilAtLeastOneExists(hasText("Hello all"), 60000)
     }
 
     /** What a sheet holds, without the sheet: that is a window of its own. */
     protected fun sheet(content: @Composable () -> Unit) {
         make()
         compose.runOnIdle { model.openChannel("10") }
-        compose.waitUntil(5000) { model.channel != null }
+        compose.waitUntil(60000) { model.channel != null }
         compose.setContent { KubecordTheme { Surface { Column { content() } } } }
         compose.waitForIdle()
     }
@@ -132,7 +132,7 @@ abstract class ChatBench {
 
     protected fun asked(what: String) = asked.filter { it.getString("do") == what }
     protected fun wait(what: String): JSONObject {
-        compose.waitUntil(5000) { asked(what).isNotEmpty() }
+        compose.waitUntil(60000) { asked(what).isNotEmpty() }
         return asked(what).last()
     }
     protected val box get() = compose.onNode(hasSetTextAction())

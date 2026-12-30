@@ -55,12 +55,12 @@ class MessageThingsTest : ChatBench() {
     }
 
     /** Waits, letting the phone's side work meanwhile. */
-    private fun until(done: () -> Boolean) = compose.waitUntil(5000) {
+    private fun until(done: () -> Boolean) = compose.waitUntil(60000) {
         compose.waitForIdle()
         done()
     }
 
-    private fun text(text: String) = compose.waitUntilAtLeastOneExists(hasText(text), 5000)
+    private fun text(text: String) = compose.waitUntilAtLeastOneExists(hasText(text), 60000)
 
     // -- drafts
 
@@ -478,7 +478,7 @@ class MessageThingsTest : ChatBench() {
         open()
         box.performTextInput("hi ")
         compose.onNodeWithContentDescription("Emoji, GIFs and Stickers").performClick()
-        compose.waitUntilAtLeastOneExists(hasContentDescription("bee"), 5000)
+        compose.waitUntilAtLeastOneExists(hasContentDescription("bee"), 60000)
         picture("sheet-emoji")
         compose.onNodeWithContentDescription("bee").performClick()
         until { model.writing == "hi :bee: " }

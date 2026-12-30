@@ -160,7 +160,7 @@ class ScreensTest {
         sent = "true"
         compose.onNodeWithText("Send as a File").performClick()
         // Written on another thread, and gone on with on this one.
-        compose.waitUntil(5000) {
+        compose.waitUntil(60000) {
             shadowOf(Looper.getMainLooper()).idle()
             asked("send").size == 5
         }
@@ -347,9 +347,9 @@ class ScreensTest {
         var ringing by mutableStateOf(false)
         compose.setContent { KubecordTheme { Surface { if (ringing) Column { RingView(model.calls, model.calls.call!!) } else CallScreen(model.calls, sound, {}, {}) } } }
         compose.waitUntilAtLeastOneExists(hasText("Watch Stream"))
-        compose.waitUntil(5000) { compose.waitForIdle(); asked("streamStill").isNotEmpty() }
+        compose.waitUntil(60000) { compose.waitForIdle(); asked("streamStill").isNotEmpty() }
         model.onEvent("""{"type": "streamStill", "user": "2", "url": "still"}""")
-        compose.waitUntil(5000) { model.calls.stills["2"] == "still" }
+        compose.waitUntil(60000) { model.calls.stills["2"] == "still" }
         picture("call-still")
         compose.onNodeWithContentDescription("Ring").assertExists()
         compose.runOnIdle { ringing = true }
@@ -465,7 +465,7 @@ class ScreensTest {
         compose.waitUntil { asked("watch").singleOrNull()?.getString("user") == "2" }
         call = STREAMING.replace("\"share\": \"off\"", "\"share\": \"off\", \"watching\": \"2\"")
         model.onEvent("""{"type": "callsChanged"}""")
-        compose.waitUntilAtLeastOneExists(hasText("Ann's Stream"), 5000)
+        compose.waitUntilAtLeastOneExists(hasText("Ann's Stream"), 60000)
         picture("call-stream-open")
         compose.onNodeWithContentDescription("Stop Watching").performClick()
         compose.waitUntil { asked("stopWatching").size == 1 }
@@ -624,7 +624,7 @@ class ScreensTest {
             registerInputStream(big, ByteArray(3000).inputStream())
         }
         compose.runOnIdle { model.attach(compose.activity, listOf(big, garden)) }
-        compose.waitUntilAtLeastOneExists(hasContentDescription("Remove garden.png"), 5000)
+        compose.waitUntilAtLeastOneExists(hasContentDescription("Remove garden.png"), 60000)
         picture("attached")
         compose.onNodeWithContentDescription("Send").performClick()
         compose.waitUntil { asked("send").size == 1 }

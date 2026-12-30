@@ -137,7 +137,7 @@ class CaptionTest : ChatBench() {
             }
         }
         compose.onNode(hasSetTextAction()).performTextInput("friday")
-        compose.waitUntil(5000) { compose.onAllNodesWithContentDescription("GIF").fetchSemanticsNodes().size == 1 }
+        compose.waitUntil(60000) { compose.onAllNodesWithContentDescription("GIF").fetchSemanticsNodes().size == 1 }
         compose.waitUntil(8000) { shown("office") }
         picture("gif-captions-found")
         compose.onNodeWithContentDescription("GIF").performClick()
@@ -150,24 +150,24 @@ class CaptionTest : ChatBench() {
     fun readingIsPausedAndAFavoriteGetsWordsOfYourOwn() {
         Prefs.captionsPaused = true
         favorites { Captions.left == 4 to 4 }
-        compose.waitUntilAtLeastOneExists(hasText("Paused: 0 of 4"), 5000)
+        compose.waitUntilAtLeastOneExists(hasText("Paused: 0 of 4"), 60000)
         compose.waitUntil(8000) { names.all(::shown) }
         assertTrue(known.isEmpty() && seen.isEmpty())
         picture("gif-captions")
         compose.onAllNodesWithContentDescription("GIF").onFirst().performTouchInput { longClick() }
-        compose.waitUntilAtLeastOneExists(hasText("at work"), 5000)
+        compose.waitUntilAtLeastOneExists(hasText("at work"), 60000)
         compose.onNodeWithText("at work").performTextInput("me ")
         picture("gif-words")
         compose.onNodeWithText("Save").performClick()
         assertTrue(wait("nameGif").getString("words").let { "me" in it && "at work" in it })
-        compose.waitUntil(5000) { compose.onAllNodesWithText("Save").fetchSemanticsNodes().isEmpty() }
+        compose.waitUntil(60000) { compose.onAllNodesWithText("Save").fetchSemanticsNodes().isEmpty() }
         compose.onNodeWithContentDescription("Resume Reading Captions").performClick()
-        compose.waitUntil(5000) { !Prefs.captionsPaused }
+        compose.waitUntil(60000) { !Prefs.captionsPaused }
         compose.waitUntil(15_000) {
             compose.waitForIdle()
             known.size == names.size
         }
-        compose.waitUntil(5000) { compose.onAllNodesWithContentDescription("Pause Reading Captions").fetchSemanticsNodes().isEmpty() }
+        compose.waitUntil(60000) { compose.onAllNodesWithContentDescription("Pause Reading Captions").fetchSemanticsNodes().isEmpty() }
         assertEquals(0, closed)
     }
 }

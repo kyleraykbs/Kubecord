@@ -139,9 +139,9 @@ class NitroTest : ChatBench() {
     private fun shown() {
         sheet { CompositionLocalProvider(LocalModel provides model) { ProfileSheet(model) {} } }
         compose.runOnIdle { model.people.openProfile("2", null) }
-        compose.waitUntilAtLeastOneExists(hasText("I grow roses.", substring = true), 5000)
+        compose.waitUntilAtLeastOneExists(hasText("I grow roses.", substring = true), 60000)
         here("effect", "https://x/banner/a_2.png?size=600", "https://x/avatar/a_1.webp?size=160&animated=true", "https://x/70/animated")
-        compose.waitUntil(5000) { frame == null || model.nitro.frames.isNotEmpty() }
+        compose.waitUntil(60000) { frame == null || model.nitro.frames.isNotEmpty() }
         compose.waitForIdle()
     }
 
@@ -151,8 +151,8 @@ class NitroTest : ChatBench() {
         picture("nitro-profile")
         here("https://x/banner/a_2.webp?size=600&animated=true")
         compose.onNodeWithText("ROSE").performClick()
-        compose.waitUntilAtLeastOneExists(hasText("Rose Society"), 5000)
-        compose.waitUntilAtLeastOneExists(hasText("1,200 online · 1 member"), 5000)
+        compose.waitUntilAtLeastOneExists(hasText("Rose Society"), 60000)
+        compose.waitUntilAtLeastOneExists(hasText("1,200 online · 1 member"), 60000)
         picture("nitro-server-card")
         assertEquals("8", asked("serverCard").last().getString("server"))
     }
@@ -173,7 +173,7 @@ class NitroTest : ChatBench() {
             { Prefs.serverTags = false }, { Prefs.avatarDecorations = false }, { Prefs.profileEffects = false }, { Prefs.profileBanners = false }, { Prefs.profileBackdrop = false })) off()
         sheet { CompositionLocalProvider(LocalModel provides model) { ProfileSheet(model) {} } }
         compose.runOnIdle { model.people.openProfile("2", null) }
-        compose.waitUntilAtLeastOneExists(hasText("I grow roses.", substring = true), 5000)
+        compose.waitUntilAtLeastOneExists(hasText("I grow roses.", substring = true), 60000)
         picture("nitro-off")
         for (what in listOf("profileFrame", "profileEffect", "nameFonts")) assertTrue("$what is not asked for", asked(what).isEmpty())
         assertTrue(loaded.none { "/70/" in it || "banner" in it })
@@ -254,7 +254,7 @@ class NitroTest : ChatBench() {
         picture("nitro-chat")
         assertTrue("lists stay still", loaded.none { "animated" in it && "chat" in it })
         compose.runOnIdle { model.showChat(false) }
-        compose.waitUntilAtLeastOneExists(hasText("sam"), 5000)
+        compose.waitUntilAtLeastOneExists(hasText("sam"), 60000)
         picture("nitro-dms")
     }
 

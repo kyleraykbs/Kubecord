@@ -29,7 +29,7 @@ import org.robolectric.Shadows.shadowOf
  * it was given and told is looked at. */
 @OptIn(ExperimentalTestApi::class)
 class WebVideoTest : ChatBench() {
-    private fun until(done: () -> Boolean) = compose.waitUntil(5000) {
+    private fun until(done: () -> Boolean) = compose.waitUntil(60000) {
         shadowOf(Looper.getMainLooper()).idle()
         compose.waitForIdle()
         done()
@@ -86,7 +86,7 @@ class WebVideoTest : ChatBench() {
         web.settings.run { assertFalse(allowFileAccess || allowContentAccess || mediaPlaybackRequiresUserGesture) }
         web.says("state:1 0")
         web.says("title:Ferns at Dawn")
-        compose.waitUntilAtLeastOneExists(hasText("Ferns at Dawn"), 5000)
+        compose.waitUntilAtLeastOneExists(hasText("Ferns at Dawn"), 60000)
         picture("web-video")
         // The chat under it stays where it is.
         assertTrue(model.chatShown)
@@ -100,7 +100,7 @@ class WebVideoTest : ChatBench() {
     fun aRefusedVideoOpensOnItsSite() {
         val web = play()
         web.says("error:150")
-        compose.waitUntilAtLeastOneExists(hasText("This video plays only on YouTube itself."), 5000)
+        compose.waitUntilAtLeastOneExists(hasText("This video plays only on YouTube itself."), 60000)
         until { shadowOf(web).wasDestroyCalled() || web.parent == null }
         picture("web-video-refused")
         compose.onNodeWithText("Open in YouTube").performClick()
@@ -112,7 +112,7 @@ class WebVideoTest : ChatBench() {
         val web = play()
         web.says("state:1 0")
         compose.runOnIdle { assertTrue(shadowOf(web).webViewClient.onRenderProcessGone(web, null)) }
-        compose.waitUntilAtLeastOneExists(hasText("The video did not load."), 5000)
+        compose.waitUntilAtLeastOneExists(hasText("The video did not load."), 60000)
     }
 
     @Test

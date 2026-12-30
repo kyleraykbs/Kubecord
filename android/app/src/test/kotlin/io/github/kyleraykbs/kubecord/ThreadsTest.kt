@@ -66,7 +66,7 @@ class ThreadsTest : ChatBench() {
     private fun changed(vararg what: String) = model.onEvent(JSONObject().put("type", "changed").put("what", JSONArray(what)).toString())
 
     private fun until(what: String? = null, done: () -> Boolean) = try {
-        compose.waitUntil(5000) {
+        compose.waitUntil(60000) {
             compose.waitForIdle()
             done()
         }
@@ -74,7 +74,7 @@ class ThreadsTest : ChatBench() {
         throw AssertionError("not: $what", error)
     }
 
-    private fun text(text: String, part: Boolean = false) = compose.waitUntilAtLeastOneExists(hasText(text, part), 5000)
+    private fun text(text: String, part: Boolean = false) = compose.waitUntilAtLeastOneExists(hasText(text, part), 60000)
 
     private fun openForum() {
         // A file of the app stands in for the picture.

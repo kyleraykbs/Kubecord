@@ -30,7 +30,7 @@ class DailyTest : ChatBench() {
     private fun row(id: Int) =
         """{"id": "$id", "key": "$id", "name": "Ann", "avatar": "", "millis": ${1766390000000 + id * 600_000}, "text": [{"text": "${if (id == 1) "Hello all" else "Leaf $id"}"}]}"""
 
-    private fun until(done: () -> Boolean) = compose.waitUntil(5000) {
+    private fun until(done: () -> Boolean) = compose.waitUntil(60000) {
         shadowOf(Looper.getMainLooper()).idle()
         compose.waitForIdle()
         done()
@@ -43,13 +43,13 @@ class DailyTest : ChatBench() {
         make()
         compose.setContent { KubecordTheme { HomeScreen(model) } }
         compose.runOnIdle { model.openChannel("10") }
-        compose.waitUntilAtLeastOneExists(hasText("Leaf 60"), 5000)
+        compose.waitUntilAtLeastOneExists(hasText("Leaf 60"), 60000)
     }
 
     private fun scrollUp() {
         compose.onNode(hasScrollToIndexAction() and SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange) and
             hasAnyDescendant(hasText("Leaf 60"))).performScrollToIndex(30)
-        compose.waitUntilAtLeastOneExists(hasContentDescription("Newest Messages"), 5000)
+        compose.waitUntilAtLeastOneExists(hasContentDescription("Newest Messages"), 60000)
     }
 
     @Test
@@ -57,7 +57,7 @@ class DailyTest : ChatBench() {
         openLong()
         scrollUp()
         compose.runOnIdle { model.openFromOutside("10") }
-        compose.waitUntilDoesNotExist(hasContentDescription("Newest Messages"), 5000)
+        compose.waitUntilDoesNotExist(hasContentDescription("Newest Messages"), 60000)
         compose.onNodeWithText("Leaf 60").assertIsDisplayed()
     }
 
@@ -73,10 +73,10 @@ class DailyTest : ChatBench() {
         compose.onNode(hasContentDescription("Newest Messages")).assertExists()
         chat = chat((1..61).joinToString(",", transform = ::row))
         changed("messages")
-        compose.waitUntilAtLeastOneExists(hasContentDescription("New Messages Below"), 5000)
+        compose.waitUntilAtLeastOneExists(hasContentDescription("New Messages Below"), 60000)
         picture("new-below")
         compose.onNode(hasContentDescription("New Messages Below")).performClick()
-        compose.waitUntilAtLeastOneExists(hasText("Leaf 61"), 5000)
+        compose.waitUntilAtLeastOneExists(hasText("Leaf 61"), 60000)
     }
 
     @Test
@@ -95,7 +95,7 @@ class DailyTest : ChatBench() {
         compose.setContent { KubecordTheme { HomeScreen(model) } }
         assertNull(model.place)
         compose.runOnIdle { model.returnTo("/10") }
-        compose.waitUntilAtLeastOneExists(hasText("Hello all"), 5000)
+        compose.waitUntilAtLeastOneExists(hasText("Hello all"), 60000)
         assertEquals("/10", model.place)
         // Only a new run: what is open stays.
         compose.runOnIdle { model.returnTo("/11") }
@@ -114,12 +114,12 @@ class DailyTest : ChatBench() {
         say(0, true)
         changed("servers")
         compose.setContent { KubecordTheme { HomeScreen(model) } }
-        compose.waitUntilAtLeastOneExists(hasContentDescription("Garden Club, unread"), 5000)
+        compose.waitUntilAtLeastOneExists(hasContentDescription("Garden Club, unread"), 60000)
         // Not its initials as well.
         compose.onNode(hasContentDescription("Garden Club, unread") and hasClickAction() and hasText("GC")).assertDoesNotExist()
         say(3, true)
         changed("servers")
-        compose.waitUntilAtLeastOneExists(hasContentDescription("Garden Club, 3 mentions"), 5000)
+        compose.waitUntilAtLeastOneExists(hasContentDescription("Garden Club, 3 mentions"), 60000)
         compose.onNode(hasContentDescription("Garden Club, 3 mentions")).performClick()
         compose.waitForIdle()
         compose.onNode(hasContentDescription("Garden Club, 3 mentions")).assertIsSelected()

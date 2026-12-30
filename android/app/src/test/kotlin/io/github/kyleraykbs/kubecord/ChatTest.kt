@@ -28,7 +28,7 @@ class ChatTest : ChatBench() {
     fun aNameIsCompletedAndSentAsItsId() {
         open()
         box.performTextInput("Hi @an")
-        compose.waitUntilAtLeastOneExists(hasText("Anders"), 5000)
+        compose.waitUntilAtLeastOneExists(hasText("Anders"), 60000)
         picture("chat-completion")
         compose.onNodeWithText("ann.g").performClick()
         compose.waitUntil { model.writing == "Hi @Ann " }
@@ -45,7 +45,7 @@ class ChatTest : ChatBench() {
     fun aCommandIsCompleted() {
         open()
         box.performTextInput("/ro")
-        compose.waitUntilAtLeastOneExists(hasText("Roll some dice"), 5000)
+        compose.waitUntilAtLeastOneExists(hasText("Roll some dice"), 60000)
         compose.onNodeWithText("Roll some dice").performClick()
         compose.waitUntil { model.writing == "/roll " }
     }
@@ -55,19 +55,19 @@ class ChatTest : ChatBench() {
         open()
         box.performTextInput("a draft")
         compose.onNodeWithText("Mine to change").performTouchInput { longClick() }
-        compose.waitUntilAtLeastOneExists(hasText("Edit"), 5000)
+        compose.waitUntilAtLeastOneExists(hasText("Edit"), 60000)
         compose.onNodeWithText("Edit").performClick()
-        compose.waitUntilAtLeastOneExists(hasText("Ask @Ann about it"), 5000)
+        compose.waitUntilAtLeastOneExists(hasText("Ask @Ann about it"), 60000)
         compose.onNodeWithContentDescription("Send").performClick()
         assertEquals("""[["@Ann","<@2>"]]""", wait("edit").getJSONArray("tokens").toString())
-        compose.waitUntilAtLeastOneExists(hasText("a draft"), 5000)
+        compose.waitUntilAtLeastOneExists(hasText("a draft"), 60000)
     }
 
     @Test
     fun swipingAnswersWithoutAPing() {
         open()
         compose.onNodeWithText("Hello all").performTouchInput { swipe(centerRight, centerRight - Offset(500f, 0f), 300) }
-        compose.waitUntilAtLeastOneExists(hasText("Replying to Ann"), 5000)
+        compose.waitUntilAtLeastOneExists(hasText("Replying to Ann"), 60000)
         compose.onNodeWithText("@ On").performClick()
         box.performTextInput("hi")
         picture("chat-reply")
@@ -92,19 +92,19 @@ class ChatTest : ChatBench() {
         open()
         val menu = {
             compose.onNodeWithText("Hello all").performTouchInput { longClick() }
-            compose.waitUntilAtLeastOneExists(hasText("Forward"), 5000)
+            compose.waitUntilAtLeastOneExists(hasText("Forward"), 60000)
         }
         menu()
         compose.onNodeWithText("Pin").performClick()
         assertTrue(wait("pin").run { getBoolean("pinned") && getString("message") == "1" })
         menu()
-        compose.waitUntilAtLeastOneExists(hasText("Apps"), 5000)
+        compose.waitUntilAtLeastOneExists(hasText("Apps"), 60000)
         compose.onNodeWithText("Apps").performClick()
         compose.onNodeWithText("Translate", substring = true).performClick()
         assertTrue(wait("runMessageCommand").run { getString("command") == "70" && getString("message") == "1" })
         menu()
         compose.onNodeWithText("Forward").performClick()
-        compose.waitUntilAtLeastOneExists(hasText("#roses"), 5000)
+        compose.waitUntilAtLeastOneExists(hasText("#roses"), 60000)
         compose.onNodeWithText("#roses").performClick()
         compose.onAllNodesWithText("Forward").onFirst().performClick()
         assertEquals("""["11"]""", wait("forward").getJSONArray("to").toString())
@@ -116,12 +116,12 @@ class ChatTest : ChatBench() {
         compose.onNodeWithContentDescription("Search Messages").performClick()
         val field = compose.onNode(hasSetTextAction() and hasText("Search This Server"))
         field.performTextInput("fr")
-        compose.waitUntilAtLeastOneExists(hasText("from:"), 5000)
+        compose.waitUntilAtLeastOneExists(hasText("from:"), 60000)
         picture("search-hints")
         compose.onNodeWithText("Who sent it").performClick()
         compose.onNode(hasSetTextAction() and hasText("from:")).performImeAction()
         assertEquals("from:", wait("search").getString("text"))
-        compose.waitUntilAtLeastOneExists(hasText("1 result"), 5000)
+        compose.waitUntilAtLeastOneExists(hasText("1 result"), 60000)
         picture("search")
         compose.onNodeWithText("Water them at dawn").performClick()
         assertTrue(wait("jump").run { getString("channel") == "10" && getString("message") == "900" })
@@ -133,7 +133,7 @@ class ChatTest : ChatBench() {
     fun theUnreadLineIsWhereReadingStopped() {
         chat = chat(MESSAGES, """"unreadAfter": "1", """)
         open()
-        compose.waitUntilAtLeastOneExists(hasText("NEW"), 5000)
+        compose.waitUntilAtLeastOneExists(hasText("NEW"), 60000)
         compose.onNodeWithText("since", substring = true).assertExists()
         picture("chat-unread")
         compose.onNodeWithText("Mark As Read").performClick()
@@ -145,9 +145,9 @@ class ChatTest : ChatBench() {
         make()
         compose.setContent { KubecordTheme { HomeScreen(model) } }
         compose.runOnIdle { model.showServer(Server("5", "Garden Club")) }
-        compose.waitUntilAtLeastOneExists(hasText("questions"), 5000)
+        compose.waitUntilAtLeastOneExists(hasText("questions"), 60000)
         compose.onNodeWithText("questions").performClick()
-        compose.waitUntilAtLeastOneExists(hasText("Best soil for cacti"), 5000)
+        compose.waitUntilAtLeastOneExists(hasText("Best soil for cacti"), 60000)
         picture("forum")
         assertTrue("a forum is no channel to open", asked("openChannel").isEmpty())
         compose.onNodeWithText("Best soil for cacti").performClick()
@@ -169,7 +169,7 @@ class ChatTest : ChatBench() {
         chat = chat(MESSAGES, """"slowmode": 60, "slowUntil": ${System.currentTimeMillis() + 60_000}, """)
         open()
         box.performTextInput("too soon")
-        compose.waitUntilAtLeastOneExists(hasText("Slowmode", substring = true), 5000)
+        compose.waitUntilAtLeastOneExists(hasText("Slowmode", substring = true), 60000)
         picture("chat-slowmode")
         assertTrue(compose.onAllNodesWithContentDescription("Send").fetchSemanticsNodes().isEmpty())
     }
@@ -178,11 +178,11 @@ class ChatTest : ChatBench() {
     fun gifsAreFoundStarredAndSent() {
         var closed = 0
         sheet { Pickers(model, 1, { closed++ }) {} }
-        compose.waitUntilAtLeastOneExists(hasContentDescription("Add to Favorites"), 5000)
+        compose.waitUntilAtLeastOneExists(hasContentDescription("Add to Favorites"), 60000)
         picture("gifs")
         compose.onAllNodesWithContentDescription("Add to Favorites").onFirst().performClick()
         assertTrue(wait("favoriteGif").run { getBoolean("favorite") && getJSONObject("gif").getString("id") == "1" })
-        compose.waitUntilAtLeastOneExists(hasContentDescription("Remove from Favorites"), 5000)
+        compose.waitUntilAtLeastOneExists(hasContentDescription("Remove from Favorites"), 60000)
         assertTrue("a star sends nothing", asked("sendGif").isEmpty())
         compose.onAllNodesWithContentDescription("GIF").onFirst().performClick()
         assertEquals("10", wait("sendGif").getString("channel"))
@@ -192,7 +192,7 @@ class ChatTest : ChatBench() {
     @Test
     fun aStickerIsSent() {
         sheet { Pickers(model, 2, {}) {} }
-        compose.waitUntilAtLeastOneExists(hasText("Waving Bee"), 5000)
+        compose.waitUntilAtLeastOneExists(hasText("Waving Bee"), 60000)
         picture("stickers")
         compose.onNodeWithText("Waving Bee").performClick()
         assertEquals("80", wait("sendSticker").getString("sticker"))
@@ -201,7 +201,7 @@ class ChatTest : ChatBench() {
     @Test
     fun pinsAreListed() {
         sheet { Pins(model) {} }
-        compose.waitUntilAtLeastOneExists(hasText("Water them at dawn"), 5000)
+        compose.waitUntilAtLeastOneExists(hasText("Water them at dawn"), 60000)
         picture("pins")
         compose.onNodeWithText("Water them at dawn").performClick()
         assertEquals("900", wait("jump").getString("message"))

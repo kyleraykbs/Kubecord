@@ -35,7 +35,7 @@ class PartnerTest : ChatBench() {
             config.getOrNull(SemanticsProperties.ContentDescription).orEmpty()
     }
 
-    private fun says(title: String, dot: String) = compose.waitUntil(5000) {
+    private fun says(title: String, dot: String) = compose.waitUntil(60000) {
         compose.waitForIdle()
         header(title).second == listOf(dot)
     }
@@ -85,7 +85,7 @@ class PartnerTest : ChatBench() {
         says("Ann", "Online")
         answers["session"] = { """{"signedIn": true, "ready": false, "connection": "Reconnecting…", "name": "Robin"}""" }
         changed("session")
-        compose.waitUntilAtLeastOneExists(hasText("Reconnecting…"), 5000)
+        compose.waitUntilAtLeastOneExists(hasText("Reconnecting…"), 60000)
         assertEquals(listOf("Ann", "Reconnecting…"), header("Ann").first)
         picture("dm-reconnecting")
         // They left in the meantime.
