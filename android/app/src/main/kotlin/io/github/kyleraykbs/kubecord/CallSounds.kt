@@ -5,11 +5,16 @@ import android.util.Log
 
 /** The call's own short sounds, where its voices are heard. Main thread only. */
 class CallSounds(private val choice: CallSoundChoice) {
-    private val playing = mutableSetOf<MediaPlayer>()
+    private val playing = mutableMapOf<MediaPlayer, () -> Unit>()
     private var ring: MediaPlayer? = null
 
     fun play(file: String) {
         start(file, false)
+    }
+
+    /** [done] when it has ended, or did not begin. */
+    fun play(file: String, volume: Float, done: () -> Unit) {
+        start(file, false, volume, done)
     }
 
     /** Over and over while the others are rung, until none. */
@@ -19,17 +24,21 @@ class CallSounds(private val choice: CallSoundChoice) {
         ring = file?.let { start(it, true) }
     }
 
-    private fun start(file: String, loop: Boolean): MediaPlayer? {
+    private fun start(file: String, loop: Boolean, volume: Float = 1f, done: () -> Unit = {}): MediaPlayer? {
         // A telephone call has the sound.
-        if (choice.held) return null
+        if (choice.held) {
+            done()
+            return null
+        }
         val player = MediaPlayer()
-        playing += player
+        playing[player] = done
         try {
             val route = choice.route()
             player.setAudioAttributes(attributes(route.media))
             player.setDataSource(file)
             choice.find(route.play)?.let { player.preferredDevice = it }
             player.isLooping = loop
+            player.setVolume(volume, volume)
             player.setOnPreparedListener { it.start() }
             player.setOnCompletionListener(::end)
             player.setOnErrorListener { _, _, _ ->
@@ -46,8 +55,9 @@ class CallSounds(private val choice: CallSoundChoice) {
     }
 
     private fun end(player: MediaPlayer) {
-        if (!playing.remove(player)) return
+        val done = playing.remove(player) ?: return
         if (ring === player) ring = null
         player.release()
+        done()
     }
 }

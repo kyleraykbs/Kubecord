@@ -6,6 +6,7 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -133,7 +134,7 @@ fun TileGrid(calls: CallModel, call: Call, stage: CallStage, mirrorMe: Boolean, 
                     }
                 }
                 TileCard(
-                    tile, tile.person.id in calls.speaking, call.watching == tile.person.id, minOf(width, height).value, mirrorMe && tile.person.me,
+                    tile, tile.person.id in calls.speaking, calls.effects[tile.person.id], call.watching == tile.person.id, minOf(width, height).value, mirrorMe && tile.person.me,
                     Modifier.animateItem(fadeOutSpec = null).height(height), open, { if (!tile.person.me) about(tile.person) },
                 )
             }
@@ -143,10 +144,10 @@ fun TileGrid(calls: CallModel, call: Call, stage: CallStage, mirrorMe: Boolean, 
 
 @Composable
 private fun TileCard(
-    tile: Tile, speaking: Boolean, watching: Boolean, side: Float, mirrored: Boolean, modifier: Modifier, click: () -> Unit, hold: () -> Unit,
+    tile: Tile, speaking: Boolean, effect: SoundEffect?, watching: Boolean, side: Float, mirrored: Boolean, modifier: Modifier, click: () -> Unit, hold: () -> Unit,
 ) {
     val person = tile.person
-    val ring by animateDpAsState(if (speaking && !tile.stream) 3.dp else 0.dp, Motion.quick(), label = "speaking")
+    val ring by animateDpAsState(if ((speaking || effect != null) && !tile.stream) 3.dp else 0.dp, Motion.quick(), label = "speaking")
     val shape = RoundedCornerShape(20.dp)
     val live = LivePictures[tile.video]?.takeIf { it.begun }
     Box(
@@ -175,7 +176,12 @@ private fun TileCard(
             PersonName(person.name, person.looks.takeIf { live == null }, color = ink, style = MaterialTheme.typography.labelLarge)
         }
         // Over the video too.
-        if (ring > 0.2.dp) Box(Modifier.fillMaxSize().border(ring, Green, shape))
+        if (ring > 0.2.dp) Box(Modifier.fillMaxSize().border(ring, if (effect != null) SoundBlue else Green, shape))
+        effect?.emoji?.takeIf { !tile.stream }?.let { emoji ->
+            val pop = remember(effect) { Animatable(0.3f) }
+            LaunchedEffect(effect) { pop.animateTo(1f, Motion.bouncy()) }
+            Box(Modifier.graphicsLayer { scaleX = pop.value; scaleY = pop.value }) { SmallEmojiPicture(emoji, if (side > 160) 56 else 36) }
+        }
     }
 }
 

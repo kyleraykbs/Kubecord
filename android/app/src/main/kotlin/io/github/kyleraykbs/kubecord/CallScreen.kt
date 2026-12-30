@@ -176,6 +176,7 @@ fun SlideToAccept(accept: () -> Unit, text: String = "Slide to Accept") {
 private fun InCall(calls: CallModel, sound: CallSoundChoice, call: Call, stage: CallStage, close: () -> Unit, openChat: (Call) -> Unit) {
     val capture = CallCenter.instance?.capture
     var picking by remember { mutableStateOf(false) }
+    var sounding by remember { mutableStateOf(false) }
     var chosen by remember { mutableStateOf<String?>(null) }
     val mirrorMe = capture?.choices?.front == true
     val full = tiles(call).find { it.key == stage.focus && (it.video != null || (it.stream && call.watching != null)) }
@@ -217,6 +218,7 @@ private fun InCall(calls: CallModel, sound: CallSoundChoice, call: Call, stage: 
                         Text(call.title, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Status(calls, call)
                     }
+                    if (call.state == "connected") IconButton({ sounding = true }) { Icon(painterResource(R.drawable.music), "Soundboard") }
                     IconButton({ openChat(call) }) { Icon(painterResource(R.drawable.messages), "Open Chat") }
                     if (capture?.cameraOn == true) IconButton(capture::switchCamera) {
                         Icon(painterResource(R.drawable.camera_switch), if (mirrorMe) "Use Back Camera" else "Use Front Camera")
@@ -244,6 +246,7 @@ private fun InCall(calls: CallModel, sound: CallSoundChoice, call: Call, stage: 
         Trouble(calls, Modifier.align(Alignment.TopCenter))
     }
     if (picking) SoundSheet(calls, sound) { picking = false }
+    if (sounding) SoundboardSheet(calls) { sounding = false }
     call.people.find { it.id == chosen }?.let { person -> PersonSheet(calls, person) { chosen = null } }
 }
 
@@ -325,13 +328,14 @@ private fun PersonSheet(calls: CallModel, person: CallPerson, close: () -> Unit)
             }
             VolumeSlider("Volume", person.volume) { calls.setVolume(person.id, it) }
             if (person.streaming) VolumeSlider("Stream Volume", person.streamVolume) { calls.setStreamVolume(person.id, it) }
+            VolumeSlider("Soundboard Volume", person.soundboardVolume) { calls.setSoundboardVolume(person.id, it) }
         }
     }
 }
 
-/** 0 to 200 %, in steps of 5. */
+/** 0 to 200 %, or to [most], in steps of 5. */
 @Composable
-internal fun VolumeSlider(title: String, volume: Float, ink: Color = Color.Unspecified, set: (Float) -> Unit) {
+internal fun VolumeSlider(title: String, volume: Float, ink: Color = Color.Unspecified, most: Float = 2f, set: (Float) -> Unit) {
     var shown by remember { mutableFloatStateOf(volume) }
     Row(Modifier.fillMaxWidth()) {
         Text(title, Modifier.weight(1f), ink, style = MaterialTheme.typography.labelLarge)
@@ -346,7 +350,7 @@ internal fun VolumeSlider(title: String, volume: Float, ink: Color = Color.Unspe
                 set(step)
             }
         },
-        valueRange = 0f..2f,
+        valueRange = 0f..most,
     )
 }
 
@@ -539,11 +543,17 @@ fun VoiceFaces(calls: CallModel, channel: String) {
     if (people.isEmpty()) return
     Row(horizontalArrangement = Arrangement.spacedBy((-6).dp), verticalAlignment = Alignment.CenterVertically) {
         for (person in people.take(4)) {
-            val speaking = person.id in calls.speaking && calls.call?.channel == channel
-            Face(
-                person.avatar, person.name,
-                Modifier.size(24.dp).clip(CircleShape).border(2.dp, if (speaking) Green else MaterialTheme.colorScheme.surface, CircleShape), 9,
-            )
+            val here = calls.call?.channel == channel
+            val effect = calls.effects[person.id].takeIf { here }
+            val rim = when {
+                effect != null -> SoundBlue
+                here && person.id in calls.speaking -> Green
+                else -> MaterialTheme.colorScheme.surface
+            }
+            Box {
+                Face(person.avatar, person.name, Modifier.size(24.dp).clip(CircleShape).border(2.dp, rim, CircleShape), 9)
+                effect?.emoji?.let { Box(Modifier.align(Alignment.Center)) { SmallEmojiPicture(it, 16) } }
+            }
         }
         if (people.size > 4) {
             Text("+${people.size - 4}", Modifier.padding(start = 10.dp), style = MaterialTheme.typography.labelMedium)

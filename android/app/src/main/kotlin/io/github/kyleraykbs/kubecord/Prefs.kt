@@ -60,6 +60,8 @@ object Prefs {
     var streamSounds by switch("stream-sounds", true)
     /** Halloween's and winter's own, while they last. */
     var seasonalSounds by switch("seasonal-sounds", true)
+    /** How loud soundboard sounds are: a slider's position. */
+    var soundboardVolume by number("soundboard-volume", 1f)
     var soundPack by choice("sound-pack", Pack.DEFAULT)
 
     fun load(context: Context) {
@@ -70,6 +72,9 @@ object Prefs {
 
     private fun switch(key: String, default: Boolean) =
         Kept(key, default, { name, value -> getBoolean(name, value) }, { name, value -> putBoolean(name, value) })
+
+    private fun number(key: String, default: Float) =
+        Kept(key, default, { name, value -> getFloat(name, value) }, { name, value -> putFloat(name, value) })
 
     private inline fun <reified T : Enum<T>> choice(key: String, default: T) = Kept(
         key, default,

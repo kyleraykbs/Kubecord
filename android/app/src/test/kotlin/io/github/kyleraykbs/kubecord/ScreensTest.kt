@@ -1,5 +1,9 @@
 package io.github.kyleraykbs.kubecord
 
+import org.junit.Assert.assertEquals
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.getValue
 import android.app.Application
 import android.graphics.Bitmap
 import android.graphics.Canvas
@@ -70,6 +74,8 @@ class ScreensTest {
             "edit" -> "true"
             "emojis" -> EMOJIS
             "call" -> call
+            "soundboard" -> """{"mayPlay": true, "groups": [{"name": "Discord", "sounds": [{"id": "1", "name": "Quack", "emoji": {"text": "🦆"}}, {"id": "2", "name": "Airhorn", "emoji": {"text": "🔊"}}, {"id": "3", "name": "Cricket"}]},
+                {"name": "Garden", "sounds": [{"id": "90", "name": "Watering Can", "emoji": {"text": "🌧"}}, {"id": "91", "name": "A Sound With a Long Name"}]}]}"""
             "callIn" -> LOOKED_AT
             "dmCalls" -> """["31"]"""
             "voicePeople" -> """{"14": [{"id": "2", "name": "Ann"}, {"id": "1", "name": "Robin"}, {"id": "3", "name": "Sam"}]}"""
@@ -272,6 +278,39 @@ class ScreensTest {
         picture("call")
         compose.onNodeWithContentDescription("Deafen").performClick()
         compose.waitUntil { asked("deafen").single().getBoolean("deafened") }
+    }
+
+    @Test
+    fun soundsArePlayedAndShownOnWhoPlaysThem() {
+        val model = model()
+        call = CALL
+        model.onEvent("""{"type": "callsChanged"}""")
+        var over: (() -> Unit)? = null
+        val heard = mutableListOf<String>()
+        model.calls.onSoundboard = { url, volume, done ->
+            heard += "$url $volume"
+            over = done
+        }
+        val sound = CallSoundChoice(RuntimeEnvironment.getApplication())
+        var board by mutableStateOf(false)
+        compose.setContent { KubecordTheme { Surface { if (board) SoundboardView(model.calls) else CallScreen(model.calls, sound, {}, {}) } } }
+        compose.waitUntilAtLeastOneExists(hasText("Ann"))
+        compose.onNodeWithContentDescription("Soundboard").assertExists()
+        model.onEvent("""{"type": "soundboard", "person": "2", "url": "https://x/90", "volume": 0.5, "emoji": {"text": "🦆"}}""")
+        compose.waitUntilAtLeastOneExists(hasText("🦆"))
+        assertEquals(listOf("https://x/90 0.5"), heard)
+        picture("call-sound")
+        compose.runOnIdle { over!!() }
+        compose.waitUntil { model.calls.effects.isEmpty() }
+        compose.runOnIdle { board = true }
+        compose.waitUntilAtLeastOneExists(hasText("Quack"))
+        compose.onNodeWithText("Find a sound").performTextInput("a")
+        picture("soundboard")
+        compose.onNodeWithText("Quack").performClick()
+        compose.waitUntil { asked("playSound").size == 1 }
+        compose.onNodeWithText("Airhorn").performTouchInput { longClick() }
+        compose.waitUntil { asked("hearSound").size == 1 }
+        assertEquals("2 1", asked("hearSound").single().getString("sound") + " " + asked("playSound").single().getString("sound"))
     }
 
     @Test

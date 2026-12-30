@@ -64,7 +64,10 @@ class CallCenter(private val app: Application, val model: AppModel) {
         )
         calls.onChange = ::changed
         calls.onEnded = ::ended
-        calls.onSound = sounds::play
+        calls.onSound = { sounds.play(it) }
+        calls.onSoundboard = { url, volume, done ->
+            scope.launch { Media.clip(url)?.let { sounds.play(it.path, volume, done) } ?: done() }
+        }
         calls.onCameraFailed = capture::endCamera
         instance = this
     }

@@ -253,6 +253,13 @@ private fun SoundsPage(model: AppModel) {
             model.soundsChanged()
         }
     }
+    Column(Modifier.padding(start = 20.dp, end = 20.dp, top = 12.dp)) {
+        VolumeSlider("Soundboard Volume", Prefs.soundboardVolume, most = 1f) {
+            Prefs.soundboardVolume = it
+            model.calls.setSoundboardVolume(it)
+        }
+        Dim("How loud soundboard sounds play here. Hold someone in a call for how loud theirs are.")
+    }
     row("Call Sounds", null, Prefs.callSounds) { Prefs.callSounds = it }
     AnimatedVisibility(Prefs.callSounds) {
         Column {

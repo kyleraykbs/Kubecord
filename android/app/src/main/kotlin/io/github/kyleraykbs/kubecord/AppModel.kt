@@ -169,6 +169,7 @@ class AppModel(
             withContext(order) {
                 if (Prefs.hiddenChannels) bridge.ask("showHidden", "on" to true)
                 bridge.ask("sounds", "wishes" to soundWishes())
+                bridge.ask("soundboardVolume", "volume" to Prefs.soundboardVolume.toDouble())
                 tokens.load().forEachIndexed { index, login ->
                     bridge.ask(
                         "resume", "token" to login.token, "name" to login.name, "key" to login.account, "front" to (index == 0),

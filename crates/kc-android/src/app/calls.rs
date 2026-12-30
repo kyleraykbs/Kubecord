@@ -144,6 +144,7 @@ pub(super) struct Calls {
     calling: Option<(Snowflake, Instant)>,
     volumes: Option<HashMap<Snowflake, f32>>,
     stream_volumes: Option<HashMap<Snowflake, f32>>,
+    soundboard_volumes: Option<HashMap<Snowflake, f32>>,
     /// The videos arriving, by whose they are and whether it is their
     /// stream. Our own camera is among them.
     videos: HashMap<(Snowflake, bool), Incoming>,
@@ -162,6 +163,10 @@ impl Calls {
 
     fn stream_volumes(&mut self) -> &mut HashMap<Snowflake, f32> {
         self.stream_volumes.get_or_insert_with(|| Volumes::load().streams())
+    }
+
+    pub(super) fn soundboard_volumes(&mut self) -> &mut HashMap<Snowflake, f32> {
+        self.soundboard_volumes.get_or_insert_with(|| Volumes::load().soundboard())
     }
 
     /// The call is over: nothing of it is shown or sent.
@@ -213,6 +218,8 @@ struct Person {
     stream_volume: f64,
     /// The volume slider's position.
     volume: f64,
+    /// How loud the sounds they play are.
+    soundboard_volume: f64,
 }
 
 #[derive(Debug, Serialize)]
@@ -256,6 +263,7 @@ struct CallView {
 fn people(state: &State, channel: &Channel, own: Option<&VoiceUiState>, calls: &mut Calls) -> Vec<Person> {
     calls.volumes();
     calls.stream_volumes();
+    calls.soundboard_volumes();
     let calls = &*calls;
     let slider = |volumes: &Option<HashMap<Snowflake, f32>>, user| {
         let gain = volumes.as_ref().and_then(|volumes| volumes.get(&user)).copied().unwrap_or(1.0);
@@ -296,6 +304,7 @@ fn people(state: &State, channel: &Channel, own: Option<&VoiceUiState>, calls: &
                 stream: video(user.id, true),
                 volume: slider(&calls.volumes, user.id),
                 stream_volume: slider(&calls.stream_volumes, user.id),
+                soundboard_volume: slider(&calls.soundboard_volumes, user.id),
             })
         })
         .collect();
@@ -669,8 +678,15 @@ impl Shared {
         self.save_volumes(&mut inner.calls);
     }
 
+    pub(super) fn set_soundboard_volume(self: &Arc<Self>, user_id: Snowflake, position: f64) {
+        let volume = volumes::slider_to_gain(position.clamp(0.0, 2.0)) as f32;
+        let mut inner = self.lock();
+        inner.calls.soundboard_volumes().insert(user_id, volume);
+        self.save_volumes(&mut inner.calls);
+    }
+
     fn save_volumes(self: &Arc<Self>, calls: &mut Calls) {
-        let soundboard = Volumes::load().soundboard();
+        let soundboard = calls.soundboard_volumes().clone();
         let streams = calls.stream_volumes().clone();
         if let Err(error) = Volumes::from_maps(calls.volumes(), &streams, &soundboard).save() {
             tracing::warn!(%error, "the volumes could not be saved");
@@ -1009,6 +1025,16 @@ impl Shared {
                 }
                 return;
             }
+            StoreEvent::SoundboardPlayed { channel_id, user_id, sound_id, volume, emoji } => {
+                if mine {
+                    self.sound_played(*channel_id, *user_id, *sound_id, *volume, emoji.as_ref());
+                }
+                return;
+            }
+            StoreEvent::GuildUpdated(_) => {
+                self.sounds_came();
+                return;
+            }
             StoreEvent::Ready
             | StoreEvent::VoiceStateUpdated { .. }
             | StoreEvent::VoiceStatesReplaced
@@ -1046,7 +1072,7 @@ impl Shared {
 
     /// The call's account as if it were in front, whichever is; without a
     /// call, the one in front.
-    fn call_side(&self) -> OnSide<'_> {
+    pub(super) fn call_side(&self) -> OnSide<'_> {
         let inner = self.lock();
         match inner.calls.account.or(inner.account) {
             Some(account) => self.side_of(inner, account),
@@ -1059,7 +1085,7 @@ impl Shared {
     }
 
     /// Something about our video, said on the call's own screen.
-    fn trouble(&self, text: &str) {
+    pub(super) fn trouble(&self, text: &str) {
         self.say(json!({"type": "callTrouble", "text": text}));
     }
 
@@ -1411,6 +1437,49 @@ mod tests {
         assert!((ann["streamVolume"].as_f64().unwrap() - 0.25).abs() < 0.001 && (ann["volume"].as_f64().unwrap() - 0.5).abs() < 0.001);
         let saved = kc_app::volumes::Volumes::load();
         assert_eq!((saved.users().len(), saved.streams().len()), (1, 1));
+    }
+
+    #[test]
+    fn sounds_are_played_shown_and_heard() {
+        let _volumes = crate::app::VOLUMES.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let phone = Phone::new();
+        let played = |user: &str, volume: f64| {
+            let store = phone.app.shared.lock().session.as_ref().unwrap().store.clone();
+            store.apply("VOICE_CHANNEL_EFFECT_SEND", &json!({"channel_id": "20", "user_id": user, "sound_id": "90", "sound_volume": volume, "emoji": {"name": "🦆"}}));
+            let event = StoreEvent::SoundboardPlayed {
+                channel_id: VOICE, user_id: user.parse().unwrap(), sound_id: Snowflake(90), volume, emoji: Some(kc_state::StatusEmoji::Unicode("🦆".into())),
+            };
+            phone.app.shared.call_store_event(ME, &event);
+        };
+        let last = || phone.said.lock().unwrap().iter().rev().find(|said| said["type"] == "soundboard").cloned().unwrap_or_default();
+        assert_eq!(phone.ask(json!({"do": "soundboard"})), Value::Null);
+        phone.in_voice(1, Some(5), Some(VOICE));
+        phone.joined(VOICE);
+        phone.joined(VOICE);
+        phone.app.shared.lock().session.as_ref().unwrap().store.apply("SOUNDBOARD_SOUNDS", &json!({"guild_id": "5", "soundboard_sounds": [
+            {"sound_id": "90", "name": "Quack", "volume": 0.5, "emoji_name": "🦆", "guild_id": "5", "available": true},
+            {"sound_id": "91", "name": "Gone", "volume": 1.0, "available": false}]}));
+        // The owner may play here.
+        let board = phone.ask(json!({"do": "soundboard"}));
+        assert_eq!(board["mayPlay"], true);
+        assert_eq!(board["groups"], json!([{"name": "Garden", "sounds": [{"id": "90", "name": "Quack", "emoji": {"text": "🦆"}}]}]));
+        phone.ask(json!({"do": "playSound", "sound": "90"}));
+        assert_eq!((&last()["person"], &last()["volume"], &last()["emoji"]["text"]), (&json!("1"), &json!(0.5), &json!("🦆")));
+        assert_eq!(last()["url"], "https://cdn.discordapp.com/soundboard-sounds/90");
+        phone.ask(json!({"do": "hearSound", "sound": "90"}));
+        assert_eq!(last()["person"], Value::Null);
+        // Our own coming back is no second one.
+        let before = phone.said("soundboard");
+        played("1", 0.5);
+        assert_eq!(phone.said("soundboard"), before);
+        // Someone else's, at the volume of theirs; not heard while deafened.
+        phone.ask(json!({"do": "personSoundboardVolume", "user": "2", "volume": 0.0}));
+        played("2", 1.0);
+        assert_eq!((&last()["person"], &last()["volume"]), (&json!("2"), &json!(0.0)));
+        phone.ask(json!({"do": "deafen", "deafened": true}));
+        played("2", 1.0);
+        assert_eq!(last()["url"], Value::Null);
+        assert_eq!(kc_app::volumes::Volumes::load().soundboard().len(), 1);
     }
 
     /// A keyframe and a frame after it, as Annex-B.

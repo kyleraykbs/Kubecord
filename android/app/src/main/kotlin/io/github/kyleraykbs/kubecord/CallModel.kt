@@ -8,6 +8,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
@@ -32,6 +33,7 @@ data class CallPerson(
     val stream: Long? = null,
     val volume: Float = 1f,
     val streamVolume: Float = 1f,
+    val soundboardVolume: Float = 1f,
 )
 
 @Immutable @Serializable
@@ -85,6 +87,23 @@ private data class Trouble(val text: String)
 
 @Serializable
 private data class Heard(val file: String)
+
+/** Someone played a sound: [url] when it is heard here. */
+@Serializable
+private data class Played(val person: String? = null, val url: String? = null, val volume: Float = 1f, val emoji: SmallEmoji? = null)
+
+@Immutable @Serializable
+data class Soundboard(val mayPlay: Boolean = false, val groups: List<SoundGroup> = emptyList())
+
+@Immutable @Serializable
+data class SoundGroup(val name: String, val sounds: List<BoardSound>)
+
+@Immutable @Serializable
+data class BoardSound(val id: String, val name: String, val emoji: SmallEmoji? = null)
+
+/** What shows on someone while the sound they played goes on. */
+@Immutable
+class SoundEffect(val emoji: SmallEmoji?)
 
 @Serializable
 private data class RingStopped(val channel: String)
@@ -147,6 +166,54 @@ class CallModel(private val scope: CoroutineScope, private val order: CoroutineD
     /** Plays one of the call's sounds. */
     var onSound: (String) -> Unit = {}
 
+    /** Plays a sound someone played, this loud, and says when it is over. */
+    var onSoundboard: (url: String, volume: Float, done: () -> Unit) -> Unit = { _, _, _ -> }
+
+    /** Who plays a sound now. */
+    val effects = mutableStateMapOf<String, SoundEffect>()
+
+    /** The sounds there are, while the soundboard is open. */
+    var soundboard by mutableStateOf<Soundboard?>(null)
+        private set
+    private var boardOpen = false
+
+    private fun played(sound: Played) {
+        val effect = SoundEffect(sound.emoji)
+        val over = { if (sound.person != null && effects[sound.person] === effect) effects.remove(sound.person) }
+        if (sound.person != null) {
+            effects[sound.person] = effect
+            scope.launch {
+                // One not heard here shows for about as long as a sound is.
+                delay(if (sound.url != null) LONGEST_SOUND else UNHEARD_SOUND)
+                over()
+            }
+        }
+        if (sound.url != null) onSoundboard(sound.url, sound.volume) { over() }
+    }
+
+    fun openSoundboard() {
+        boardOpen = true
+        tell("openSoundboard")
+        scope.launch { readSoundboard() }
+    }
+
+    private suspend fun readSoundboard() {
+        val read = read<Soundboard>("soundboard")
+        if (boardOpen) soundboard = read
+    }
+
+    fun closeSoundboard() {
+        boardOpen = false
+        soundboard = null
+        tell("closeSoundboard")
+    }
+
+    fun playSound(sound: String) = tell("playSound", "sound" to sound)
+    fun hearSound(sound: String) = tell("hearSound", "sound" to sound)
+    fun setSoundboardVolume(volume: Float) = tell("soundboardVolume", "volume" to volume.toDouble())
+    fun setSoundboardVolume(person: String, volume: Float) =
+        tell("personSoundboardVolume", "user" to person, "volume" to volume.toDouble())
+
     /** Told when our camera did not start. */
     var onCameraFailed: () -> Unit = {}
 
@@ -168,6 +235,8 @@ class CallModel(private val scope: CoroutineScope, private val order: CoroutineD
             }
             "cameraFailed" -> scope.launch { onCameraFailed() }
             "sound" -> json.decodeFromString<Heard>(event).let { scope.launch { onSound(it.file) } }
+            "soundboard" -> json.decodeFromString<Played>(event).let { scope.launch { played(it) } }
+            "soundboardChanged" -> scope.launch { if (boardOpen) readSoundboard() }
             "callsChanged" -> scope.launch { refresh() }
             "ring" -> json.decodeFromString<Ring>(event).let { scope.launch { ringing(it) } }
             "ringStopped" -> json.decodeFromString<RingStopped>(event).let { scope.launch { stopped(it.channel) } }
@@ -282,5 +351,7 @@ class CallModel(private val scope: CoroutineScope, private val order: CoroutineD
 
     companion object {
         const val ACCEPT_AFTER = 800L
+        const val LONGEST_SOUND = 8000L
+        const val UNHEARD_SOUND = 3000L
     }
 }

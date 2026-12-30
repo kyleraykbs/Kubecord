@@ -44,6 +44,7 @@ mod nitro;
 mod people;
 mod servers;
 mod share;
+mod soundboard;
 mod threads;
 #[cfg(test)]
 mod admin_tests;
@@ -224,6 +225,8 @@ enum Request {
     #[serde(untagged)]
     Call(calls::Request),
     #[serde(untagged)]
+    Soundboard(soundboard::Request),
+    #[serde(untagged)]
     Thread(threads::Request),
     #[serde(untagged)]
     Talk(chat::Request),
@@ -333,6 +336,8 @@ struct Inner {
     kept: drafts::Kept,
     people: people::People,
     shop: nitro::Shop,
+    /// The sounds to play in a call.
+    board: soundboard::Board,
     servers: servers::Servers,
     admin: admin::Admin,
 }
@@ -423,6 +428,7 @@ impl App {
                 kept: Default::default(),
                 people: Default::default(),
                 shop: Default::default(),
+                board: Default::default(),
                 servers: Default::default(),
                 admin: Default::default(),
             }),
@@ -683,6 +689,7 @@ impl Shared {
             Request::Server(request) => return self.server_request(request),
             Request::Admin(request) => return self.admin_request(request),
             Request::Call(request) => return self.call_request(request),
+            Request::Soundboard(request) => return self.soundboard_request(request),
             Request::Thread(request) => return self.thread_request(request),
             Request::Talk(request) => return self.chat_request(request),
         }
