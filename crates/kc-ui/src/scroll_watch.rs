@@ -150,9 +150,11 @@ impl crate::shell::AppState {
             let pause = |ms| glib::timeout_future(Duration::from_millis(ms));
             pause(500).await;
             let at = app.messages_scroll.vadjustment();
+            // `KUBECORD_AUDIT_WHEEL`: steps a turn, instead of three.
+            let steps = std::env::var("KUBECORD_AUDIT_WHEEL").ok().and_then(|steps| steps.parse().ok()).unwrap_or(3);
             let mut top = 0;
             for _ in 0..40 {
-                for _ in 0..3 {
+                for _ in 0..steps {
                     crate::smooth_scroll::glide_by(&app.messages_scroll, -1.0);
                     pause(45).await;
                 }

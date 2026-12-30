@@ -80,7 +80,7 @@ pub(crate) struct ChatView {
     /// A scroll-back fetch is scheduled for the next idle.
     older_queued: bool,
     /// Rows of older messages are being built, a few each frame.
-    building_older: bool,
+    pub(crate) building_older: bool,
     /// The view was scrolled up near the top while they were built.
     older_wanted: bool,
     /// A page was loaded ahead of any scrolling ([`AppState::look_ahead`]):
@@ -321,7 +321,7 @@ fn link_button(text: &str) -> gtk::Button {
 
 /// Whether `message` continues the group started by `previous`.
 /// The first widget under `widget` (itself included) with `class`.
-fn find_class(widget: &gtk::Widget, class: &str) -> Option<gtk::Widget> {
+pub(crate) fn find_class(widget: &gtk::Widget, class: &str) -> Option<gtk::Widget> {
     if widget.has_css_class(class) {
         return Some(widget.clone());
     }
@@ -1025,6 +1025,7 @@ crate::scroll_watch::watch(&self.messages_scroll);
         self.update_present();
         self.sync_new_bar();
         self.fill_sooner(unbuilt);
+        self.sync_channel_start();
         if unbuilt {
             self.build_older(channel_id, INITIAL_ROWS.saturating_sub(built), false);
         } else {
@@ -1782,6 +1783,7 @@ crate::scroll_watch::watch(&self.messages_scroll);
             app.chat.borrow_mut().building_older = false;
             // All there are, though they may not fill it.
             app.view_is_full();
+            app.sync_channel_start();
             app.update_present();
             // A quick scroll may be near the top again already; nothing
             // else would ask (only when rows did go in: an empty page asks
@@ -2331,6 +2333,9 @@ crate::scroll_watch::watch(&self.messages_scroll);
         state: &State,
     ) -> gtk::Box {
         let (icon, text) = self.system_text(message, guild, state);
+        // Whoever did it: a click on the name shows their profile.
+        let name = format!("<b>{}</b>", glib::markup_escape_text(&state.display_name(guild, &message.author)));
+        let text = text.replacen(&name, &format!("<a href=\"kubecord://user/{}\">{name}</a>", message.author.id), 1);
         let row = gtk::Box::new(gtk::Orientation::Horizontal, 16);
         row.add_css_class("kc-system");
         let image = gtk::Image::from_icon_name(icon);
@@ -2349,6 +2354,11 @@ crate::scroll_watch::watch(&self.messages_scroll);
         text_label.set_xalign(0.0);
         text_label.set_wrap(true);
         text_label.set_hexpand(true);
+        let app = self.clone();
+        text_label.connect_activate_link(move |text, uri| {
+            app.activate_link(uri, text.upcast_ref());
+            glib::Propagation::Stop
+        });
         // Someone else joined: a button to greet them with a wave, where
         // the web client shows one - in a server that prompts for it, for
         // people (not bots), when this account may write here. Discord
@@ -2424,16 +2434,8 @@ crate::scroll_watch::watch(&self.messages_scroll);
             let avatar = self.images.avatar(40, &name, Some(&avatar_url));
             avatar.set_valign(gtk::Align::Start);
             avatar.set_margin_top(2);
-            let click = gtk::GestureClick::new();
-            let app = self.clone();
             let user_id = message.author.id;
-            click.connect_released(move |gesture, _, _, _| {
-                if let Some(widget) = gesture.widget() {
-                    app.show_profile(user_id, &widget);
-                }
-            });
-            avatar.add_controller(click);
-            avatar.set_cursor_from_name(Some("pointer"));
+            self.opens_profile(&avatar, user_id);
             self.attach_user_menu(&avatar, user_id);
             row.append(&avatar);
 
@@ -2448,6 +2450,9 @@ crate::scroll_watch::watch(&self.messages_scroll);
                 )),
                 None => author.set_markup(&escaped),
             }
+            author.add_css_class("kc-name-link");
+            self.opens_profile(&author, user_id);
+            self.attach_user_menu(&author, user_id);
             header.append(&author);
             if message.author.bot == Some(true) || message.webhook_id.is_some() {
                 let tag = gtk::Label::new(Some(
@@ -2977,6 +2982,21 @@ crate::scroll_watch::watch(&self.messages_scroll);
     }
 
     /// The one-line quote above a reply.
+    /// A click on `widget` shows the profile of `user_id`.
+    fn opens_profile(self: &Rc<Self>, widget: &impl IsA<gtk::Widget>, user_id: Snowflake) {
+        let click = gtk::GestureClick::new();
+        let app = self.clone();
+        click.connect_released(move |gesture, _, _, _| {
+            // Not also what is around it: a reply leads to its message.
+            gesture.set_state(gtk::EventSequenceState::Claimed);
+            if let Some(widget) = gesture.widget() {
+                app.show_profile(user_id, &widget);
+            }
+        });
+        widget.add_controller(click);
+        widget.set_cursor_from_name(Some("pointer"));
+    }
+
     fn reply_preview(
         self: &Rc<Self>,
         message: &Message,
@@ -3012,6 +3032,8 @@ crate::scroll_watch::watch(&self.messages_scroll);
                     )),
                     None => author.set_markup(&format!("<b>{escaped}</b>")),
                 }
+                author.add_css_class("kc-name-link");
+                self.opens_profile(&author, referenced.author.id);
                 row.append(&author);
                 let pieces = rich::parse(&referenced.content);
                 let resolver = crate::content::StateResolver { state, guild };

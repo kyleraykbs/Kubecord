@@ -203,6 +203,12 @@ fn messages_come_while_the_wheel_turns() {
     demo("wheel-history", 60, &[("KUBECORD_AUDIT_ROWS_LATE", "35")]);
 }
 
+/// The start of a channel says so, once it is reached, and moves nothing.
+#[test]
+fn a_channel_says_where_it_starts() {
+    demo("channel-start", 60, &[]);
+}
+
 /// Every setting on every page is found by the settings search, and shown
 /// when it is picked.
 #[test]

@@ -118,6 +118,10 @@ pub enum Piece {
 pub trait Resolver {
     /// Display name of a user.
     fn user(&self, id: Snowflake) -> Option<String>;
+    /// The colour a user's name has where the message is, if any.
+    fn user_colour(&self, _id: Snowflake) -> Option<u32> {
+        None
+    }
     /// Role name and RGB colour (0 = no colour).
     fn role(&self, id: Snowflake) -> Option<(String, u32)>;
     /// Channel name, without the leading `#`.
@@ -1333,7 +1337,8 @@ impl MarkupWriter<'_> {
         let linkable = style.link.is_none();
         match mention {
             Mention::User(id) => {
-                let inner = highlight(MENTION_COLOUR, None, &label);
+                let colour = self.resolver.user_colour(*id).map(|colour| colour & 0x00ff_ffff).filter(|colour| *colour != 0);
+                let inner = highlight(colour.unwrap_or(MENTION_COLOUR), colour, &label);
                 link_if(linkable, &format!("kubecord://user/{id}"), inner)
             }
             Mention::Channel(id) => {
@@ -1527,6 +1532,10 @@ mod tests {
                 9 => Some("<b>&\"evil\"".to_owned()),
                 _ => None,
             }
+        }
+
+        fn user_colour(&self, id: Snowflake) -> Option<u32> {
+            (id.get() == 9).then_some(0x0012_3456)
         }
 
         fn role(&self, id: Snowflake) -> Option<(String, u32)> {
@@ -2247,6 +2256,15 @@ mod tests {
                 text("https://example.com", link("https://example.com")),
             ]
         );
+    }
+
+    #[test]
+    fn a_mention_has_the_colour_of_its_person() {
+        let markup = |text: &str| to_markup(&parse(text), &Names, false);
+        assert!(markup("<@9>").contains("foreground=\"#123456\""));
+        assert!(!markup("<@1>").contains("foreground"));
+        // Not through a spoiler that is still covered.
+        assert!(!markup("||<@9>||").contains("#123456"));
     }
 
     #[test]

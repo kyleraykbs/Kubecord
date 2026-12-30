@@ -857,6 +857,29 @@ button.kc-link-button:hover {
     font-weight: 700;
 }
 
+.kc-name-link:hover {
+    text-decoration-line: underline;
+}
+
+/* A name in a sentence of Discord's own looks as the rest of it. */
+.kc-system link {
+    color: inherit;
+    text-decoration-line: none;
+}
+
+.kc-system link:hover {
+    text-decoration-line: underline;
+}
+
+.kc-channel-start {
+    margin: 32px 16px 8px 16px;
+}
+
+.kc-channel-start-title {
+    font-size: 1.8em;
+    font-weight: 800;
+}
+
 .kc-gutter-time {
     font-size: 0.66em;
     letter-spacing: -0.2px;

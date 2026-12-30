@@ -132,6 +132,8 @@ pub(crate) struct AppState {
     /// Everything scrolled: the history and the list. Places of messages
     /// are measured in it.
     pub messages_column: gtk::Box,
+    /// Above the first message there is.
+    pub(crate) channel_start: crate::channel_start::ChannelStart,
     pub history_spinner: adw::Spinner,
     pub(crate) new_messages: crate::new_messages::NewMessages,
     pub chat_placeholder: gtk::Box,
@@ -654,6 +656,8 @@ impl AppState {
         // Pages of older messages, above the list of the newest (see
         // `history_stack` for why they are not rows of the one list).
         let messages_history = crate::history_stack::HistoryStack::new();
+        let channel_start = crate::channel_start::ChannelStart::new();
+        messages_column.append(&channel_start.root);
         messages_column.append(&messages_history);
         messages_column.append(&messages_list);
         // The typing line above the composer supplies the rest of the gap.
@@ -1113,6 +1117,7 @@ impl AppState {
             messages_list,
             messages_history,
             messages_column,
+            channel_start,
             history_spinner,
             new_messages,
             chat_placeholder,
