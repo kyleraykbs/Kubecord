@@ -166,6 +166,43 @@ impl RowCost {
 
 thread_local! {
     static ROW_COST: std::cell::Cell<RowCost> = const { std::cell::Cell::new(RowCost::NEW) };
+    /// What the last frame with rows built in it took, to the end of its layout.
+    static ROW_FRAME: std::cell::Cell<std::time::Duration> = const { std::cell::Cell::new(std::time::Duration::ZERO) };
+}
+
+/// Rows built together, whatever they are thought to cost, as long as
+/// building them stays within a time of its own.
+///
+/// On some computers most of a frame is the window's own layout and drawing:
+/// one row more took 67 ms on one with Windows, and five 59. One a frame, as
+/// their cost seemed to ask, was the slowest there is.
+#[derive(Clone, Copy)]
+struct Together {
+    rows: usize,
+    within: std::time::Duration,
+}
+
+impl Together {
+    /// While the view is not full.
+    const FILLING: Self = Self { rows: 5, within: std::time::Duration::from_millis(10) };
+    /// Once it is, where the frame is late with a single row as well.
+    const LATE: Self = Self { rows: 3, within: std::time::Duration::from_millis(5) };
+    const ONE: Self = Self { rows: 1, within: std::time::Duration::ZERO };
+
+    fn now(full: bool) -> Self {
+        if !full {
+            Self::FILLING
+        } else if ROW_FRAME.get() > std::time::Duration::from_micros(16_667) {
+            Self::LATE
+        } else {
+            Self::ONE
+        }
+    }
+
+    /// Whether another goes with the `count` that took `took`.
+    fn another(self, took: std::time::Duration, count: usize) -> bool {
+        count < self.rows && !another_is_too_much(took, count, self.within)
+    }
 }
 
 /// Learns what the rows built from `started`, in `built`, cost this frame.
@@ -179,6 +216,7 @@ fn learn_row_cost(clock: &gtk::gdk::FrameClock, started: std::time::Instant, bui
         let whole = started.elapsed();
         let cost = ROW_COST.get().learn(built, whole);
         ROW_COST.set(cost);
+        ROW_FRAME.set(whole);
         if std::env::var_os("KC_TIMING").is_some() {
             eprintln!("timing: rows {:.2} ms built, {:.2} ms in all; now {:.1}", built.as_secs_f64() * 1000.0, whole.as_secs_f64() * 1000.0, cost.0);
         }
@@ -935,7 +973,8 @@ impl AppState {
             for index in (messages.len().saturating_sub(first)..messages.len()).rev() {
                 let previous = (index > 0).then(|| &messages[index - 1]);
                 entries.push(self.build_entry(&messages[index], previous, state));
-                if another_is_too_much(started.elapsed(), entries.len(), budget) {
+                let took = started.elapsed();
+                if another_is_too_much(took, entries.len(), budget) && !Together::FILLING.another(took, entries.len()) {
                     break;
                 }
             }
@@ -1702,7 +1741,7 @@ impl AppState {
                 ROW_COST.get().budget(clock.refresh_info(clock.frame_time()).0)
             };
             let timing = std::time::Instant::now();
-            let built = app.build_older_slice(channel_id, left.get(), budget, first.replace(false));
+            let built = app.build_older_slice(channel_id, left.get(), budget, Together::now(full), first.replace(false));
             if built > 0 {
                 learn_row_cost(clock, timing, timing.elapsed());
             }
@@ -1746,6 +1785,7 @@ impl AppState {
         channel_id: Snowflake,
         most: usize,
         budget: std::time::Duration,
+        together: Together,
         first: bool,
     ) -> usize {
         let Some(oldest_shown) = self.chat.borrow().rows.first().map(|entry| entry.id) else {
@@ -1766,7 +1806,8 @@ impl AppState {
             for index in (end.saturating_sub(most)..end).rev() {
                 let previous = (index > 0).then(|| &messages[index - 1]);
                 built.push(self.build_entry(&messages[index], previous, state));
-                if another_is_too_much(started.elapsed(), built.len(), budget) {
+                let took = started.elapsed();
+                if another_is_too_much(took, built.len(), budget) && !together.another(took, built.len()) {
                     break;
                 }
             }
@@ -1814,7 +1855,7 @@ impl AppState {
         });
         if let Some(missing) = missing {
             // A few above it too, to centre it by.
-            self.build_older_slice(channel_id, missing + NEAR_TOP_ROWS, std::time::Duration::MAX, true);
+            self.build_older_slice(channel_id, missing + NEAR_TOP_ROWS, std::time::Duration::MAX, Together::ONE, true);
         }
     }
 
@@ -4109,6 +4150,20 @@ pub(crate) fn recipient_change_text(kind: u8, author: &str, target: Option<&str>
 
 #[cfg(test)]
 mod recipient_change_tests {
+    /// However dear a row is thought to be, a view that is not full gets a
+    /// few a frame, but not of rows that take long to build.
+    #[test]
+    fn a_view_is_filled_by_a_few_rows_a_frame() {
+        use std::time::Duration;
+        let ms = Duration::from_millis;
+        let count = |together: super::Together, each: Duration| (1..=20).find(|n| !together.another(each * *n as u32, *n)).unwrap();
+        assert_eq!(count(super::Together::FILLING, Duration::from_micros(500)), 5);
+        assert_eq!(count(super::Together::FILLING, ms(2)), 5);
+        assert_eq!(count(super::Together::FILLING, ms(8)), 1);
+        assert_eq!(count(super::Together::LATE, ms(1)), 3);
+        assert_eq!(count(super::Together::ONE, Duration::from_micros(10)), 1);
+    }
+
     use super::*;
 
     fn notice(kind: u8, author: &str, mentioned: &[&str]) -> String {

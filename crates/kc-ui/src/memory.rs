@@ -516,6 +516,14 @@ impl AppState {
                 self.open_channel(channel);
             }
         };
+        // `KUBECORD_AUDIT_BUSY`: every frame takes that many ms more, as where
+        // the window's own layout and drawing are slow.
+        if let Some(busy) = std::env::var("KUBECORD_AUDIT_BUSY").ok().and_then(|ms| ms.parse::<u64>().ok())
+            && let Some(clock) = self.window.frame_clock()
+        {
+            clock.connect_layout(move |_| std::thread::sleep(Duration::from_millis(busy * 2 / 5)));
+            clock.connect_paint(move |_| std::thread::sleep(Duration::from_millis(busy * 3 / 5)));
+        }
         let mut shown_ms = Vec::new();
         for n in 0..count {
             if varied {
