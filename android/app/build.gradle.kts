@@ -100,7 +100,10 @@ android {
     }
     buildTypes {
         release {
-            isMinifyEnabled = false
+            // Compose is a good deal slower without it.
+            isMinifyEnabled = true
+            isShrinkResources = false
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "keep.pro")
             signingConfig = signingConfigs.findByName("people")
         }
         // The tests that need a phone (src/androidTest): an app of its own,
