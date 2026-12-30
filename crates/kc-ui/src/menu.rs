@@ -419,15 +419,12 @@ impl AppState {
             self.add_mute_item(&menu, crate::mutes::Muted::Channel(None, channel), "Conversation");
             separator();
         }
-        let anchor_weak = anchor.downgrade();
+        // By the window, not by what was clicked: a card in a list is made
+        // anew when its person's status changes, also while the menu is open.
         add(
             "Profile",
             false,
-            Box::new(move |app| {
-                if let Some(anchor) = anchor_weak.upgrade() {
-                    app.show_profile(user_id, &anchor);
-                }
-            }),
+            Box::new(move |app| app.show_profile(user_id, app.window.upcast_ref())),
             self,
         );
         add(
@@ -641,15 +638,10 @@ impl AppState {
 
         // -- always ------------------------------------------------------
         separator();
-        let anchor_weak = anchor.downgrade();
         add(
             "Copy User ID",
             false,
-            Box::new(move |_| {
-                if let Some(anchor) = anchor_weak.upgrade() {
-                    anchor.clipboard().set_text(&user_id.to_string());
-                }
-            }),
+            Box::new(move |app| app.window.clipboard().set_text(&user_id.to_string())),
             self,
         );
         if self.view_raw_on() {

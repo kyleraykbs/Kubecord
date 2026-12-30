@@ -237,6 +237,21 @@ impl AppState {
             // Only the list, for a mouse of its own (`KUBECORD_NITRO_LIST`).
             if let Ok(how) = std::env::var("KUBECORD_NITRO_LIST") {
                 // `many`: a long one, every other person with a name in a font.
+                // `busy`: the status of the first keeps changing.
+                if how == "busy" {
+                    let store = app.with_session(|session| session.store.clone());
+                    glib::timeout_add_local(std::time::Duration::from_millis(400), move || {
+                        thread_local!(static TIMES: std::cell::Cell<u32> = const { std::cell::Cell::new(0) });
+                        TIMES.set(TIMES.get() + 1);
+                        if let Some(store) = &store {
+                            store.apply("PRESENCE_UPDATE", &json!({"user": {"id": person.to_string()}, "status": "online", "client_status": {"desktop": "online"},
+                                "activities": [{"type": 4, "id": "custom", "name": "Custom Status", "state": format!("Counting: {}", TIMES.get())}]}));
+                        }
+                        app.queue_sidebar();
+                        glib::ControlFlow::Continue
+                    });
+                    return;
+                }
                 if how == "many" {
                     app.many_named_dms();
                 }
