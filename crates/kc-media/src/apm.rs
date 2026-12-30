@@ -67,7 +67,7 @@ fn config_for(settings: &VoiceProcessing, mono: bool) -> Option<config::Config> 
 /// again only when the settings that matter to it change.
 fn processor() -> Option<Arc<Processor>> {
     let settings = crate::processing::current();
-    let mono = crate::audio::mono();
+    let mono = kc_audio::send::mono();
     let key = (settings.noise_suppression, settings.echo_cancellation, settings.auto_gain, mono);
     let mut apm = APM.lock();
     if let Some(current) = apm.as_ref()
@@ -135,7 +135,7 @@ pub(crate) fn render(frame: &[i16]) {
 /// Processes a 20 ms interleaved stereo microphone frame in place.
 pub(crate) fn capture(frame: &mut [i16]) {
     if let Some(processor) = processor() {
-        process(&processor, frame, crate::audio::mono());
+        process(&processor, frame, kc_audio::send::mono());
     }
 }
 
