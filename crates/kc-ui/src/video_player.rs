@@ -548,6 +548,12 @@ impl AppState {
                     .find(|frame| frame.has_css_class("kc-video-frame"))
             };
             let live = crate::media_stream::live;
+            // However slow the computer is: the rest first shows what comes
+            // too much, then it takes the time it takes.
+            let settled = |rest, right| async move {
+                wait(rest).await;
+                crate::steady::until(|| live() == right).await;
+            };
             let mut faults = 0;
             let mut say = |what: &str, got: usize, right: usize| {
                 let fault = if got == right { "ok" } else { "FAULT" };
@@ -565,12 +571,12 @@ impl AppState {
                     app.play_inline(&frame, Vec::new(), InlineSource::Direct(uri.clone()), uri.clone());
                 }
                 drop(frame);
-                wait(plays_for).await;
                 if plays_for > 0 {
+                    settled(plays_for, 1).await;
                     say(&format!("{what}, five clicks"), live(), 1);
                 }
                 open(WITHOUT);
-                wait(2500).await;
+                settled(2500, 0).await;
                 say(&format!("channel left, {what}"), live(), 0);
             }
             // The viewer, closed while it loads and while it plays.
@@ -585,10 +591,11 @@ impl AppState {
                 drop(frame);
                 wait(shown_for).await;
                 if shown_for > 1000 {
+                    settled(0, 1).await;
                     say("in the viewer", live(), 1);
                 }
                 crate::media_overlay::close_open();
-                wait(2500).await;
+                settled(2500, 0).await;
                 say(&format!("viewer closed after {shown_for} ms"), live(), 0);
                 open(WITHOUT);
                 wait(600).await;
