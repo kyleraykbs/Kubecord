@@ -973,8 +973,19 @@ impl AppState {
         });
         // ...and as wide as chosen again once there is room.
         let app = Rc::downgrade(self);
-        self.sidebar_paned.connect_max_position_notify(move |_| {
+        self.sidebar_paned.connect_max_position_notify(move |paned| {
             let app = app.clone();
+            // In this very layout, or the list shows narrow for a frame...
+            if let Some(app) = app.upgrade() {
+                let chosen = app.capture.borrow().sidebar_width;
+                if paned.position() < chosen {
+                    tracing::info!(window = app.window.width(), list = paned.position(), chosen, most = paned.max_position(), "the list was narrower than chosen");
+                    if paned.max_position() >= chosen {
+                        paned.set_position(chosen);
+                    }
+                }
+            }
+            // ...and once more after it, should the layout have undone it.
             // Out of the layout this comes from.
             glib::idle_add_local_once(move || {
                 let Some(app) = app.upgrade() else { return };

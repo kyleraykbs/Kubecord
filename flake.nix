@@ -295,6 +295,7 @@
           # Building for Windows: `nix develop .#windows` (nix/windows).
           devShells.windows = windows.shell;
           packages.gtk-windows = windows.gtk;
+          packages.pango-windows = windows.pango;
 
           formatter = pkgs.nixfmt;
 

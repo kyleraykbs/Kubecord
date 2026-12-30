@@ -641,6 +641,45 @@ impl AppState {
             app.demo_media_overlay("close");
             check("closed, the profile is back", crate::steady::until(|| under("kc-media-viewer").is_none() && open()).await);
             check("and its avatar", crate::steady::until(|| under("kc-profile-status").is_some()).await);
+            // Looked at for so long: from less than the profile takes to go,
+            // to well after it is gone and could have been emptied.
+            for delay in [0_u64, 1, 30, 60, 100, 150, 200, 250, 300, 400, 1500] {
+                let click = under("kc-profile-status").and_then(|ring| {
+                    let all = ring.observe_controllers();
+                    (0..all.n_items()).filter_map(|n| all.item(n).and_downcast::<gtk::GestureClick>()).find(|click| click.button() == 1)
+                });
+                let Some(click) = click else {
+                    check(&format!("{delay} ms: an avatar to click"), false);
+                    break;
+                };
+                click.emit_by_name::<()>("released", &[&1i32, &5.0f64, &5.0f64]);
+                if delay > 0 {
+                    crate::steady::wait(delay).await;
+                }
+                app.demo_media_overlay("close");
+                crate::steady::wait(900).await;
+                let avatar = under("kc-profile-status");
+                // Every widget on the way up shown, and of some size.
+                let mut at = avatar.clone();
+                let mut hidden = None;
+                while let Some(widget) = at {
+                    if !widget.is_child_visible() || widget.opacity() < 1.0 || widget.width() == 0 {
+                        hidden = Some(widget.type_().to_string());
+                    }
+                    at = widget.parent();
+                }
+                check(&format!("{delay} ms: the profile is back ({}, hidden by {hidden:?}, animations {})", avatar.is_some(), adw::is_animations_enabled(&app.window)), open() && avatar.is_some() && hidden.is_none());
+            }
+            if std::env::var_os("KUBECORD_PROFILE_HOLD").is_some() {
+                crate::steady::wait(1500).await;
+                let mut at = under("kc-profile-status");
+                while let Some(widget) = at {
+                    let size = widget.compute_bounds(&app.window).map(|b| (b.x() as i32, b.y() as i32, b.width() as i32, b.height() as i32));
+                    eprintln!("profile-avatar: {} opacity {} child {} at {size:?}", widget.type_(), widget.opacity(), widget.is_child_visible());
+                    at = widget.parent();
+                }
+                return;
+            }
             if let Some(dialog) = app.window.visible_dialog() {
                 dialog.close();
             }
@@ -784,10 +823,12 @@ impl Profile {
         let profile = self.clone();
         let opened = self.app.open_picture_overlay(item, move || {
             profile.away.set(false);
+            profile.dialog.remove_css_class(crate::leaks::COMES_BACK);
             profile.dialog.present(Some(&profile.app.window));
         });
         if opened {
             self.away.set(true);
+            self.dialog.add_css_class(crate::leaks::COMES_BACK);
             self.dialog.force_close();
         } else {
             self.app.show_image(url, preview);

@@ -186,6 +186,37 @@ let
     cpp_args = ['-I${pkgs.vulkan-headers}/include', '-I${sysroot}/include/freetype2']
   '';
 
+  # MSYS2's Pango (which has no patches of its own) with ours: only the two
+  # DLLs that find fonts are taken from here (bundle.py). Same version as the
+  # package in the sysroot.
+  pango = pkgs.stdenvNoCC.mkDerivation {
+    pname = "pango-windows";
+    version = "1.59.0";
+    src = pkgs.fetchurl {
+      url = "https://download.gnome.org/sources/pango/1.59/pango-1.59.0.tar.xz";
+      sha256 = "83e24a8cb7fa42c7a679789bd9793179c9f1777524f25e301b77efd7d1f2bbc0";
+    };
+    patches = [ ./pango/fonts-found-at-once.patch ];
+    nativeBuildInputs = [
+      pkgs.meson
+      pkgs.ninja
+      pkgs.python3
+      pkgs.glib.dev
+      tools
+    ];
+    postPatch = "patchShebangs .";
+    dontUseMesonConfigure = true;
+    buildPhase = ''
+      meson setup build --cross-file ${mesonCross} --prefix=$out --buildtype=release \
+        --default-library=shared --wrap-mode=nodownload --auto-features=enabled \
+        -Dxft=disabled -Dintrospection=disabled -Ddocumentation=false -Dman-pages=false \
+        -Dbuild-testsuite=false -Dbuild-examples=false || { tail -60 build/meson-logs/meson-log.txt; exit 1; }
+      ninja -C build -j4 pango/libpangowin32-1.0-0.dll pango/libpangocairo-1.0-0.dll
+    '';
+    installPhase = "install -Dm644 -t $out/bin build/pango/libpangowin32-1.0-0.dll build/pango/libpangocairo-1.0-0.dll";
+    dontFixup = true;
+  };
+
   # MSYS2's GTK with our patches: only its DLL is taken from here
   # (bundle.py). Same version and options as the package in the sysroot.
   gtk = pkgs.stdenvNoCC.mkDerivation {
@@ -250,6 +281,7 @@ in
 {
   inherit
     gtk
+    pango
     sysroot
     rlottie
     tools
@@ -286,6 +318,7 @@ in
     "BINDGEN_EXTRA_CLANG_ARGS_${target_}" = flags;
     WINDOWS_SYSROOT = "${sysroot}";
     WINDOWS_GTK = "${gtk}";
+    WINDOWS_PANGO = "${pango}";
 
     # The compilers write source paths into the program (panic messages,
     # __FILE__). These would name whoever builds it, so they are shortened;

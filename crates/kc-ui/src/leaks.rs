@@ -114,10 +114,14 @@ pub(crate) fn install() {
     std::mem::forget(windows);
 }
 
+/// On a dialog that is only out of the way and will be shown again: what is
+/// in it stays. (A profile whose picture was looked at came back empty.)
+pub(crate) const COMES_BACK: &str = "kc-comes-back";
+
 fn empty_dialog(dialog: &adw::Dialog) {
     let dialog = dialog.clone();
     glib::idle_add_local_once(move || {
-        if dialog.parent().is_some() {
+        if dialog.parent().is_some() || dialog.has_css_class(COMES_BACK) {
             return;
         }
         match dialog.downcast_ref::<adw::AlertDialog>() {

@@ -2554,3 +2554,19 @@ time tries again, or measures how long it really took.
   keep their height; font 17 is "Pricedown For Discord" inside. The app names its first stylesheets `id.hash.css`, the
   rest `hash.css` alone. Demo `names`; `KUBECORD_NAME_FONTS=1` makes it really download them.
 - The start of a channel (`channel_start.rs`): a header always in the chat's column, above `messages_history`, shown once `History::reached_top` and the oldest row is that message. A click on a name (over a message, in a reply, in a sentence of Discord's) shows the profile (`opens_profile`). A mention has its person's role colour (`Resolver::user_colour`). Demo `channel-start` checks all but the colour, which has a test in `rich.rs`.
+
+## Fonts found at once, dialogs that come back, the list's width (2026-12-29)
+
+- A tester's Windows got slower the longer it ran. Of 80 samples of slow
+  moments, 63 were in Pango's search for a font: `pango_cairo_win32_font_new`
+  walks a list of every font of a face, and makes and drops cairo options for
+  each. `nix/windows/pango/fonts-found-at-once.patch` looks it up in a table
+  (3000 fonts: 58 to 3.4 µs a search, in Wine). Why his list was long is not
+  known; the memory line in the log now has `fonts=` and `fonts_made=`.
+- `leaks.rs` empties a dialog once it is out of the window. One that is only
+  out of the way (a profile, while its picture is looked at) carries
+  `leaks::COMES_BACK`, or it comes back empty. A check that closes the viewer
+  at once does not see that: `profile-avatar` looks at it for up to 1.5 s.
+- The list beside the chat is pushed in by a window without room. It is as
+  wide as chosen again in the very layout that has room, not from an idle
+  handler: that showed it narrow for a frame whenever the window was maximized.

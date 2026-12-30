@@ -285,6 +285,40 @@ impl AppState {
                     eprintln!("sidebar-steady: {}{round} {what}: from {before}; layout {:.1} ms, frame {:.1}; window, list, most: {seen:?}", if steady { "" } else { "FAULT " }, took.get().1, took.get().2);
                 }
             }
+            // Restored it has no room for lists this wide; maximized it has.
+            // Minimizing must not lay it out as if restored.
+            app.window.set_default_size(880, 700);
+            crate::steady::wait(900).await;
+            app.window.maximize();
+            crate::steady::wait(900).await;
+            app.sidebar_paned.set_position(crate::settings::SIDEBAR_MAX);
+            crate::steady::wait(300).await;
+            for round in 0..3 {
+                for what in ["minimize", "present"] {
+                    let before = app.sidebar_paned.start_child().map_or(0, |list| list.width());
+                    seen.borrow_mut().clear();
+                    if what == "minimize" { app.window.minimize() } else { app.window.present() }
+                    crate::steady::wait(900).await;
+                    let seen = seen.take();
+                    let steady = seen.iter().all(|(_, list, _)| *list == before);
+                    faults += u32::from(!steady);
+                    eprintln!("sidebar-steady: {}wide {round} {what}: from {before}: {seen:?}", if steady { "" } else { "FAULT " });
+                }
+            }
+            // From where it has no room to where it has: at once, not a
+            // frame later.
+            for round in 0..3 {
+                app.window.unmaximize();
+                crate::steady::wait(900).await;
+                let narrow = app.sidebar_paned.start_child().map_or(0, |list| list.width());
+                seen.borrow_mut().clear();
+                app.window.maximize();
+                crate::steady::wait(900).await;
+                let seen = seen.take();
+                let late = seen.iter().any(|(_, list, most)| *most >= crate::settings::SIDEBAR_MAX && *list < crate::settings::SIDEBAR_MAX);
+                faults += u32::from(late);
+                eprintln!("sidebar-steady: {}wide {round} maximize: from {narrow}: {seen:?}", if late { "FAULT " } else { "" });
+            }
             eprintln!("sidebar-steady: {}", if faults == 0 { "PASS" } else { "FAIL" });
             app.window.close();
         });
