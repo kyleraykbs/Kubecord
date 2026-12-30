@@ -10,7 +10,7 @@ Native on every one of them: GTK4/libadwaita on the desktop, Jetpack Compose on 
 
 [![License: GPL v3](https://img.shields.io/badge/license-GPL--3.0--only-blue.svg)](LICENSE)
 ![Platforms](https://img.shields.io/badge/platforms-Linux%20%7C%20Windows%20%7C%20macOS%20%7C%20Android-5865f2.svg)
-![Rust](https://img.shields.io/badge/rust-1.92%2B-orange.svg)
+![Rust](https://img.shields.io/badge/rust-1.98%2B-orange.svg)
 ![GTK4](https://img.shields.io/badge/GTK-4%20%2B%20libadwaita-4a86cf.svg)
 ![Nix](https://img.shields.io/badge/built%20with-Nix-5277c3.svg)
 
@@ -67,10 +67,11 @@ Kubecord tells you of new versions and installs them when you say so.
 
 <br>
 
-Download [`Kubecord-macOS.zip`](https://github.com/kyleraykbs/Kubecord/releases/latest/download/Kubecord-macOS.zip), open it and move
-Kubecord into Applications. Apple does not know the app, so the first start is
+Download [`Kubecord-macOS.dmg`](https://github.com/kyleraykbs/Kubecord/releases/latest/download/Kubecord-macOS.dmg), open it and drag
+Kubecord onto Applications. Apple does not know the app, so the first start is
 refused: allow it under System Settings → Privacy & Security → Open Anyway.
-Kubecord updates itself from then on.
+From then on Kubecord tells you of new versions and installs them when you say
+so. (The `Kubecord-macOS.zip` in a release is the same app, for the updates.)
 
 </details>
 
@@ -170,6 +171,9 @@ chmod +x Kubecord-x86_64.AppImage
 ./Kubecord-x86_64.AppImage
 ```
 
+Kubecord tells you of new versions and puts them in the file's place when you
+say so.
+
 The AppImage has no captcha view: if Discord asks for a captcha when you log
 in with email and password, log in with a token instead.
 
@@ -218,7 +222,7 @@ settings combine, and every setting.
 
 <br>
 
-You need Rust 1.92 or newer, clang, and the development packages for GTK 4.14
+You need Rust 1.98 or newer, clang, and the development packages for GTK 4.14
 or newer, libadwaita 1.7 or newer, WebKitGTK 6.0, PipeWire, Opus and GStreamer
 (base, good, bad, ugly and libav, plus the gtk4 and pipewire plugins).
 
@@ -399,7 +403,8 @@ The smaller differences are listed in
   sent as several messages automatically.
 - **Media**: images, videos and GIFs with a zooming viewer; right-click any of
   them to copy the link, open it in a browser or save it. Videos play right in
-  the chat, with a pop-out button for a window of their own and full screen.
+  the chat, with buttons for a larger view, a window of their own and full
+  screen, and carry on when you move them there.
   YouTube videos have the same controls there, with speed and captions, and
   go on in a corner of the window when you open another chat. Twitch links
   play in the site's own player. (On Windows they open in a window where the
@@ -473,7 +478,9 @@ The smaller differences are listed in
 - **No Electron**: native GTK4 and libadwaita (Compose on Android), the biggest
   feature of them all!
 - **Updates**: Kubecord tells you when there is a new version and what is new
-  in it, and installs it when you say so on Windows, macOS and Android.
+  in it, and installs it when you say so on Windows, macOS, Android and as an
+  AppImage. Settings → Updates has a button to check, the release notes, and a
+  switch for checking by itself.
 - **Multiple accounts**: with a default account to open on.
 - **Notifications**: desktop notifications, with per-server and per-channel
   settings.
@@ -524,8 +531,11 @@ Flatpak repository's files). Pushing a `v*` tag runs
 `.github/workflows/release.yml`, which builds the .deb, AppImage and Flatpak,
 publishes the Flatpak repository on GitHub Pages and makes a release.
 `scripts/release-files <version>` then adds the Windows installer, the Mac app
-and the Android app, which are all built on Linux, as below. Before the tag, set the version in `Cargo.toml` and
-write `docs/releases/<version>.md`: Kubecord shows it to people when it offers
+and the Android app, which are all built on Linux, as below. With `[skip ci]` in
+the tagged commit nothing runs on GitHub, and everything can be built and
+uploaded from one computer; `.github/workflows/pages.yml` then only copies a
+finished Flatpak repository to GitHub Pages. Before the tag, set the version in
+`Cargo.toml` and write `docs/releases/<version>.md`: Kubecord shows it to people when it offers
 them the update.
 
 ### For Windows
@@ -549,6 +559,12 @@ nix develop .#macos -c cargo build --release --no-default-features \
     --features webrtc-apm -p kubecord
 nix develop .#macos -c python3 packaging/macos/bundle.py \
     target/aarch64-apple-darwin/release/kubecord target/macos --zip
+```
+
+The `.dmg` is made from that app on a Mac, as only Apple's tools can:
+
+```sh
+packaging/macos/dmg Kubecord.app Kubecord-macOS.dmg
 ```
 
 ### For Android

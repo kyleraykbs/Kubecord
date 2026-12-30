@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+# Makes the disk image people install Kubecord on a Mac from: the app beside a
+# link to Applications. Runs on a Mac (hdiutil is Apple's).
+#
+#   packaging/macos/dmg Kubecord.app Kubecord.dmg
+#
+# The layout of its window is dmg-layout, which is a .DS_Store written by
+# dmg-layout.py. Updates take the zip, not this.
+set -euo pipefail
+app=${1:?which app} out=${2:?which file}
+here=$(cd "$(dirname "$0")" && pwd)
+codesign --verify --deep --strict "$app"
+folder=$(mktemp -d)
+trap 'rm -rf "${folder:?}"' EXIT
+# ditto keeps links, rights and the signature.
+ditto "$app" "$folder/Kubecord.app"
+ln -s /Applications "$folder/Applications"
+cp "$here/dmg-layout" "$folder/.DS_Store"
+hdiutil create -quiet -ov -volname Kubecord -srcfolder "$folder" -fs HFS+ -format UDZO "$out"
+hdiutil verify -quiet "$out"
