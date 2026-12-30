@@ -13,6 +13,7 @@ use kc_http::client::ProfileKind;
 use kc_http::{AvatarEdit, HttpClient, ServerProfileEdit};
 use kc_state::{Relationship, Store};
 
+use super::board::Lately;
 use super::*;
 use crate::people;
 
@@ -160,6 +161,7 @@ struct Open {
     kind: ProfileKind,
     note: Option<String>,
     answer: Option<Value>,
+    lately: Lately,
     state: Loading,
 }
 
@@ -549,8 +551,12 @@ impl Shared {
                 kind: model.kind(own),
                 note: None,
                 answer: None,
+                lately: Lately::Asked,
                 state: Loading::Asked,
             });
+            // What did not come before is tried again.
+            inner.shop.apps.retain(|_, known| known.is_some());
+            inner.shop.games.retain(|_, known| known.is_some());
             (http, number, model.is_me)
         };
         self.mark(changed::PROFILE);
@@ -570,6 +576,7 @@ impl Shared {
         });
         // Shown in the last few minutes: no need to ask Discord again.
         if let Some(answer) = http.cached_profile(user, server) {
+            self.ask_lately(http, user, number);
             return self.with_profile(number, |open| {
                 open.answer = Some(answer);
                 open.state = Loading::Done;
@@ -600,6 +607,14 @@ impl Shared {
         }
     }
 
+    fn ask_lately(self: &Arc<Self>, http: HttpClient, user: Snowflake, number: u64) {
+        let shared = self.clone();
+        self.runtime.spawn(async move {
+            let outbox = http.user_outbox(user).await;
+            shared.with_profile(number, |open| open.lately = outbox.map_or(Lately::Failed, Lately::Here));
+        });
+    }
+
     fn fetch_profile(self: &Arc<Self>) {
         let (http, user, kind, number) = {
             let mut inner = self.lock();
@@ -609,6 +624,7 @@ impl Shared {
             (http, open.user, open.kind, open.number)
         };
         self.mark(changed::PROFILE);
+        self.ask_lately(http.clone(), user, number);
         let shared = self.clone();
         self.runtime.spawn(async move {
             let answer = http.open_profile(user, kind).await;
@@ -622,10 +638,12 @@ impl Shared {
         });
     }
 
-    fn profile(&self) -> Value {
-        let inner = self.lock();
+    fn profile(self: &Arc<Self>) -> Value {
+        let mut inner = self.lock();
+        let inner = &mut *inner;
         let (Some(session), Some(open)) = (&inner.session, &inner.people.profile) else { return Value::Null };
-        session.store.read(|state| {
+        let mut missing = None;
+        let drawn = session.store.read(|state| {
             let Some(model) = inner.people.model(state) else { return Value::Null };
             let mut drawn = to_json(people::profile(state, &model, open.note.as_deref(), open.answer.as_ref()));
             drawn["loading"] = Value::Bool(matches!(open.state, Loading::Asked));
@@ -634,8 +652,13 @@ impl Shared {
                 Loading::Failed(error) => drawn["error"] = json!(error),
                 Loading::Asked | Loading::Done => {}
             }
+            missing = Some(Self::add_doing(state, open.user, &open.lately, open.answer.as_ref(), &mut inner.shop, &mut drawn));
             drawn
-        })
+        });
+        if let Some(missing) = missing {
+            self.ask_missing(&session.http, missing);
+        }
+        drawn
     }
 
     fn set_nickname(self: &Arc<Self>, server: Snowflake, user: Snowflake, name: String) {

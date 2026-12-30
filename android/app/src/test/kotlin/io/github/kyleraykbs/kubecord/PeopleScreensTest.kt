@@ -138,6 +138,35 @@ class PeopleScreensTest {
     }
 
     @Test
+    fun theBoardWhatTheyDoAndDid() {
+        assertEquals(listOf("0:07", "4:05", "26:03:09"), listOf(7L, 245L, 93_789L).map { running(1_000, 1_000 + it * 1000) })
+        val since = System.currentTimeMillis() - 3_723_000
+        answers["profile"] = """{"id": "2", "username": "ann", "globalName": "Ann", "global": {"name": "Ann", $LOOK}, "status": "online", "line": {"text": "Playing Celeste"},
+            "relation": "friend", "created": 1500000000000, "friends": [{"id": "3", "name": "sam", "status": "idle"}], "servers": [],
+            "board": [{"title": "Favorite game", "lines": true, "games": [{"name": "Risk of Rain 2", "comment": "A thousand hours and still not bored of it.", "tags": ["Obsessed", "Open to teach"]}]},
+                {"title": "Games I like", "games": [{"name": "Deadlock"}, {"name": "Chess"}, {"name": "A Game With a Very Long Name Indeed"}, {"name": "Go"}]}],
+            "doing": [{"title": "Celeste", "subtitle": "Chapter 7", "badges": [{"sign": "game", "text": "Playing"}], "since": $since}],
+            "recent": [{"title": "Pay & Display", "subtitle": "Lovejoy", "badges": [{"sign": "music", "text": "3h ago"}]},
+                {"title": "Risk of Rain 2", "badges": [{"sign": "game", "text": "2d ago"}, {"sign": "streak", "text": "6x Streak"}]},
+                {"title": "Island Beekeeper", "badges": [{"sign": "game", "text": "7d ago"}, {"sign": "newPlayer", "text": "New Player"}, {"sign": "trending", "text": "Trending"}, {"sign": "marathon", "text": "4h Marathon"}]},
+                {"title": "Overgeared", "subtitle": "Comrades in the Guild", "badges": [{"sign": "screen", "text": "1d ago"}, {"sign": "episode", "text": "S1 E9"}]},
+                {"title": "Deadlock", "badges": [{"sign": "trophy", "text": "39h this week"}]}]}"""
+        sheet { ProfileView(model) }
+        compose.runOnIdle { model.people.openProfile("2", null) }
+        compose.waitUntilAtLeastOneExists(hasText("Games I like"))
+        compose.onNodeWithContentDescription("Go").performScrollTo()
+        picture("profile-board")
+        compose.onNodeWithText("Activity").performClick()
+        compose.waitUntilAtLeastOneExists(hasText("1:02:0", substring = true))
+        compose.onNodeWithText("39h this week").performScrollTo()
+        picture("profile-activity")
+        compose.onNodeWithText("Mutual Servers").performScrollTo().performClick()
+        compose.waitUntilAtLeastOneExists(hasText("No mutual servers"))
+        compose.onNodeWithText("Mutual Friends").performScrollTo().performClick()
+        compose.waitUntilAtLeastOneExists(hasText("sam"))
+    }
+
+    @Test
     fun addingABotsApp() {
         val app = AddingApp("Beekeeper", "Add it to a server, or to your apps to use its commands anywhere.", listOf(Named("5", "Garden"), Named("6", "Pond")), 1, true)
         sheet { AddAppView(model.people, app) }
@@ -340,7 +369,7 @@ class PeopleScreensTest {
             "session" to """{"signedIn": true, "account": "main", "ready": true, "connection": "Connected", "name": "Robin", "id": "1", "username": "robin.b",
                 "status": "online", "line": {"text": "in the shed", "emoji": "🐝"}, "emoji": "🐝"}""",
             "servers" to """[{"servers": [{"id": "5", "name": "Garden", "unread": true}]}]""",
-            "dms" to """[{"id": "10", "name": "Ann", "status": "online-mobile", "user": "2", "unread": true, "mentions": 1},
+            "dms" to """[{"id": "10", "name": "Ann", "line": {"text": "Playing Celeste"}, "status": "online-mobile", "user": "2", "unread": true, "mentions": 1},
                 {"id": "11", "name": "Book Club", "people": 3, "pinned": true}, {"id": "12", "name": "sam", "status": "idle", "user": "3", "muted": true}]""",
             "friends" to """{"friends": [$ANN, $SAM, $LEE], "incoming": [{"id": "4", "name": "kim", "username": "kim", "avatar": ""}],
                 "outgoing": [{"id": "7", "name": "pat", "username": "pat", "avatar": ""}], "blocked": [], "requests": 2}""",
@@ -353,7 +382,7 @@ class PeopleScreensTest {
                 "serverId": "5", "serverName": "Garden", "global": {"name": "Ann", $LOOK}, "status": "online-mobile", "devices": ["Mobile"],
                 "line": {"text": "repotting", "emoji": "🌱"}, "relation": "friend", "created": 1500000000000, "joined": 1700000000000, "friendsSince": 1710000000000,
                 "roles": [{"name": "Gardeners", "color": 3066993}, {"name": "Early Birds", "color": 0}], "note": "from the market",
-                "activities": [{"title": "Listening to Spotify", "details": "A Song\nA Band"}],
+                "doing": [{"title": "A Song", "subtitle": "A Band", "badges": [{"sign": "music", "text": "Listening to Spotify"}]}], "recent": [],
                 "connections": [{"service": "GitHub", "name": "annx", "url": "https://github.com/annx", "verified": true}],
                 "friends": [{"id": "3", "name": "sam", "status": "idle"}], "servers": [{"id": "5", "name": "Garden", "detail": "Annie"}],
                 "groups": [{"id": "11", "name": "Book Club"}]}""",

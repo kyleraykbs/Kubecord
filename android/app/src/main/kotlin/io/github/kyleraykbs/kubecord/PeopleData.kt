@@ -134,7 +134,25 @@ data class Common(
 )
 
 @Immutable @Serializable
-data class Doing(val title: String, val details: String = "")
+data class Doing(
+    val title: String,
+    val subtitle: String? = null,
+    val picture: String? = null,
+    val badges: List<DoingBadge> = emptyList(),
+    /** For what goes on now: since when. */
+    val since: Long? = null,
+)
+
+/** [sign] names the small picture before it. */
+@Immutable @Serializable
+data class DoingBadge(val sign: String, val text: String)
+
+/** A part of someone's Board; each game has a line of its own or only its cover. */
+@Immutable @Serializable
+data class BoardPart(val title: String, val lines: Boolean = false, val games: List<BoardGame> = emptyList())
+
+@Immutable @Serializable
+data class BoardGame(val name: String, val cover: String? = null, val comment: String? = null, val tags: List<String> = emptyList())
 
 /** The safety limits want a yes first. */
 @Immutable @Serializable
@@ -165,7 +183,11 @@ data class Profile(
     val nick: String? = null,
     val friendNick: String? = null,
     val note: String? = null,
-    val activities: List<Doing> = emptyList(),
+    val doing: List<Doing> = emptyList(),
+    /** What they did lately; none until it is in. */
+    val recent: List<Doing>? = null,
+    val recentFailed: Boolean = false,
+    val board: List<BoardPart> = emptyList(),
     val connections: List<Linked> = emptyList(),
     val friends: List<Common>? = null,
     val servers: List<Common>? = null,

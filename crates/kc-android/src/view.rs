@@ -156,6 +156,9 @@ pub struct DmRow {
     /// The other person's status (`online-mobile`: on a phone only); none
     /// for a group.
     pub status: Option<String>,
+    /// Their custom status, or what they are doing.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub line: Option<crate::people::Status>,
     /// A group's size, everyone in it counted.
     pub people: Option<usize>,
     pub unread: bool,
@@ -188,6 +191,7 @@ pub fn dms(state: &State, pins: &[Snowflake]) -> Vec<DmRow> {
                     None => channel.icon.as_deref().map(|hash| cdn::channel_icon(channel.id, hash, ICON)),
                 },
                 status: person.map(|user| state.dot_status(user.id)),
+                line: person.and_then(|user| crate::people::line(state, user.id)),
                 people: person
                     .is_none()
                     .then(|| channel.recipients.as_ref().map_or(0, Vec::len) + 1),

@@ -80,6 +80,8 @@ data class DmRow(
     val name: String,
     val avatar: String? = null,
     val status: String? = null,
+    /** Their custom status, or what they are doing. */
+    val line: StatusText? = null,
     val people: Int? = null,
     val unread: Boolean = false,
     val mentions: Int = 0,

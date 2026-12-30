@@ -44,6 +44,9 @@ pub(super) struct Shop {
     /// Servers behind tags.
     servers: HashMap<Snowflake, Asked>,
     fonts_failed: Option<Instant>,
+    /// Of what people do, and of the games on Boards.
+    pub(super) apps: super::board::Known,
+    pub(super) games: super::board::Known,
 }
 
 static FETCHING_FONTS: AtomicBool = AtomicBool::new(false);

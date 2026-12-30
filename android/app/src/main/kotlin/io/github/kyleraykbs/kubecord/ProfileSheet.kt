@@ -174,15 +174,11 @@ private fun Card(model: AppModel, profile: Profile, look: ProfileLook, open: () 
             }
             profile.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
             About(profile, look)
-            for (doing in profile.activities) Panel {
-                Text(doing.title, fontWeight = FontWeight.Medium)
-                if (doing.details.isNotEmpty()) Dim(doing.details, lines = 5)
-            }
             if (!profile.me) Note(people, profile)
             if (profile.loading) Spinner()
         }
         Links(profile)
-        Shared(people, profile)
+        ProfileTabs(people, profile)
     }
 }
 
@@ -227,7 +223,7 @@ private fun Names(profile: Profile, look: ProfileLook) {
         Text(names, color = MaterialTheme.colorScheme.onSurfaceVariant)
         // A nickname hides who they are elsewhere.
         if (look.name != profile.globalName) Dim("Also known as ${profile.globalName}")
-        val where = if (profile.devices.isEmpty()) "" else " on ${profile.devices.joinToString(", ")}"
+        val where = if (profile.devices.isEmpty() || profile.status == "online-mobile") "" else " on ${profile.devices.joinToString(", ")}"
         Dim(statusName(profile.status) + where + profile.lastSeen?.let { " · $it" }.orEmpty())
         if (profile.lastSeen != null) Dim("As seen by this phone: Discord doesn't tell when people were last online.")
     }
@@ -260,7 +256,7 @@ private fun Actions(model: AppModel, profile: Profile) {
         val browser = LocalUriHandler.current
         if (profile.app) FilledTonalButton(people::addApp) { Text("Add App") }
         else if (profile.appPage != null) FilledTonalButton({ browser.openUri(profile.appPage) }) { Text("Add App") }
-        TextButton({ more = true }) { Icon(painterResource(R.drawable.more), "More") }
+        TextButton({ more = true }) { Icon(painterResource(R.drawable.more), "More", tint = MaterialTheme.colorScheme.onSurface) }
     }
     if (more) PersonMenu(model, profile) { more = false }
 }
@@ -396,30 +392,6 @@ private fun Links(profile: Profile) {
     for (link in profile.connections) {
         SheetRow(link.name, detail = link.service + if (link.verified) " · Verified" else "") {
             link.url?.let { runCatching { browser.openUri(it) } }
-        }
-    }
-}
-
-/** What they have in common with the account; each list opens on a tap. */
-@Composable
-private fun Shared(people: PeopleModel, profile: Profile) {
-    val lists = listOf(
-        "Mutual Friends" to profile.friends, "Mutual Servers" to profile.servers, "Mutual Groups" to profile.groups,
-    )
-    for ((title, list) in lists) {
-        if (list.isNullOrEmpty()) continue
-        var open by remember(profile.id, title) { mutableStateOf(false) }
-        SheetRow("$title · ${list.size}") { open = !open }
-        if (open) Column(Modifier.padding(horizontal = 12.dp)) {
-            for (each in list) {
-                PersonRow(each.name, each.icon, status = each.status, detail = each.detail, click = {
-                    when (title) {
-                        "Mutual Friends" -> people.openProfile(each.id, null)
-                        "Mutual Groups" -> people.go(each.id)
-                        else -> people.goToServer(each.id)
-                    }
-                })
-            }
         }
     }
 }

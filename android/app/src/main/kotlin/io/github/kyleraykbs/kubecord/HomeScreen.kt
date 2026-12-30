@@ -403,6 +403,7 @@ private fun DmList(model: AppModel) {
                             )
                             ServerTag(dm.looks)
                         }
+                        dm.line?.takeUnless { it.empty }?.let { StatusLine(it) }
                         dm.people?.let {
                             Text(
                                 "$it members", style = MaterialTheme.typography.bodySmall,

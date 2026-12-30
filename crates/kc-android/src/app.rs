@@ -35,6 +35,7 @@ mod calls;
 mod accounts;
 mod add_app;
 mod admin;
+mod board;
 mod cards;
 mod chat;
 mod drafts;

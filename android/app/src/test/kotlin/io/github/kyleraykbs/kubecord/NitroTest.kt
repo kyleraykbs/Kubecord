@@ -129,7 +129,7 @@ class NitroTest : ChatBench() {
     private fun profile(@Suppress("UNUSED_PARAMETER") ask: JSONObject) = JSONObject(
         """{"id": "2", "username": "ann.g", "globalName": "Ann", "status": "online", "created": 1500000000000, "relation": "friend", "note": "",
         "tag": {"server": "8", "text": "ROSE", "badge": "badge"}, "roles": [{"name": "Gardeners", "color": 3066993}],
-        "activities": [{"title": "Playing Celeste"}],
+        "doing": [{"title": "Celeste", "badges": [{"sign": "game", "text": "Playing"}]}],
         "global": {"name": "Ann", "avatar": "https://x/avatar/a_1.png?size=160", "full": "", "banner": "https://x/banner/a_2.png?size=600", "color": 255,
             "bio": [{"text": "I grow roses."}], "pronouns": "she/her", "theme": $theme, "around": "https://x/70/static", "effect": "71",
             ${frame?.let { """"frame": "$it",""" }.orEmpty()}

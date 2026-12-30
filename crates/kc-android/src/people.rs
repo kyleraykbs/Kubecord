@@ -33,6 +33,13 @@ pub fn status(line: &StatusLine) -> Status {
     Status { text: line.text.clone(), emoji, picture }
 }
 
+/// Someone's custom status, or what they are doing.
+pub fn line(state: &State, user: Snowflake) -> Option<Status> {
+    // Activities of someone who left stay in their last presence.
+    let there = state.dot_status(user) != "offline";
+    state.presence(user).filter(|_| there)?.status_line().as_ref().map(status)
+}
+
 /// "Last seen 5 minutes ago", of someone offline whom this phone saw online.
 fn last_seen(state: &State, user: Snowflake) -> Option<String> {
     Some(kc_state::last_seen_words(state.last_seen(user)?, kc_state::time::unix_millis_now()))
@@ -56,8 +63,7 @@ pub fn partner(state: &State, channel: Snowflake) -> Option<Partner> {
     let status = state.dot_status(user);
     Some(Partner {
         user: user.to_string(),
-        // Activities of someone who left stay in their last presence.
-        line: state.presence(user).filter(|_| status != "offline").and_then(|presence| presence.status_line()).as_ref().map(self::status),
+        line: line(state, user),
         last_seen: last_seen(state, user),
         status,
     })
@@ -342,13 +348,6 @@ pub struct Common {
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct Activity {
-    pub title: String,
-    pub details: String,
-}
-
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
 pub struct Profile {
     pub id: String,
     pub me: bool,
@@ -374,7 +373,6 @@ pub struct Profile {
     pub nick: Option<String>,
     pub friend_nick: Option<String>,
     pub note: Option<String>,
-    pub activities: Vec<Activity>,
     pub connections: Vec<Linked>,
     /// In common; none until Discord has said.
     pub friends: Option<Vec<Common>>,
@@ -460,10 +458,6 @@ pub fn profile(state: &State, model: &Model, note: Option<&str>, answer: Option<
         nick: model.server_nick.clone(),
         friend_nick: model.friend_nick.clone(),
         note: note.map(str::to_owned),
-        activities: kc_app::profile::activities(state, model.user_id)
-            .into_iter()
-            .map(|(title, details)| Activity { title, details })
-            .collect(),
         connections: model
             .connections
             .iter()

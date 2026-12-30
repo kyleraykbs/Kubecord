@@ -233,7 +233,7 @@ fn a_profile_shows_at_once_and_then_what_discord_adds() {
     assert_eq!((&first["global"]["name"], &first["relation"]), (&json!("Ann"), &json!("friend")));
     assert_eq!(first["line"], json!({"text": "repotting", "emoji": "🌱", "picture": null}));
     assert_eq!(first["roles"][0]["name"], "Gardeners");
-    assert_eq!(first["activities"][1]["title"], "Listening to Spotify");
+    assert_eq!(first["doing"][0]["subtitle"], "A Band");
     assert_eq!(first["groups"][0]["name"], "Book Club");
     let whole = || phone.ask(json!({"do": "profile"}));
     Phone::wait("the profile", || whole()["loading"] == false && whole()["note"].is_string());

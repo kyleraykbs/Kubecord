@@ -316,40 +316,6 @@ pub fn model(state: &State, guild: Option<Snowflake>, user_id: Snowflake) -> Opt
     })
 }
 
-/// The custom status and activities, as (heading, details) pairs.
-pub fn activities(state: &State, user_id: Snowflake) -> Vec<(String, String)> {
-    let Some(presence) = state.presence(user_id) else {
-        return Vec::new();
-    };
-    let mut out = Vec::new();
-    if let Some(custom) = presence.custom_status() {
-        out.push(("Custom Status".to_owned(), custom));
-    }
-    for activity in &presence.activities {
-        let kind = activity["type"].as_u64().unwrap_or(0);
-        if kind == 4 {
-            continue;
-        }
-        let Some(name) = activity["name"].as_str() else {
-            continue;
-        };
-        let verb = match kind {
-            1 => "Streaming",
-            2 => "Listening to",
-            3 => "Watching",
-            5 => "Competing in",
-            _ => "Playing",
-        };
-        let details = [activity["details"].as_str(), activity["state"].as_str()]
-            .into_iter()
-            .flatten()
-            .collect::<Vec<_>>()
-            .join("\n");
-        out.push((format!("{verb} {name}"), details));
-    }
-    out
-}
-
 impl Model {
     /// How the web client asks for this profile from where it was opened;
     /// `user_bar` is the account's own from the user bar.
