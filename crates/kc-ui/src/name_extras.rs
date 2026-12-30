@@ -122,21 +122,26 @@ fn in_colors(name: &str, colors: &NameColors, dark: bool, spaced: bool) -> Strin
     text
 }
 
+/// Whether a letter is never part of the one before it, as an accent, a skin
+/// colour or the parts of an emoji may be. When in doubt it is.
+fn stands_alone(letter: char) -> bool {
+    letter.is_ascii() || letter.is_alphanumeric() && !matches!(letter, '\u{0900}'..='\u{109f}' | '\u{1100}'..='\u{11ff}' | '\u{1700}'..='\u{1cff}')
+        || matches!(letter, '\u{00a0}'..='\u{00bf}' | '\u{2010}'..='\u{2027}' | '\u{2190}'..='\u{2bff}' | '\u{3000}'..='\u{3029}')
+}
+
 /// `name` in `font` (when that is there), `color` and `weight` ("" is as its
 /// surroundings are).
 fn markup(name: &str, font: Option<&Font>, color: Option<u32>, weight: &str) -> String {
-    // Each letter at an end, unless it may be part of a longer sign, such as
-    // an emoji or a letter with its accents apart.
     let spaced = font.is_some_and(|font| font.spacing != 0);
     let mut letters: Vec<char> = name.chars().collect();
-    let alone = |letter: Option<&char>| spaced && letter.is_some_and(|letter| letter.is_alphanumeric());
-    let last = if alone(letters.last()) { letters.pop() } else { None };
-    let first = if alone(letters.first()) && letters.get(1).is_none_or(|next| next.is_alphanumeric() || next.is_ascii()) {
+    let last = if spaced && letters.last().is_some_and(|last| stands_alone(*last)) { letters.pop() } else { None };
+    // The first only when what follows does not belong to it.
+    let first = if spaced && !letters.is_empty() && letters.get(1).or(last.as_ref()).is_none_or(|next| stands_alone(*next)) {
         Some(letters.remove(0))
     } else {
         None
     };
-    let end = |letter: Option<char>| letter.map(|letter| format!("<span{AT_END}>{letter}</span>")).unwrap_or_default();
+    let end = |letter: Option<char>| letter.map(|letter| format!("<span{AT_END}>{}</span>", glib::markup_escape_text(&letter.to_string()))).unwrap_or_default();
     let between: String = letters.into_iter().collect();
     marked(&format!("{}{}{}", end(first), glib::markup_escape_text(&between), end(last)), font, color, weight)
 }
@@ -568,6 +573,10 @@ mod tests {
         assert_eq!(markup("ada", None, Some(0xff0000), "bold"), "<span foreground=\"#ff0000\" weight=\"bold\">ada</span>");
         let font = FONTS.iter().find(|font| font.id == 12);
         assert_eq!(markup("ada", font, None, "bold"), "<span face=\"Tempo\" weight=\"600\" letter_spacing=\"353\"><span letter_spacing=\"0\">a</span>d<span letter_spacing=\"0\">a</span></span>");
+        let ends = |name: &str| markup(name, font, None, "").matches("letter_spacing=\"0\"").count();
+        assert_eq!((ends("★ | ada ★"), ends("<a>"), ends("★"), ends("")), (2, 2, 1, 0));
+        // An accent of its own and the parts of an emoji stay with their letter.
+        assert_eq!((ends("e\u{301}de\u{301}"), ends("👩\u{200d}🚀 a 👩\u{200d}🚀")), (0, 0));
         // Red to blue: the ends are nearly those, the middle is between.
         let colors = NameColors { stops: vec![0xff4040, 0x4040ff], every: None };
         let text = in_colors("a<c", &colors, false, false);
