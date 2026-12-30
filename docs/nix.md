@@ -343,6 +343,7 @@ Each kind of message has a keep time for its text and its media: one of `"off"`,
 | `log_to_file` | `true` | Write a log file in `~/.cache/kubecord/`. |
 | `log_detailed` | `false` | Also log every media and voice event (far larger logs). |
 | `check_updates` | `false` | Look on GitHub for newer versions, and tell of them. On by default in the Windows, Mac, AppImage, Flatpak and .deb versions. |
+| `auto_update` | `false` | Also fetch them, and put them on at the next start. Only the Windows, Mac and AppImage versions can. |
 | `log_diagnostics` | `false` | Log performance diagnostics (main-thread stalls). |
 | `sidebar_width` | `340` | Width of the channel list in pixels. |
 | `call_height` | `320` | Height of a call above a DM's chat, in pixels. |

@@ -61,6 +61,8 @@
               && (
                 (builtins.match ".*/assets/.*" path != null)
                 || (builtins.match ".*/data(/.*)?" path != null)
+                # What is new in this version, shown in Settings.
+                || (builtins.match ".*/docs(/releases(/.*)?)?" path != null)
                 || (craneLib.filterCargoSources path type)
               );
           };

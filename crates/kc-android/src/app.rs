@@ -123,6 +123,8 @@ mod changed {
 enum Request {
     /// A newer version of the app, see `updates`.
     LookForUpdate,
+    /// Answered with what is new in this version.
+    ReleaseNotes,
     FetchUpdate { path: std::path::PathBuf },
     StopUpdate,
 
@@ -572,6 +574,7 @@ impl Shared {
 
     fn request(self: &Arc<Self>, request: Request) -> Value {
         match request {
+            Request::ReleaseNotes => return json!(kc_http::updates::NOTES),
             Request::LookForUpdate => {
                 let shared = self.clone();
                 crate::updates::look(&self.runtime, move |event| shared.say(event));

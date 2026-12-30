@@ -53,6 +53,9 @@ pub fn run() -> glib::ExitCode {
     if !beside && crate::platform::another_is_running() {
         return glib::ExitCode::SUCCESS;
     }
+    if !beside && crate::updates::put_on_at_start() {
+        return glib::ExitCode::SUCCESS;
+    }
     #[cfg(target_os = "macos")]
     crate::platform::before_start();
     #[cfg(windows)]

@@ -992,6 +992,13 @@ button.kc-server-tag {
     box-shadow: 0 6px 24px alpha(black, 0.45), 0 0 0 1px alpha(white, 0.12);
 }
 
+.kc-update-dot {
+    min-width: 8px;
+    min-height: 8px;
+    border-radius: 999px;
+    background-color: @accent_bg_color;
+}
+
 .kc-web-video-buttons > button {
     background-color: alpha(black, 0.6);
     color: white;

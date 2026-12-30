@@ -37,7 +37,7 @@ const METER_BLOCKS: f64 = 40.0;
 
 /// The pages, in order: name, title, icon. Each one is a tab in the list
 /// on the left.
-const PAGES: [(&str, &str, &str); 14] = [
+const PAGES: [(&str, &str, &str); 15] = [
     ("account", "My Account", "avatar-default-symbolic"),
     ("privacy", "Privacy", "security-high-symbolic"),
     ("voice", "Voice", "audio-input-microphone-symbolic"),
@@ -55,6 +55,7 @@ const PAGES: [(&str, &str, &str); 14] = [
     ("theming", "Theming", "applications-graphics-symbolic"),
     ("nitro", "Nitro", "starred-symbolic"),
     ("mods", "Activity Mods", "applications-games-symbolic"),
+    ("updates", "Updates", "view-refresh-symbolic"),
     ("advanced", "Advanced", "utilities-terminal-symbolic"),
 ];
 
@@ -63,7 +64,7 @@ fn page_heading(name: &str) -> Option<&'static str> {
     match name {
         "account" => Some("User Settings"),
         "voice" => Some("App Settings"),
-        "advanced" => Some("Other"),
+        "updates" => Some("Other"),
         _ => None,
     }
 }
@@ -233,6 +234,7 @@ impl AppState {
                     "nitro" => app.nitro_page(),
                     "logger" => app.logger_page(),
                     "mods" => app.activity_mods_page(),
+                    "updates" => app.updates_page(),
                     _ => app.advanced_page(),
                 };
                 condense(content.upcast_ref());
@@ -342,7 +344,7 @@ impl AppState {
         // Categories, under Discord's two headings.
         let categories = gtk::ListBox::new();
         categories.add_css_class("navigation-sidebar");
-        for (_, title, icon) in PAGES {
+        for (name, title, icon) in PAGES {
             let row_box = gtk::Box::new(gtk::Orientation::Horizontal, 10);
             row_box.set_margin_top(6);
             row_box.set_margin_bottom(6);
@@ -351,6 +353,9 @@ impl AppState {
             let text = gtk::Label::new(Some(title));
             text.set_xalign(0.0);
             row_box.append(&text);
+            if name == "updates" {
+                row_box.append(&AppState::update_dot());
+            }
             categories.append(&row_box);
         }
         categories.set_header_func(|row, _| {
@@ -2187,8 +2192,6 @@ impl AppState {
         test_row.add_suffix(&test);
         group.add(&test_row);
         page.append(&group);
-
-        page.append(&self.updates_group());
 
         #[cfg(windows)]
         {

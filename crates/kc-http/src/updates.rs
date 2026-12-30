@@ -18,6 +18,8 @@ const RELEASES: &str = "https://api.github.com/repos/kyleraykbs/Kubecord/release
 const FILES: &str = "https://github.com/kyleraykbs/Kubecord/releases/download/";
 /// Where a person finds them.
 pub const PAGE: &str = "https://github.com/kyleraykbs/Kubecord/releases";
+/// What is new in this version, as Markdown.
+pub const NOTES: &str = include_str!(concat!("../../../docs/releases/", env!("CARGO_PKG_VERSION"), ".md"));
 /// The largest installer taken.
 const MOST: u64 = 1024 * 1024 * 1024;
 /// How long GitHub may send nothing.
@@ -65,6 +67,29 @@ pub struct Update {
     pub size: u64,
     url: String,
     sha256: String,
+}
+
+impl Update {
+    /// The checksum its file has to have (see [`is_whole`]).
+    pub fn sha256(&self) -> &str {
+        &self.sha256
+    }
+}
+
+/// Whether version `one` is newer than `other`.
+pub fn is_newer(one: &str, other: &str) -> bool {
+    matches!((numbers(one), numbers(other)), (Some(one), Some(other)) if one > other)
+}
+
+/// Whether `file` is all there and has the checksum `sha256`. Reads all of it.
+pub fn is_whole(file: &Path, sha256: &str) -> bool {
+    let mut sum = sha2::Sha256::new();
+    let read = std::fs::File::open(file).and_then(|mut file| std::io::copy(&mut file, &mut sum));
+    read.is_ok() && hex(sum) == sha256
+}
+
+fn hex(sum: sha2::Sha256) -> String {
+    sum.finalize().iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 /// `v2.1.0` as numbers; nothing for what is no plain version.
@@ -167,8 +192,7 @@ async fn download_to(update: &Update, file: &Path, told: impl Fn(u64) + Send) ->
         told(here);
     }
     saved.sync_all().map_err(failed)?;
-    let sum: String = sum.finalize().iter().map(|byte| format!("{byte:02x}")).collect();
-    if sum != update.sha256 {
+    if hex(sum) != update.sha256 {
         return Err(Error::Other("the download is damaged".to_owned()));
     }
     Ok(())

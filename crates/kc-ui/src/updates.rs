@@ -120,6 +120,15 @@ const EVERY: Duration = Duration::from_secs(3 * 60 * 60);
 thread_local! {
     /// The version last told of: said once a run, not every few hours.
     static TOLD: RefCell<Option<String>> = const { RefCell::new(None) };
+    /// The newest version found, if it is newer than this one.
+    static FOUND: RefCell<Option<Update>> = const { RefCell::new(None) };
+    /// How many looks are under way, and how the last one went.
+    static LOOKING: Cell<u32> = const { Cell::new(0) };
+    static SAID: Cell<&'static str> = const { Cell::new("") };
+    /// The version that is here for the next start.
+    static FETCHED: RefCell<Option<String>> = const { RefCell::new(None) };
+    /// What shows the four above (see [`on_news`]).
+    static SHOWN: RefCell<Vec<Box<dyn Fn() -> bool>>> = const { RefCell::new(Vec::new()) };
     /// The dialog is up.
     static OPEN: Cell<bool> = const { Cell::new(false) };
     /// For the demo: as if this Kubecord were one of these.
@@ -196,6 +205,82 @@ fn replace_app(new: &Path, own: &Path) -> std::io::Result<()> {
     done
 }
 
+/// Starts the new version's installer, or puts the new AppImage or app in this
+/// one's place. What it starts waits for this Kubecord to end.
+fn put_on(kind: Kind, file: &Path) -> Result<(), String> {
+    tracing::info!(file = %file.display(), "updating");
+    if !matches!(kind, Kind::AppImage | Kind::Mac) {
+        let started = std::process::Command::new(file).arg("/UPDATE").spawn();
+        return started.map(drop).map_err(|error| format!("the installer did not start ({error})"));
+    }
+    let own = match kind {
+        Kind::Mac => std::env::current_exe().ok().as_deref().and_then(app_of).map(Path::to_owned),
+        _ => std::env::var_os("APPIMAGE").map(PathBuf::from),
+    };
+    let own = own.ok_or("it is not where it was started from")?;
+    let done = if kind == Kind::Mac { replace_app(file, &own) } else { replace(file, &own) };
+    done.map_err(|error| format!("{} could not be replaced ({error})", own.display()))?;
+    // Its new process may only start once this one is gone, or it would bring
+    // this one's window up and end.
+    let start = if kind == Kind::Mac { "exec /usr/bin/open \"$0\"" } else { "exec \"$0\"" };
+    let wait = format!("while kill -0 \"$1\" 2>/dev/null; do sleep 0.2; done; {start}");
+    let next = std::process::Command::new("sh").args(["-c", &wait]).arg(&own).arg(std::process::id().to_string()).spawn();
+    next.map(drop).map_err(|error| error.to_string())
+}
+
+/// Where a version waits for the next start.
+fn next() -> PathBuf {
+    glib::user_cache_dir().join("kubecord").join("next-version")
+}
+
+/// Which version waits there and its file's checksum. Without this it is not
+/// put on.
+const ABOUT: &str = "about.json";
+
+/// The version a start last tried to put on. Not tried by itself again: if it
+/// did not work, every start would be spent on it.
+fn tried(folder: &Path) -> PathBuf {
+    folder.with_extension("tried")
+}
+
+fn forget_next() {
+    FETCHED.set(None);
+    drop(gtk::gio::spawn_blocking(|| std::fs::remove_dir_all(next())));
+    tell_news();
+}
+
+/// The file `name` of a newer version than `current` waiting in `folder`, once.
+fn take_next(folder: &Path, name: &str, current: &str) -> Option<PathBuf> {
+    let about = folder.join(ABOUT);
+    let told: serde_json::Value = serde_json::from_slice(&std::fs::read(&about).ok()?).unwrap_or_default();
+    // Whatever comes of it, the start after this one is an ordinary one.
+    std::fs::remove_file(&about).ok()?;
+    let (version, sha256) = (told["version"].as_str()?, told["sha256"].as_str()?);
+    let file = folder.join(name);
+    if !updates::is_newer(version, current) || !updates::is_whole(&file, sha256) {
+        return None;
+    }
+    std::fs::write(tried(folder), version).ok()?;
+    Some(file)
+}
+
+/// Puts on the version fetched by itself before, if there is one: then this
+/// start is over, and the new version starts.
+pub(crate) fn put_on_at_start() -> bool {
+    let kind = kind();
+    if !kind.installs() {
+        return false;
+    }
+    let Some(file) = take_next(&next(), kind.file(), VERSION) else { return false };
+    match put_on(kind, &file) {
+        Ok(()) => true,
+        Err(error) => {
+            tracing::warn!(%error, "could not put the update on");
+            false
+        }
+    }
+}
+
 impl AppState {
     /// Asks now and then for as long as Kubecord runs.
     pub(crate) fn watch_for_updates(self: &Rc<Self>) {
@@ -203,11 +288,17 @@ impl AppState {
         glib::spawn_future_local(async move {
             glib::timeout_future(AFTER_START).await;
             // The installer of the last update.
-            drop(gtk::gio::spawn_blocking(|| std::fs::remove_dir_all(folder())));
+            drop(gtk::gio::spawn_blocking(|| [folder(), next()].map(std::fs::remove_dir_all)));
             loop {
                 let Some(app) = app.upgrade() else { return };
                 if app.capture.borrow().check_updates {
                     app.look_for_update(|app, found| match found {
+                        Ok(Some(update))
+                            if app.updates_itself()
+                                && std::fs::read_to_string(tried(&next())).ok().as_ref() != Some(&update.version) =>
+                        {
+                            app.fetch_for_next_start(update)
+                        }
                         Ok(Some(update)) if TOLD.with_borrow(|told| told.as_ref() != Some(&update.version)) => app.tell_of_update_soon(update),
                         Ok(_) => {}
                         Err(error) => tracing::info!(%error, "could not ask for updates"),
@@ -222,7 +313,23 @@ impl AppState {
     /// Asks once; what is found goes to `done`.
     pub(crate) fn look_for_update(self: &Rc<Self>, done: impl FnOnce(&Rc<AppState>, Result<Option<Update>, String>) + Send + 'static) {
         let file = kind().file();
-        self.spawn(async move { updates::check(VERSION, file).await.map_err(|error| error.to_string()) }, done);
+        LOOKING.set(LOOKING.get() + 1);
+        tell_news();
+        let look = async move { updates::check(VERSION, file).await.map_err(|error| error.to_string()) };
+        self.spawn(look, move |app, found| {
+            LOOKING.set(LOOKING.get().saturating_sub(1));
+            SAID.set(match &found {
+                Ok(Some(_)) => "A newer version is available",
+                Ok(None) => "You have the newest version",
+                Err(_) => "Could not reach GitHub",
+            });
+            // Out of reach, what was found before is still there.
+            if let Ok(found) = &found {
+                FOUND.set(found.clone());
+            }
+            tell_news();
+            done(app, found);
+        });
     }
 
     /// Shows it once it is in nobody's way: the window is in front, and no
@@ -392,32 +499,10 @@ impl AppState {
         dialog.present(Some(&self.window));
     }
 
-    /// Starts the new version's installer (or puts the new AppImage in this
-    /// one's place), which waits for Kubecord to end; and ends it.
+    /// Puts the new version on, and ends this one, which it waits for.
     async fn install_update(&self, kind: Kind, file: &Path) -> Result<(), String> {
-        tracing::info!(file = %file.display(), "updating");
-        if matches!(kind, Kind::AppImage | Kind::Mac) {
-            let own = match kind {
-                Kind::Mac => std::env::current_exe().ok().as_deref().and_then(app_of).map(Path::to_owned),
-                _ => std::env::var_os("APPIMAGE").map(PathBuf::from),
-            };
-            let own = own.ok_or("it is not where it was started from")?;
-            let file = file.to_owned();
-            // Its new process may only start once this one is gone, or it
-            // would bring this one's window up and end.
-            let start = if kind == Kind::Mac { "exec /usr/bin/open \"$0\"" } else { "exec \"$0\"" };
-            let wait = format!("while kill -0 \"$1\" 2>/dev/null; do sleep 0.2; done; {start}");
-            let begin = move || {
-                let done = if kind == Kind::Mac { replace_app(&file, &own) } else { replace(&file, &own) };
-                done.map_err(|error| format!("{} could not be replaced ({error})", own.display()))?;
-                let mut next = std::process::Command::new("sh");
-                next.args(["-c", &wait]).arg(&own).arg(std::process::id().to_string());
-                next.spawn().map_err(|error| error.to_string())
-            };
-            gtk::gio::spawn_blocking(begin).await.map_err(|_| "it stopped")??;
-        } else {
-            std::process::Command::new(file).arg("/UPDATE").spawn().map_err(|error| format!("the installer did not start ({error})"))?;
-        }
+        let file = file.to_owned();
+        gtk::gio::spawn_blocking(move || put_on(kind, &file)).await.map_err(|_| "it stopped")??;
         crate::drafts::save_now();
         crate::window_size::remember(&self.window);
         if let Some(application) = self.window.application() {
@@ -426,59 +511,222 @@ impl AppState {
         Ok(())
     }
 
-    /// Settings → Advanced → Updates.
-    pub(crate) fn updates_group(self: &Rc<Self>) -> adw::PreferencesGroup {
+    /// Fetches it now, for the next start.
+    fn fetch_for_next_start(self: &Rc<Self>, update: Update) {
+        let kind = kind();
+        let version = update.version.clone();
+        if FETCHED.with_borrow(|fetched| fetched.as_ref() == Some(&version)) {
+            return;
+        }
+        let fetch = async move {
+            let folder = next();
+            // One fetched before is older.
+            let _ = std::fs::remove_dir_all(&folder);
+            std::fs::create_dir_all(&folder).map_err(|error| error.to_string())?;
+            updates::download(&update, &folder.join(kind.file()), |_| {}).await.map_err(|error| error.to_string())?;
+            let about = serde_json::json!({"version": update.version, "sha256": update.sha256()});
+            std::fs::write(folder.join(ABOUT), about.to_string()).map_err(|error| error.to_string())
+        };
+        self.spawn(fetch, move |app, done| match done {
+            // Switched off meanwhile.
+            Ok(()) if !app.updates_itself() => forget_next(),
+            Ok(()) => {
+                app.tell(&format!("Kubecord {version} is downloaded. It goes on the next time Kubecord starts."), 6);
+                TOLD.set(Some(version.clone()));
+                FETCHED.set(Some(version));
+                tell_news();
+            }
+            // Again in a few hours.
+            Err(error) => tracing::warn!(%error, "could not fetch the update"),
+        });
+    }
+
+    /// Whether new versions are fetched and put on without being asked for.
+    fn updates_itself(&self) -> bool {
+        let prefs = self.capture.borrow();
+        prefs.check_updates && prefs.auto_update && kind().installs()
+    }
+
+    /// What is new in the version that runs.
+    fn show_release_notes(self: &Rc<Self>) {
+        let dialog = adw::Dialog::new();
+        dialog.set_title("Release Notes");
+        dialog.set_content_width(560);
+        dialog.set_content_height(600);
+        let header = adw::HeaderBar::new();
+        header.set_title_widget(Some(&adw::WindowTitle::new("Release Notes", &format!("Kubecord {VERSION}"))));
+        let notes = self.formatted_text(&dialog, updates::NOTES);
+        let view = adw::ToolbarView::new();
+        view.add_top_bar(&header);
+        view.set_content(Some(&notes));
+        dialog.set_child(Some(&view));
+        dialog.present(Some(&self.window));
+    }
+
+    /// Settings → Updates: the version there is, with a blue button to it, and
+    /// a look for one whenever wanted.
+    pub(crate) fn updates_page(self: &Rc<Self>) -> gtk::Box {
+        let page = crate::settings_panel::page_box();
+        page.append(&crate::settings_panel::section_title("Updates"));
         let group = adw::PreferencesGroup::new();
-        group.set_title("Updates");
-        group.add(&self.pref_switch(
-            "Check for Updates",
+
+        let there = adw::ActionRow::new();
+        let get = gtk::Button::new();
+        get.set_valign(gtk::Align::Center);
+        get.add_css_class("suggested-action");
+        there.add_suffix(&get);
+        group.add(&there);
+        let app = Rc::downgrade(self);
+        get.connect_clicked(move |_| {
+            if let (Some(app), Some(update)) = (app.upgrade(), FOUND.with_borrow(Clone::clone)) {
+                app.show_update(update);
+            }
+        });
+
+        let row = adw::ActionRow::builder().title(format!("Kubecord {VERSION}")).build();
+        let check = gtk::Button::with_label("Check for Updates");
+        check.set_valign(gtk::Align::Center);
+        row.add_suffix(&check);
+        group.add(&row);
+        let app = Rc::downgrade(self);
+        check.connect_clicked(move |_| {
+            if let Some(app) = app.upgrade() {
+                app.look_for_update(|app, found| match found {
+                    Ok(Some(update)) => app.show_update(update),
+                    Ok(None) => {}
+                    Err(error) => tracing::info!(%error, "could not ask for updates"),
+                });
+            }
+        });
+        let (there, of, get, check) = (there.downgrade(), row.downgrade(), get.downgrade(), check.downgrade());
+        on_news(move || {
+            let (Some(there), Some(row), Some(get), Some(check)) = (there.upgrade(), of.upgrade(), get.upgrade(), check.upgrade()) else {
+                return false;
+            };
+            let looking = LOOKING.get() > 0;
+            check.set_sensitive(!looking);
+            row.set_subtitle(if looking { "Looking…" } else { SAID.get() });
+            FOUND.with_borrow(|found| {
+                there.set_visible(found.is_some());
+                let Some(update) = found else { return };
+                let installs = kind().installs();
+                there.set_title(&format!("Kubecord {} is {}", update.version, if installs { "Ready to Install" } else { "Available" }));
+                let fetched = FETCHED.with_borrow(|fetched| fetched.as_ref() == Some(&update.version));
+                there.set_subtitle(&if fetched {
+                    "Downloaded. It goes on the next time Kubecord starts, or now.".to_owned()
+                } else if installs {
+                    format!("{}. Shows what is new first.", crate::markdown::format_size(update.size))
+                } else {
+                    "Shows what is new, and how to get it.".to_owned()
+                });
+                get.set_label(&format!("Update to {}", update.version));
+            });
+            true
+        });
+        page.append(&group);
+
+        let group = adw::PreferencesGroup::new();
+        let check = self.pref_switch(
+            "Check Automatically",
             if kind() == Kind::Packaged {
                 "Looks on GitHub at the start and every few hours, and only tells you: this Kubecord is updated the way it was installed."
             } else {
-                "Looks on GitHub at the start and every few hours, and tells you what is new before it changes anything."
+                "Looks on GitHub at the start and every few hours, and tells you what is new."
             },
             |prefs| prefs.check_updates,
             |prefs, on| prefs.check_updates = on,
             "check_updates",
-        ));
-        let row = adw::ActionRow::builder().title(format!("Kubecord {VERSION}")).build();
-        let check = gtk::Button::with_label("Check Now");
-        check.set_valign(gtk::Align::Center);
+        );
+        group.add(&check);
+        let itself = self.pref_switch(
+            "Update Automatically",
+            if kind().installs() {
+                "Downloads new versions by itself. They go on the next time Kubecord starts, never while you use it."
+            } else {
+                "Not here: this Kubecord is updated the way it was installed."
+            },
+            |prefs| prefs.auto_update,
+            |prefs, on| prefs.auto_update = on,
+            "auto_update",
+        );
+        itself.set_sensitive(kind().installs() && check.is_active());
+        group.add(&itself);
+        let of = itself.downgrade();
         let app = Rc::downgrade(self);
-        let of = row.downgrade();
-        check.connect_clicked(move |button| {
+        let changed = move || {
             let Some(app) = app.upgrade() else { return };
-            button.set_sensitive(false);
-            if let Some(row) = of.upgrade() {
-                row.set_subtitle("Looking…");
+            if !app.updates_itself() {
+                return forget_next();
             }
-            let (row, button) = (glib::SendWeakRef::from(of.clone()), glib::SendWeakRef::from(button.downgrade()));
-            app.look_for_update(move |app, found| {
-                if let Some(button) = button.upgrade() {
-                    button.set_sensitive(true);
-                }
-                let say = |text: &str| {
-                    if let Some(row) = row.upgrade() {
-                        row.set_subtitle(text);
-                    }
-                };
-                match found {
-                    Ok(Some(update)) => {
-                        say(&format!("{} is available", update.version));
-                        app.show_update(update);
-                    }
-                    Ok(None) => say("You have the newest version"),
-                    Err(error) => {
-                        tracing::info!(%error, "could not ask for updates");
-                        say("Could not reach GitHub");
-                    }
-                }
-            });
+            // One that is known of already need not wait for the next look.
+            if let Some(update) = FOUND.with_borrow(Clone::clone) {
+                app.fetch_for_next_start(update);
+            }
+        };
+        let too = changed.clone();
+        check.connect_active_notify(move |check| {
+            if let Some(itself) = of.upgrade() {
+                itself.set_sensitive(kind().installs() && check.is_active());
+            }
+            too();
         });
-        row.add_suffix(&check);
-        group.add(&row);
-        group
+        itself.connect_active_notify(move |_| changed());
+        page.append(&group);
+
+        let group = adw::PreferencesGroup::new();
+        let row = |title: &str, about: &str, does: &str| {
+            let row = adw::ActionRow::builder().title(title).subtitle(about).build();
+            let button = gtk::Button::with_label(does);
+            button.set_valign(gtk::Align::Center);
+            row.add_suffix(&button);
+            group.add(&row);
+            button
+        };
+        let app = Rc::downgrade(self);
+        row("Release Notes", &format!("What is new in Kubecord {VERSION}"), "Show").connect_clicked(move |_| {
+            if let Some(app) = app.upgrade() {
+                app.show_release_notes();
+            }
+        });
+        let app = Rc::downgrade(self);
+        row("All Versions", "Every release and its notes, on GitHub", "Open").connect_clicked(move |button| {
+            if let Some(app) = app.upgrade() {
+                app.activate_link(updates::PAGE, button.upcast_ref());
+            }
+        });
+        page.append(&group);
+        page
     }
+
+    /// A dot that shows while there is an update, for the list of pages.
+    pub(crate) fn update_dot() -> gtk::Box {
+        let dot = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        dot.add_css_class("kc-update-dot");
+        dot.set_valign(gtk::Align::Center);
+        dot.set_halign(gtk::Align::End);
+        dot.set_hexpand(true);
+        dot.set_margin_end(6);
+        dot.set_tooltip_text(Some("An update is available"));
+        let of = dot.downgrade();
+        on_news(move || {
+            let Some(dot) = of.upgrade() else { return false };
+            dot.set_visible(FOUND.with_borrow(Option::is_some));
+            true
+        });
+        dot
+    }
+}
+
+/// Runs `show` now, and whenever a look for updates starts or ends until it
+/// returns false.
+fn on_news(show: impl Fn() -> bool + 'static) {
+    if show() {
+        SHOWN.with_borrow_mut(|shown| shown.push(Box::new(show)));
+    }
+}
+
+fn tell_news() {
+    SHOWN.with_borrow_mut(|shown| shown.retain(|show| show()));
 }
 
 /// GitHub, for the demo: a release with a file, slowly sent; its second
@@ -585,6 +833,14 @@ impl AppState {
             button("Update").inspect(|button| button.emit_clicked());
             check("a damaged download is not installed", until(|| says("damaged")).await && button("Try Again").is_some());
             check("nor kept", !folder().join(Kind::Setup.file()).exists());
+            // Closed, it stays within reach in Settings.
+            button("Later").inspect(|button| button.emit_clicked());
+            check("later, it closes", until(|| !OPEN.get()).await);
+            app.show_settings_page("updates");
+            check("Settings has a button to it", until(|| button("Update to 99.1.0").is_some_and(|button| button.is_mapped() && button.has_css_class("suggested-action"))).await);
+            check("and one to look again", button("Check for Updates").is_some_and(|button| button.is_mapped() && button.is_sensitive()));
+            button("Update to 99.1.0").inspect(|button| button.emit_clicked());
+            check("which opens it", until(|| OPEN.get()).await);
             eprintln!("update: {}", if faults == 0 { "PASS" } else { "FAIL" });
             std::process::exit(i32::from(faults > 0));
         });
@@ -613,6 +869,32 @@ mod tests {
         assert_eq!(kind("/home/a/target/release/kubecord", &[], false), Kind::Packaged);
         // Started from an AppImage of another program.
         assert_eq!(kind("/nix/store/abc-kubecord/bin/kubecord", &[], true), Kind::Packaged);
+    }
+
+    #[test]
+    fn a_waiting_version_is_put_on_once_and_only_if_it_is_whole_and_newer() {
+        let folder = std::env::temp_dir().join(format!("kubecord-next-{}", std::process::id()));
+        let wait = |version: &str, sha256: &str| {
+            std::fs::create_dir_all(&folder).unwrap();
+            std::fs::write(folder.join("file"), "kubecord").unwrap();
+            std::fs::write(folder.join(ABOUT), serde_json::json!({"version": version, "sha256": sha256}).to_string()).unwrap();
+        };
+        let right = "328ffae64825cd558d159f32b1e42e3c0aad6969a0ec8ba86e5d84658d85b44c";
+        assert_eq!(take_next(&folder, "file", "3.0.0"), None);
+        wait("3.0.1", right);
+        assert_eq!(take_next(&folder, "file", "3.0.0"), Some(folder.join("file")));
+        assert_eq!(std::fs::read_to_string(tried(&folder)).unwrap(), "3.0.1");
+        // The next start is an ordinary one, whatever came of it.
+        assert_eq!(take_next(&folder, "file", "3.0.0"), None);
+        for (version, sha256) in [("3.0.0", right), ("2.9.9", right), ("3.0.1", "ab"), ("new", right)] {
+            wait(version, sha256);
+            assert_eq!(take_next(&folder, "file", "3.0.0"), None, "{version} {sha256}");
+        }
+        wait("3.0.1", right);
+        std::fs::remove_file(folder.join("file")).unwrap();
+        assert_eq!(take_next(&folder, "file", "3.0.0"), None);
+        let _ = std::fs::remove_file(tried(&folder));
+        std::fs::remove_dir_all(folder).unwrap();
     }
 
     #[cfg(unix)]
