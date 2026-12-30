@@ -57,6 +57,9 @@ struct Model {
     username: String,
     /// The global display name: `global_name`, else the username.
     global_name: String,
+    /// The font of their name, and the tag they wear.
+    font: Option<u32>,
+    tag: Option<kc_state::ServerTag>,
     server_nick: Option<String>,
     friend_nick: Option<String>,
     status: String,
@@ -519,6 +522,8 @@ impl AppState {
                 }),
                 username: user.username.clone(),
                 global_name: user.display_name().to_owned(),
+                font: state.name_font(guild, user),
+                tag: user.server_tag(),
                 server_nick: member.and_then(|member| member.nick.clone()),
                 friend_nick: relationship.and_then(|relationship| relationship.nickname.clone()),
                 status: state.dot_status(user_id),
@@ -799,6 +804,7 @@ impl Profile {
         // The name shown, then the original names so they are never lost.
         let shown = model.shown_name(view);
         let title = wrapped(&shown, &["title-2"]);
+        title.set_markup(&self.app.name_markup(&shown, model.font, None, ""));
         title.set_selectable(true);
         body.append(&title);
         // The username line below already covers a display name that is
@@ -816,7 +822,15 @@ impl Profile {
         }
         let handle = wrapped(&handle, &["caption"]);
         handle.set_selectable(true);
-        body.append(&handle);
+        match model.tag.as_ref().and_then(|tag| self.app.server_tag(tag, true)) {
+            Some(tag) => {
+                let line = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+                line.append(&handle);
+                line.append(&tag);
+                body.append(&line);
+            }
+            None => body.append(&handle),
+        }
         if let Some(seen) = &model.last_seen {
             let seen = wrapped(seen, &["caption", "dim-label"]);
             seen.set_tooltip_text(Some(crate::last_seen::NOTE));

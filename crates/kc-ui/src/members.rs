@@ -14,7 +14,7 @@ use kc_state::{ChannelType, MemberListItem, StatusEmoji};
 use crate::session;
 use crate::shell::AppState;
 use crate::video_setup::spawn_local;
-use crate::widgets::{avatar_with_status, clear_box, hex_color, label, status_dot, status_label};
+use crate::widgets::{avatar_with_status, clear_box, label, status_dot, status_label};
 
 /// Rows drawn before the list is cut off; they come as it is scrolled.
 const MAX_MEMBER_ROWS: usize = 3000;
@@ -32,6 +32,8 @@ enum MemberRow {
         status: String,
         summary: Option<kc_state::StatusLine>,
         bot: bool,
+        font: Option<u32>,
+        tag: Option<kc_state::ServerTag>,
     },
 }
 
@@ -430,6 +432,8 @@ impl AppState {
                         status: state.dot_status(id),
                         summary: state.presence(id).and_then(|presence| presence.status_line()),
                         bot: user.bot == Some(true),
+                        font: state.name_font(guild, user),
+                        tag: user.server_tag(),
                     })
                 };
 
@@ -930,6 +934,8 @@ impl AppState {
                 status,
                 summary,
                 bot,
+                font,
+                tag,
             } => {
                 let (id, bot) = (*id, *bot);
                 let button = gtk::Button::new();
@@ -950,15 +956,16 @@ impl AppState {
                 let name_label = gtk::Label::new(None);
                 name_label.set_xalign(0.0);
                 name_label.set_ellipsize(gtk::pango::EllipsizeMode::End);
-                let escaped = glib::markup_escape_text(&name);
-                match color {
-                    Some(color) => name_label.set_markup(&format!(
-                        "<span foreground=\"{}\">{escaped}</span>",
-                        hex_color(*color)
-                    )),
-                    None => name_label.set_markup(&escaped),
+                name_label.set_markup(&self.name_markup(name, *font, *color, ""));
+                match tag.as_ref().and_then(|tag| self.server_tag(tag, false)) {
+                    Some(tag) => {
+                        let line = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+                        line.append(&name_label);
+                        line.append(&tag);
+                        text.append(&line);
+                    }
+                    None => text.append(&name_label),
                 }
-                text.append(&name_label);
                 if let Some(summary) = summary {
                     text.append(&crate::widgets::status_line_widget(
                         &self.images,

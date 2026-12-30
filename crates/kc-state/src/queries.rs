@@ -489,6 +489,24 @@ impl State {
             .map(|role| role.color)
     }
 
+    /// The font `user` has for their name, there or everywhere.
+    pub fn name_font(&self, guild_id: Option<Snowflake>, user: &User) -> Option<u32> {
+        let there = guild_id.and_then(|guild| self.member(guild, user.id)?.display_name_styles);
+        there.or(user.display_name_styles).map(|style| style.font_id)
+    }
+
+    /// The member's highest role that has a picture or an emoji.
+    pub fn icon_role(&self, guild_id: Snowflake, user_id: Snowflake) -> Option<&crate::Role> {
+        let member = self.member(guild_id, user_id)?;
+        let given = |text: &Option<String>| text.as_deref().is_some_and(|text| !text.is_empty());
+        self.guilds
+            .get(&guild_id)?
+            .roles
+            .iter()
+            .filter(|role| (given(&role.icon) || given(&role.unicode_emoji)) && member.roles.contains(&role.id))
+            .max_by_key(|role| (role.position, std::cmp::Reverse(role.id)))
+    }
+
     /// The title of a channel: its name, or the recipients of a DM.
     pub fn channel_title(&self, channel: &Channel) -> String {
         if let Some(name) = channel.name.as_deref().filter(|name| !name.is_empty()) {

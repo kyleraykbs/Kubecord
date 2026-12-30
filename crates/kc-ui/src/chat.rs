@@ -14,7 +14,7 @@ use kc_state::{Message, Reaction, SendState, State, permissions};
 use crate::content::{clock_time, day_key, format_time, long_date};
 use crate::rich;
 use crate::shell::AppState;
-use crate::widgets::{clear_box, clear_list, empty_state, hex_color, icon_button, label, snippet};
+use crate::widgets::{clear_box, clear_list, empty_state, icon_button, label, snippet};
 
 /// Consecutive messages from one author within this window share a header.
 const GROUP_WINDOW_MS: u64 = 7 * 60 * 1000;
@@ -2442,14 +2442,10 @@ crate::scroll_watch::watch(&self.messages_scroll);
             let header = gtk::Box::new(gtk::Orientation::Horizontal, 8);
             let author = gtk::Label::new(None);
             author.add_css_class("kc-author");
-            let escaped = glib::markup_escape_text(&name);
-            match guild.and_then(|guild| state.member_color(guild, message.author.id)) {
-                Some(color) => author.set_markup(&format!(
-                    "<span foreground=\"{}\">{escaped}</span>",
-                    hex_color(color)
-                )),
-                None => author.set_markup(&escaped),
-            }
+            // As known now: a message keeps its author as they were.
+            let known = state.users.get(&user_id).unwrap_or(&message.author);
+            let color = guild.and_then(|guild| state.member_color(guild, user_id));
+            author.set_markup(&self.name_markup(&name, state.name_font(guild, known), color, ""));
             author.add_css_class("kc-name-link");
             self.opens_profile(&author, user_id);
             self.attach_user_menu(&author, user_id);
@@ -2465,6 +2461,12 @@ crate::scroll_watch::watch(&self.messages_scroll);
                 tag.add_css_class("kc-tag");
                 tag.set_valign(gtk::Align::Center);
                 header.append(&tag);
+            }
+            if let Some(tag) = known.server_tag().and_then(|tag| self.server_tag(&tag, true)) {
+                header.append(&tag);
+            }
+            if let Some(icon) = guild.and_then(|guild| state.icon_role(guild, user_id)).and_then(|role| self.role_icon(role)) {
+                header.append(&icon);
             }
             header.append(&label(
                 &format_time(&message.timestamp),
@@ -3024,14 +3026,9 @@ crate::scroll_watch::watch(&self.messages_scroll);
                     )),
                 ));
                 let author = gtk::Label::new(None);
-                let escaped = glib::markup_escape_text(&name);
-                match guild.and_then(|guild| state.member_color(guild, referenced.author.id)) {
-                    Some(color) => author.set_markup(&format!(
-                        "<span foreground=\"{}\" weight=\"bold\">{escaped}</span>",
-                        hex_color(color)
-                    )),
-                    None => author.set_markup(&format!("<b>{escaped}</b>")),
-                }
+                let known = state.users.get(&referenced.author.id).unwrap_or(&referenced.author);
+                let color = guild.and_then(|guild| state.member_color(guild, known.id));
+                author.set_markup(&self.name_markup(&name, state.name_font(guild, known), color, "bold"));
                 author.add_css_class("kc-name-link");
                 self.opens_profile(&author, referenced.author.id);
                 row.append(&author);

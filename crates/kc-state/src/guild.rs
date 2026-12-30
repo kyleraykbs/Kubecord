@@ -162,6 +162,9 @@ pub struct Member {
     /// While in the future, the member is timed out (ISO 8601).
     #[serde(default)]
     pub communication_disabled_until: Option<String>,
+    /// The font of their name in this server, when it is another.
+    #[serde(default, deserialize_with = "crate::serde_util::if_readable")]
+    pub display_name_styles: Option<crate::NameStyle>,
 }
 
 impl Member {

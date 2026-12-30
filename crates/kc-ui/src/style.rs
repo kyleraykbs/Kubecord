@@ -930,6 +930,23 @@ popover.kc-autoscroll.background > contents {
     background-color: @accent_bg_color;
 }
 
+.kc-server-tag {
+    padding: 0 4px;
+    border-radius: 4px;
+    font-size: 0.75em;
+    font-weight: 700;
+    background-color: alpha(currentColor, 0.1);
+}
+
+button.kc-server-tag {
+    min-height: 0;
+    min-width: 0;
+}
+
+.kc-server-card {
+    padding: 8px;
+}
+
 .kc-embed {
     padding: 8px 12px;
     border-radius: 6px;

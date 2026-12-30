@@ -1,0 +1,420 @@
+//! What people have beside their names: a font of their own (Nitro), the tag
+//! of a server, and the icon of a role. Each has its switch in Settings →
+//! Theming.
+//!
+//! The fonts are Discord's and are not shipped with kubecord: they come once
+//! from its public web app, as gg sans does (`theme.rs`), the first time
+//! someone with one of them is seen.
+
+use std::cell::{Cell, RefCell};
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+use gtk::prelude::*;
+use gtk::{glib, pango};
+use kc_core::Snowflake;
+use kc_http::cdn;
+use kc_state::{Role, ServerTag};
+use serde_json::Value;
+
+use crate::shell::AppState;
+use crate::widgets::{hex_color, label};
+
+/// One of the fonts a name can have.
+struct Font {
+    /// Discord's number for it.
+    id: u32,
+    /// Its name in Discord's stylesheet, and inside the file.
+    listed: &'static str,
+    family: &'static str,
+    /// The only weight it has: asking for another has it smeared.
+    weight: u32,
+    /// Discord's space between letters, in thousandths of the size.
+    spacing: u32,
+}
+
+const fn font(id: u32, listed: &'static str, weight: u32, spacing: u32) -> Font {
+    Font { id, listed, family: listed, weight, spacing }
+}
+
+/// 11 is the usual font. 1, 2, 5 and 9 are no longer in use: Discord too
+/// draws those names in the usual one.
+const FONTS: [Font; 12] = [
+    font(3, "Sakura", 400, 40),
+    font(4, "Jellybean", 400, 0),
+    font(6, "Modern", 500, 10),
+    font(7, "Medieval", 400, 20),
+    font(8, "8Bit", 500, 20),
+    font(10, "Vampyre", 400, 10),
+    font(12, "Tempo", 600, 30),
+    font(13, "Monkey Bars", 700, 0),
+    font(14, "Mainframe", 700, 30),
+    font(15, "Headbang", 400, 0),
+    font(16, "Journal", 700, 0),
+    Font { id: 17, listed: "Pricedown", family: "Pricedown For Discord", weight: 700, spacing: 0 },
+];
+
+/// Until a failed download is tried again.
+const AGAIN: Duration = Duration::from_secs(600);
+
+thread_local! {
+    /// The fonts that can be drawn with, a bit for each.
+    static LOADED: Cell<u32> = const { Cell::new(0) };
+    /// When they were last asked for.
+    static ASKED: Cell<Option<Instant>> = const { Cell::new(None) };
+    /// Counts what changes how names are drawn, for lists that keep rows.
+    static GENERATION: Cell<u32> = const { Cell::new(0) };
+}
+
+pub(crate) fn generation() -> u32 {
+    GENERATION.get()
+}
+
+fn file_of(dir: &Path, font: &Font) -> PathBuf {
+    dir.join(format!("name-{}.ttf", font.id))
+}
+
+/// `name` in `font` (when that is there), `color` and `weight` ("" is as its
+/// surroundings are).
+fn markup(name: &str, font: Option<&Font>, color: Option<u32>, weight: &str) -> String {
+    let name = glib::markup_escape_text(name);
+    let mut looks = String::new();
+    if let Some(color) = color {
+        looks.push_str(&format!(" foreground=\"{}\"", hex_color(color)));
+    }
+    match font {
+        Some(font) => {
+            looks.push_str(&format!(" face=\"{}\" weight=\"{}\"", font.family, font.weight));
+            if font.spacing != 0 {
+                // In 1024ths of a point; a name is about 11.5 points high.
+                looks.push_str(&format!(" letter_spacing=\"{}\"", font.spacing * 11_776 / 1000));
+            }
+        }
+        None if !weight.is_empty() => looks.push_str(&format!(" weight=\"{weight}\"")),
+        None => {}
+    }
+    if looks.is_empty() { name.into() } else { format!("<span{looks}>{name}</span>") }
+}
+
+/// Downloads the fonts not in `dir` yet. One that fails is left for later.
+async fn download(dir: PathBuf) -> Result<(), String> {
+    let missing: Vec<&Font> = FONTS.iter().filter(|font| !file_of(&dir, font).exists()).collect();
+    let found = crate::theme::find_faces(|css| {
+        let faces: Vec<(&Font, String)> = missing
+            .iter()
+            .filter_map(|font| Some((*font, crate::theme::faces_of(css, font.listed).into_iter().next()?.url)))
+            .collect();
+        (!faces.is_empty()).then_some(faces)
+    })
+    .await?;
+    for (font, url) in found {
+        if let Err(error) = crate::theme::fetch_face(&url, &file_of(&dir, font)).await {
+            tracing::warn!(%error, font = font.listed, "a name font did not come");
+        }
+    }
+    Ok(())
+}
+
+impl AppState {
+    /// The markup for someone's name.
+    pub(crate) fn name_markup(self: &Rc<Self>, name: &str, font: Option<u32>, color: Option<u32>, weight: &str) -> String {
+        let font = font
+            .filter(|_| self.capture.borrow().name_fonts)
+            .and_then(|id| FONTS.iter().find(|font| font.id == id));
+        let there = font.filter(|font| LOADED.get() & (1 << font.id) != 0);
+        if font.is_some() && there.is_none() {
+            self.fetch_name_fonts();
+        }
+        markup(name, there, color, weight)
+    }
+
+    /// Makes the fonts already downloaded known to Pango. Says whether there
+    /// were new ones.
+    pub(crate) fn use_name_fonts(&self) -> bool {
+        use pango::prelude::*;
+        if !self.capture.borrow().name_fonts {
+            return false;
+        }
+        let (Some(dir), Some(map)) = (crate::theme::font_dir(), self.window.pango_context().font_map()) else {
+            return false;
+        };
+        let (before, began) = (LOADED.get(), Instant::now());
+        for font in FONTS.iter().filter(|font| before & (1 << font.id) == 0) {
+            let file = file_of(&dir, font);
+            if !file.exists() {
+                continue;
+            }
+            match map.add_font_file(&file) {
+                Ok(()) => LOADED.set(LOADED.get() | 1 << font.id),
+                Err(error) => tracing::warn!(%error, font = font.listed, "could not add a name font"),
+            }
+        }
+        let new = LOADED.get() != before;
+        if new {
+            tracing::info!(ms = began.elapsed().as_secs_f64() * 1000.0, fonts = LOADED.get().count_ones(), "the fonts of names are here");
+        }
+        new
+    }
+
+    fn fetch_name_fonts(self: &Rc<Self>) {
+        if ASKED.get().is_some_and(|asked| asked.elapsed() < AGAIN) || std::env::var_os("KUBECORD_DEMO").is_some_and(|_| std::env::var_os("KUBECORD_NAME_FONTS").is_none()) {
+            return;
+        }
+        let Some(dir) = crate::theme::font_dir() else {
+            return;
+        };
+        ASKED.set(Some(Instant::now()));
+        crate::video_setup::spawn_local(self, download(dir), |app, result| {
+            if let Err(error) = result {
+                tracing::warn!(%error, "could not get the fonts of names");
+            }
+            if app.use_name_fonts() {
+                app.names_changed();
+            }
+        });
+    }
+
+    /// Draws the names in view again, after a setting or with new fonts.
+    pub(crate) fn names_changed(self: &Rc<Self>) {
+        GENERATION.set(GENERATION.get().wrapping_add(1));
+        self.use_name_fonts();
+        self.redraw_for_emoji();
+        self.render_channels();
+    }
+
+    /// A server's tag as it stands after a name. `opens` it shows the server
+    /// when clicked; in a row that is a button itself it does not.
+    pub(crate) fn server_tag(self: &Rc<Self>, tag: &ServerTag, opens: bool) -> Option<gtk::Widget> {
+        if !self.capture.borrow().server_tags {
+            return None;
+        }
+        let inside = gtk::Box::new(gtk::Orientation::Horizontal, 3);
+        if let Some(badge) = &tag.badge {
+            let picture = gtk::Image::new();
+            picture.set_pixel_size(12);
+            self.images.set_image(&picture, &cdn::tag_badge(tag.guild, badge));
+            inside.append(&picture);
+        }
+        inside.append(&gtk::Label::new(Some(&tag.tag)));
+        let widget: gtk::Widget = if opens {
+            let button = gtk::Button::new();
+            button.add_css_class("flat");
+            button.set_child(Some(&inside));
+            button.set_focus_on_click(false);
+            let (app, guild) = (Rc::downgrade(self), tag.guild);
+            button.connect_clicked(move |button| {
+                if let Some(app) = app.upgrade() {
+                    app.show_server_card(guild, button);
+                }
+            });
+            button.upcast()
+        } else {
+            inside.upcast()
+        };
+        widget.add_css_class("kc-server-tag");
+        widget.set_valign(gtk::Align::Center);
+        Some(widget)
+    }
+
+    /// The icon of `role` as it stands after a name.
+    pub(crate) fn role_icon(&self, role: &Role) -> Option<gtk::Widget> {
+        const SIZE: i32 = 20;
+        if !self.capture.borrow().role_icons {
+            return None;
+        }
+        let widget: gtk::Widget = match (role.icon.as_deref().filter(|hash| !hash.is_empty()), role.unicode_emoji.as_deref()) {
+            (Some(hash), _) => {
+                let picture = gtk::Image::new();
+                picture.set_pixel_size(SIZE);
+                self.images.set_image(&picture, &cdn::role_icon(role.id, hash));
+                picture.upcast()
+            }
+            (None, Some(emoji)) => match crate::discord_emoji::image(emoji, SIZE) {
+                Some(image) => image.upcast(),
+                None => gtk::Label::new(Some(emoji)).upcast(),
+            },
+            (None, None) => return None,
+        };
+        widget.add_css_class("kc-role-icon");
+        widget.set_valign(gtk::Align::Center);
+        widget.set_tooltip_text(Some(&role.name));
+        Some(widget)
+    }
+
+    /// The server behind a tag, in a card at `at`.
+    fn show_server_card(self: &Rc<Self>, guild: Snowflake, at: &gtk::Button) {
+        let card = gtk::Box::new(gtk::Orientation::Vertical, 8);
+        card.add_css_class("kc-server-card");
+        card.set_size_request(240, -1);
+        card.append(&crate::widgets::loader(24));
+        let popover = gtk::Popover::new();
+        popover.set_child(Some(&card));
+        popover.set_parent(at);
+        popover.connect_closed(|popover| {
+            let popover = popover.clone();
+            glib::idle_add_local_once(move || popover.unparent());
+        });
+        // Its row may go while it is open.
+        let weak = popover.downgrade();
+        at.connect_destroy(move |_| {
+            if let Some(popover) = weak.upgrade().filter(|popover| popover.parent().is_some()) {
+                popover.unparent();
+            }
+        });
+        popover.popup();
+        let Some((_, http, _)) = self.active() else {
+            return;
+        };
+        let weak = popover.downgrade();
+        crate::video_setup::spawn_local(self, async move { http.guild_profile(guild).await }, move |app, result| {
+            let Some(popover) = weak.upgrade() else {
+                return;
+            };
+            crate::widgets::clear_box(&card);
+            match result {
+                Ok(profile) => app.fill_server_card(&card, &popover, guild, &profile),
+                Err(_) => card.append(&label("This server does not show its profile.", &["dim-label"])),
+            }
+        });
+    }
+
+    fn fill_server_card(self: &Rc<Self>, card: &gtk::Box, popover: &gtk::Popover, guild: Snowflake, profile: &Value) {
+        let name = profile["name"].as_str().unwrap_or("Server");
+        let head = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+        let icon = profile["icon_hash"].as_str().map(|hash| cdn::guild_icon(guild, hash, 96));
+        head.append(&self.images.avatar(48, name, icon.as_deref()));
+        let words = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        words.set_valign(gtk::Align::Center);
+        words.append(&label(name, &["heading"]));
+        let count = |key: &str| profile[key].as_u64().unwrap_or(0);
+        let (online, members) = (count("online_count"), count("member_count"));
+        words.append(&label(
+            &format!("{online} online • {members} member{}", if members == 1 { "" } else { "s" }),
+            &["caption", "dim-label"],
+        ));
+        head.append(&words);
+        card.append(&head);
+        if let Some(text) = profile["description"].as_str().filter(|text| !text.is_empty()) {
+            let text = label(text, &[]);
+            text.set_ellipsize(pango::EllipsizeMode::None);
+            text.set_wrap(true);
+            text.set_wrap_mode(pango::WrapMode::WordChar);
+            text.set_max_width_chars(34);
+            card.append(&text);
+        }
+        if self.with_session(|session| session.store.read(|state| state.guilds.contains_key(&guild))).unwrap_or(false) {
+            let go = gtk::Button::with_label("Go to Server");
+            let (app, popover) = (Rc::downgrade(self), popover.downgrade());
+            go.connect_clicked(move |_| {
+                if let Some(popover) = popover.upgrade() {
+                    popover.popdown();
+                }
+                if let Some(app) = app.upgrade() {
+                    app.select_guild(guild);
+                }
+            });
+            card.append(&go);
+        }
+    }
+}
+
+/// Development aid.
+impl AppState {
+    /// Demo `names`: someone with a font, a tag and a role with an icon says
+    /// something. All three must show, and go with their settings. Ends with
+    /// PASS.
+    pub(crate) fn names_demo(self: &Rc<Self>, store: &kc_state::Store, guild: u64, person: u64) {
+        use crate::chat::find_class;
+        use serde_json::json;
+        let id = Snowflake::new(8_800_005);
+        let guild_text = guild.to_string();
+        store.apply("CHANNEL_CREATE", &json!({"id": id.to_string(), "guild_id": guild_text, "type": 0, "name": "names", "position": 91}));
+        store.apply("GUILD_ROLE_CREATE", &json!({"guild_id": guild_text, "role": {"id": "8800006", "name": "Waver", "position": 40, "permissions": "0", "unicode_emoji": "👋"}}));
+        self.with_session_mut(|session| session.fetched.insert(id));
+        let author = |user: u64, name: &str, font: u32| json!({"id": user.to_string(), "username": name,
+            "display_name_styles": {"font_id": font, "effect_id": 1, "colors": []},
+            "primary_guild": {"identity_guild_id": guild_text, "identity_enabled": true, "tag": "PMOD", "badge": null}});
+        store.apply("GUILD_MEMBER_UPDATE", &json!({"guild_id": guild_text, "user": author(person, "ada", 17), "roles": ["8800006"]}));
+        let first = 9_100_000_000_u64;
+        let mut all: Vec<kc_state::Message> = Vec::new();
+        for (n, font) in FONTS.iter().enumerate() {
+            let user = if font.id == 17 { person } else { 8_801_000 + n as u64 };
+            let name = format!("{} name", font.listed);
+            all.extend(serde_json::from_value::<kc_state::Message>(json!({"id": (first + n as u64).to_string(), "channel_id": id.to_string(), "type": 0,
+                "content": format!("Font {}", font.id), "author": author(user, &name, font.id),
+                "timestamp": "2026-12-28T12:00:00+00:00", "attachments": [], "embeds": [], "mentions": []})));
+        }
+        store.load_history(id, all);
+        if let Some(channel) = store.read(|state| state.channels.get(&id).cloned()) {
+            self.open_channel(channel);
+        }
+        let app = self.clone();
+        glib::spawn_future_local(async move {
+            let faults = Rc::new(RefCell::new(0));
+            let check = |what: &str, good: bool| {
+                *faults.borrow_mut() += u32::from(!good);
+                eprintln!("names: {what}: {}", if good { "ok" } else { "FAULT" });
+            };
+            let last = || app.chat.borrow().rows.last().map(|entry| entry.row.clone().upcast::<gtk::Widget>());
+            let has = |class: &str| last().is_some_and(|row| find_class(&row, class).is_some());
+            crate::steady::wait(1500).await;
+            if std::env::var_os("KUBECORD_NAME_FONTS").is_some() {
+                crate::steady::wait(9000).await;
+                check("every font came", LOADED.get().count_ones() as usize == FONTS.len());
+            } else {
+                // Without the files: as if they were there.
+                LOADED.set(FONTS.iter().fold(0, |all, font| all | 1 << font.id));
+                app.names_changed();
+                crate::steady::wait(500).await;
+            }
+            let face = || {
+                let row = last()?;
+                let name = find_class(&row, "kc-author")?.downcast::<gtk::Label>().ok()?;
+                Some(name.label().contains("Pricedown For Discord"))
+            };
+            check("the name has its font", face() == Some(true));
+            check("the server's tag", has("kc-server-tag"));
+            check("the role's icon", has("kc-role-icon"));
+            let heights: Vec<i32> = app.chat.borrow().rows.iter().filter_map(|entry| Some(find_class(entry.row.upcast_ref(), "kc-author")?.height())).collect();
+            eprintln!("names: heights {heights:?}");
+            if std::env::var_os("KUBECORD_SCREENSHOT").is_some() {
+                return;
+            }
+            app.update_prefs(|prefs| (prefs.name_fonts, prefs.server_tags, prefs.role_icons) = (false, false, false));
+            app.names_changed();
+            crate::steady::wait(500).await;
+            check("off, none of them", face() == Some(false) && !has("kc-server-tag") && !has("kc-role-icon"));
+            app.update_prefs(|prefs| (prefs.name_fonts, prefs.server_tags, prefs.role_icons) = (true, true, true));
+            app.names_changed();
+            crate::steady::wait(500).await;
+            check("on again, all of them", face() == Some(true) && has("kc-server-tag") && has("kc-role-icon"));
+            let tag = last().and_then(|row| find_class(&row, "kc-server-tag")).and_then(|tag| tag.downcast::<gtk::Button>().ok());
+            if let Some(tag) = &tag {
+                tag.emit_clicked();
+            }
+            crate::steady::wait(500).await;
+            check("a click on the tag shows the server", tag.is_some_and(|tag| tag.last_child().is_some_and(|child| child.is::<gtk::Popover>() && child.is_mapped())));
+            let faults = *faults.borrow();
+            eprintln!("names: {faults} faults: {}", if faults == 0 { "PASS" } else { "FAULT" });
+            app.window.close();
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_name_is_drawn_in_its_font_and_colour() {
+        assert_eq!(markup("a<b", None, None, ""), "a&lt;b");
+        assert_eq!(markup("ada", None, Some(0xff0000), "bold"), "<span foreground=\"#ff0000\" weight=\"bold\">ada</span>");
+        let font = FONTS.iter().find(|font| font.id == 12);
+        assert_eq!(markup("ada", font, None, "bold"), "<span face=\"Tempo\" weight=\"600\" letter_spacing=\"353\">ada</span>");
+        for font in &FONTS {
+            let text = markup("ada", Some(font), Some(1), "");
+            assert!(pango::parse_markup(&text, '\0').is_ok(), "{text}");
+        }
+    }
+}

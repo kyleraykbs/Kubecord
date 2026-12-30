@@ -107,6 +107,15 @@ pub fn app_icon(app_id: Snowflake, hash: &str, pixels: u32) -> String {
 }
 
 /// Group DM icon.
+pub fn role_icon(role_id: Snowflake, hash: &str) -> String {
+    format!("{CDN_BASE}/role-icons/{role_id}/{hash}.webp?size=40&quality=lossless")
+}
+
+/// The picture in a server's tag.
+pub fn tag_badge(guild_id: Snowflake, hash: &str) -> String {
+    format!("{CDN_BASE}/clan-badges/{guild_id}/{hash}.png?size=32")
+}
+
 pub fn channel_icon(channel_id: Snowflake, hash: &str, pixels: u32) -> String {
     format!(
         "{CDN_BASE}/channel-icons/{channel_id}/{hash}.png?size={}",

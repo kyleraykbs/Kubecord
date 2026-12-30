@@ -23,6 +23,16 @@ where
     Ok(Option::<T>::deserialize(deserializer)?.unwrap_or_default())
 }
 
+/// What is not as expected is as good as missing: something beside the
+/// point must not lose what it comes with.
+pub fn if_readable<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: serde::de::DeserializeOwned,
+{
+    Ok(serde_json::from_value(Value::deserialize(deserializer)?).ok())
+}
+
 /// An integer that may arrive as a number or a decimal string (folder ids).
 pub fn opt_i64_lenient<'de, D: Deserializer<'de>>(
     deserializer: D,

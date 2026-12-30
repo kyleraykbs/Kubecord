@@ -349,6 +349,12 @@ pub struct CapturePreferences {
     pub classic_discord_colors: bool,
     /// People's and servers' pictures as squares with rounded corners.
     pub square_icons: bool,
+    /// Names in the font their owner picked (Nitro).
+    pub name_fonts: bool,
+    /// The tag of the server someone wears, after their name.
+    pub server_tags: bool,
+    /// The picture or emoji of someone's highest role that has one.
+    pub role_icons: bool,
     /// Use Discord's typeface (gg sans, downloaded on request). Off by default.
     pub discord_font: bool,
     /// Draw emoji with Twemoji, as Discord does. On by default.
@@ -577,6 +583,9 @@ impl Default for CapturePreferences {
             discord_dark_theme: DiscordDarkTheme::Dark,
             classic_discord_colors: false,
             square_icons: false,
+            name_fonts: true,
+            server_tags: true,
+            role_icons: true,
             discord_font: false,
             discord_emoji: true,
             interface_size: 0,

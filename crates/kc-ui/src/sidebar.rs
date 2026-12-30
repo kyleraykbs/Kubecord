@@ -134,6 +134,8 @@ struct DmRow {
     title: String,
     subtitle: kc_state::StatusLine,
     icon: Option<String>,
+    /// The font of their name.
+    font: Option<u32>,
     status: Option<String>,
     unread: bool,
     mentions: u32,
@@ -154,6 +156,8 @@ impl DmRow {
         self.title.hash(&mut hasher);
         self.subtitle.hash(&mut hasher);
         self.icon.hash(&mut hasher);
+        self.font.hash(&mut hasher);
+        crate::name_extras::generation().hash(&mut hasher);
         self.status.hash(&mut hasher);
         self.unread.hash(&mut hasher);
         self.mentions.hash(&mut hasher);
@@ -394,6 +398,7 @@ impl AppState {
                             };
                             DmRow {
                                 title: state.channel_title(channel),
+                                font: recipient.and_then(|user| state.name_font(None, user)),
                                 subtitle,
                                 icon: match recipient {
                                     Some(user) => {
@@ -704,6 +709,9 @@ impl AppState {
             None => content.append(&avatar),
         }
         let name = label(&row.title, &["kc-channel-name"]);
+        if row.font.is_some() {
+            name.set_markup(&self.name_markup(&row.title, row.font, None, ""));
+        }
         let text = if row.subtitle.emoji.is_some() || !row.subtitle.text.is_empty() {
             // A second line when the row has room for it, else "…";
             // hovering shows the full status (the widget's tooltip), its

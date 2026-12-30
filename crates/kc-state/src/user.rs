@@ -28,6 +28,42 @@ pub struct User {
     pub phone: Option<String>,
     #[serde(default)]
     pub mfa_enabled: Option<bool>,
+    /// The server whose tag they wear.
+    #[serde(default, deserialize_with = "crate::serde_util::if_readable")]
+    pub primary_guild: Option<Box<PrimaryGuild>>,
+    /// The font of their name (Nitro).
+    #[serde(default, deserialize_with = "crate::serde_util::if_readable")]
+    pub display_name_styles: Option<NameStyle>,
+}
+
+/// The server someone shows beside their name, with its short tag.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PrimaryGuild {
+    #[serde(default)]
+    pub identity_guild_id: Option<Snowflake>,
+    /// `null` once the server changed its tag, until they agree to it.
+    #[serde(default)]
+    pub identity_enabled: Option<bool>,
+    #[serde(default)]
+    pub tag: Option<String>,
+    /// The hash of the picture in the tag.
+    #[serde(default)]
+    pub badge: Option<String>,
+}
+
+/// How someone's name is drawn. Its colours and effect are left out: in a
+/// server Discord uses the role's colour in their place.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NameStyle {
+    pub font_id: u32,
+}
+
+/// A tag to show beside a name.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct ServerTag {
+    pub guild: Snowflake,
+    pub tag: String,
+    pub badge: Option<String>,
 }
 
 impl User {
@@ -39,6 +75,16 @@ impl User {
 }
 
 impl User {
+    /// The tag they wear, if they do.
+    pub fn server_tag(&self) -> Option<ServerTag> {
+        let worn = self.primary_guild.as_deref().filter(|worn| worn.identity_enabled == Some(true))?;
+        Some(ServerTag {
+            guild: worn.identity_guild_id?,
+            tag: worn.tag.clone().filter(|tag| !tag.is_empty())?,
+            badge: worn.badge.clone(),
+        })
+    }
+
     /// What Discord shows next to a message: the global display name when
     /// present, otherwise the unique username.
     pub fn display_name(&self) -> &str {

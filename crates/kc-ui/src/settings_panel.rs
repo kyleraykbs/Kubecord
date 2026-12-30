@@ -1902,6 +1902,37 @@ impl AppState {
         });
         icons.add(&square);
         page.append(&icons);
+        let names = adw::PreferencesGroup::new();
+        names.set_title("Beside Names");
+        for (title, subtitle, get, set, key) in [
+            (
+                "Name Fonts",
+                "Names in the font their owner picked with Nitro. The fonts are fetched once from discord.com's public web app (no account details are sent).",
+                (|prefs| prefs.name_fonts) as fn(&CapturePreferences) -> bool,
+                (|prefs, on| prefs.name_fonts = on) as fn(&mut CapturePreferences, bool),
+                "name_fonts",
+            ),
+            (
+                "Server Tags",
+                "The tag of the server someone represents, after their name. Click one to see the server.",
+                |prefs| prefs.server_tags,
+                |prefs, on| prefs.server_tags = on,
+                "server_tags",
+            ),
+            (
+                "Role Icons",
+                "The picture or emoji of someone's highest role that has one, after their name in chat.",
+                |prefs| prefs.role_icons,
+                |prefs, on| prefs.role_icons = on,
+                "role_icons",
+            ),
+        ] {
+            let row = self.pref_switch(title, subtitle, get, set, key);
+            let app = self.clone();
+            row.connect_active_notify(move |_| app.names_changed());
+            names.add(&row);
+        }
+        page.append(&names);
         page.append(&motion);
 
         // The desktop behind the window, showing through its background.

@@ -17,6 +17,7 @@ mod captcha;
 mod channel_drag;
 mod channel_settings;
 mod channel_start;
+mod name_extras;
 mod channel_list_audit;
 mod chat;
 mod chat_select;

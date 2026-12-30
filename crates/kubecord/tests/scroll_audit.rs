@@ -203,6 +203,13 @@ fn messages_come_while_the_wheel_turns() {
     demo("wheel-history", 60, &[("KUBECORD_AUDIT_ROWS_LATE", "35")]);
 }
 
+/// Names have their fonts, server tags and role icons, and the settings take
+/// each away.
+#[test]
+fn names_come_with_fonts_tags_and_icons() {
+    demo("names", 60, &[]);
+}
+
 /// The start of a channel says so, once it is reached, and moves nothing.
 #[test]
 fn a_channel_says_where_it_starts() {
