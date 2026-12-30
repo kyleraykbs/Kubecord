@@ -89,6 +89,15 @@
   </keywords>
 
   <releases>
+    <release version="3.0.1" date="2026-12-30">
+      <description>
+        <ul>
+          <li>Uploaded videos play in the chat, with buttons for a larger view, a window of their own and the full screen</li>
+          <li>An Updates page in the settings</li>
+          <li>On Android, the update window no longer gets stuck on "Installing"</li>
+        </ul>
+      </description>
+    </release>
     <release version="3.0.0" date="2026-12-30">
       <description>
         <p>Kubecord on Windows, and updates it tells you about.</p>
