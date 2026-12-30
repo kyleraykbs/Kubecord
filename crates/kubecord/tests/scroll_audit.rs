@@ -109,6 +109,12 @@ fn middle_click_scrolling_through_history_is_perfect_with_everything_slow() {
     audit_by("slow", 60, true);
 }
 
+/// As fast as the setting goes.
+#[test]
+fn middle_click_scrolling_through_history_is_perfect_at_its_fastest() {
+    demo("scroll-audit", 144, &[("KUBECORD_AUDIT_PROFILE", "mixed"), ("KUBECORD_AUDIT_MIDDLE", "1"), ("KUBECORD_AUDIT_MIDDLE_SPEED", "12")]);
+}
+
 #[test]
 fn scrolling_through_history_is_perfect_at_60_hz() {
     audit("mixed", 60);

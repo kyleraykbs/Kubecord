@@ -1086,6 +1086,9 @@ impl AppState {
                 clock.connect_after_paint(move |_| watch());
             }
             let middle = std::env::var_os("KUBECORD_AUDIT_MIDDLE").is_some();
+            if let Some(times) = std::env::var("KUBECORD_AUDIT_MIDDLE_SPEED").ok().and_then(|times| times.parse().ok()) {
+                crate::autoscroll::set_speed(times);
+            }
             if middle && !crate::autoscroll::drive(&app.messages_scroll, -330.0) {
                 findings.borrow_mut().faults.push("the middle click started nothing".to_owned());
             }

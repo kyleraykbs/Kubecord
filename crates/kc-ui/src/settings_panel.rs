@@ -1886,6 +1886,14 @@ impl AppState {
             |prefs, on| prefs.smooth_scrolling = on,
             "smooth_scrolling",
         ));
+        motion.add(&self.pref_choice(
+            "Middle-Click Scroll Speed",
+            "The top speed when you middle-click and move far from the mark. Close to the mark it stays slow.",
+            &crate::autoscroll::SPEEDS,
+            |prefs| prefs.middle_click_speed,
+            |prefs, times| prefs.middle_click_speed = times,
+            "middle_click_speed",
+        ));
 
         let colors = adw::PreferencesGroup::new();
         colors.set_title("Colors");

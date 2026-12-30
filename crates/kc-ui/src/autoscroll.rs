@@ -21,26 +21,46 @@ use gtk::{gdk, glib, graphene};
 const DEAD_ZONE: f64 = 15.0;
 /// The mark's width and height.
 const MARK_SIZE: i32 = 30;
-/// Never faster than this (pixels a second).
+/// Never faster than this (pixels a second), times the chosen gain.
 const FASTEST: f64 = 9000.0;
+/// Up to this far from the mark it is as fast as in Chromium; from there it
+/// gains, to as many times that as was chosen at [`FULL_GAIN`].
+const PRECISE: f64 = 100.0;
+const FULL_GAIN: f64 = 560.0;
+/// How many times as fast as Chromium it gets (Settings → Theming → Motion).
+pub(crate) const SPEEDS: [(u32, &str); 6] =
+    [(1, "1× (as in browsers)"), (2, "2× (default)"), (3, "3×"), (5, "5×"), (8, "8×"), (12, "12×")];
+pub(crate) const USUAL_SPEED: u32 = 2;
 /// How often a view that is scrolled up is asked for more above it.
 const ASK_EVERY_US: i64 = 200_000;
 
 /// How fast the view moves (pixels a second, negative: up) with the pointer
-/// `distance` pixels below the mark: Chromium's curve, slow near the mark
-/// for reading along, and steep further away.
-pub(crate) fn speed(distance: f64) -> f64 {
+/// `distance` pixels below the mark: Chromium's curve near the mark, slow for
+/// reading along, and up to the chosen times as fast further away.
+fn speed(distance: f64) -> f64 {
+    speed_with(distance, f64::from(GAIN.get()))
+}
+
+fn speed_with(distance: f64, most: f64) -> f64 {
     let away = distance.abs();
     if away <= DEAD_ZONE {
         return 0.0;
     }
-    (away.powf(2.2) * 0.008).min(FASTEST).copysign(distance)
+    let along = ((away - PRECISE) / (FULL_GAIN - PRECISE)).clamp(0.0, 1.0);
+    let gain = 1.0 + (most - 1.0) * along * along * (3.0 - 2.0 * along);
+    (away.powf(2.2) * 0.008 * gain).min(FASTEST * most).copysign(distance)
 }
 
 /// What a view scrolled this way tells: whether it is going up.
 type Scrolled = Rc<dyn Fn(bool)>;
 
+/// Sets how fast it gets; one of [`SPEEDS`].
+pub(crate) fn set_speed(times: u32) {
+    GAIN.set(times.clamp(1, 12));
+}
+
 thread_local! {
+    static GAIN: Cell<u32> = const { Cell::new(USUAL_SPEED) };
     static SESSION: RefCell<Option<Session>> = const { RefCell::new(None) };
     static LISTENERS: RefCell<Vec<(glib::WeakRef<gtk::ScrolledWindow>, Scrolled)>> = RefCell::default();
 }
@@ -506,6 +526,18 @@ mod tests {
         assert_eq!(speed(0.0), 0.0);
         assert_eq!(speed(DEAD_ZONE), 0.0);
         assert_eq!(speed(-DEAD_ZONE), 0.0);
+        // Near the mark as in Chromium, twice that far from it.
+        let chromium = |distance: f64| distance.powf(2.2) * 0.008;
+        assert_eq!(speed(80.0), chromium(80.0));
+        assert!((speed(560.0) / chromium(560.0) - 2.0).abs() < 0.01, "{}", speed(560.0));
+        assert_eq!(speed(2000.0), FASTEST * 2.0);
+        // Whatever was chosen: the same near the mark, never slower further.
+        for (times, _) in SPEEDS {
+            let times = f64::from(times);
+            assert_eq!(speed_with(80.0, times), chromium(80.0));
+            assert_eq!(speed_with(-2000.0, times), -FASTEST * times);
+            assert!((16..2000).all(|n| speed_with(f64::from(n + 1), times) >= speed_with(n.into(), times)));
+        }
         // Slow enough to read by just outside, and no jump there.
         assert!(speed(DEAD_ZONE + 1.0) > 0.0 && speed(DEAD_ZONE + 1.0) < 10.0);
         let mut last = 0.0;
@@ -515,7 +547,7 @@ mod tests {
             assert_eq!(speed(-f64::from(distance)), -now);
             last = now;
         }
-        assert_eq!(last, FASTEST);
+        assert_eq!(last, FASTEST * 2.0);
     }
 
     use crate::steady::{run, run_until};

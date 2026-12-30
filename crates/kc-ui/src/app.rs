@@ -162,6 +162,7 @@ pub fn run() -> glib::ExitCode {
         state.use_name_fonts();
         crate::interface_size::apply(state.capture.borrow().interface_size);
         crate::smooth_scroll::set(state.capture.borrow().smooth_scrolling);
+        crate::autoscroll::set_speed(state.capture.borrow().middle_click_speed);
         let keeps = Rc::downgrade(&state);
         crate::video_controls::remember_volume(state.capture.borrow().video_volume, move |volume| {
             if let Some(app) = keeps.upgrade() {
