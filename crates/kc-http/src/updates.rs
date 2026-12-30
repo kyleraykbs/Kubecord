@@ -69,29 +69,6 @@ pub struct Update {
     sha256: String,
 }
 
-impl Update {
-    /// The checksum its file has to have (see [`is_whole`]).
-    pub fn sha256(&self) -> &str {
-        &self.sha256
-    }
-}
-
-/// Whether version `one` is newer than `other`.
-pub fn is_newer(one: &str, other: &str) -> bool {
-    matches!((numbers(one), numbers(other)), (Some(one), Some(other)) if one > other)
-}
-
-/// Whether `file` is all there and has the checksum `sha256`. Reads all of it.
-pub fn is_whole(file: &Path, sha256: &str) -> bool {
-    let mut sum = sha2::Sha256::new();
-    let read = std::fs::File::open(file).and_then(|mut file| std::io::copy(&mut file, &mut sum));
-    read.is_ok() && hex(sum) == sha256
-}
-
-fn hex(sum: sha2::Sha256) -> String {
-    sum.finalize().iter().map(|byte| format!("{byte:02x}")).collect()
-}
-
 /// `v2.1.0` as numbers; nothing for what is no plain version.
 fn numbers(version: &str) -> Option<[u64; 3]> {
     let mut parts = version.trim_start_matches('v').split('.');
@@ -192,7 +169,8 @@ async fn download_to(update: &Update, file: &Path, told: impl Fn(u64) + Send) ->
         told(here);
     }
     saved.sync_all().map_err(failed)?;
-    if hex(sum) != update.sha256 {
+    let sum: String = sum.finalize().iter().map(|byte| format!("{byte:02x}")).collect();
+    if sum != update.sha256 {
         return Err(Error::Other("the download is damaged".to_owned()));
     }
     Ok(())

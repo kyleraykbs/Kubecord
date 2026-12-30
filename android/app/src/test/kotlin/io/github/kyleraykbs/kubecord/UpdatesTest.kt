@@ -176,67 +176,9 @@ class UpdatesTest {
         assertEquals(1, app.packageManager.packageInstaller.mySessions.size)
     }
 
-    /** As Android has it once an update was put on by hand. */
-    private fun mayReplaceItself(wifi: Boolean = true) {
-        shadowOf(app.packageManager).setCanRequestPackageInstalls(true)
-        shadowOf(app.packageManager).setInstallSourceInfo(app.packageName, app.packageName, app.packageName)
-        val network = app.getSystemService(android.net.ConnectivityManager::class.java)
-        shadowOf(network).setActiveNetworkInfo(network.getNetworkInfo(if (wifi) android.net.ConnectivityManager.TYPE_WIFI else android.net.ConnectivityManager.TYPE_MOBILE))
-    }
-
     private fun pass(seconds: Long) {
         shadowOf(Looper.getMainLooper()).idleFor(seconds, java.util.concurrent.TimeUnit.SECONDS)
         compose.waitForIdle()
-    }
-
-    @Test fun byItselfOnlyOutOfSightOnWifiAndWithoutACall() {
-        Prefs.autoUpdate = true
-        var call = false
-        try {
-            begin()
-            Updates.inCall = { call }
-            fun update(version: String) = hear("""{"type": "update", "version": "$version", "notes": "", "size": 5000000}""")
-            // Android would ask: the user is told, as without it.
-            Updates.inFront(true)
-            update("9.4.0")
-            assertTrue(Updates.shown)
-            Updates.later()
-
-            mayReplaceItself(wifi = false)
-            update("9.5.0")
-            assertFalse(Updates.shown)
-            pass(600)
-            assertEquals("in front", 0, said("fetchUpdate"))
-            Updates.inFront(false)
-            pass(70)
-            assertEquals("not on Wi-Fi", 0, said("fetchUpdate"))
-            mayReplaceItself()
-            call = true
-            pass(601)
-            assertEquals("in a call", 0, said("fetchUpdate"))
-            call = false
-            pass(601)
-            assertEquals(1, said("fetchUpdate"))
-            // Opened just then: not under the user's hands.
-            Updates.inFront(true)
-            hear("""{"type": "updateReady"}""")
-            assertFalse(Updates.installing)
-            Updates.inFront(false)
-            pass(61)
-            assertEquals(2, said("fetchUpdate"))
-            File(asked.last { it.getString("do") == "fetchUpdate" }.getString("path")).writeBytes(ByteArray(5000) { 7 })
-            hear("""{"type": "updateReady"}""")
-            assertTrue(Updates.installing)
-            // It did not work: the user is asked, and it is not tried again.
-            Updates.failed("No")
-            assertTrue(Updates.shown)
-            Updates.later()
-            pass(3600)
-            assertEquals(2, said("fetchUpdate"))
-        } finally {
-            Prefs.autoUpdate = false
-            Updates.inCall = { false }
-        }
     }
 
     @Test fun releaseNotes() {

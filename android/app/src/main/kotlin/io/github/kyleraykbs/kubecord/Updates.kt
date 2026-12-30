@@ -6,7 +6,6 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageInstaller
 import android.content.pm.PackageManager
-import android.net.ConnectivityManager
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -72,8 +71,6 @@ object Updates {
 
     private const val AFTER_START = 10_000L
     private const val FOR_ANSWER = 2_000L
-    private const val OUT_OF_SIGHT = 60_000L
-    private const val AGAIN = 10 * 60_000L
     private const val EVERY = 3 * 60 * 60 * 1000L
 
     private val main = Handler(Looper.getMainLooper())
@@ -82,41 +79,6 @@ object Updates {
     /** The version already told of since the start: not again by itself. */
     private var told: String? = null
     private var last = 0L
-
-    // Without asking, where that is wanted: once the app has been out of sight
-    // for a while, so that it never closes while it is used.
-    var inCall: () -> Boolean = { false }
-    private var front = false
-    /** What is under way was not asked for by the user. */
-    var quietly = false
-        private set
-    /** The version last tried quietly: if that did not work, the user is asked. */
-    private var tried: String? = null
-    private var app: Context? = null
-    private val step = Runnable { quietStep() }
-
-    /** Whether Android lets the app replace itself without a question. That takes one update by hand. */
-    fun canItself(context: Context): Boolean {
-        if (Build.VERSION.SDK_INT < 31 || !context.packageManager.canRequestPackageInstalls()) return false
-        val by = runCatching { context.packageManager.getInstallSourceInfo(context.packageName).installingPackageName }.getOrNull()
-        return by == context.packageName
-    }
-
-    private fun itself(version: String) = Prefs.checkUpdates && Prefs.autoUpdate && tried != version && app?.let(::canItself) == true
-
-    private fun quietStep() {
-        main.removeCallbacks(step)
-        val context = app ?: return
-        val version = found?.version ?: return
-        if (front || percent != null || installing || !itself(version)) return
-        val network = context.getSystemService(ConnectivityManager::class.java)
-        if (inCall() || network?.isActiveNetworkMetered != false) {
-            main.postDelayed(step, AGAIN)
-            return
-        }
-        quietly = true
-        fetch(context)
-    }
 
     /** Android was sent to ask the user, and has not said what they answered. */
     private var question = false
@@ -127,7 +89,6 @@ object Updates {
     /** From the start of the app on. */
     fun watch(context: Context, bridge: Bridge) {
         this.bridge = bridge
-        app = context.applicationContext
         file(context).delete()
         // Those are tests' own, which ask nobody for anything.
         if (context.packageName.endsWith(".calltest") || context.packageName.endsWith(".probe")) return
@@ -169,7 +130,6 @@ object Updates {
 
     /** Later: a download ends. */
     fun later() {
-        quietly = false
         shown = false
         if (percent != null) bridge?.ask("stopUpdate")
         percent = null
@@ -208,30 +168,13 @@ object Updates {
                     return
                 }
                 found = Found(version, event.optString("notes"), event.optLong("size"))
-                if (!wanted && itself(version)) {
-                    if (!front) main.postDelayed(step, OUT_OF_SIGHT)
-                    return
-                }
                 if (wanted || told != version) shown = true
                 told = version
             }
             // After Later nothing of it counts any more.
             "updateHere" -> if (percent != null) percent = event.optInt("percent")
             "updateFailed" -> if (percent != null) failed(event.optString("why"))
-            "updateReady" -> if (percent != null) when {
-                !quietly -> install(context)
-                // The app was opened, or a call came: another time.
-                front || inCall() -> {
-                    percent = null
-                    quietly = false
-                    file(context).delete()
-                    if (!front) main.postDelayed(step, AGAIN)
-                }
-                else -> {
-                    tried = found?.version
-                    install(context)
-                }
-            }
+            "updateReady" -> if (percent != null) install(context)
         }
     }
 
@@ -245,17 +188,11 @@ object Updates {
      * said of that: without an answer soon, it counts as a no.
      */
     fun inFront(yes: Boolean) {
-        front = yes
-        main.removeCallbacks(step)
-        if (!yes && found != null) main.postDelayed(step, OUT_OF_SIGHT)
         main.removeCallbacks(unanswered)
         if (yes && question) main.postDelayed(unanswered, FOR_ANSWER)
     }
 
     fun failed(why: String?) {
-        // The user is told of the version instead, the next time they look.
-        if (quietly && why != null) shown = found != null
-        quietly = false
         question = false
         percent = null
         installing = false
@@ -314,8 +251,6 @@ class UpdateReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         when (val status = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE)) {
             PackageInstaller.STATUS_PENDING_USER_ACTION -> {
-                // Nobody is looking: it is asked for when they are.
-                if (Updates.quietly) return Updates.failed(words(PackageInstaller.STATUS_FAILURE_ABORTED))
                 val ask = IntentCompat.getParcelableExtra(intent, Intent.EXTRA_INTENT, Intent::class.java) ?: return
                 Updates.asking()
                 runCatching { context.startActivity(ask.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
@@ -353,13 +288,6 @@ fun UpdatesPage() {
         "Check Automatically", "Looks on GitHub at the start and every few hours, and tells you what is new before it changes anything.",
         Prefs.checkUpdates,
     ) { Prefs.checkUpdates = it }
-    val itself = remember { Updates.canItself(context) }
-    if (Build.VERSION.SDK_INT >= 31) SwitchRow(
-        "Update Automatically",
-        "On Wi-Fi, a minute after you leave Kubecord and never during a call." +
-            if (itself) "" else " Android asks you about the first update, the ones after it go on by themselves.",
-        Prefs.autoUpdate,
-    ) { Prefs.autoUpdate = it }
     val version = remember { context.packageManager.getPackageInfo(context.packageName, 0).versionName }
     var notes by remember { mutableStateOf<String?>(null) }
     SettingsRow("Kubecord $version", if (Updates.looking) "Looking…" else Updates.said) {

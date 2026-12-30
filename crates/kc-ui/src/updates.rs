@@ -125,9 +125,7 @@ thread_local! {
     /// How many looks are under way, and how the last one went.
     static LOOKING: Cell<u32> = const { Cell::new(0) };
     static SAID: Cell<&'static str> = const { Cell::new("") };
-    /// The version that is here for the next start.
-    static FETCHED: RefCell<Option<String>> = const { RefCell::new(None) };
-    /// What shows the four above (see [`on_news`]).
+    /// What shows the three above (see [`on_news`]).
     static SHOWN: RefCell<Vec<Box<dyn Fn() -> bool>>> = const { RefCell::new(Vec::new()) };
     /// The dialog is up.
     static OPEN: Cell<bool> = const { Cell::new(false) };
@@ -228,59 +226,6 @@ fn put_on(kind: Kind, file: &Path) -> Result<(), String> {
     next.map(drop).map_err(|error| error.to_string())
 }
 
-/// Where a version waits for the next start.
-fn next() -> PathBuf {
-    glib::user_cache_dir().join("kubecord").join("next-version")
-}
-
-/// Which version waits there and its file's checksum. Without this it is not
-/// put on.
-const ABOUT: &str = "about.json";
-
-/// The version a start last tried to put on. Not tried by itself again: if it
-/// did not work, every start would be spent on it.
-fn tried(folder: &Path) -> PathBuf {
-    folder.with_extension("tried")
-}
-
-fn forget_next() {
-    FETCHED.set(None);
-    drop(gtk::gio::spawn_blocking(|| std::fs::remove_dir_all(next())));
-    tell_news();
-}
-
-/// The file `name` of a newer version than `current` waiting in `folder`, once.
-fn take_next(folder: &Path, name: &str, current: &str) -> Option<PathBuf> {
-    let about = folder.join(ABOUT);
-    let told: serde_json::Value = serde_json::from_slice(&std::fs::read(&about).ok()?).unwrap_or_default();
-    // Whatever comes of it, the start after this one is an ordinary one.
-    std::fs::remove_file(&about).ok()?;
-    let (version, sha256) = (told["version"].as_str()?, told["sha256"].as_str()?);
-    let file = folder.join(name);
-    if !updates::is_newer(version, current) || !updates::is_whole(&file, sha256) {
-        return None;
-    }
-    std::fs::write(tried(folder), version).ok()?;
-    Some(file)
-}
-
-/// Puts on the version fetched by itself before, if there is one: then this
-/// start is over, and the new version starts.
-pub(crate) fn put_on_at_start() -> bool {
-    let kind = kind();
-    if !kind.installs() {
-        return false;
-    }
-    let Some(file) = take_next(&next(), kind.file(), VERSION) else { return false };
-    match put_on(kind, &file) {
-        Ok(()) => true,
-        Err(error) => {
-            tracing::warn!(%error, "could not put the update on");
-            false
-        }
-    }
-}
-
 impl AppState {
     /// Asks now and then for as long as Kubecord runs.
     pub(crate) fn watch_for_updates(self: &Rc<Self>) {
@@ -288,17 +233,11 @@ impl AppState {
         glib::spawn_future_local(async move {
             glib::timeout_future(AFTER_START).await;
             // The installer of the last update.
-            drop(gtk::gio::spawn_blocking(|| [folder(), next()].map(std::fs::remove_dir_all)));
+            drop(gtk::gio::spawn_blocking(|| std::fs::remove_dir_all(folder())));
             loop {
                 let Some(app) = app.upgrade() else { return };
                 if app.capture.borrow().check_updates {
                     app.look_for_update(|app, found| match found {
-                        Ok(Some(update))
-                            if app.updates_itself()
-                                && std::fs::read_to_string(tried(&next())).ok().as_ref() != Some(&update.version) =>
-                        {
-                            app.fetch_for_next_start(update)
-                        }
                         Ok(Some(update)) if TOLD.with_borrow(|told| told.as_ref() != Some(&update.version)) => app.tell_of_update_soon(update),
                         Ok(_) => {}
                         Err(error) => tracing::info!(%error, "could not ask for updates"),
@@ -511,42 +450,6 @@ impl AppState {
         Ok(())
     }
 
-    /// Fetches it now, for the next start.
-    fn fetch_for_next_start(self: &Rc<Self>, update: Update) {
-        let kind = kind();
-        let version = update.version.clone();
-        if FETCHED.with_borrow(|fetched| fetched.as_ref() == Some(&version)) {
-            return;
-        }
-        let fetch = async move {
-            let folder = next();
-            // One fetched before is older.
-            let _ = std::fs::remove_dir_all(&folder);
-            std::fs::create_dir_all(&folder).map_err(|error| error.to_string())?;
-            updates::download(&update, &folder.join(kind.file()), |_| {}).await.map_err(|error| error.to_string())?;
-            let about = serde_json::json!({"version": update.version, "sha256": update.sha256()});
-            std::fs::write(folder.join(ABOUT), about.to_string()).map_err(|error| error.to_string())
-        };
-        self.spawn(fetch, move |app, done| match done {
-            // Switched off meanwhile.
-            Ok(()) if !app.updates_itself() => forget_next(),
-            Ok(()) => {
-                app.tell(&format!("Kubecord {version} is downloaded. It goes on the next time Kubecord starts."), 6);
-                TOLD.set(Some(version.clone()));
-                FETCHED.set(Some(version));
-                tell_news();
-            }
-            // Again in a few hours.
-            Err(error) => tracing::warn!(%error, "could not fetch the update"),
-        });
-    }
-
-    /// Whether new versions are fetched and put on without being asked for.
-    fn updates_itself(&self) -> bool {
-        let prefs = self.capture.borrow();
-        prefs.check_updates && prefs.auto_update && kind().installs()
-    }
-
     /// What is new in the version that runs.
     fn show_release_notes(self: &Rc<Self>) {
         let dialog = adw::Dialog::new();
@@ -612,10 +515,7 @@ impl AppState {
                 let Some(update) = found else { return };
                 let installs = kind().installs();
                 there.set_title(&format!("Kubecord {} is {}", update.version, if installs { "Ready to Install" } else { "Available" }));
-                let fetched = FETCHED.with_borrow(|fetched| fetched.as_ref() == Some(&update.version));
-                there.set_subtitle(&if fetched {
-                    "Downloaded. It goes on the next time Kubecord starts, or now.".to_owned()
-                } else if installs {
+                there.set_subtitle(&if installs {
                     format!("{}. Shows what is new first.", crate::markdown::format_size(update.size))
                 } else {
                     "Shows what is new, and how to get it.".to_owned()
@@ -632,46 +532,13 @@ impl AppState {
             if kind() == Kind::Packaged {
                 "Looks on GitHub at the start and every few hours, and only tells you: this Kubecord is updated the way it was installed."
             } else {
-                "Looks on GitHub at the start and every few hours, and tells you what is new."
+                "Looks on GitHub at the start and every few hours, and tells you what is new. Nothing is installed until you say so."
             },
             |prefs| prefs.check_updates,
             |prefs, on| prefs.check_updates = on,
             "check_updates",
         );
         group.add(&check);
-        let itself = self.pref_switch(
-            "Update Automatically",
-            if kind().installs() {
-                "Downloads new versions by itself. They go on the next time Kubecord starts, never while you use it."
-            } else {
-                "Not here: this Kubecord is updated the way it was installed."
-            },
-            |prefs| prefs.auto_update,
-            |prefs, on| prefs.auto_update = on,
-            "auto_update",
-        );
-        itself.set_sensitive(kind().installs() && check.is_active());
-        group.add(&itself);
-        let of = itself.downgrade();
-        let app = Rc::downgrade(self);
-        let changed = move || {
-            let Some(app) = app.upgrade() else { return };
-            if !app.updates_itself() {
-                return forget_next();
-            }
-            // One that is known of already need not wait for the next look.
-            if let Some(update) = FOUND.with_borrow(Clone::clone) {
-                app.fetch_for_next_start(update);
-            }
-        };
-        let too = changed.clone();
-        check.connect_active_notify(move |check| {
-            if let Some(itself) = of.upgrade() {
-                itself.set_sensitive(kind().installs() && check.is_active());
-            }
-            too();
-        });
-        itself.connect_active_notify(move |_| changed());
         page.append(&group);
 
         let group = adw::PreferencesGroup::new();
@@ -870,32 +737,6 @@ mod tests {
         assert_eq!(kind("/home/a/target/release/kubecord", &[], false), Kind::Packaged);
         // Started from an AppImage of another program.
         assert_eq!(kind("/nix/store/abc-kubecord/bin/kubecord", &[], true), Kind::Packaged);
-    }
-
-    #[test]
-    fn a_waiting_version_is_put_on_once_and_only_if_it_is_whole_and_newer() {
-        let folder = std::env::temp_dir().join(format!("kubecord-next-{}", std::process::id()));
-        let wait = |version: &str, sha256: &str| {
-            std::fs::create_dir_all(&folder).unwrap();
-            std::fs::write(folder.join("file"), "kubecord").unwrap();
-            std::fs::write(folder.join(ABOUT), serde_json::json!({"version": version, "sha256": sha256}).to_string()).unwrap();
-        };
-        let right = "328ffae64825cd558d159f32b1e42e3c0aad6969a0ec8ba86e5d84658d85b44c";
-        assert_eq!(take_next(&folder, "file", "3.0.0"), None);
-        wait("3.0.1", right);
-        assert_eq!(take_next(&folder, "file", "3.0.0"), Some(folder.join("file")));
-        assert_eq!(std::fs::read_to_string(tried(&folder)).unwrap(), "3.0.1");
-        // The next start is an ordinary one, whatever came of it.
-        assert_eq!(take_next(&folder, "file", "3.0.0"), None);
-        for (version, sha256) in [("3.0.0", right), ("2.9.9", right), ("3.0.1", "ab"), ("new", right)] {
-            wait(version, sha256);
-            assert_eq!(take_next(&folder, "file", "3.0.0"), None, "{version} {sha256}");
-        }
-        wait("3.0.1", right);
-        std::fs::remove_file(folder.join("file")).unwrap();
-        assert_eq!(take_next(&folder, "file", "3.0.0"), None);
-        let _ = std::fs::remove_file(tried(&folder));
-        std::fs::remove_dir_all(folder).unwrap();
     }
 
     #[cfg(unix)]

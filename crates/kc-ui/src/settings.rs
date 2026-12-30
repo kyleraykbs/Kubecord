@@ -324,8 +324,6 @@ pub struct CapturePreferences {
     pub volume_boost_cap: u32,
     /// Look for newer versions (see [`crate::updates`]).
     pub check_updates: bool,
-    /// Fetch them too, and put them on at the next start.
-    pub auto_update: bool,
     /// Write the log file (see [`crate::logging`]).
     pub log_to_file: bool,
     /// Also log every media and voice event; far larger.
@@ -602,7 +600,6 @@ impl Default for CapturePreferences {
             log_detailed: false,
             log_diagnostics: false,
             check_updates: crate::updates::usually(),
-            auto_update: false,
             use_24_hour: false,
             unload_distant_messages: true,
             animate_gifs_unfocused: false,
