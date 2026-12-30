@@ -1952,7 +1952,7 @@ impl AppState {
                 );
                 self.open_home();
             }
-            "rail" | "rail-sorted" => {
+            "rail" | "rail-sorted" | "rail-drop" => {
                 // More servers, in folders: "Games" (red, closed, three
                 // servers), an unnamed open folder of two, and two loose.
                 let names = ["Rust", "Gaming Night", "Speedrun", "Minecraft", "Art Club", "NixOS", "Music"];
@@ -1982,6 +1982,17 @@ impl AppState {
                 self.with_session_mut(|session| {
                     session.open_folders.insert(8);
                 });
+                // Servers as a drag over them shows them (pictures).
+                if mode == "rail-drop" {
+                    let app = self.clone();
+                    glib::timeout_add_local_once(Duration::from_millis(1500), move || {
+                        let slots = crate::rail::descendants(app.window.upcast_ref()).into_iter().filter(|widget| widget.has_css_class("kc-rail-slot"));
+                        for (slot, class) in slots.zip(["kc-drop-above", "kc-drop-into", "kc-drop-below"]) {
+                            slot.add_css_class(class);
+                            slot.set_state_flags(gtk::StateFlags::DROP_ACTIVE, false);
+                        }
+                    });
+                }
                 if mode == "rail-sorted" {
                     // Sorting by use on, Music and the open folder pinned,
                     // Art Club drawn hovered (its pin showing).

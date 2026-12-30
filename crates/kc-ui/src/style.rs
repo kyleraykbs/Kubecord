@@ -238,7 +238,8 @@ toolbarview.kc-pane-chat > .top-bar .collapse-spacing headerbar.kc-chat-header,
    button's own outline. What is seen of it is its face. */
 button.kc-rail-button,
 button.kc-rail-button:hover,
-button.kc-rail-button:active {
+button.kc-rail-button:active,
+button.kc-rail-button:focus:focus-visible {
     border-radius: 0;
     background: none;
     box-shadow: none;
@@ -483,6 +484,10 @@ popover.kc-rail-card > contents {
 
 /* Drops in the rail: a line above or below the icon, or a ring round it
    for "make a folder" / "put in this folder". */
+/* The toolkit frames whatever a drag is over: ours says enough. */
+.kc-rail-slot:drop(active) {
+    box-shadow: none;
+}
 .kc-rail-slot.kc-drop-above {
     box-shadow: inset 0 3px 0 @accent_bg_color;
 }
@@ -499,7 +504,7 @@ popover.kc-rail-card > contents {
 .kc-rail-slot.kc-drop-into {
     background-color: transparent;
 }
-.kc-rail-slot.kc-drop-into .kc-rail-face {
+.kc-rail-slot.kc-drop-into .kc-rail-button > .kc-rail-face {
     box-shadow: 0 0 0 3px @accent_bg_color;
 }
 

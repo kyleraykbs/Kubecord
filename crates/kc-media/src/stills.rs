@@ -132,11 +132,12 @@ mod tests {
             return;
         }
         let path = std::env::temp_dir().join(format!("kc-stills-{}.avi", std::process::id()));
-        let make = gst::parse::launch(&format!(
-            "videotestsrc num-buffers=40 pattern=red ! video/x-raw,width=201,height=100,framerate=10/1 ! jpegenc ! avimux ! filesink location=\"{}\"",
-            path.display()
+        let make = gst::parse::launch(concat!(
+            "videotestsrc num-buffers=40 pattern=red ! video/x-raw,width=201,height=100,framerate=10/1 ! jpegenc ! avimux ! filesink name=file"
         ))
         .unwrap();
+        // Not in the line above: it would lose the backslashes of Windows.
+        make.downcast_ref::<gst::Pipeline>().unwrap().by_name("file").unwrap().set_property("location", &path);
         make.set_state(gst::State::Playing).unwrap();
         make.bus().unwrap().timed_pop_filtered(gst::ClockTime::NONE, &[gst::MessageType::Eos, gst::MessageType::Error]);
         make.set_state(gst::State::Null).unwrap();

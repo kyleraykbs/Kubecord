@@ -538,11 +538,11 @@ mod tests {
 
     #[test]
     fn markdown_is_formatted() {
-        let all = of_markdown("# Title\n\nSome **bold** and *it* `code` [here](https://a.b) [no](file.md).\n\n- one\n- two\n  1. in\n\n```rust\nfn f() {}\n```\n\n> said\n");
-        assert_eq!(words(&all), "Title\nSome bold and it code here no.\n•  one\n•  two\n1. in\nfn f() {}\nsaid\n");
+        let all = of_markdown("# Title\n\nSome **bold** and *slanted* `code` [here](https://a.b) [no](file.md).\n\n- one\n- two\n  1. in\n\n```rust\nfn f() {}\n```\n\n> said\n");
+        assert_eq!(words(&all), "Title\nSome bold and slanted code here no.\n•  one\n•  two\n1. in\nfn f() {}\nsaid\n");
         let look = |text: &str| &all.iter().find(|piece| piece.text.contains(text)).unwrap_or_else(|| panic!("no {text}")).look;
         assert_eq!(look("Title").heading, 1);
-        assert!(look("bold").bold && look("it").italic && look("code").mono);
+        assert!(look("bold").bold && look("slanted").italic && look("code").mono);
         assert_eq!(look("here").link.as_deref(), Some("https://a.b"));
         assert_eq!(look("no").link, None);
         assert!(look("one").bullet && look("one").depth == 1 && look("1. in").depth == 2);
