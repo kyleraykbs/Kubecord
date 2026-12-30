@@ -2828,6 +2828,8 @@ impl AppState {
                     std::process::exit(i32::from(faults > 0));
                 });
             }
+            // The search boxes over the DMs and friends (`find_demo.rs`).
+            "name-search" => self.name_search_check(&store),
             // `older-ahead`: a chat opened with its first page, then left
             // alone, then scrolled to its top by wheel. Older pages take
             // KUBECORD_AHEAD_MS (300) to come. Says when each is asked for

@@ -220,3 +220,9 @@ fn captions_of_gifs_are_cleared_from_settings() {
 fn one_page_is_loaded_ahead_of_scrolling() {
     demo("older-ahead", 60, &[]);
 }
+
+/// The search boxes over the DMs and on the Friends page.
+#[test]
+fn dms_and_friends_are_found_by_name() {
+    demo("name-search", 60, &[]);
+}

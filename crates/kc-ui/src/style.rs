@@ -1882,6 +1882,13 @@ button.kc-channel.kc-place:not(.kc-selected):hover {
 button.kc-channel.kc-place.kc-selected {
     background-color: alpha(@window_fg_color, 0.13);
 }
+/* The search box under them. */
+.kc-place-search {
+    margin-bottom: 3px;
+    border-radius: 10px;
+    min-height: 38px;
+    background-color: alpha(black, 0.16);
+}
 list.boxed-list-separate.kc-cards > row {
     margin-bottom: 5px;
     border-radius: 10px;

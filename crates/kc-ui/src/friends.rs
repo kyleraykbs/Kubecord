@@ -21,6 +21,8 @@ struct FriendRow {
     id: Snowflake,
     name: String,
     username: String,
+    /// The name they gave themselves (`name` may be one given to them).
+    global_name: String,
     avatar: String,
     status: String,
     summary: Option<String>,
@@ -38,6 +40,9 @@ struct Shown {
     removals: bool,
     count: gtk::Label,
     list: gtk::ListBox,
+    search: gtk::SearchEntry,
+    /// Stands in place of the list if nobody matches.
+    no_match: gtk::Label,
     /// How many have rows (more as it is scrolled), and how many there are.
     limit: usize,
     total: usize,
@@ -63,6 +68,11 @@ pub(crate) fn shown_friends() -> Vec<u64> {
 
 pub(crate) fn shown_rows() -> Vec<adw::ActionRow> {
     SHOWN.with_borrow(|shown| shown.iter().flat_map(|shown| &shown.rows).map(|(_, _, row)| row.clone()).collect())
+}
+
+/// The search box over the list.
+pub(crate) fn search() -> Option<gtk::SearchEntry> {
+    SHOWN.with_borrow(|shown| shown.as_ref().map(|shown| shown.search.clone()))
 }
 
 fn heading(tab: FriendsTab, count: usize) -> String {
@@ -123,6 +133,7 @@ impl AppState {
                             id: user.id,
                             name: state.display_name(None, user),
                             username: user.username.clone(),
+                            global_name: user.global_name.clone().unwrap_or_default(),
                             avatar: cdn::user_avatar(user.id, user.avatar.as_deref(), 80),
                             status: state.dot_status(user.id),
                             summary: state
@@ -143,7 +154,9 @@ impl AppState {
         if self.update_friends(tab, &rows) {
             return;
         }
-        SHOWN.take();
+        // What is searched for is searched for in each tab.
+        let account = self.model.borrow().active;
+        let query = SHOWN.take().filter(|shown| shown.account == account).map(|shown| shown.search.text());
         clear_box(&self.friends_box);
 
         // Tabs.
@@ -246,6 +259,37 @@ impl AppState {
             return;
         }
 
+        let (now, later) = (Rc::downgrade(self), Rc::downgrade(self));
+        let hint = match tab {
+            FriendsTab::Online | FriendsTab::All => "Search friends",
+            FriendsTab::Pending => "Search requests",
+            FriendsTab::Blocked => "Search blocked users",
+        };
+        let search = crate::find::search_box(
+            hint,
+            move || {
+                if let Some(app) = now.upgrade() {
+                    app.render_friends();
+                }
+            },
+            move || {
+                if let Some(app) = later.upgrade() {
+                    app.queue_friends();
+                }
+            },
+        );
+        let app = Rc::downgrade(self);
+        search.connect_activate(move |search| {
+            let first = SHOWN.with_borrow(|shown| shown.as_ref()?.rows.first().map(|(id, _, _)| *id));
+            if let (Some(app), Some(id)) = (app.upgrade(), first)
+                && !search.text().trim().is_empty()
+                && matches!(tab, FriendsTab::Online | FriendsTab::All)
+            {
+                app.open_dm_with(id);
+            }
+        });
+        top.append(&search);
+
         let count = label(&heading(tab, rows.len()), &["kc-category"]);
         count.set_margin_start(20);
         count.set_margin_bottom(6);
@@ -256,17 +300,28 @@ impl AppState {
         list.set_margin_end(16);
         list.set_margin_bottom(16);
         self.friends_box.append(&list);
+        let no_match = label("", &["dim-label"]);
+        no_match.set_margin_top(24);
+        no_match.set_wrap(true);
+        no_match.set_visible(false);
+        self.friends_box.append(&no_match);
         SHOWN.set(Some(Shown {
             tab,
             account: self.model.borrow().active,
             removals: self.capture.borrow().relationship_notifier,
             count,
             list,
+            search: search.clone(),
+            no_match,
             limit: crate::widgets::list_step(),
             total: 0,
             rows: Vec::new(),
         }));
-        self.update_friends(tab, &rows);
+        // Not before it is known to `SHOWN`: this draws the list too.
+        match query.filter(|query| !query.trim().is_empty()) {
+            Some(query) => search.set_text(&query),
+            None => _ = self.update_friends(tab, &rows),
+        }
     }
 
     /// Makes the list on screen show `rows`. False when it is not a list of
@@ -282,6 +337,15 @@ impl AppState {
             }) else {
                 return false;
             };
+            let query = shown.search.text();
+            let searching = !query.trim().is_empty();
+            let rows: Vec<&FriendRow> = rows
+                .iter()
+                .filter(|row| !searching || crate::find::matches(&query, &[&row.name, &row.username, &row.global_name]))
+                .collect();
+            shown.no_match.set_label(&format!("Nobody here matches “{}”", query.trim()));
+            shown.no_match.set_visible(rows.is_empty());
+            shown.list.set_visible(!rows.is_empty());
             shown.total = rows.len();
             shown.count.set_label(&heading(tab, rows.len()));
             let rows = &rows[..rows.len().min(shown.limit)];
@@ -317,7 +381,8 @@ impl AppState {
                     _ => {
                         made += 1;
                         let row = self.friend_row(friend);
-                        if old.is_none() {
+                        // What a search finds is there at once.
+                        if old.is_none() && !searching {
                             crate::motion::arrive(&row, "kc-arrive-row");
                         }
                         row
@@ -338,7 +403,7 @@ impl AppState {
                 });
             }
             let row = shown.rows.last().map(|(_, _, row)| row.clone().upcast());
-            crate::widgets::leave_room(&self.friends_box, row.as_ref(), shown.total - shown.rows.len());
+            crate::widgets::leave_room(&self.friends_box, row.as_ref(), shown.total.saturating_sub(shown.rows.len()));
             if shown.limit < shown.total {
                 crate::widgets::has_more_rows(&shown.list);
             }

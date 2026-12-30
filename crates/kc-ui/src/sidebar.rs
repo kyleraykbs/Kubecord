@@ -175,6 +175,10 @@ pub struct DmList {
     pinned_heading: Option<gtk::Widget>,
     heading: Option<gtk::Widget>,
     friends: Option<gtk::Button>,
+    /// The search box over them (one for good: what is typed stays, whatever
+    /// is built again around it), and what stands there if nothing matches.
+    pub(crate) search: Option<gtk::SearchEntry>,
+    pub(crate) no_match: Option<gtk::Label>,
     /// Each DM's row: a hash of what it shows, the row, its button.
     rows: std::collections::HashMap<Snowflake, (u64, gtk::Overlay, gtk::Button)>,
 }
@@ -337,7 +341,14 @@ impl AppState {
         // Only as many as were scrolled to; a list newly shown starts over.
         let limit = if batched { 0 } else { self.dm_rows.borrow().limit }.max(crate::widgets::list_step());
         let pins = self.dm_pins();
+        let search = self.dm_search();
+        if batched {
+            // Come from elsewhere: all of them.
+            search.set_text("");
+        }
+        let query = search.text().trim().to_owned();
         let mut total = 0;
+        let mut pinned_in_all = 0;
         let rows: Vec<DmRow> = self
             .with_session(|session| {
                 let own_call = session.voice.as_ref().map(|voice| voice.channel_id);
@@ -350,7 +361,17 @@ impl AppState {
                         // for a thousand it took a frame of its own, at every
                         // change of a status.
                         .filter(|channel| {
-                            if pins.contains(&channel.id) {
+                            let pinned = pins.contains(&channel.id);
+                            pinned_in_all += usize::from(pinned);
+                            if !query.is_empty() {
+                                let title = state.channel_title(channel);
+                                let mut names = vec![title.as_str()];
+                                names.extend(channel.recipients.iter().flatten().flat_map(crate::find::names_of));
+                                if !crate::find::matches(&query, &names) {
+                                    return false;
+                                }
+                            }
+                            if pinned {
                                 return true;
                             }
                             total += 1;
@@ -433,7 +454,7 @@ impl AppState {
             pending.hash(&mut hasher);
             self.message_request_counts().hash(&mut hasher);
             pins.hash(&mut hasher);
-            pinned.len().hash(&mut hasher);
+            pinned_in_all.hash(&mut hasher);
             let above = hasher.finish();
             for row in pinned.iter().chain(&rows) {
                 row.looks().hash(&mut hasher);
@@ -441,10 +462,12 @@ impl AppState {
             (above, hasher.finish())
         };
         let (above, fingerprint) = fingerprint;
+        let (none_pinned, none) = (pinned.is_empty(), pinned.is_empty() && rows.is_empty() && !query.is_empty());
         // Another DM opened: only the highlight moves. The list is long, and
         // building it again held the window at every click.
         if self.channels_fingerprint.get() == Some(fingerprint) {
             self.select_dm(selected);
+            self.note_matches(none_pinned, none);
             return;
         }
         // Otherwise only the rows that changed (one read, a status, one new)
@@ -452,11 +475,13 @@ impl AppState {
         if self.channels_fingerprint.get().is_some() && self.update_dm_rows(above, &mut pinned, &mut rows, selected) {
             self.channels_fingerprint.set(Some(fingerprint));
             self.select_dm(selected);
+            self.note_matches(none_pinned, none);
             self.leave_room_for_dms();
             return;
         }
         self.channels_fingerprint.set(Some(fingerprint));
-        let old = self.dm_rows.replace(DmList { above, limit, total, ..DmList::default() });
+        let typing = GtkWindowExt::focus(&self.window).filter(|focus| focus.is_ancestor(&search)).map(|_| search.position());
+        let old = self.dm_rows.replace(DmList { above, limit, total, search: Some(search.clone()), ..DmList::default() });
         crate::widgets::drop_later(old.rows.into_values().map(|(_, row, _)| row.upcast()).collect());
 
         self.guild_name_label.set_label("Direct Messages");
@@ -523,7 +548,18 @@ impl AppState {
             self.channel_box.append(&entry);
         }
 
-        if !pinned.is_empty() {
+        self.channel_box.append(&search);
+        if let Some(at) = typing {
+            search.grab_focus();
+            search.set_position(at);
+        }
+        let no_match = label("No DMs match", &["dim-label"]);
+        no_match.set_margin_top(18);
+        no_match.set_visible(false);
+        self.channel_box.append(&no_match);
+        self.dm_rows.borrow_mut().no_match = Some(no_match);
+
+        if pinned_in_all > 0 {
             let heading = label("PINNED", &["kc-category"]);
             heading.set_margin_start(6);
             heading.set_margin_top(12);
@@ -562,7 +598,66 @@ impl AppState {
             crate::motion::arrive(&item, "kc-arrive-row");
             self.channel_box.append(&item);
         }
+        self.note_matches(none_pinned, none);
         self.leave_room_for_dms();
+    }
+
+    /// The search box over the DMs.
+    pub(crate) fn dm_search(self: &Rc<Self>) -> gtk::SearchEntry {
+        if let Some(search) = self.dm_rows.borrow().search.clone() {
+            return search;
+        }
+        let (now, later) = (Rc::downgrade(self), Rc::downgrade(self));
+        let search = crate::find::search_box(
+            "Search DMs",
+            move || {
+                if let Some(app) = now.upgrade() {
+                    app.render_channels();
+                }
+            },
+            move || {
+                if let Some(app) = later.upgrade() {
+                    app.queue_sidebar();
+                }
+            },
+        );
+        search.add_css_class("kc-place-search");
+        let app = Rc::downgrade(self);
+        search.connect_activate(move |search| {
+            let Some(app) = app.upgrade().filter(|_| !search.text().trim().is_empty()) else { return };
+            let first = app.dms_in_order().first().copied();
+            let channel = first.and_then(|id| app.with_session(|session| session.store.read(|state| state.channels.get(&id).cloned()))?);
+            if let Some(channel) = channel {
+                app.open_channel(channel);
+            }
+        });
+        self.dm_rows.borrow_mut().search = Some(search.clone());
+        search
+    }
+
+    /// Empties the search boxes over the DMs and on the Friends page.
+    fn end_searches(&self) {
+        let search = self.dm_rows.borrow().search.clone();
+        for search in search.into_iter().chain(crate::friends::search()) {
+            if !search.text().is_empty() {
+                search.set_text("");
+            }
+        }
+    }
+
+    /// Shows the heading of the pinned if there are any to show, and that
+    /// none of the DMs match if so.
+    fn note_matches(&self, none_pinned: bool, none: bool) {
+        let list = self.dm_rows.borrow();
+        if let Some(heading) = &list.pinned_heading {
+            heading.set_visible(!none_pinned);
+        }
+        if let Some(heading) = &list.heading {
+            heading.set_visible(!none);
+        }
+        if let Some(no_match) = &list.no_match {
+            no_match.set_visible(none);
+        }
     }
 
     /// The DM list is as high from the start as with all its rows.
@@ -718,6 +813,7 @@ impl AppState {
         selected: Option<Snowflake>,
     ) -> bool {
         let shown = self.channel_box.clone().upcast::<gtk::Widget>();
+        let searching = !self.dm_search().text().trim().is_empty();
         let (pinned_heading, heading) = {
             let list = self.dm_rows.borrow();
             let Some(heading) = list.heading.clone().filter(|heading| heading.parent().as_ref() == Some(&shown)) else {
@@ -752,7 +848,8 @@ impl AppState {
                     old => {
                         let item = self.dm_row(row, selected);
                         self.channel_box.insert_child_after(&item, before.as_ref());
-                        if old.is_none() {
+                        // What a search finds is there at once.
+                        if old.is_none() && !searching {
                             crate::motion::arrive(&item, "kc-arrive-row");
                         }
                         if let Some((_, old)) = old {
@@ -1708,6 +1805,10 @@ impl AppState {
     }
 
     pub(crate) fn open_channel(self: &Rc<Self>, channel: Channel) {
+        if channel.guild_id.is_none() {
+            // Found: the lists are whole again.
+            self.end_searches();
+        }
         let Some((active, http, _)) = self.active() else {
             return;
         };

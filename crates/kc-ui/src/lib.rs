@@ -22,6 +22,8 @@ mod chat_select;
 mod code;
 mod idle;
 mod file_picker;
+mod find;
+mod find_demo;
 mod forward;
 mod inbox;
 mod message_requests;

@@ -2474,3 +2474,9 @@ time tries again, or measures how long it really took.
   captions (your own words and searches stay).
 - `history_spinner` is at the top over messages (below the "new" bar), in the
   middle only of an empty chat (`sync_history_spinner`).
+
+## Search over DMs and friends (2026-12-29)
+
+- `find.rs` has the matching and the box, `find_demo.rs` the check (demo `name-search`). They only sift what is loaded; nothing is asked of Discord.
+- The DM box lives in `DmList::search` for good and is put back when the list is built again whole (with the focus and the cursor), so typing survives any event. Opening a private chat empties both boxes (`end_searches`).
+- After the Windows library list changes, CMake caches in the Windows target folder name the old tools: delete `x86_64-pc-windows-gnullvm/release/build/*/out/build` where there is a `CMakeCache.txt`.
