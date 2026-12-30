@@ -1240,11 +1240,15 @@ impl AppState {
                 seen.faults.push(fault);
             }
             // And the older pages right under the spacer that takes up the
-            // room a short conversation leaves.
-            if let Some(spacer) = self.messages_column.first_child()
+            // room a short conversation leaves, or under what says that the
+            // channel starts here.
+            let start = Some(self.channel_start.root.clone().upcast::<gtk::Widget>()).filter(|start| start.is_visible());
+            if let Some(spacer) = start.or_else(|| self.messages_column.first_child())
                 && let Some(spacer) = spacer.compute_bounds(&self.messages_column)
             {
                 let gap = f64::from(history.y()) - f64::from(spacer.y() + spacer.height());
+                // The start's margin below it is not in its bounds.
+                let gap = gap - if self.channel_start.root.is_visible() { f64::from(self.channel_start.root.margin_bottom()).max(8.0) } else { 0.0 };
                 if gap.abs() > TOLERANCE {
                     let fault = format!("frame {}: {gap:.1} px above the older pages", seen.frames);
                     seen.faults.push(fault);
