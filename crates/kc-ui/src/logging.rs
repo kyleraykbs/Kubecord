@@ -69,6 +69,46 @@ pub(crate) fn copy_to_share() -> std::io::Result<PathBuf> {
     Ok(copy)
 }
 
+/// A run whose log can be copied.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Run {
+    This,
+    Last,
+}
+
+/// The most of a log that is copied as text: more would hold up whatever it
+/// is pasted into.
+const MAX_TEXT: usize = 1024 * 1024;
+
+/// The log of a run as text, and whether only its newest part is.
+pub(crate) fn text_of(run: Run) -> std::io::Result<(String, bool)> {
+    let log = path().ok_or_else(|| std::io::Error::from(std::io::ErrorKind::NotFound))?;
+    text_in(&log, run)
+}
+
+fn text_in(log: &Path, run: Run) -> std::io::Result<(String, bool)> {
+    let mut bytes = Vec::new();
+    match run {
+        Run::This => {
+            bytes.extend(std::fs::read(earlier_part(log)).unwrap_or_default());
+            bytes.extend(std::fs::read(log)?);
+        }
+        Run::Last => bytes.extend(std::fs::read(log.with_file_name("kubecord.log.1"))?),
+    }
+    if bytes.is_empty() {
+        return Err(std::io::Error::new(std::io::ErrorKind::NotFound, "nothing was written"));
+    }
+    let cut = bytes.len() > MAX_TEXT;
+    if cut {
+        let from = bytes.len() - MAX_TEXT;
+        // From the start of a line on.
+        let line = bytes[from..].iter().position(|byte| *byte == b'\n').map_or(from, |at| from + at + 1);
+        bytes.drain(..line);
+    }
+    // A zero would end the text for whoever pastes it.
+    Ok((String::from_utf8_lossy(&bytes).replace('\0', ""), cut))
+}
+
 /// Bytes written to the log file since launch.
 pub fn written() -> u64 {
     WRITTEN.load(Ordering::Relaxed)
@@ -317,6 +357,26 @@ pub fn init() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_log_of_each_run_is_copied_as_text() {
+        let folder = std::env::temp_dir().join(format!("kc-log-text-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let log = folder.join("kubecord.log");
+        assert!(text_in(&log, Run::Last).is_err());
+        std::fs::write(&log, "now\n").unwrap();
+        std::fs::write(folder.join("kubecord.log.1"), "before\n").unwrap();
+        assert_eq!(text_in(&log, Run::This).unwrap(), ("now\n".to_owned(), false));
+        assert_eq!(text_in(&log, Run::Last).unwrap(), ("before\n".to_owned(), false));
+        // A long run's first half comes first.
+        std::fs::write(folder.join("kubecord.log.0"), "earlier\n").unwrap();
+        assert_eq!(text_in(&log, Run::This).unwrap().0, "earlier\nnow\n");
+        // Of a very long one, the newest, in whole lines.
+        std::fs::write(&log, "a line of a log\n".repeat(100_000)).unwrap();
+        let (text, cut) = text_in(&log, Run::This).unwrap();
+        assert!(cut && text.len() <= MAX_TEXT && text.starts_with("a line") && text.ends_with("log\n"));
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
 
     #[test]
     fn a_full_log_keeps_its_newest_lines() {

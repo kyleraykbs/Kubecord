@@ -130,6 +130,41 @@ pub(crate) fn separator() -> gtk::Separator {
     line
 }
 
+/// Writes down whether a menu that was asked for is really there: on one
+/// desktop it did not come for some people, with nothing in the log.
+fn note_menu(menu: Option<&gtk::Popover>) {
+    let Some(menu) = menu else {
+        tracing::info!("a right click on someone made no menu");
+        return;
+    };
+    let asked = std::time::Instant::now();
+    menu.connect_closed(move |_| tracing::info!(after_ms = asked.elapsed().as_millis() as u64, "the menu of someone closed"));
+    let weak = menu.downgrade();
+    glib::timeout_add_local_once(std::time::Duration::from_millis(250), move || {
+        let menu = weak.upgrade();
+        let shown = menu.as_ref().is_some_and(|menu| menu.is_mapped());
+        let size = menu.map(|menu| (menu.width(), menu.height()));
+        tracing::info!(shown, ?size, "a right click on someone");
+    });
+}
+
+/// Writes down what a right click in `window` landed on, by kind only.
+pub(crate) fn note_right_clicks(window: &impl IsA<gtk::Widget>) {
+    let press = gtk::GestureClick::new();
+    press.set_button(gdk::BUTTON_SECONDARY);
+    press.set_propagation_phase(gtk::PropagationPhase::Capture);
+    press.connect_pressed(|press, _, x, y| {
+        let mut at = press.widget().and_then(|window| window.pick(x, y, gtk::PickFlags::DEFAULT));
+        let mut path = Vec::new();
+        while let Some(widget) = at.take_if(|_| path.len() < 6) {
+            path.push(format!("{}.{}", widget.type_().name(), widget.css_classes().join(".")));
+            at = widget.parent();
+        }
+        tracing::info!(on = path.join(" < "), "a right click");
+    });
+    window.add_controller(press);
+}
+
 impl AppState {
     /// Parents a popover to the window and points it at `(x, y)` given in
     /// `anchor`'s coordinates. The window outlives any sidebar or list
@@ -219,10 +254,10 @@ impl AppState {
         let anchor = widget.clone().upcast::<gtk::Widget>().downgrade();
         gesture.connect_pressed(move |gesture, _, x, y| {
             gesture.set_state(gtk::EventSequenceState::Claimed);
-            if let Some(anchor) = anchor.upgrade() {
-                app.show_user_menu_at(user_id, &anchor, x, y, guild, location, dm);
-            }
+            let menu = anchor.upgrade().and_then(|anchor| app.show_user_menu_at(user_id, &anchor, x, y, guild, location, dm));
+            note_menu(menu.as_ref());
         });
+        gesture.connect_cancel(|_, _| tracing::info!("the right click on someone was taken away"));
         widget.add_controller(gesture);
     }
 

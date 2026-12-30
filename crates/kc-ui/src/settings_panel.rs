@@ -2309,9 +2309,9 @@ impl AppState {
             });
             size.add_suffix(&copy);
         }
-        let copy = gtk::Button::with_label("Copy File");
+        let copy = gtk::Button::with_label("Copy Both as File");
         copy.set_valign(gtk::Align::Center);
-        copy.set_tooltip_text(Some("Copies the log as a file, to paste into a chat"));
+        copy.set_tooltip_text(Some("Copies this run's log and the last one's as one file, to paste into a chat"));
         let app = self.clone();
         copy.connect_clicked(move |_| {
             let copied =
@@ -2323,8 +2323,40 @@ impl AppState {
         });
         size.add_suffix(&copy);
         group.add(&size);
+        for (title, subtitle, run) in [
+            ("Copy This Run's Log", "What was written since Kubecord started, as text", crate::logging::Run::This),
+            ("Copy Last Run's Log", "The run before this one, as after a crash or a restart", crate::logging::Run::Last),
+        ] {
+            let row = adw::ActionRow::builder().title(title).subtitle(subtitle).build();
+            let copy = gtk::Button::with_label("Copy");
+            copy.set_valign(gtk::Align::Center);
+            let app = self.clone();
+            copy.connect_clicked(move |_| app.copy_log(run));
+            row.add_suffix(&copy);
+            row.set_activatable_widget(Some(&copy));
+            group.add(&row);
+        }
         page.append(&group);
         page
+    }
+
+    /// Puts the log of `run` on the clipboard.
+    fn copy_log(self: &Rc<Self>, run: crate::logging::Run) {
+        let app = self.clone();
+        glib::spawn_future_local(async move {
+            let read = gtk::gio::spawn_blocking(move || crate::logging::text_of(run)).await;
+            let whose = if run == crate::logging::Run::This { "This run's" } else { "The last run's" };
+            match read {
+                Ok(Ok((text, cut))) => {
+                    app.window.clipboard().set_text(&text);
+                    let part = if cut { " Only its newest 1 MB: \"Copy Both as File\" has all of it." } else { "" };
+                    app.tell(&format!("{whose} log is copied.{part}"), 5);
+                }
+                Ok(Err(error)) if error.kind() == std::io::ErrorKind::NotFound => app.tell(&format!("{whose} log is empty or was not kept."), 5),
+                Ok(Err(error)) => app.tell(&format!("Could not copy the log: {error}"), 5),
+                Err(_) => app.tell("Could not copy the log.", 5),
+            }
+        });
     }
 
     fn account_page(self: &Rc<Self>, dialog: &adw::Dialog) -> gtk::Box {

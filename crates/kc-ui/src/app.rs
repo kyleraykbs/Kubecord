@@ -159,6 +159,7 @@ pub fn run() -> glib::ExitCode {
             ui_tx_for_ui.clone(),
         );
         crate::stalls::watch_windows(&state.window);
+        crate::menu::note_right_clicks(&state.window);
         state.connect_signals();
         state.install_server_sort();
         // GTK is up now: the Animations setting can take effect.
