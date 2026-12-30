@@ -38,6 +38,7 @@ import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyItemScope
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
@@ -51,6 +52,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
@@ -362,6 +364,20 @@ private fun ListTitle(model: AppModel, text: String, click: (() -> Unit)? = null
     }
 }
 
+/** A list keeps the row it shows first in its place, so that what comes above
+ * it is out of sight. One that is at its top stays there instead, whatever
+ * is [first] now; one scrolled down is left alone. */
+@Composable
+private fun StayAtTop(list: LazyListState, first: String) {
+    val before = remember { arrayOf(first) }
+    // Before the rows are laid out, so that it never shows the other place.
+    SideEffect {
+        if (first == before[0]) return@SideEffect
+        before[0] = first
+        if (list.firstVisibleItemIndex == 0) list.requestScrollToItem(0)
+    }
+}
+
 @Composable
 private fun DmList(model: AppModel) {
     Column {
@@ -376,6 +392,7 @@ private fun DmList(model: AppModel) {
         }
         if (model.dms.isEmpty()) return@Column Waiting(model, "No conversations yet")
         val list = rememberLazyListState()
+        StayAtTop(list, model.dms.first().id)
         val pinned = { id: String -> model.dms.any { it.id == id && it.pinned } }
         val (dragging, drag) = rememberDragging(
             list, pinned, takes = { _, on -> pinned(on) },

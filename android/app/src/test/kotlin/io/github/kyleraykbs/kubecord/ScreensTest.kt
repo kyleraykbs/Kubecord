@@ -17,6 +17,10 @@ import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasScrollToIndexAction
+import androidx.compose.ui.test.hasAnyDescendant
+import androidx.compose.ui.test.performScrollToIndex
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.longClick
@@ -58,6 +62,7 @@ class ScreensTest {
     private var call = "null"
     private var chat = CHAT
     private var sent = "true"
+    private var dms = DMS
     private var login = """{"busy": false}"""
 
     private fun model() = AppModel(TokenStore(RuntimeEnvironment.getApplication()), bridge = { request ->
@@ -68,7 +73,7 @@ class ScreensTest {
             "login" -> login
             "servers" -> SERVERS
             "channels" -> CHANNELS
-            "dms" -> DMS
+            "dms" -> dms
             "chat" -> chat
             "typingLine" -> "\"Ann is typing…\""
             "send" -> sent
@@ -111,6 +116,37 @@ class ScreensTest {
     }
 
     private fun asked(what: String) = asked.filter { it.getString("do") == what }
+
+    @Test
+    fun aDmThatComesToTheTopIsSeenThere() {
+        fun rows(vararg ids: Int) = ids.joinToString(",", "[", "]") { """{"id": "$it", "name": "Friend $it"}""" }
+        val all = (100..139).toList().toIntArray()
+        dms = rows(*all)
+        val model = model()
+        show(model)
+        compose.runOnIdle { model.showDms() }
+        compose.waitUntilAtLeastOneExists(hasText("Friend 100"))
+        fun now(vararg ids: Int) {
+            dms = rows(*ids)
+            model.onEvent("""{"type": "changed", "what": ["dms"]}""")
+            compose.waitUntil(20000) {
+                compose.waitForIdle()
+                model.dms.first().id == "${ids[0]}"
+            }
+            compose.waitForIdle()
+        }
+        // One from far below, then one that is new.
+        now(130, *all.filter { it != 130 }.toIntArray())
+        compose.onNodeWithText("Friend 130").assertIsDisplayed()
+        now(99, 130, *all.filter { it != 130 }.toIntArray())
+        compose.onNodeWithText("Friend 99").assertIsDisplayed()
+        // Not while looking further down.
+        compose.onNode(hasScrollToIndexAction() and hasAnyDescendant(hasText("Friend 99"))).performScrollToIndex(20)
+        compose.onNodeWithText("Friend 118").assertIsDisplayed()
+        now(98, 99, 130, *all.filter { it != 130 }.toIntArray())
+        compose.onNodeWithText("Friend 118").assertIsDisplayed()
+        compose.onNodeWithText("Friend 98").assertDoesNotExist()
+    }
 
     @Test
     fun messagesThatDidNotLoad() {
