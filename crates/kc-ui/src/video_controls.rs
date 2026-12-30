@@ -348,6 +348,7 @@ fn build(player: &Player) -> Parts {
     corner.set_valign(gtk::Align::Start);
     corner.set_margin_top(6);
     corner.set_margin_end(6);
+    corner.add_css_class("kc-video-corner");
 
     let overlay = gtk::Overlay::new();
     overlay.set_child(Some(&picture));

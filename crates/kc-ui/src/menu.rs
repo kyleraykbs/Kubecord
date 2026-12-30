@@ -115,6 +115,9 @@ pub(crate) fn menu_item(text: &str, danger: bool) -> gtk::Button {
     text_label.set_xalign(0.0);
     text_label.set_halign(gtk::Align::Start);
     text_label.set_hexpand(true);
+    // A person's name may be in it, and then it decides how wide the menu is.
+    // Rather a letter short than no menu: see `fit_menu`.
+    text_label.set_ellipsize(gtk::pango::EllipsizeMode::End);
     row.append(&text_label);
     button.set_child(Some(&row));
     if danger {
@@ -128,6 +131,34 @@ pub(crate) fn separator() -> gtk::Separator {
     let line = gtk::Separator::new(gtk::Orientation::Horizontal);
     line.add_css_class("kc-menu-sep");
     line
+}
+
+/// Makes a menu for a right click at `at` in `window` fit there. It goes below
+/// the pointer, or above it where there is no room; a long one may have room
+/// for neither, and starts further up then. One longer than the window
+/// scrolls: GTK closes a menu at once, before it is seen, when it gets less room
+/// than it needs.
+fn fit_menu(popover: &gtk::Popover, at: (i32, i32), window: &glib::WeakRef<gtk::Widget>) {
+    let Some(child) = popover.child() else { return };
+    if !child.is::<gtk::ScrolledWindow>() {
+        popover.set_child(None::<&gtk::Widget>);
+        let scroller = gtk::ScrolledWindow::new();
+        scroller.set_hscrollbar_policy(gtk::PolicyType::Never);
+        scroller.set_propagate_natural_width(true);
+        scroller.set_propagate_natural_height(true);
+        scroller.set_child(Some(&child));
+        // Comes back here, with the scroller.
+        popover.set_child(Some(&scroller));
+        return;
+    }
+    let (x, mut y) = at;
+    // (Itself it has no size before it is shown, what is in it does.)
+    let tall = popover.first_child().map_or(0, |inside| inside.measure(gtk::Orientation::Vertical, -1).1);
+    let room = window.upgrade().map_or(0, |window| window.height());
+    if y + tall > room && tall > y {
+        y = (room - tall).max(0);
+    }
+    popover.set_pointing_to(Some(&gdk::Rectangle::new(x, y, 1, 1)));
 }
 
 /// Writes down whether a menu that was asked for is really there: on one
@@ -193,16 +224,10 @@ impl AppState {
         popover.set_has_arrow(false);
         popover.set_halign(gtk::Align::Start);
         popover.set_valign(gtk::Align::Start);
-        // It goes below the pointer, or above it where there is no room. A
-        // long one may have room for neither: it starts further up then.
-        // (Itself it has no size before it is shown, what is in it does.)
-        let inside = popover.first_child();
-        let tall = inside.map_or(0, |inside| inside.measure(gtk::Orientation::Vertical, -1).1);
-        let (room, mut py) = (parent.height(), py as i32);
-        if py + tall > room && tall > py {
-            py = (room - tall).max(0);
-        }
-        popover.set_pointing_to(Some(&gdk::Rectangle::new(px as i32, py, 1, 1)));
+        // Placed anew once it is filled: most are filled after this.
+        let (at, room) = ((px as i32, py as i32), parent.downgrade());
+        fit_menu(popover, at, &room);
+        popover.connect_child_notify(move |popover| fit_menu(popover, at, &room));
         popover.connect_closed(|popover| popover.unparent());
     }
 

@@ -36,6 +36,14 @@
 //!   `rail-sorted`: the same, sorted by use with two items pinned.
 //! - `stream-viewers`: you and Ada live, with people watching each stream
 //!   (their faces on the stream tiles), and the rail's voice badge.
+//! - `embed-corner`: a GIF of yours; prints whether its star and the cross
+//!   that removes it are apart.
+//! - `menu-names`: the menu of someone with one name after another, which is
+//!   in it; prints whether each stayed.
+//! - `long-menus`: a person's menu asked for from the top of the window to its
+//!   bottom; prints whether each stayed. `long-menus-call`: someone in your
+//!   call. `long-menus-hand`: every right click is on that person. Needs a desktop that gives menus only
+//!   the room there is (sway), in a window lower than the menu.
 //! - `call-menus`: opens each menu of the call bar and times it.
 //! - `share-menu`, `share-settings`: sharing a screen, with the share
 //!   button's menu, or all the stream's settings, open.
@@ -3562,6 +3570,128 @@ impl AppState {
                 }
             }
             "narrow" => self.demo_narrow(&store, GENERAL, DM),
+            "embed-corner" => {
+                // A GIF of yours: its star and the cross that removes it.
+                let link = "https://tenor.com/view/cat-1";
+                let mut posted = message(id_at(1_000, 61), ME, link);
+                posted["embeds"] = json!([{"type": "gifv", "url": link, "provider": {"name": "Tenor"},
+                    "thumbnail": {"url": "https://media.tenor.com/a/cat.png", "width": 320, "height": 240},
+                    "video": {"url": "https://media.tenor.com/a/cat.mp4", "width": 320, "height": 240}}]);
+                store.apply("MESSAGE_CREATE", &posted);
+                if let Some(general) = channel(GENERAL) {
+                    self.open_channel(general);
+                }
+                let app = self.clone();
+                glib::timeout_add_local_once(Duration::from_millis(2500), move || {
+                    let of = |class: &str| {
+                        descendants::<gtk::Button>(app.window.upcast_ref())
+                            .into_iter()
+                            .filter(|button| button.has_css_class(class) && button.is_mapped())
+                            .find_map(|button| button.compute_bounds(&app.window))
+                    };
+                    let (star, cross) = (of("kc-gif-star"), of("kc-embed-remove"));
+                    let apart = star.zip(cross).is_some_and(|(star, cross)| star.intersection(&cross).is_none());
+                    eprintln!("embed-corner: {} star {star:?} cross {cross:?}", if apart { "PASS" } else { "FAIL" });
+                    app.window.close();
+                });
+            }
+            "menu-names" => {
+                if let Some(general) = channel(GENERAL) {
+                    self.open_channel(general);
+                }
+                let app = self.clone();
+                let store = store.clone();
+                glib::spawn_future_local(async move {
+                    glib::timeout_future(Duration::from_millis(2500)).await;
+                    let anchor = app.window.clone().upcast::<gtk::Widget>();
+                    let (mut shown, mut gone) = (0, 0);
+                    store.write(|state| {
+                        if let Some(guild) = state.guilds.get_mut(&Snowflake::new(GUILD)) {
+                            guild.owner_id = Some(Snowflake::new(ME));
+                        }
+                    });
+                    let long = "Lambda Ignition and somebody with a very long name";
+                    let names = ["Kube", "MusOak", "Lambda Ignition", "lambda ignition", "LambdaIgnition"].map(str::to_owned);
+                    let names = names.into_iter().chain((10..long.len()).map(|end| long[..end].trim().to_owned()));
+                    for name in names {
+                        store.apply(
+                            "GUILD_MEMBER_UPDATE",
+                            &json!({"guild_id": GUILD.to_string(), "nick": name, "roles": [], "joined_at": "2020-01-01T00:00:00Z",
+                                    "user": {"id": ADA.to_string(), "username": "ada", "global_name": "Ada", "discriminator": "0"}}),
+                        );
+                        let Some(menu) = app.show_user_menu(Snowflake::new(ADA), &anchor, 420.0, 120.0) else { continue };
+                        glib::timeout_future(Duration::from_millis(150)).await;
+                        let there = menu.is_mapped();
+                        if there { shown += 1 } else { gone += 1 }
+                        let named = descendants::<gtk::Label>(menu.upcast_ref()).iter().any(|label| label.text().contains(&name));
+                        eprintln!("menu-names: there={there} named={named} {}×{} {name}", menu.width(), menu.height());
+                        menu.popdown();
+                        glib::timeout_future(Duration::from_millis(60)).await;
+                    }
+                    eprintln!("menu-names: {} ({shown} shown, {gone} gone)", if gone == 0 { "PASS" } else { "FAIL" });
+                    app.window.close();
+                });
+            }
+            "long-menus" | "long-menus-call" | "long-menus-hand" => {
+                if mode != "long-menus" {
+                    // In a call with Ada, who shows a stream you watch: her
+                    // menu has sliders then.
+                    for (user, stream) in [(ADA, true), (ME, false)] {
+                        store.apply(
+                            "VOICE_STATE_UPDATE",
+                            &json!({"user_id": user.to_string(), "channel_id": LOUNGE.to_string(),
+                                    "guild_id": GUILD.to_string(), "session_id": "x", "self_stream": stream}),
+                        );
+                    }
+                    self.with_session_mut(|session| {
+                        session.voice = Some(VoiceUiState {
+                            guild_id: Some(Snowflake::new(GUILD)),
+                            channel_id: Snowflake::new(LOUNGE),
+                            muted: false,
+                            deafened: false,
+                            camera: false,
+                            streaming: false,
+                            watching: Some(Snowflake::new(ADA)),
+                            since: std::time::Instant::now(),
+                        });
+                    });
+                }
+                if mode == "long-menus-hand" {
+                    // Your own server: everything there is to do with her.
+                    store.write(|state| {
+                        if let Some(guild) = state.guilds.get_mut(&Snowflake::new(GUILD)) {
+                            guild.owner_id = Some(Snowflake::new(ME));
+                        }
+                    });
+                    if let Some(general) = channel(GENERAL) {
+                        self.open_channel(general);
+                    }
+                    // For a pointer that really clicks: anywhere is Ada.
+                    self.attach_user_menu(&self.window, Snowflake::new(ADA));
+                    return;
+                }
+                let app = self.clone();
+                glib::spawn_future_local(async move {
+                    glib::timeout_future(Duration::from_millis(1500)).await;
+                    let anchor = app.window.clone().upcast::<gtk::Widget>();
+                    let room = app.window.height();
+                    let mut fine = true;
+                    for part in [0, 25, 50, 75, 98] {
+                        let y = room * part / 100;
+                        let Some(menu) = app.show_user_menu(Snowflake::new(ADA), &anchor, 420.0, f64::from(y)) else { continue };
+                        glib::timeout_future(Duration::from_millis(500)).await;
+                        let there = menu.is_mapped();
+                        fine &= there;
+                        let (least, best) = (menu.preferred_size().0, menu.preferred_size().1);
+                        eprintln!("long-menus: at least {}×{}, best {}×{}", least.width(), least.height(), best.width(), best.height());
+                        eprintln!("long-menus: click at {y} of {room}: there={there}, {} tall", menu.height());
+                        menu.popdown();
+                        glib::timeout_future(Duration::from_millis(200)).await;
+                    }
+                    eprintln!("long-menus: {}", if fine { "PASS" } else { "FAIL" });
+                    app.window.close();
+                });
+            }
             "menu-holds" => {
                 self.open_channel(general.clone());
                 self.demo_menu_holds(Snowflake::new(GENERAL));

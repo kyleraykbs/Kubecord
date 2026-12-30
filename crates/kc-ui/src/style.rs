@@ -1178,6 +1178,13 @@ textview.kc-text-file.kc-text-source {
     opacity: 1;
 }
 
+/* What else is in that corner goes beside the cross, not under it: the
+   favourite star, and a playing video's buttons. */
+.kc-embed-removable button.kc-gif-star,
+.kc-embed-removable .kc-video-corner {
+    margin-right: 32px;
+}
+
 .kc-sound {
     padding: 6px 10px;
     border-radius: 8px;
