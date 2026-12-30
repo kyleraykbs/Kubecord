@@ -206,7 +206,11 @@ class NitroTest : ChatBench() {
                 }
             }
         }
-        compose.waitUntil(5000) { model.nitro.fonts.isNotEmpty() }
+        compose.waitUntil(10_000) {
+            // The names ask for their fonts once they are drawn.
+            compose.waitForIdle()
+            model.nitro.fonts.isNotEmpty()
+        }
         picture("nitro-names")
     }
 
