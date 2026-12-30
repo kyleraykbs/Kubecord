@@ -2214,7 +2214,9 @@ impl Profile {
         cover.set_valign(gtk::Align::Center);
         cover.set_overflow(gtk::Overflow::Hidden);
         cover.add_css_class("kc-recent-picture");
-        cover.set_tooltip_text(Some(name));
+        cover.update_property(&[gtk::accessible::Property::Label(name)]);
+        show_about(&cover, info.cloned());
+        let whole = info.is_some_and(|info| info.cover.is_none());
         let icon = || info.and_then(|info| Some(cdn::app_icon(info.id, info.icon.as_deref()?, 128)));
         if let Some(address) = info.and_then(|info| info.cover.clone()).or_else(icon) {
             let cover = cover.downgrade();
@@ -2223,6 +2225,13 @@ impl Profile {
                     let picture = gtk::Picture::for_paintable(texture);
                     picture.set_content_fit(gtk::ContentFit::Cover);
                     picture.set_can_shrink(true);
+                    if whole {
+                        // Only an icon: whole and in the middle, not blown up.
+                        let size = (width * 2 / 3).min(64);
+                        picture.set_size_request(size, size);
+                        picture.set_halign(gtk::Align::Center);
+                        picture.set_valign(gtk::Align::Center);
+                    }
                     cover.add_overlay(&picture);
                     if let Some(label) = cover.child() {
                         label.set_opacity(0.0);
@@ -2445,7 +2454,9 @@ pub(crate) fn made_up_board() -> Value {
     GAMES.with_borrow_mut(|games| {
         for (id, name) in (1..).zip(names) {
             let id = Snowflake::new(id);
-            games.insert(id, GameInfo { id, name: name.to_owned(), cover: None, icon: None });
+            games.insert(id, GameInfo { id, name: name.to_owned(), made: Some("Somebody Games · 2016".to_owned()),
+                about: Some("You have inherited your grandfather's old farm plot. Armed with hand-me-down tools and a few coins, you set out to begin your new life. Can you learn to live off the land and turn these overgrown fields into a thriving home?".to_owned()),
+                themes: vec!["Action".to_owned(), "Sandbox".to_owned()], ..GameInfo::default() });
         }
     });
     let game = |id: u64, comment: Option<&str>, tags: &[&str]| serde_json::json!({"game_id": id.to_string(), "comment": comment, "tags": tags});
@@ -2475,6 +2486,71 @@ pub(crate) fn made_up_outbox() -> Value {
             "media_assets_large_text": "Season 1, Episode 9"}},
         {"id": "1", "content_type": 3, "traits": [{"type": 2, "duration_seconds": 142000}], "extra": {"game_name": "Deadlock", "application_id": "1"}}
     ]})
+}
+
+/// The game's name and what is known of it, in a card over its cover for as
+/// long as the pointer is on it. It comes at once, unlike a tooltip.
+fn show_about(cover: &gtk::Overlay, info: Option<GameInfo>) {
+    let open: Rc<RefCell<Option<gtk::Popover>>> = Rc::default();
+    let close = {
+        let open = open.clone();
+        move || {
+            if let Some(card) = open.take() {
+                card.popdown();
+                glib::idle_add_local_once(move || card.unparent());
+            }
+        }
+    };
+    let motion = gtk::EventControllerMotion::new();
+    let (weak, shown) = (cover.downgrade(), open.clone());
+    motion.connect_enter(move |_, _, _| {
+        let Some(cover) = weak.upgrade().filter(|_| shown.borrow().is_none()) else { return };
+        let card = gtk::Popover::new();
+        card.set_autohide(false);
+        card.set_can_target(false);
+        card.set_can_focus(false);
+        card.set_position(gtk::PositionType::Top);
+        card.set_child(Some(&about(info.as_ref())));
+        card.set_parent(&cover);
+        card.popup();
+        shown.replace(Some(card));
+    });
+    let left = close.clone();
+    motion.connect_leave(move |_| left());
+    cover.add_controller(motion);
+    // The profile closed, or another tab, with the pointer still here.
+    cover.connect_unmap(move |_| close());
+    cover.connect_destroy(move |_| {
+        if let Some(card) = open.take() {
+            card.unparent();
+        }
+    });
+}
+
+fn about(info: Option<&GameInfo>) -> gtk::Box {
+    let card = gtk::Box::new(gtk::Orientation::Vertical, 4);
+    let line = |text: &str, lines: i32, classes: &[&str]| {
+        let label = wrapped(text, classes);
+        label.set_max_width_chars(34);
+        label.set_lines(lines);
+        label.set_ellipsize(gtk::pango::EllipsizeMode::End);
+        card.append(&label);
+    };
+    let Some(info) = info else {
+        line("Unknown game", 1, &["heading"]);
+        return card;
+    };
+    line(&info.name, 2, &["heading"]);
+    if let Some(made) = &info.made {
+        line(made, 1, &["caption", "dim-label"]);
+    }
+    if let Some(about) = &info.about {
+        line(about, 5, &[]);
+    }
+    if !info.themes.is_empty() {
+        line(&info.themes.join(", "), 1, &["caption", "dim-label"]);
+    }
+    card
 }
 
 /// How long it goes on for, counting while it can be seen.
