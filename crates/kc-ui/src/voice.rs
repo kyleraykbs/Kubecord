@@ -286,6 +286,7 @@ impl AppState {
             channel_id: channel.id,
             ring: false,
         });
+        self.ask_about_microphone();
     }
 
     pub(crate) fn leave_voice(&self) {
@@ -647,6 +648,7 @@ impl AppState {
                 self.start_ring(channel_id, true);
                 self.sounds.calling_all.set(true);
             }
+            self.ask_about_microphone();
         }
         self.render_voice_view(channel_id);
     }

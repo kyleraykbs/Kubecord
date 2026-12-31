@@ -65,6 +65,7 @@ class CallActivity : ComponentActivity() {
                 }
                 WindowShape(calls)
                 Surface { CallScreen(calls, center.sound, ::accept, ::minimise, stage, ::openChat) }
+                if (!stage.small && calls.ring == null) FirstCallQuestion(calls, calls.sound.microphoneAllowed)
             }
         }
     }

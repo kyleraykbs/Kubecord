@@ -2721,6 +2721,34 @@ impl AppState {
             }
             // The home page: the friends list.
             "friends" => self.open_home(),
+            // `mic-question` and `mic-setup`: what the first call asks, and
+            // shows then. `mic-raw`, `mic-noise`: with that answer given.
+            "mic-question" => {
+                self.open_channel(general);
+                self.show_microphone_question();
+            }
+            "mic-setup" | "mic-raw" | "mic-noise" => {
+                self.open_channel(general);
+                let answer = mode.strip_prefix("mic-").unwrap_or_default().to_owned();
+                if answer == "setup" {
+                    self.show_microphone_setup();
+                    return;
+                }
+                self.show_microphone_question();
+                let app = self.clone();
+                glib::timeout_add_local_once(Duration::from_millis(400), move || {
+                    if let Some(dialog) = libadwaita::prelude::AdwApplicationWindowExt::visible_dialog(&app.window).and_downcast::<adw::AlertDialog>() {
+                        dialog.emit_by_name::<()>("response", &[&answer]);
+                        libadwaita::prelude::AdwDialogExt::force_close(&dialog);
+                    }
+                    let prefs = app.capture.borrow();
+                    eprintln!(
+                        "mic: asked {}, mono {}, noise {}, echo {}, gain {}, automatic {}, from {} dB",
+                        prefs.microphone_asked, prefs.mono_microphone, prefs.noise_suppression, prefs.echo_cancellation,
+                        prefs.auto_gain_control, prefs.auto_input_sensitivity, prefs.input_threshold_db,
+                    );
+                });
+            }
             // `prefs-<page>`: the app's Settings on one page.
             page if page.starts_with("prefs-") => {
                 self.open_channel(general);

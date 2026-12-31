@@ -419,8 +419,14 @@ pub struct CapturePreferences {
     /// How many of your most used emoji the picker shows at its top (0
     /// hides the section).
     pub frequent_emoji_count: u32,
-    /// Noise suppression: 0 off, 1 standard (WebRTC), 2 strong (RNNoise).
+    /// Noise suppression: one of [`NOISE_SUPPRESSION`].
     pub noise_suppression: u32,
+    /// How much of the noise goes, in percent; none is as much as suits
+    /// what was chosen ([`Self::strength`]).
+    pub noise_strength: Option<u32>,
+    /// The question how the microphone should sound was asked, at the first
+    /// call.
+    pub microphone_asked: bool,
     pub echo_cancellation: bool,
     pub auto_gain_control: bool,
     /// Let kubecord decide which microphone frames are speech; when off,
@@ -487,7 +493,10 @@ impl CapturePreferences {
     }
 }
 
-pub const NOISE_SUPPRESSION: [&str; 3] = ["Off", "Standard", "Strong"];
+/// In the order they are stored in.
+pub const NOISE_SUPPRESSION: [&str; 5] = ["Off", "WebRTC", "RNNoise", "DeepFilterNet", "DeepFilterNet + RNNoise"];
+pub const NOISE_OFF: u32 = 0;
+pub const NOISE_BOTH: u32 = 4;
 /// The input sensitivity slider's range, in dBFS.
 pub const THRESHOLD_MIN_DB: f32 = -100.0;
 pub const THRESHOLD_MAX_DB: f32 = 0.0;
@@ -639,7 +648,9 @@ impl Default for CapturePreferences {
             logger: crate::logger::LoggerPrefs::default(),
             logger_people: Default::default(),
             default_account: None,
-            noise_suppression: 0,
+            noise_suppression: NOISE_BOTH,
+            noise_strength: None,
+            microphone_asked: false,
             echo_cancellation: false,
             auto_gain_control: false,
             auto_input_sensitivity: true,
@@ -799,15 +810,35 @@ impl CapturePreferences {
         }
     }
 
+    /// How much of the noise goes, in percent. WebRTC takes from the voice,
+    /// too, when it does all it can.
+    pub fn strength(&self) -> u32 {
+        self.noise_strength.unwrap_or(if self.noise_suppression == 1 { 50 } else { 100 })
+    }
+
+    /// The microphone as it is: one channel, and nothing done to it.
+    pub fn raw_microphone(&mut self) {
+        self.mono_microphone = true;
+        self.noise_suppression = NOISE_OFF;
+        self.echo_cancellation = false;
+        self.auto_gain_control = false;
+        // Not even left out while it is quiet.
+        self.auto_input_sensitivity = false;
+        self.input_threshold_db = THRESHOLD_MIN_DB;
+    }
+
     /// The microphone processing these settings ask for.
     pub fn voice_processing(&self) -> kc_media::processing::VoiceProcessing {
         use kc_media::processing::{NoiseSuppression, VoiceProcessing};
         VoiceProcessing {
             noise_suppression: match self.noise_suppression {
-                1 => NoiseSuppression::Standard,
-                2 => NoiseSuppression::Strong,
+                1 => NoiseSuppression::WebRtc,
+                2 => NoiseSuppression::RnNoise,
+                3 => NoiseSuppression::DeepFilter,
+                NOISE_BOTH => NoiseSuppression::Both,
                 _ => NoiseSuppression::Off,
             },
+            noise_strength: self.strength() as f32 / 100.0,
             echo_cancellation: self.echo_cancellation,
             auto_gain: self.auto_gain_control,
             auto_sensitivity: self.auto_input_sensitivity,
@@ -1004,8 +1035,9 @@ impl CapturePreferences {
         if !self.sound_volume.is_finite() || !(0.0..=1.0).contains(&self.sound_volume) {
             self.sound_volume = 0.6;
         }
-        if self.noise_suppression > 2 {
-            self.noise_suppression = 0;
+        self.noise_strength = self.noise_strength.map(|strength| strength.min(100));
+        if self.noise_suppression as usize >= NOISE_SUPPRESSION.len() {
+            self.noise_suppression = NOISE_BOTH;
         }
         if !self.input_threshold_db.is_finite()
             || !(THRESHOLD_MIN_DB..=THRESHOLD_MAX_DB).contains(&self.input_threshold_db)
@@ -1152,14 +1184,15 @@ mod tests {
         assert!(old.notify_desktop && old.notify_preview && old.notify_calls);
         assert_eq!(old.notify_prefs(), kc_state::notify::NotifyPrefs::default());
         let processing = old.voice_processing();
-        assert_eq!(processing, kc_media::processing::VoiceProcessing::default());
+        let usual = kc_media::processing::VoiceProcessing { noise_suppression: kc_media::processing::NoiseSuppression::Both, ..Default::default() };
+        assert_eq!(processing, usual);
         assert!(processing.auto_sensitivity);
 
         let mut odd: CapturePreferences =
             serde_json::from_str(r#"{"noise_suppression": 7, "input_threshold_db": 12.0}"#)
                 .unwrap();
         odd.normalize();
-        assert_eq!(odd.noise_suppression, 0);
+        assert_eq!(odd.noise_suppression, NOISE_BOTH);
         assert_eq!(
             odd.input_threshold_db,
             kc_media::processing::DEFAULT_THRESHOLD_DB
@@ -1172,9 +1205,19 @@ mod tests {
         let processing = chosen.voice_processing();
         assert_eq!(
             processing.noise_suppression,
-            kc_media::processing::NoiseSuppression::Strong
+            kc_media::processing::NoiseSuppression::RnNoise
         );
         assert!(processing.echo_cancellation && !processing.auto_gain);
+        assert_eq!(processing.noise_strength, 1.0);
+        // As it was before there was a strength.
+        let light: CapturePreferences = serde_json::from_str(r#"{"noise_suppression": 1}"#).unwrap();
+        assert_eq!(light.strength(), 50);
+        let mut raw = chosen.clone();
+        raw.raw_microphone();
+        let untouched = raw.voice_processing();
+        assert!(raw.mono_microphone && !untouched.echo_cancellation && !untouched.auto_gain);
+        assert_eq!(untouched.noise_suppression, kc_media::processing::NoiseSuppression::Off);
+        assert_eq!(untouched.sensitivity(), kc_media::processing::Sensitivity::Manual(-100.0));
         assert_eq!(
             processing.sensitivity(),
             kc_media::processing::Sensitivity::Manual(-42.0)

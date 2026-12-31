@@ -255,7 +255,9 @@ Kubecord uses when neither the app nor your configuration sets a value.
 | `output_device` | `""` | Speakers or headphones, by node name; `""` for the default. |
 | `input_volume` | `1.0` | Microphone volume, `0.0` to `2.0`. |
 | `output_volume` | `1.0` | Speaker volume, `0.0` to `2.0`. |
-| `noise_suppression` | `0` | `0` off, `1` standard (WebRTC), `2` strong (RNNoise, where installed). |
+| `noise_suppression` | `4` | `0` off, `1` WebRTC, `2` RNNoise, `3` DeepFilterNet, `4` DeepFilterNet, then RNNoise. Set, the first call does not ask about it. |
+| `noise_strength` | `null` | How much of the noise goes, in percent; `null` is 50 for WebRTC and 100 for the others. |
+| `microphone_asked` | `false` | Whether the first call has asked how the microphone should sound. |
 | `echo_cancellation` | `false` | Remove your speakers' sound from your microphone. |
 | `auto_gain_control` | `false` | Even out your microphone's loudness. |
 | `auto_input_sensitivity` | `true` | Let Kubecord decide what is speech; `false` uses `input_threshold_db`. |

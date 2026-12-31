@@ -80,9 +80,12 @@ fn page_alias(name: &str) -> &str {
     }
 }
 
+/// The microphone test, while it runs.
+pub(crate) type Testing = Rc<RefCell<Option<MicTest>>>;
+
 /// What the panel keeps running while it is open.
 struct Panel {
-    mic_test: RefCell<Option<MicTest>>,
+    mic_test: Testing,
     camera: Rc<Preview>,
     screen: Rc<Preview>,
     /// Camera access from the portal, once asked for.
@@ -192,7 +195,7 @@ impl AppState {
         let (camera, camera_frame) = Preview::new("Test Camera", 180);
         let (screen, screen_frame) = Preview::new("Test Screenshare", 180);
         let panel = Rc::new(Panel {
-            mic_test: RefCell::new(None),
+            mic_test: Testing::default(),
             camera,
             screen,
             cameras: RefCell::new(None),
@@ -2506,28 +2509,7 @@ impl AppState {
         grid.attach(&output_volume, 1, 3, 1, 1);
         page.append(&grid);
 
-        let mic_test = gtk::Button::with_label("Mic Test");
-        mic_test.add_css_class("suggested-action");
-        mic_test.set_size_request(140, -1);
-        let meter = gtk::LevelBar::new();
-        meter.set_mode(gtk::LevelBarMode::Discrete);
-        meter.set_min_value(0.0);
-        meter.set_max_value(METER_BLOCKS);
-        meter.set_hexpand(true);
-        meter.set_valign(gtk::Align::Center);
-        meter.add_css_class("kc-meter");
-        // One colour for every block, like Discord's meter.
-        for offset in [
-            gtk::LEVEL_BAR_OFFSET_LOW,
-            gtk::LEVEL_BAR_OFFSET_HIGH,
-            gtk::LEVEL_BAR_OFFSET_FULL,
-        ] {
-            meter.remove_offset_value(Some(offset));
-        }
-        let test_row = gtk::Box::new(gtk::Orientation::Horizontal, 16);
-        test_row.set_margin_top(14);
-        test_row.append(&mic_test);
-        test_row.append(&meter);
+        let (test_row, mic_test) = self.mic_test_row(&panel.mic_test);
         page.append(&test_row);
         let voice_note = gtk::Label::new(Some(
             "Mic Test plays your microphone back to you as a call would send it. Microphone and volume changes apply right away, also in a call; a new speaker is used from the next call.",
@@ -2577,17 +2559,7 @@ impl AppState {
             app.update_prefs(|prefs| prefs.output_volume = volume);
         });
 
-        let app = self.clone();
-        let state = panel.clone();
-        mic_test.connect_clicked(move |button| {
-            if state.mic_test.borrow_mut().take().is_some() {
-                button.set_label("Mic Test");
-                return;
-            }
-            start_mic_test(&app, &state, button, &meter);
-        });
-
-        page.append(&self.sensitivity_group(panel));
+        page.append(&self.sensitivity_group(panel, "Start Mic Test above, or join a call, to see your level."));
         page.append(&self.processing_group());
         page.append(&self.connection_section());
 
@@ -2598,9 +2570,48 @@ impl AppState {
         page
     }
 
+    /// The button that plays the microphone back, with a meter beside it.
+    pub(crate) fn mic_test_row(self: &Rc<Self>, testing: &Testing) -> (gtk::Box, gtk::Button) {
+        let mic_test = gtk::Button::with_label("Mic Test");
+        mic_test.add_css_class("suggested-action");
+        mic_test.set_size_request(140, -1);
+        let meter = gtk::LevelBar::new();
+        meter.set_mode(gtk::LevelBarMode::Discrete);
+        meter.set_min_value(0.0);
+        meter.set_max_value(METER_BLOCKS);
+        meter.set_hexpand(true);
+        meter.set_valign(gtk::Align::Center);
+        meter.add_css_class("kc-meter");
+        // One colour for every block, like Discord's meter.
+        for offset in [
+            gtk::LEVEL_BAR_OFFSET_LOW,
+            gtk::LEVEL_BAR_OFFSET_HIGH,
+            gtk::LEVEL_BAR_OFFSET_FULL,
+        ] {
+            meter.remove_offset_value(Some(offset));
+        }
+        let test_row = gtk::Box::new(gtk::Orientation::Horizontal, 16);
+        test_row.set_margin_top(14);
+        test_row.append(&mic_test);
+        test_row.append(&meter);
+        let app = self.clone();
+        let testing = testing.clone();
+        mic_test.connect_clicked(move |button| {
+            if testing.borrow_mut().take().is_some() {
+                button.set_label("Mic Test");
+                return;
+            }
+            start_mic_test(&app, &testing, button, &meter);
+        });
+        (test_row, mic_test)
+    }
+
     /// Input sensitivity: automatic, or a threshold slider drawn over a
     /// live level meter, so you can see where your voice sits.
-    fn sensitivity_group(self: &Rc<Self>, panel: &Rc<Panel>) -> adw::PreferencesGroup {
+    ///
+    /// The meter runs while `panel` is there; without a level, `hint` says
+    /// how to get one.
+    pub(crate) fn sensitivity_group<T: 'static>(self: &Rc<Self>, panel: &Rc<T>, hint: &str) -> adw::PreferencesGroup {
         let current = self.capture.borrow().clone();
         let group = adw::PreferencesGroup::new();
         group.set_title("Input Sensitivity");
@@ -2640,9 +2651,7 @@ impl AppState {
         stack.set_child(Some(&meter));
         stack.add_overlay(&scale);
         stack.set_measure_overlay(&scale, true);
-        let hint = gtk::Label::new(Some(
-            "Start Mic Test above, or join a call, to see your level.",
-        ));
+        let hint = gtk::Label::new(Some(hint));
         hint.set_xalign(0.0);
         hint.set_wrap(true);
         hint.add_css_class("dim-label");
@@ -2866,6 +2875,60 @@ impl AppState {
         (row, number)
     }
 
+    /// What removes the noise, and how much of it.
+    pub(crate) fn add_noise_rows(self: &Rc<Self>, group: &adw::PreferencesGroup) {
+        use crate::settings::{NOISE_OFF, NOISE_SUPPRESSION};
+        let (chosen, strength) = {
+            let prefs = self.capture.borrow();
+            (prefs.noise_suppression, prefs.strength())
+        };
+        let noise = gtk::DropDown::from_strings(&NOISE_SUPPRESSION);
+        noise.set_selected(chosen);
+        let (noise_row, explained) = explained_row("Noise Suppression", &noise);
+        mark_declared(&noise, "noise_suppression");
+        let about = |chosen: u32| match chosen {
+            1 => "Light. Only takes out steady noise, such as a fan.",
+            2 => "Also silences keyboards and clicks between your words. Music is cut.",
+            3 => "Takes out almost any noise and keeps your voice.",
+            4 => "DeepFilterNet first, then RNNoise on what is left. Does the most. Music is cut.",
+            _ => "Your microphone is sent with everything it hears.",
+        };
+        explained.set_label(about(chosen));
+        group.add(&noise_row);
+
+        let scale = gtk::Scale::with_range(gtk::Orientation::Horizontal, 0.0, 100.0, 1.0);
+        scale.set_value(strength.into());
+        scale.set_draw_value(true);
+        scale.set_value_pos(gtk::PositionType::Right);
+        scale.set_format_value_func(|_, value| format!("{value:.0}%"));
+        scale.add_css_class("kc-setting-slider");
+        scale.set_size_request(260, -1);
+        let (row, explained_strength) = explained_row("Suppression Strength", &scale);
+        mark_declared(&scale, "noise_strength");
+        explained_strength.set_label("Lower leaves some of the noise, and more of your voice as it is.");
+        row.set_visible(chosen != NOISE_OFF);
+        group.add(&row);
+
+        let app = self.clone();
+        let slider = scale.clone();
+        noise.connect_selected_notify(move |noise| {
+            let chosen = noise.selected();
+            app.update_prefs(|prefs| prefs.noise_suppression = chosen);
+            explained.set_label(about(chosen));
+            row.set_visible(chosen != NOISE_OFF);
+            // Until one is set, each has its own.
+            let strength = app.capture.borrow().strength();
+            slider.set_value(strength.into());
+        });
+        let app = self.clone();
+        scale.connect_value_changed(move |scale| {
+            let strength = scale.value().round() as u32;
+            if app.capture.borrow().strength() != strength {
+                app.update_prefs(|prefs| prefs.noise_strength = Some(strength));
+            }
+        });
+    }
+
     fn processing_group(self: &Rc<Self>) -> adw::PreferencesGroup {
         let current = self.capture.borrow().clone();
         let group = adw::PreferencesGroup::new();
@@ -2882,23 +2945,7 @@ impl AppState {
             "mono_microphone",
         ));
 
-        let noise = adw::ComboRow::new();
-        noise.set_title("Noise Suppression");
-        mark_declared(&noise, "noise_suppression");
-        noise.set_subtitle(
-            "Removes steady background noise. Standard keeps your voice natural; Strong also takes out keyboards and mouse clicks and sends only speech, so music or an instrument is cut.",
-        );
-        noise.set_subtitle_lines(0);
-        noise.set_model(Some(&gtk::StringList::new(
-            &crate::settings::NOISE_SUPPRESSION,
-        )));
-        noise.set_selected(current.noise_suppression.min(2));
-        let app = self.clone();
-        noise.connect_selected_notify(move |row| {
-            let level = row.selected();
-            app.update_prefs(|prefs| prefs.noise_suppression = level);
-        });
-        group.add(&noise);
+        self.add_noise_rows(&group);
 
         let echo = adw::SwitchRow::new();
         echo.set_title("Echo Cancellation");
@@ -3123,13 +3170,13 @@ impl AppState {
 
 fn start_mic_test(
     app: &Rc<AppState>,
-    panel: &Rc<Panel>,
+    testing: &Testing,
     button: &gtk::Button,
     meter: &gtk::LevelBar,
 ) {
     match MicTest::start() {
         Ok(test) => {
-            *panel.mic_test.borrow_mut() = Some(test);
+            *testing.borrow_mut() = Some(test);
             button.set_label("Stop Testing");
         }
         Err(error) => {
@@ -3138,14 +3185,14 @@ fn start_mic_test(
         }
     }
     // Follow the level until the test stops or the panel goes away.
-    let state = Rc::downgrade(panel);
+    let testing = Rc::downgrade(testing);
     let meter = meter.clone();
     let shown = Cell::new(0.0f64);
     glib::timeout_add_local(Duration::from_millis(40), move || {
-        let Some(state) = state.upgrade() else {
+        let Some(testing) = testing.upgrade() else {
             return glib::ControlFlow::Break;
         };
-        let peak = match state.mic_test.borrow().as_ref() {
+        let peak = match testing.borrow().as_ref() {
             Some(test) => test.take_peak(),
             None => {
                 meter.set_value(0.0);
@@ -3379,6 +3426,33 @@ pub(crate) fn mark_declared(row: &impl IsA<gtk::Widget>, key: &str) {
     mark_declared_keys(row, &[key]);
 }
 
+/// A setting with its explanation under it over the whole width, for a widget
+/// so wide that beside it little room would be left. Also the explanation.
+fn explained_row(title: &str, widget: &impl IsA<gtk::Widget>) -> (adw::PreferencesRow, gtk::Label) {
+    let name = gtk::Label::new(Some(title));
+    name.set_xalign(0.0);
+    name.set_hexpand(true);
+    name.set_wrap(true);
+    widget.set_valign(gtk::Align::Center);
+    let line = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+    line.append(&name);
+    line.append(widget);
+    let about = gtk::Label::new(None);
+    about.set_xalign(0.0);
+    about.set_wrap(true);
+    about.add_css_class("dim-label");
+    about.add_css_class("caption");
+    let column = gtk::Box::new(gtk::Orientation::Vertical, 6);
+    column.set_margin_top(10);
+    column.set_margin_bottom(10);
+    column.set_margin_start(12);
+    column.set_margin_end(12);
+    column.append(&line);
+    column.append(&about);
+    let row = adw::PreferencesRow::builder().title(title).activatable(false).child(&column).build();
+    (row, about)
+}
+
 /// [`mark_declared`] for a row showing several settings (resolution is
 /// `width` and `height`). Settings rows get the badge as a suffix, plain
 /// boxes at their end, and anything else right after it in its box.
@@ -3550,8 +3624,12 @@ pub(crate) fn dev_scroll(scroll: &gtk::ScrolledWindow) {
         .and_then(|offset| offset.parse::<f64>().ok())
     {
         let target = scroll.clone();
-        gtk::glib::timeout_add_local_once(std::time::Duration::from_millis(1500), move || {
+        // More than once: a busy computer has not laid it out by then.
+        let tries = Cell::new(0);
+        gtk::glib::timeout_add_local(std::time::Duration::from_millis(500), move || {
             target.vadjustment().set_value(offset);
+            tries.set(tries.get() + 1);
+            if tries.get() < 10 { glib::ControlFlow::Continue } else { glib::ControlFlow::Break }
         });
     }
 }

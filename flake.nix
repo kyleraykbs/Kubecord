@@ -61,6 +61,8 @@
               && (
                 (builtins.match ".*/assets/.*" path != null)
                 || (builtins.match ".*/data(/.*)?" path != null)
+                # DeepFilterNet's network.
+                || (builtins.match ".*/vendor/deep_filter/.*" path != null)
                 # What is new in this version, shown in Settings.
                 || (builtins.match ".*/docs(/releases(/.*)?)?" path != null)
                 || (craneLib.filterCargoSources path type)
@@ -144,8 +146,8 @@
           };
 
           # Crane builds the dependencies from a copy of the source with every
-          # crate in it stubbed out. The patched http2 in vendor/ is one of
-          # those dependencies, so it keeps its real source there.
+          # crate in it stubbed out. What is in vendor/ are some of those
+          # dependencies, so it keeps its real source there.
           # Only that folder is named: with all of `src`, every change to
           # Kubecord rebuilt every dependency.
           # Without the commit: with it, every commit rebuilt every dependency.
@@ -156,6 +158,9 @@
                 rm -rf $out/vendor/http2
                 cp -r ${./vendor/http2} $out/vendor/http2
                 chmod -R u+w $out/vendor/http2
+                rm -rf $out/vendor/deep_filter
+                cp -r ${./vendor/deep_filter} $out/vendor/deep_filter
+                chmod -R u+w $out/vendor/deep_filter
               '';
             };
           });

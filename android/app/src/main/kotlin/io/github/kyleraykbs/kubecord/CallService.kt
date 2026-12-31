@@ -53,7 +53,11 @@ class CallService : Service() {
         if (center == null || center.model.calls.call == null) {
             stopSelf()
         } else {
-            if (audio == null) audio = CallAudio(this, center.sound).also { it.start() }
+            if (audio == null) {
+                // The call has the microphone now.
+                CallMicrophone.stopTest()
+                audio = CallAudio(this, center.sound).also { it.start() }
+            }
             update()
         }
         return START_NOT_STICKY
@@ -69,6 +73,9 @@ class CallService : Service() {
         // A call joined as this one ended.
         center?.let { if (it.model.calls.call != null) it.model.calls.onChange() }
     }
+
+    /** What the phone does to the microphone changed. */
+    fun applySound() = audio?.apply()
 
     /** The call changed. */
     fun update() {

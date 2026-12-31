@@ -5,8 +5,10 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use jni::JNIEnv;
-use jni::objects::{JClass, JShortArray};
-use jni::sys::jboolean;
+use jni::objects::{JClass, JFloatArray, JShortArray};
+use jni::sys::{jboolean, jfloat, jint};
+use kc_audio::denoise::NoiseSuppression;
+use kc_audio::gate::Sensitivity;
 use kc_audio::plug::{self, CAPTURE_SAMPLES, PLAY_SAMPLES, Plug};
 use kc_audio::send::Outlet;
 
@@ -35,6 +37,48 @@ pub extern "system" fn Java_io_github_kyleraykbs_kubecord_CallSound_play(env: JN
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_io_github_kyleraykbs_kubecord_CallSound_stopped(_: JNIEnv, _: JClass) {
     plug::capture_stopped();
+}
+
+/// How the microphone is cleaned (`Prefs.Noise`), and from which level on it
+/// is sent; NaN lets the room decide.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_github_kyleraykbs_kubecord_CallSound_clean(
+    _: JNIEnv,
+    _: JClass,
+    suppression: jint,
+    strength: jfloat,
+    threshold: jfloat,
+) {
+    plug::set_cleaning(plug::Cleaning {
+        suppression: match suppression {
+            2 => NoiseSuppression::RnNoise,
+            3 => NoiseSuppression::DeepFilter,
+            4 => NoiseSuppression::Both,
+            // The phone's own (1) is none of ours.
+            _ => NoiseSuppression::Off,
+        },
+        strength: strength.clamp(0.0, 1.0),
+        sensitivity: if threshold.is_nan() { Sensitivity::Automatic } else { Sensitivity::Manual(threshold) },
+    });
+}
+
+/// The microphone test: 0 off, 1 played back at once, 2 after a while.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_github_kyleraykbs_kubecord_CallSound_test(_: JNIEnv, _: JClass, how: jint) {
+    plug::set_test(match how {
+        1 => Some(true),
+        2 => Some(false),
+        _ => None,
+    });
+}
+
+/// The microphone's level, whether it was sent, and the level needed for
+/// that. False when there was nothing new.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_github_kyleraykbs_kubecord_CallSound_level(env: JNIEnv, _: JClass, into: JFloatArray) -> jboolean {
+    let Some(heard) = plug::heard() else { return 0 };
+    let values = [heard.level_db, f32::from(u8::from(heard.sent)), heard.threshold_db];
+    env.set_float_array_region(&into, 0, &values).is_ok().into()
 }
 
 /// A call with oneself, for the tests on a phone: what the microphone sends

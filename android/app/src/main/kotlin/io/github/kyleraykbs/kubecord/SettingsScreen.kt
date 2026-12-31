@@ -251,6 +251,12 @@ private fun VoicePage(model: AppModel) {
     DeviceChoices(model.calls.sound, { choice.choose(true, it) }, { choice.choose(false, it) }) {
         allow.launch(Manifest.permission.RECORD_AUDIO)
     }
+    Heading("Voice Processing")
+    MicrophoneSettings()
+    SwitchRow("Echo Cancellation", "So others do not hear themselves from your loudspeaker", Prefs.echoCancelling) {
+        CallMicrophone.changed { Prefs.echoCancelling = it }
+    }
+    SwitchRow("Automatic Gain Control", "Keeps your voice at an even level", Prefs.autoGain) { CallMicrophone.changed { Prefs.autoGain = it } }
     VideoQualitySettings(Modifier.padding(start = 20.dp, end = 20.dp, bottom = 16.dp))
     lockScreenSettings(context)?.let { SettingsRow("Show Calls over the Lock Screen", "Not allowed yet", { context.startActivity(it) }) { Chevron() } }
 }

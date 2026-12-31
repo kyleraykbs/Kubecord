@@ -75,7 +75,7 @@ impl Capture {
     /// chosen device while it runs, rebuilding its pipeline when they
     /// change.
     pub fn start(mut on_frame: impl FnMut(Vec<i16>) + Send + 'static) -> Result<Self> {
-        let mut denoise = crate::denoise::Denoise::default();
+        let mut denoise = kc_audio::denoise::Denoise::default();
         Self::start_rebuilding(Box::new(microphone_line), move |mut frame: Vec<i16>| {
             if mono() {
                 to_middle(&mut frame);
@@ -83,8 +83,10 @@ impl Capture {
             // Echo, noise and gain, when Kubecord does them itself.
             #[cfg(feature = "webrtc-apm")]
             crate::apm::capture(&mut frame);
-            // What Strong adds, after the echo is gone.
-            denoise.capture(&mut frame);
+            // The neural networks, after the echo is gone.
+            let settings = crate::processing::current();
+            let channels = if kc_audio::send::mono() { 1 } else { 2 };
+            denoise.clean(&mut frame, settings.noise_suppression, settings.noise_strength, channels);
             on_frame(frame)
         })
     }
@@ -877,11 +879,11 @@ mod tests {
 
         let variants = [
             VoiceProcessing {
-                noise_suppression: NoiseSuppression::Standard,
+                noise_suppression: NoiseSuppression::WebRtc,
                 ..VoiceProcessing::default()
             },
             VoiceProcessing {
-                noise_suppression: NoiseSuppression::Strong,
+                noise_suppression: NoiseSuppression::RnNoise,
                 ..VoiceProcessing::default()
             },
             VoiceProcessing {
@@ -890,7 +892,7 @@ mod tests {
             },
             VoiceProcessing {
                 echo_cancellation: true,
-                noise_suppression: NoiseSuppression::Standard,
+                noise_suppression: NoiseSuppression::WebRtc,
                 auto_gain: true,
                 ..VoiceProcessing::default()
             },

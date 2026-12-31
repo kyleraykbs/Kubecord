@@ -8,8 +8,16 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+# DeepFilterNet, a noise suppression (vendor/README.md).
+deep_filter = { path = "../../vendor/deep_filter" }
+ndarray = "0.15"
+# RNNoise in Rust, another (without its command line tool).
+nnnoiseless = { version = "0.5.2", default-features = false }
 kc-voice.workspace = true
 opus2.workspace = true
 parking_lot.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
+
+[target.'cfg(target_os = "android")'.dependencies]
+libc.workspace = true

@@ -12,6 +12,7 @@ import kotlin.math.sin
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
+import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 
@@ -25,6 +26,16 @@ class CallOnPhoneTest {
     private val instrumentation = InstrumentationRegistry.getInstrumentation()
     private val app = instrumentation.targetContext.applicationContext as KubecordApp
     private val manager = app.getSystemService(AudioManager::class.java)
+
+    /** What is chosen outlives a test, and the app. */
+    @Before
+    fun usual() = CallMicrophone.changed {
+        Prefs.noise = Prefs.Noise.BOTH
+        Prefs.echoCancelling = true
+        Prefs.autoGain = true
+        Prefs.autoSensitivity = true
+        Prefs.threshold = -50f
+    }
 
     private fun onMain(work: () -> Unit) = instrumentation.runOnMainSync(work)
 
@@ -108,6 +119,56 @@ class CallOnPhoneTest {
         CallSound.loopback(false, false)
         waitFor("quiet") { manager.activeRecordingConfigurations.isEmpty() }
         waitFor("mode") { manager.mode == before }
+    }
+
+    /** Hiss through each noise suppression on this phone's processor, and how long a frame takes. */
+    @Test
+    fun theNoiseGoes() {
+        val hiss = java.util.Random(4)
+        val heard = FloatArray(3)
+        CallSound.loopback(true, false)
+        for (noise in listOf(Prefs.Noise.OFF, Prefs.Noise.RNNOISE, Prefs.Noise.DEEP_FILTER, Prefs.Noise.BOTH)) {
+            CallSound.clean(noise.ordinal, 1f, CallMicrophone.FLOOR)
+            // The network is prepared in this time.
+            val frame = { ShortArray(CallSound.CAPTURE) { (hiss.nextGaussian() * 500).toInt().toShort() } }
+            repeat(150) {
+                CallSound.captured(frame())
+                SystemClock.sleep(15)
+            }
+            val began = SystemClock.elapsedRealtimeNanos()
+            repeat(50) { CallSound.captured(frame()) }
+            val each = (SystemClock.elapsedRealtimeNanos() - began) / 50 / 1000
+            assertTrue(CallSound.level(heard))
+            report("$noise: hiss at ${heard[0]} dB, a 20 ms frame takes $each us")
+            // How much goes is for the tests on the PC: RNNoise takes some
+            // seconds to learn a noise, and stands in on a slow phone.
+            assertTrue("$noise made ${heard[0]} dB", heard[0] < -36f)
+        }
+        CallSound.clean(0, 1f, Float.NaN)
+        CallSound.loopback(false, false)
+    }
+
+    /** The microphone test has a recorder and a player of its own without a call, also with nothing done to the sound. */
+    @Test
+    fun theMicrophoneTestNeedsNoCall() {
+        lateinit var choice: CallSoundChoice
+        val before = manager.mode
+        onMain { choice = CallSoundChoice(app).apply { watch() } }
+        val sources = { manager.activeRecordingConfigurations.map { it.clientAudioSource } }
+        onMain { CallMicrophone.startTest(app, choice) }
+        waitFor("recorder") { MediaRecorder.AudioSource.VOICE_COMMUNICATION in sources() }
+        val heard = FloatArray(3)
+        waitFor("level") { CallSound.level(heard) }
+        onMain { CallMicrophone.raw() }
+        waitFor("raw recorder") { sources() == listOf(MediaRecorder.AudioSource.VOICE_RECOGNITION) }
+        waitFor("level") { CallSound.level(heard) && heard[1] == 1f && heard[2] == CallMicrophone.FLOOR }
+        onMain { CallMicrophone.stopTest() }
+        waitFor("quiet") { sources().isEmpty() }
+        waitFor("mode") { manager.mode == before }
+        onMain {
+            choice.unwatch()
+            usual()
+        }
     }
 
     private fun report(text: String) = instrumentation.sendStatus(0, android.os.Bundle().apply { putString("stream", "\n$text\n") })

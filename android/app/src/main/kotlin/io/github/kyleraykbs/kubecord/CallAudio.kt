@@ -14,6 +14,8 @@ import android.media.AudioRecord
 import android.media.AudioTrack
 import android.media.MediaRecorder
 import android.media.audiofx.AcousticEchoCanceler
+import android.media.audiofx.AudioEffect
+import android.media.audiofx.AutomaticGainControl
 import android.media.audiofx.NoiseSuppressor
 import android.os.Build
 import android.os.Handler
@@ -112,6 +114,7 @@ class CallAudio(private val context: Context, private val choice: CallSoundChoic
     private val manager = context.getSystemService<AudioManager>()!!
     private var route: SoundRoute? = null
     private var recorder: Recorder? = null
+    private var phone: PhoneCleaning? = null
     private var player: Player? = null
     private var running = false
 
@@ -167,6 +170,7 @@ class CallAudio(private val context: Context, private val choice: CallSoundChoic
         telephone = manager.mode == AudioManager.MODE_IN_CALL
         manager.requestAudioFocus(focus)
         if (Build.VERSION.SDK_INT >= 31) manager.addOnModeChangedListener(context.mainExecutor, mode!!)
+        CallMicrophone.apply()
         choice.listener = ::apply
         choice.watch()
     }
@@ -182,7 +186,7 @@ class CallAudio(private val context: Context, private val choice: CallSoundChoic
     }
 
     /** Puts the sound where it belongs now; nothing when it is there. */
-    private fun apply() {
+    fun apply() {
         if (!running) return
         val held = telephone || focusLost
         if (held) {
@@ -192,16 +196,18 @@ class CallAudio(private val context: Context, private val choice: CallSoundChoic
         }
         val wanted = choice.route()
         val recording = recorder != null
-        if (wanted == route && recording == choice.microphoneAllowed) {
+        val cleaning = PhoneCleaning.wanted()
+        if (wanted == route && recording == choice.microphoneAllowed && cleaning == phone) {
             if (choice.held) choice.held = false
             return
         }
         silence()
         route = wanted
+        phone = cleaning
         manager.mode = if (wanted.media) AudioManager.MODE_NORMAL else AudioManager.MODE_IN_COMMUNICATION
         useForCall(wanted.call)
         player = Player(wanted.media, choice.find(wanted.play), played)
-        if (choice.microphoneAllowed) recorder = Recorder(choice.find(wanted.record), recorded)
+        if (choice.microphoneAllowed) recorder = Recorder(choice.find(wanted.record), cleaning, recorded)
         if (wanted.play?.type == AudioDeviceInfo.TYPE_BUILTIN_EARPIECE) near?.acquire(12 * 60 * 60 * 1000L)
         if (choice.held) choice.held = false
     }
@@ -271,8 +277,25 @@ private abstract class SoundThread(private val name: String) {
     }
 }
 
-/** The microphone, with the phone's own echo cancelling and noise suppression. */
-private class Recorder(private val device: AudioDeviceInfo?, private val frames: AtomicInteger) : SoundThread("call recorder") {
+/** What the phone itself does to the microphone. The rest is done by the Rust side. */
+data class PhoneCleaning(val echo: Boolean, val noise: Boolean, val gain: Boolean) {
+    /** Its own way for calls does some of it unasked; a raw microphone goes another way. */
+    val source
+        get() = if (echo || noise || gain) MediaRecorder.AudioSource.VOICE_COMMUNICATION else MediaRecorder.AudioSource.VOICE_RECOGNITION
+
+    fun effects(session: Int): List<AudioEffect> = listOfNotNull(
+        if (AcousticEchoCanceler.isAvailable()) AcousticEchoCanceler.create(session)?.also { it.enabled = echo } else null,
+        if (NoiseSuppressor.isAvailable()) NoiseSuppressor.create(session)?.also { it.enabled = noise } else null,
+        if (AutomaticGainControl.isAvailable()) AutomaticGainControl.create(session)?.also { it.enabled = gain } else null,
+    )
+
+    companion object {
+        fun wanted() = PhoneCleaning(Prefs.echoCancelling, Prefs.noise == Prefs.Noise.PHONE, Prefs.autoGain)
+    }
+}
+
+/** The microphone. */
+private class Recorder(private val device: AudioDeviceInfo?, private val cleaning: PhoneCleaning, private val frames: AtomicInteger) : SoundThread("call recorder") {
     init {
         begin()
     }
@@ -282,19 +305,15 @@ private class Recorder(private val device: AudioDeviceInfo?, private val frames:
     override fun run(going: () -> Boolean) {
         val least = AudioRecord.getMinBufferSize(CallSound.RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
         val record = AudioRecord.Builder()
-            .setAudioSource(MediaRecorder.AudioSource.VOICE_COMMUNICATION)
+            .setAudioSource(cleaning.source)
             .setAudioFormat(
                 AudioFormat.Builder().setEncoding(AudioFormat.ENCODING_PCM_16BIT).setSampleRate(CallSound.RATE)
                     .setChannelMask(AudioFormat.CHANNEL_IN_MONO).build(),
             )
             .setBufferSizeInBytes(maxOf(least, CallSound.CAPTURE * 2 * 4))
             .build()
-        val effects = listOfNotNull(
-            if (AcousticEchoCanceler.isAvailable()) AcousticEchoCanceler.create(record.audioSessionId) else null,
-            if (NoiseSuppressor.isAvailable()) NoiseSuppressor.create(record.audioSessionId) else null,
-        )
+        val effects = cleaning.effects(record.audioSessionId)
         try {
-            for (effect in effects) effect.enabled = true
             record.preferredDevice = device
             record.startRecording()
             val frame = ShortArray(CallSound.CAPTURE)

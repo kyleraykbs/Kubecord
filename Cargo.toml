@@ -91,6 +91,52 @@ zeroize = "1"
 [profile.release]
 lto = "thin"
 
+# What reads and prepares DeepFilterNet once; small rather than fast.
+[profile.release.package.tract-hir]
+opt-level = "s"
+[profile.release.package.tract-onnx]
+opt-level = "s"
+[profile.release.package.tract-onnx-opl]
+opt-level = "s"
+[profile.release.package.tract-pulse]
+opt-level = "s"
+[profile.release.package.tract-pulse-opl]
+opt-level = "s"
+[profile.release.package.tract-nnef]
+opt-level = "s"
+[profile.release.package.tract-core]
+opt-level = "s"
+
+# A neural network without optimization is too slow to follow a voice.
+[profile.dev.package.deep_filter]
+opt-level = 3
+[profile.dev.package.tract-core]
+opt-level = 3
+# It would refuse DeepFilterNet, which has one name twice.
+debug-assertions = false
+[profile.dev.package.tract-data]
+opt-level = 3
+[profile.dev.package.tract-linalg]
+opt-level = 3
+[profile.dev.package.tract-hir]
+opt-level = 3
+[profile.dev.package.tract-pulse]
+opt-level = 3
+[profile.dev.package.tract-pulse-opl]
+opt-level = 3
+[profile.dev.package.tract-onnx-opl]
+opt-level = 3
+[profile.dev.package.ndarray]
+opt-level = 3
+[profile.dev.package.matrixmultiply]
+opt-level = 3
+[profile.dev.package.rustfft]
+opt-level = 3
+[profile.dev.package.realfft]
+opt-level = 3
+[profile.dev.package.nnnoiseless]
+opt-level = 3
+
 # wreq-util's Chrome 152+ profiles need wreq and BoringSSL changes not yet
 # released; these are the commits wreq-util itself is built and tested on.
 [patch.crates-io]

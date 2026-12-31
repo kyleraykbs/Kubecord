@@ -47,6 +47,8 @@ val buildRust by tasks.registering {
         for (library in listOf(cargoTarget.resolve("$rustTarget/release/libkubecord.so"), file("$sysroot/libc++_shared.so"))) {
             check(!library.readBytes().toString(Charsets.ISO_8859_1).contains("$home/")) { "${library.name} names folders of this PC" }
             library.copyTo(libraries.resolve(library.name), overwrite = true).setWritable(true)
+            // The NDK's comes with what a debugger needs: 8 MB.
+            exec.exec { commandLine("$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip", "--strip-unneeded", libraries.resolve(library.name)) }
         }
     }
 }
@@ -130,7 +132,7 @@ android {
     }
     buildFeatures { compose = true }
     testOptions { unitTests.isIncludeAndroidResources = true }
-    // Already stripped by cargo.
+    // Already stripped, above.
     packaging { jniLibs.keepDebugSymbols += "**/*.so" }
 }
 

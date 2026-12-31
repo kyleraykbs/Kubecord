@@ -15,6 +15,10 @@ object Prefs {
     enum class Look(val label: String) { SYSTEM("Same as Phone"), LIGHT("Light"), DARK("Dark") }
     /** Sounds of a call; `key` is the Rust side's name. */
     enum class Pack(val label: String, val key: String) { DEFAULT("Discord Default", "classic"), HALLOWEEN("Halloween", "halloween"), WINTER("Winter", "winter") }
+    /** What takes the noise out of the microphone, in the Rust side's order. */
+    enum class Noise(val label: String) {
+        OFF("Off"), PHONE("The Phone's Own"), RNNOISE("RNNoise"), DEEP_FILTER("DeepFilterNet"), BOTH("DeepFilterNet + RNNoise")
+    }
     enum class Clock(val label: String) { SYSTEM("Same as Phone"), HOURS_12("12-Hour"), HOURS_24("24-Hour") }
 
     private var store: SharedPreferences? = null
@@ -63,6 +67,18 @@ object Prefs {
     /** How loud soundboard sounds are: a slider's position. */
     var soundboardVolume by number("soundboard-volume", 1f)
     var soundPack by choice("sound-pack", Pack.DEFAULT)
+
+    // The microphone, as in the desktop's settings.
+    var noise by choice("noise-suppression", Noise.BOTH)
+    /** How much of the noise goes, 0 to 1. */
+    var noiseStrength by number("noise-strength", 1f)
+    var echoCancelling by switch("echo-cancelling", true)
+    var autoGain by switch("auto-gain", true)
+    var autoSensitivity by switch("auto-sensitivity", true)
+    /** Quieter than this (dB) is not sent, unless that is automatic. */
+    var threshold by number("sensitivity-threshold", -50f)
+    /** The first call asked how the microphone should sound. */
+    var microphoneAsked by switch("microphone-asked", false)
 
     fun load(context: Context) {
         val opened = context.getSharedPreferences("settings", Context.MODE_PRIVATE)

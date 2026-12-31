@@ -3,15 +3,17 @@
 //! play, and whichever call is on gets them. Between calls frames go nowhere
 //! and there is silence to play.
 
+use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Weak};
 
 use parking_lot::{Mutex, RwLock};
 
+use crate::denoise::{Denoise, NoiseSuppression};
 use crate::error::Result;
-use crate::gate::Sensitivity;
+use crate::gate::{GateAction, Sensitivity, VoiceGate, level_db, shown_threshold};
 use crate::receive::People;
-use crate::send::{Microphone, Outlet};
+use crate::send::{Heard, Microphone, Outlet};
 
 /// Samples in one 20 ms frame of the microphone: mono at 48 kHz.
 pub const CAPTURE_SAMPLES: usize = 960;
@@ -52,8 +54,102 @@ impl Plug {
     }
 }
 
+impl Drop for Plug {
+    fn drop(&mut self) {
+        forget_noise();
+    }
+}
+
 fn current() -> Option<Arc<Plug>> {
     CURRENT.read().upgrade()
+}
+
+/// How the microphone is cleaned, and what of it is sent.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Cleaning {
+    pub suppression: NoiseSuppression,
+    /// How much of the noise goes: 0 none, 1 all it can.
+    pub strength: f32,
+    pub sensitivity: Sensitivity,
+}
+
+static CLEANING: RwLock<Cleaning> =
+    RwLock::new(Cleaning { suppression: NoiseSuppression::Off, strength: 1.0, sensitivity: Sensitivity::Automatic });
+
+/// Changes it; the next frame follows.
+pub fn set_cleaning(cleaning: Cleaning) {
+    *CLEANING.write() = cleaning;
+}
+
+/// The networks at work, while there is a call or a test.
+static DENOISE: Mutex<Option<Denoise>> = Mutex::new(None);
+
+/// Without a call or a test they only take up memory.
+fn forget_noise() {
+    if current().is_none() && TEST.lock().is_none() {
+        *DENOISE.lock() = None;
+    }
+}
+
+/// The last frame's level, until it is asked for.
+static HEARD: Mutex<Option<Heard>> = Mutex::new(None);
+
+/// The microphone's level since this was last asked; none without a new frame.
+pub fn heard() -> Option<Heard> {
+    HEARD.lock().take()
+}
+
+/// Frames kept of a test at most: 200 ms live, else three seconds.
+const LIVE: usize = 10;
+const SAID: usize = 150;
+
+/// The microphone played back to who speaks.
+struct Test {
+    /// At once. Else, for a loudspeaker the microphone would hear, what was
+    /// said for a while and then the next.
+    live: bool,
+    gate: VoiceGate,
+    kept: VecDeque<Vec<i16>>,
+    playing: bool,
+}
+
+static TEST: Mutex<Option<Test>> = Mutex::new(None);
+
+/// Starts the microphone test, live or not, or ends it.
+pub fn set_test(live: Option<bool>) {
+    *TEST.lock() = live.map(|live| Test { live, gate: VoiceGate::default(), kept: VecDeque::new(), playing: live });
+    forget_noise();
+}
+
+impl Test {
+    /// Takes what a call would send of this frame; else silence.
+    fn take(&mut self, mut frame: Vec<i16>, sensitivity: Sensitivity) -> Heard {
+        crate::gain::apply_gain(&mut frame, crate::gain::input_gain());
+        let level_db = level_db(&frame);
+        let sent = self.gate.feed(level_db, sensitivity, true) == GateAction::Send;
+        if !sent {
+            frame.fill(0);
+        }
+        if self.live {
+            if self.kept.len() >= LIVE {
+                self.kept.pop_front();
+            }
+            self.kept.push_back(frame);
+        } else if !self.playing {
+            self.kept.push_back(frame);
+            self.playing = self.kept.len() >= SAID;
+        }
+        Heard { level_db, sent, threshold_db: shown_threshold(&self.gate, sensitivity) }
+    }
+
+    fn next(&mut self) -> Option<Vec<i16>> {
+        if !self.playing {
+            return None;
+        }
+        let frame = self.kept.pop_front();
+        self.playing = self.live || !self.kept.is_empty();
+        frame
+    }
 }
 
 /// Takes one frame of the microphone ([`CAPTURE_SAMPLES`]).
@@ -61,11 +157,22 @@ pub fn captured(mono: &[i16]) {
     if mono.len() != CAPTURE_SAMPLES {
         return;
     }
-    if let Some(plug) = current() {
-        // Sent as the desktop sends it: the same on both channels.
-        let stereo = mono.iter().flat_map(|sample| [*sample, *sample]).collect();
-        plug.microphone.lock().frame(stereo, Sensitivity::Automatic);
+    let plug = current();
+    let testing = TEST.lock().is_some();
+    if plug.is_none() && !testing {
+        return;
     }
+    // Sent as the desktop sends it: the same on both channels.
+    let mut stereo: Vec<i16> = mono.iter().flat_map(|sample| [*sample, *sample]).collect();
+    let cleaning = *CLEANING.read();
+    // Muted, there is nothing to clean.
+    if testing || plug.as_ref().is_some_and(|plug| plug.enabled.load(Ordering::Relaxed)) {
+        let mut denoise = DENOISE.lock();
+        denoise.get_or_insert_default().clean(&mut stereo, cleaning.suppression, cleaning.strength, 1);
+    }
+    let tested = TEST.lock().as_mut().map(|test| test.take(stereo.clone(), cleaning.sensitivity));
+    let sent = plug.map(|plug| plug.microphone.lock().frame(stereo, cleaning.sensitivity));
+    *HEARD.lock() = tested.or(sent);
 }
 
 /// Fills one frame to play ([`PLAY_SAMPLES`]): silence without a call.
@@ -73,6 +180,10 @@ pub fn play(stereo: &mut [i16]) {
     match current() {
         Some(plug) if stereo.len() == PLAY_SAMPLES => stereo.copy_from_slice(&plug.people.next_frame()),
         _ => stereo.fill(0),
+    }
+    let tested = TEST.lock().as_mut().and_then(Test::next);
+    for (sample, own) in stereo.iter_mut().zip(tested.into_iter().flatten()) {
+        *sample = sample.saturating_add(own);
     }
 }
 
@@ -84,6 +195,7 @@ pub fn capture_stopped() {
         plug.microphone.lock().frame(vec![0; PLAY_SAMPLES], Sensitivity::Automatic);
         plug.enabled.store(enabled, Ordering::Relaxed);
     }
+    forget_noise();
 }
 
 /// Where a shared screen's sound goes, while one is shared.
@@ -199,8 +311,34 @@ mod tests {
         assert_eq!(ended.load(Ordering::Relaxed), 2);
         assert!(plug.enabled.load(Ordering::Relaxed));
 
+        // Quieter than what is asked for: not sent.
+        let above = |sensitivity| Cleaning { suppression: NoiseSuppression::Off, strength: 1.0, sensitivity };
+        set_cleaning(above(Sensitivity::Manual(-5.0)));
+        assert_eq!((80..120).map(level).last(), Some(-100.0));
+        assert!(super::heard().is_some_and(|heard| !heard.sent && heard.level_db > -20.0 && heard.threshold_db == -5.0));
+        assert!(super::heard().is_none(), "once");
+        // Everything is, even silence.
+        set_cleaning(above(Sensitivity::Manual(crate::gate::FLOOR_DB)));
+        captured(&[0; CAPTURE_SAMPLES]);
+        assert!(super::heard().unwrap().sent);
+        set_cleaning(above(Sensitivity::Automatic));
+
         drop(plug);
-        assert_eq!(level(80), -100.0, "nothing after the call");
+        assert_eq!(level(120), -100.0, "nothing after the call");
+        assert!(DENOISE.lock().is_none());
+
+        // The test needs no call.
+        set_test(Some(true));
+        assert!((0..5).map(level).fold(-100.0, f32::max) > -20.0);
+        // Not live: nothing until enough was said, then that and no more.
+        set_test(Some(false));
+        let heard_back: Vec<f32> = (0..SAID * 2 + 20).map(level).collect();
+        assert!(heard_back[..SAID - 1].iter().all(|level| *level == -100.0));
+        assert!(heard_back[SAID + 5] > -20.0 && heard_back[SAID * 2 - 5] > -20.0);
+        assert_eq!(heard_back[SAID * 2 + 5], -100.0);
+        set_test(None);
+        assert_eq!(level(0), -100.0);
+        assert!(DENOISE.lock().is_none());
     }
 
     #[test]

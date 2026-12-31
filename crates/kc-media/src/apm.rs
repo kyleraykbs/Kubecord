@@ -20,7 +20,7 @@ use std::sync::Arc;
 use parking_lot::Mutex;
 use webrtc_audio_processing::{Processor, config};
 
-use crate::processing::{NoiseSuppression, VoiceProcessing};
+use crate::processing::{VoiceProcessing, WebRtcLevel};
 
 const RATE: u32 = 48_000;
 /// Samples per channel in the library's 10 ms frame.
@@ -30,7 +30,7 @@ struct Apm {
     /// `None` while the settings ask for nothing.
     processor: Option<Arc<Processor>>,
     /// The settings it was set up for: (noise, echo, gain, one channel).
-    settings: (NoiseSuppression, bool, bool, bool),
+    settings: (Option<WebRtcLevel>, bool, bool, bool),
     /// Kept across settings that ask for nothing, to be reused.
     spare: Option<Arc<Processor>>,
 }
@@ -39,12 +39,13 @@ static APM: Mutex<Option<Apm>> = Mutex::new(None);
 
 /// What the library is asked to do for `settings`: `None` when nothing.
 fn config_for(settings: &VoiceProcessing, mono: bool) -> Option<config::Config> {
-    let noise = match settings.noise_suppression {
-        NoiseSuppression::Off => None,
-        NoiseSuppression::Standard => Some(config::NoiseSuppressionLevel::Moderate),
-        // RNNoise and its gate come after it (`denoise`).
-        NoiseSuppression::Strong => Some(config::NoiseSuppressionLevel::High),
-    };
+    // The neural networks come after it (`kc_audio::denoise`).
+    let noise = settings.webrtc_level().map(|level| match level {
+        WebRtcLevel::Low => config::NoiseSuppressionLevel::Low,
+        WebRtcLevel::Moderate => config::NoiseSuppressionLevel::Moderate,
+        WebRtcLevel::High => config::NoiseSuppressionLevel::High,
+        WebRtcLevel::VeryHigh => config::NoiseSuppressionLevel::VeryHigh,
+    });
     if !settings.echo_cancellation && noise.is_none() && !settings.auto_gain {
         return None;
     }
@@ -68,7 +69,7 @@ fn config_for(settings: &VoiceProcessing, mono: bool) -> Option<config::Config> 
 fn processor() -> Option<Arc<Processor>> {
     let settings = crate::processing::current();
     let mono = kc_audio::send::mono();
-    let key = (settings.noise_suppression, settings.echo_cancellation, settings.auto_gain, mono);
+    let key = (settings.webrtc_level(), settings.echo_cancellation, settings.auto_gain, mono);
     let mut apm = APM.lock();
     if let Some(current) = apm.as_ref()
         && current.settings == key
@@ -166,12 +167,13 @@ pub(crate) fn process_all(settings: &VoiceProcessing, samples: &mut [i16]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::processing::NoiseSuppression;
 
     #[test]
     fn left_and_right_stay_apart_in_stereo() {
         let settings = VoiceProcessing {
             auto_gain: false,
-            noise_suppression: NoiseSuppression::Standard,
+            noise_suppression: NoiseSuppression::WebRtc,
             echo_cancellation: true,
             ..VoiceProcessing::default()
         };
@@ -203,7 +205,7 @@ mod tests {
         assert!(config.noise_suppression.is_none());
         assert!(config.gain_controller.is_none());
         let standard = VoiceProcessing {
-            noise_suppression: NoiseSuppression::Standard,
+            noise_suppression: NoiseSuppression::WebRtc,
             ..VoiceProcessing::default()
         };
         assert!(config_for(&standard, true).unwrap().noise_suppression.is_some());

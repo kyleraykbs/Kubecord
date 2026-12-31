@@ -1,7 +1,7 @@
 //! What happens to the microphone before it is sent: noise suppression,
 //! echo cancellation and automatic gain (GStreamer's `webrtcdsp`, or `apm`;
-//! then `denoise` for Strong), and the input sensitivity gate that decides
-//! which frames are sent at all.
+//! then [`kc_audio::denoise`]'s neural networks), and the input sensitivity
+//! gate that decides which frames are sent at all.
 //!
 //! Like the devices, the settings are process-global: the UI sets them and
 //! the microphone capture follows them while it runs. A change to the
@@ -12,26 +12,25 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering}
 use std::time::Instant;
 
 use gstreamer as gst;
+pub use kc_audio::denoise::NoiseSuppression;
 pub use kc_audio::gate::{FLOOR_DB, GateAction, HOLD_FRAMES, Sensitivity, VoiceGate, level_db, shown_threshold};
 use parking_lot::RwLock;
 
-/// How strongly background noise is removed.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum NoiseSuppression {
-    #[default]
-    Off,
-    /// WebRTC's suppressor (`webrtcdsp`): light, keeps the voice natural.
-    Standard,
-    /// WebRTC's suppressor at its strongest useful level, then RNNoise,
-    /// a small neural network, and a gate that fades out what is not speech:
-    /// keyboard and mouse clicks included (`denoise`).
-    Strong,
+/// How hard WebRTC's suppressor works.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum WebRtcLevel {
+    Low,
+    Moderate,
+    High,
+    VeryHigh,
 }
 
 /// The microphone settings that are not the device or the volume.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct VoiceProcessing {
     pub noise_suppression: NoiseSuppression,
+    /// How much of the noise goes: 0 none, 1 all it can.
+    pub noise_strength: f32,
     pub echo_cancellation: bool,
     pub auto_gain: bool,
     /// Let kubecord find the level of the room and send only what rises
@@ -45,6 +44,7 @@ impl Default for VoiceProcessing {
     fn default() -> Self {
         Self {
             noise_suppression: NoiseSuppression::Off,
+            noise_strength: 1.0,
             echo_cancellation: false,
             auto_gain: false,
             auto_sensitivity: true,
@@ -60,9 +60,27 @@ pub const DEFAULT_THRESHOLD_DB: f32 = -50.0;
 impl VoiceProcessing {
     /// Whether two settings need different capture pipelines.
     fn same_chain(&self, other: &Self) -> bool {
-        self.noise_suppression == other.noise_suppression
+        // (The neural networks are not in the pipeline.)
+        self.webrtc_level() == other.webrtc_level()
             && self.echo_cancellation == other.echo_cancellation
             && self.auto_gain == other.auto_gain
+    }
+
+    /// What WebRTC's suppressor has to do. It has four levels, no more.
+    pub(crate) fn webrtc_level(&self) -> Option<WebRtcLevel> {
+        let level = match self.noise_strength {
+            none if none <= 0.0 => return None,
+            low if low <= 0.25 => WebRtcLevel::Low,
+            moderate if moderate <= 0.5 => WebRtcLevel::Moderate,
+            high if high <= 0.75 => WebRtcLevel::High,
+            _ => WebRtcLevel::VeryHigh,
+        };
+        match self.noise_suppression {
+            NoiseSuppression::WebRtc => Some(level),
+            // Any more takes from the voice what RNNoise knows it by.
+            NoiseSuppression::RnNoise => Some(level.min(WebRtcLevel::High)),
+            _ => None,
+        }
     }
 
     pub fn sensitivity(&self) -> Sensitivity {
@@ -76,6 +94,7 @@ impl VoiceProcessing {
 
 static SETTINGS: RwLock<VoiceProcessing> = RwLock::new(VoiceProcessing {
     noise_suppression: NoiseSuppression::Off,
+    noise_strength: 1.0,
     echo_cancellation: false,
     auto_gain: false,
     auto_sensitivity: true,
@@ -171,7 +190,8 @@ pub(crate) fn chain(
         return String::new();
     }
     let echo = processing.echo_cancellation && probe;
-    let noise = processing.noise_suppression != NoiseSuppression::Off;
+    let level = processing.webrtc_level();
+    let noise = level.is_some();
     if !(echo || noise || processing.auto_gain) {
         return String::new();
     }
@@ -179,7 +199,12 @@ pub(crate) fn chain(
         tracing::warn!("webrtcdsp is not installed; microphone processing is off");
         return String::new();
     }
-    let level = if processing.noise_suppression == NoiseSuppression::Strong { "high" } else { "moderate" };
+    let level = match level {
+        Some(WebRtcLevel::Low) => "low",
+        Some(WebRtcLevel::High) => "high",
+        Some(WebRtcLevel::VeryHigh) => "very-high",
+        Some(WebRtcLevel::Moderate) | None => "moderate",
+    };
     format!(
         " ! webrtcdsp name=dsp probe={ECHO_PROBE} echo-cancel={echo} \
          noise-suppression={noise} noise-suppression-level={level} gain-control={} \
@@ -316,10 +341,10 @@ mod tests {
         if strong {
             #[cfg(feature = "webrtc-apm")]
             crate::apm::process_all(
-                &VoiceProcessing { noise_suppression: NoiseSuppression::Strong, ..VoiceProcessing::default() },
+                &VoiceProcessing { noise_suppression: NoiseSuppression::RnNoise, ..VoiceProcessing::default() },
                 &mut samples,
             );
-            crate::denoise::Strong::new().process(&mut samples);
+            kc_audio::denoise::RnNoise::new().process(&mut samples, 0.0);
         }
         // Two channels; each click with what follows it until the next.
         let mut peaks: Vec<f32> = samples[48_000 * 2 * 2..]
@@ -363,7 +388,7 @@ mod tests {
     fn noise_is_suppressed() {
         let installed = |name: &str| element_available(name);
         let plain = noise_after("");
-        for strength in [NoiseSuppression::Standard, NoiseSuppression::Strong] {
+        for strength in [NoiseSuppression::WebRtc, NoiseSuppression::RnNoise] {
             let processing = VoiceProcessing { noise_suppression: strength, ..VoiceProcessing::default() };
             let line = chain(&processing, false, &installed);
             let after = noise_after(&line);
@@ -425,7 +450,7 @@ mod tests {
     #[test]
     #[cfg(feature = "webrtc-apm")]
     fn with_direct_processing_gstreamer_has_none_of_it() {
-        for noise_suppression in [NoiseSuppression::Standard, NoiseSuppression::Strong] {
+        for noise_suppression in [NoiseSuppression::WebRtc, NoiseSuppression::RnNoise] {
             let processing = VoiceProcessing { noise_suppression, echo_cancellation: true, auto_gain: true, ..VoiceProcessing::default() };
             assert_eq!(chain(&processing, true, &|_: &str| true), "", "{processing:?}");
         }
@@ -440,7 +465,7 @@ mod tests {
         assert_eq!(chain(&off, true, &everything), "");
 
         let standard = VoiceProcessing {
-            noise_suppression: NoiseSuppression::Standard,
+            noise_suppression: NoiseSuppression::WebRtc,
             ..off
         };
         let line = chain(&standard, true, &everything);
@@ -457,7 +482,7 @@ mod tests {
         assert_eq!(chain(&echo, false, &everything), "");
 
         let strong = VoiceProcessing {
-            noise_suppression: NoiseSuppression::Strong,
+            noise_suppression: NoiseSuppression::RnNoise,
             auto_gain: true,
             ..off
         };

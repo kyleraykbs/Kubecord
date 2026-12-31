@@ -372,8 +372,9 @@ The smaller differences are listed in
 - **Soundboard**: Discord's sounds and your servers', played to the call (and
   heard when others play them), with right-click to preview. Whoever plays one
   gets a blue ring and its emoji; there's a soundboard volume and one per person.
-- **Voice processing**: noise suppression, echo cancellation, automatic gain and
-  input sensitivity, plus your microphone's bitrate and loss protection for a
+- **Voice processing**: noise suppression with DeepFilterNet, RNNoise or both, as
+  strong as you like, echo cancellation, automatic gain, input sensitivity and a
+  microphone test, plus your microphone's bitrate and loss protection for a
   weak connection.
 - **Stream previews**: hover someone's live stream to see it without joining,
   see who's watching yours, and pick the preview of your own (a still of the
@@ -503,8 +504,7 @@ The smaller differences are listed in
 
 - Activities (Discord's games in calls)
 - Pinned servers, or sorting servers by use
-- Noise suppression, input sensitivity and mono settings (Android's own voice
-  processing is used)
+- A stereo microphone, or settings for its bitrate and loss protection
 - Discord's emoji artwork and square icons
 
 ## Building

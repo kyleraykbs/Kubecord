@@ -4,6 +4,7 @@
 //! kc-media plugs it into GStreamer, the Android app into the phone's own
 //! recorder and player.
 
+pub mod denoise;
 pub mod error;
 pub mod gain;
 pub mod gate;

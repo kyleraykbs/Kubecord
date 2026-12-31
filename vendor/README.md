@@ -20,3 +20,12 @@ Chrome's on the wire. Every change is marked `Kubecord:` in the source:
 
 Both were checked against Chrome 158's own traffic with `tools/wirecheck`.
 When updating wreq, re-apply these to the http2 version it uses.
+
+## deep_filter 0.5.6 (DeepFilterNet3)
+
+The noise suppression DeepFilterNet (MIT or Apache-2.0, from
+https://github.com/Rikorose/DeepFilterNet, commit 7b14b89), only what runs its
+model: `libDF/src/lib.rs`, `libDF/src/tract.rs` and
+`models/DeepFilterNet3_onnx.tar.gz`. The rest (training, a C interface, a
+command line tool) and the features that chose it are left out, and a loud
+sound is no longer a warning in the log for each frame.
