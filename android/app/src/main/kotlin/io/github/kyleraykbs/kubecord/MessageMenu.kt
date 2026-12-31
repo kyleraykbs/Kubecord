@@ -11,7 +11,6 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -73,7 +72,7 @@ fun MessageMenu(model: AppModel, row: MessageRow, close: () -> Unit) {
         Text(text, Modifier.fillMaxWidth().pressable { step = to }.padding(horizontal = 24.dp, vertical = 15.dp), color = color)
     }
     val commands by produceState(emptyList<AppCommand>()) { value = talk.messageCommands() }
-    ModalBottomSheet(close, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = step != Step.Menu)) {
+    RestingSheet(close, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = step != Step.Menu)) {
         Column(Modifier.verticalScroll(rememberScrollState()).padding(bottom = 16.dp)) {
             when (step) {
                 Step.Raw -> SelectionContainer {

@@ -48,9 +48,11 @@ class MainActivity : ComponentActivity() {
         follow(intent)
     }
 
-    /** A tapped notification or shortcut names its channel. */
+    /** A tapped notification or shortcut names its channel; other apps share
+     * files and text. */
     private fun follow(intent: Intent) {
         if (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) return
+        intent.received(packageName)?.let { return model.receive(it) }
         intent.data?.takeIf { it.scheme == "kubecord" }?.schemeSpecificPart?.let(model::openFromOutside)
     }
 

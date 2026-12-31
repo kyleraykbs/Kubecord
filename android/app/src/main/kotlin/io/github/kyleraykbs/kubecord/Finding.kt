@@ -32,7 +32,6 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -92,7 +91,7 @@ private fun FoundRow(found: Found, open: () -> Unit) {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun PinsSheet(model: AppModel, close: () -> Unit) {
-    ModalBottomSheet(close, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) { Pins(model, close) }
+    RestingSheet(close, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) { Pins(model, close) }
 }
 
 @Composable
@@ -262,7 +261,7 @@ fun SearchScreen(model: AppModel, close: () -> Unit) {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ForwardSheet(model: AppModel, row: MessageRow, close: () -> Unit) {
-    ModalBottomSheet(close, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) { Forward(model, row, close) }
+    RestingSheet(close, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) { Forward(model, row, close) }
 }
 
 /** Discord forwards to at most this many places at once. */

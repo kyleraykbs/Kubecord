@@ -33,7 +33,6 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -148,7 +147,7 @@ private fun AppMenu(row: MessageRow, part: Part, waiting: Boolean, talk: ChatMod
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ChoiceSheet(choices: List<Choice>, min: Int, max: Int, close: () -> Unit, choose: (List<String>) -> Unit) {
-    ModalBottomSheet(close) { Choices(choices, min, max, choose) }
+    RestingSheet(close) { Choices(choices, min, max, choose) }
 }
 
 @Composable
@@ -192,7 +191,7 @@ fun Choices(choices: List<Choice>, min: Int, max: Int, choose: (List<String>) ->
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun FormSheet(model: AppModel, form: AppForm) {
-    ModalBottomSheet(model.talk::closeForm, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) { Form(model, form) }
+    RestingSheet(model.talk::closeForm, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) { Form(model, form) }
 }
 
 @Composable

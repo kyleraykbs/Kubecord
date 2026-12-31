@@ -30,7 +30,6 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -137,7 +136,7 @@ fun ProfileSheet(model: AppModel, close: () -> Unit) {
     val look = shownLook(model.people)
     val framed = shownFrame(model, look) != null
     InTheirColors(look) {
-        ModalBottomSheet(
+        RestingSheet(
             close, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
             containerColor = if (framed) Color.Transparent else MaterialTheme.colorScheme.surfaceContainerLow,
             contentColor = MaterialTheme.colorScheme.onSurface,

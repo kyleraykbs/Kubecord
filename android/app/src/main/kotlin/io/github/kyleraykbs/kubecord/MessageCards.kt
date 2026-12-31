@@ -21,7 +21,6 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -201,7 +200,7 @@ fun WaveButton(row: MessageRow, sticker: Sticker, modifier: Modifier) {
 fun ReactorsSheet(talk: ChatModel, row: MessageRow, reaction: ReactionChip, close: () -> Unit) {
     val dim = MaterialTheme.colorScheme.onSurfaceVariant
     val found by produceState<Reactors?>(null, reaction.key, reaction.count) { value = talk.reactors(row, reaction) }
-    ModalBottomSheet(close) {
+    RestingSheet(close) {
         LazyColumn(Modifier.fillMaxWidth().navigationBarsPadding().heightIn(min = 160.dp)) {
             item("emoji") {
                 Row(Modifier.padding(24.dp, 4.dp, 24.dp, 12.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {

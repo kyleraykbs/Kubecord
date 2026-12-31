@@ -39,7 +39,6 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
@@ -337,7 +336,7 @@ private fun ShareSheet(capture: CallCapture, close: () -> Unit) {
     }
     // Android counts the other apps' sound as recording.
     val sound = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { go() }
-    ModalBottomSheet(close) {
+    RestingSheet(close) {
         Column(Modifier.fillMaxWidth().padding(start = 24.dp, end = 24.dp, bottom = 24.dp), Arrangement.spacedBy(16.dp)) {
             ShareChoice(capture)
             if (capture.screenOn) {

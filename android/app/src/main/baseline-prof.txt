@@ -1,0 +1,2 @@
+HSPLio/github/kyleraykbs/kubecord/**->**(**)**
+Lio/github/kyleraykbs/kubecord/**;
