@@ -280,16 +280,38 @@ impl Playing {
         };
         self.leave_place();
         let view = adw::ToolbarView::new();
-        view.add_top_bar(&adw::HeaderBar::new());
+        let header = adw::HeaderBar::new();
+        let dock = crate::widgets::dock_button();
+        header.pack_end(&dock);
+        let which = Rc::downgrade(self);
+        dock.connect_clicked(move |_| {
+            if let Some(playing) = which.upgrade() {
+                playing.dock();
+            }
+        });
+        view.add_top_bar(&header);
         view.set_content(Some(&self.holder));
         let title = self.title.borrow().clone();
         let (window, _) = app.aux_window(&format!("web-video:{}", self.link), title.as_deref().unwrap_or("Video"), size, &view);
         let which = Rc::downgrade(self);
         window.connect_close_request(move |_| {
             // Not when it goes back into the chat: then the window is none
-            // of its own any more.
-            if which.upgrade().is_some_and(|playing| playing.window.take().is_some()) {
-                stop_this(&which);
+            // of its own any more. Closed by hand it goes there too, but
+            // waits; a site's own player cannot be told to.
+            let Some(playing) = which.upgrade().filter(|playing| playing.window.borrow().is_some()) else {
+                return glib::Propagation::Proceed;
+            };
+            let ours = playing.ours.borrow().clone();
+            match (playing.place_now(), ours) {
+                (Some(place), Some(ours)) => {
+                    ours.stream.pause();
+                    playing.leave_window();
+                    playing.enter_place(place);
+                }
+                _ => {
+                    playing.window.take();
+                    stop_this(&which);
+                }
             }
             glib::Propagation::Proceed
         });
@@ -320,26 +342,58 @@ impl Playing {
         match window {
             Some(_) if self.for_full_screen.take() => self.pop_in(),
             Some(window) if window.is_fullscreen() => window.unfullscreen(),
-            Some(window) => window.fullscreen(),
+            Some(window) => {
+                crate::platform::may_fill_screen(&window);
+                window.fullscreen();
+            }
             None => {
                 self.for_full_screen.set(true);
                 self.pop_out();
                 if let Some(window) = &*self.window.borrow() {
+                    crate::platform::may_fill_screen(window);
                     window.fullscreen();
                 }
             }
         }
     }
 
-    /// Back into the chat after the full screen, or the corner if the chat
-    /// has been left; it stays in its window if it can be in neither.
-    fn pop_in(self: &Rc<Self>) {
+    /// Its place in the chat, if that is on show; its message may have been
+    /// drawn anew.
+    fn place_now(&self) -> Option<Place> {
         let place = self.place.borrow().clone();
-        let here = place.frame.upgrade().is_some_and(|frame| frame.root().is_some());
-        if !here && self.ours.borrow().is_none() {
+        if place.frame.upgrade().is_some_and(|frame| frame.root().is_some()) {
+            return Some(place);
+        }
+        let (app, (channel, message)) = (self.app.upgrade()?, self.message?);
+        if app.with_session(|session| session.selected_channel).flatten() != Some(channel) {
+            return None;
+        }
+        let row = app.chat.borrow().rows.iter().find(|entry| entry.id == message).map(|entry| entry.row.clone())?;
+        place_of(row.upcast_ref(), &self.link)
+    }
+
+    /// Back into the chat, going there first if it can be nowhere else.
+    fn dock(self: &Rc<Self>) {
+        self.pop_in();
+        let (Some(app), Some((channel, message))) = (self.app.upgrade(), self.message) else { return };
+        if self.window.borrow().is_none() {
             return;
         }
-        let Some(window) = self.window.take() else { return };
+        app.jump_to_result(channel, message);
+        let (which, tries) = (Rc::downgrade(self), Cell::new(0));
+        glib::timeout_add_local(Duration::from_millis(100), move || {
+            tries.set(tries.get() + 1);
+            let Some(playing) = which.upgrade().filter(|playing| playing.window.borrow().is_some() && tries.get() <= 50) else {
+                return glib::ControlFlow::Break;
+            };
+            playing.pop_in();
+            glib::ControlFlow::Continue
+        });
+    }
+
+    /// Out of its window, which is given back to be closed.
+    fn leave_window(&self) -> Option<adw::Window> {
+        let window = self.window.take()?;
         if let Some(ours) = &*self.ours.borrow() {
             ours.player.show_full_screen(false);
         }
@@ -348,10 +402,22 @@ impl Playing {
         {
             view.set_content(gtk::Widget::NONE);
         }
-        if here {
-            self.enter_place(place);
-        } else if !self.enter_corner() {
-            stop_this(&Rc::downgrade(self));
+        self.for_full_screen.set(false);
+        Some(window)
+    }
+
+    /// Back into the chat after the full screen, or the corner if the chat
+    /// has been left; it stays in its window if it can be in neither.
+    fn pop_in(self: &Rc<Self>) {
+        let place = self.place_now();
+        if place.is_none() && self.ours.borrow().is_none() {
+            return;
+        }
+        let Some(window) = self.leave_window() else { return };
+        match place {
+            Some(place) => self.enter_place(place),
+            None if self.enter_corner() => {}
+            None => stop_this(&Rc::downgrade(self)),
         }
         window.close();
     }

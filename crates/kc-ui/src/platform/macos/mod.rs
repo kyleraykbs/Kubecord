@@ -88,6 +88,77 @@ pub(crate) fn copy_file(window: &impl IsA<gtk::Widget>, path: &std::path::Path) 
         .map_err(std::io::Error::other)
 }
 
+/// The window of macOS behind `window`, once it is realized.
+fn native(window: &impl IsA<gtk::Window>) -> Option<std::ptr::NonNull<objc2::runtime::AnyObject>> {
+    unsafe extern "C" {
+        fn gdk_macos_surface_get_native_window(surface: *mut std::ffi::c_void) -> *mut objc2::runtime::AnyObject;
+    }
+    let surface = window.as_ref().surface()?;
+    // SAFETY: a window's surface here is a `GdkMacosSurface`, whose NSWindow
+    // lives as long as it. All that is done with it is on the main thread,
+    // where GTK is.
+    std::ptr::NonNull::new(unsafe { gdk_macos_surface_get_native_window(surface.as_ptr().cast()) })
+}
+
+/// Whether `window` is on its way into or out of the full screen, which takes
+/// the Mac a second: it can be neither closed nor turned back before the end.
+pub(crate) fn changes_screen(window: &impl IsA<gtk::Window>) -> bool {
+    // SAFETY: see `native`; the method is `GdkMacosWindow`'s.
+    native(window).is_some_and(|own| unsafe { objc2::msg_send![own.as_ptr(), inFullscreenTransition] })
+}
+
+/// With `main` in the full screen macOS would open `window` in a full screen
+/// of its own, without a button to close it: it opens over `main` instead.
+pub(crate) fn opens_over(window: &impl IsA<gtk::Window>, main: &impl IsA<gtk::Window>) {
+    let main = main.as_ref().downgrade();
+    window.as_ref().connect_realize(move |window| {
+        const FULL_SCREEN_AUXILIARY: usize = 1 << 8;
+        if main.upgrade().is_some_and(|main| main.is_fullscreen())
+            && let Some(own) = native(window)
+        {
+            // SAFETY: see `native`.
+            let () = unsafe { objc2::msg_send![own.as_ptr(), setCollectionBehavior: FULL_SCREEN_AUXILIARY] };
+        }
+    });
+}
+
+/// Before `window` fills the screen: one that opened over another could not.
+pub(crate) fn may_fill_screen(window: &impl IsA<gtk::Window>) {
+    const FULL_SCREEN_PRIMARY: usize = 1 << 7;
+    if let Some(own) = native(window) {
+        // SAFETY: see `native`.
+        let () = unsafe { objc2::msg_send![own.as_ptr(), setCollectionBehavior: FULL_SCREEN_PRIMARY] };
+    }
+}
+
+/// Whether `window` has the Mac's own close button, and it can be clicked;
+/// and how all three are, for the tests.
+pub(crate) fn close_button(window: &impl IsA<gtk::Window>) -> Option<(bool, String)> {
+    use objc2::msg_send;
+    use objc2::runtime::AnyObject;
+    use objc2_foundation::NSRect;
+    let own = native(window)?.as_ptr();
+    // SAFETY: see `native`.
+    unsafe {
+        let mask: usize = msg_send![own, styleMask];
+        let mut says = format!("style {mask:#x}");
+        let mut closes = false;
+        for (at, name) in ["close", "minimize", "zoom"].into_iter().enumerate() {
+            let button: *mut AnyObject = msg_send![own, standardWindowButton: at];
+            if button.is_null() {
+                says += &format!(", no {name}");
+                continue;
+            }
+            let hidden: bool = msg_send![button, isHiddenOrHasHiddenAncestor];
+            let enabled: bool = msg_send![button, isEnabled];
+            let frame: NSRect = msg_send![button, frame];
+            says += &format!(", {name} hidden {hidden} enabled {enabled} at {:.0},{:.0}", frame.origin.x, frame.origin.y);
+            closes |= at == 0 && !hidden && enabled;
+        }
+        Some((closes, says))
+    }
+}
+
 pub(crate) fn install(app: &Rc<AppState>) {
     stay_awake();
     notices::listen(app);

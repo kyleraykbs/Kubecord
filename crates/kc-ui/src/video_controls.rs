@@ -228,6 +228,10 @@ mod imp {
         pub fills_screen: Cell<bool>,
         /// How wide and high its place is, where that is little.
         pub room: Cell<Option<(i32, i32)>>,
+        /// Its place in the chat, while it is out of it.
+        pub home: glib::WeakRef<gtk::Overlay>,
+        /// The channel and message that is in.
+        pub message: Cell<Option<(kc_core::Snowflake, kc_core::Snowflake)>>,
     }
 
     #[glib::object_subclass]
@@ -681,6 +685,21 @@ impl Player {
     /// `buttons` show at the top with the controls, instead of those before.
     pub(crate) fn set_corner(&self, buttons: Option<&gtk::Widget>) {
         self.imp().parts().corner.set_child(buttons);
+    }
+
+    /// Its place in the chat, where it goes back to.
+    pub(crate) fn home(&self) -> Option<gtk::Overlay> {
+        self.imp().home.upgrade()
+    }
+
+    pub(crate) fn set_home(&self, home: &gtk::Overlay, message: Option<(kc_core::Snowflake, kc_core::Snowflake)>) {
+        self.imp().home.set(Some(home));
+        self.imp().message.set(message);
+    }
+
+    /// The channel and message it is from.
+    pub(crate) fn message(&self) -> Option<(kc_core::Snowflake, kc_core::Snowflake)> {
+        self.imp().message.get()
     }
 
     /// Adds a control ahead of the full screen button.

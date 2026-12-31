@@ -1768,6 +1768,10 @@ impl AppState {
             shown.set_visible(on);
         });
         controls.append(&info);
+        let dock = crate::widgets::dock_button();
+        let app = self.clone();
+        dock.connect_clicked(move |_| app.pop_in_video(key));
+        controls.append(&dock);
         // For a stream we are watching (not our own), a way to stop without
         // the right-click menu, as the in-call tile has.
         let (account, user_id, is_stream) = key;
@@ -1821,13 +1825,18 @@ impl AppState {
             .child(&view)
             .build();
         window.set_application(self.window.application().as_ref());
+        crate::platform::opens_over(&window, &self.window);
+        let fills = |window: &gtk::Window| {
+            crate::platform::may_fill_screen(window);
+            window.set_fullscreened(!window.is_fullscreen());
+        };
 
         // Double-click (or F / F11) fills the screen; Escape leaves it.
         let double = gtk::GestureClick::new();
         let target = window.clone();
         double.connect_released(move |_, presses, _, _| {
             if presses == 2 {
-                target.set_fullscreened(!target.is_fullscreen());
+                fills(&target);
             }
         });
         picture.add_controller(double);
@@ -1835,7 +1844,7 @@ impl AppState {
         let target = window.clone();
         keys.connect_key_pressed(move |_, key, _, _| match key {
             gtk::gdk::Key::f | gtk::gdk::Key::F | gtk::gdk::Key::F11 => {
-                target.set_fullscreened(!target.is_fullscreen());
+                fills(&target);
                 gtk::glib::Propagation::Stop
             }
             gtk::gdk::Key::Escape if target.is_fullscreen() => {

@@ -61,6 +61,7 @@ impl AppState {
         window.set_modal(false);
         window.set_application(self.window.application().as_ref());
         window.set_content(Some(&toasts));
+        crate::platform::opens_over(&window, &self.window);
         let keys = gtk::EventControllerKey::new();
         let target = window.downgrade();
         keys.connect_key_pressed(move |_, key, _, _| {

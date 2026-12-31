@@ -1009,3 +1009,14 @@ pub(crate) mod dear_text {
         });
     }
 }
+
+/// What is directly in `widget`.
+pub(crate) fn children_of(widget: &impl IsA<gtk::Widget>) -> std::vec::IntoIter<gtk::Widget> {
+    let all: Vec<_> = std::iter::successors(widget.first_child(), gtk::Widget::next_sibling).collect();
+    all.into_iter()
+}
+
+/// The button that puts what a window of its own shows back where it was.
+pub(crate) fn dock_button() -> gtk::Button {
+    icon_button("view-restore-symbolic", "Dock")
+}

@@ -4,7 +4,7 @@
 //! the shared media cache first (so it reuses the on-disk cache and the download
 //! queue), then played locally.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use gtk::glib;
@@ -80,6 +80,7 @@ impl AppState {
         let title = file_title(url);
         let (window, _) = self.aux_window(&key, &title, size, &view);
         fills_window(&video, &window, &view);
+        self.docks_after(&window, &video, url);
         window.present();
 
         // Download into the cache, then play the local file. GTK's media
@@ -317,6 +318,9 @@ impl AppState {
         video.set_valign(gtk::Align::Fill);
         video.add_css_class("kc-inline-video");
         video.fit_controls(Some(size));
+        // Known from the row, or from before if that is not in the chat yet.
+        let message = self.message_of(frame.upcast_ref()).or(video.message());
+        video.set_home(frame, message);
         frame.add_overlay(video);
         // The video holds the buttons: nothing of theirs may hold the video.
         let (seat, moving) = (frame.downgrade(), video.downgrade());
@@ -370,10 +374,11 @@ impl AppState {
             out();
         });
         video.set_corner(Some(buttons.upcast_ref()));
-        // Full screen: in its own window, which stays after.
+        // Full screen: in a window of its own, and back here after it.
+        let (app, target) = (Rc::downgrade(self), link.to_owned());
         video.on_full_screen(move || {
-            if let Some(video) = pop() {
-                video.fill_screen();
+            if let (Some(video), Some(app)) = (pop(), app.upgrade()) {
+                app.fill_screen_once(&video, &target);
             }
         });
 
@@ -393,7 +398,9 @@ impl AppState {
                 if let Some(ring) = ring.take() {
                     frame.remove_overlay(&ring);
                 }
-                if short && frame.has_css_class("kc-inline-playing") {
+                // Back in the same place it is listened to twice.
+                let turns = crate::widgets::children_of(&frame).any(|child| child.has_css_class("kc-loader-over"));
+                if short && !turns && frame.has_css_class("kc-inline-playing") {
                     let loader = crate::widgets::loader(48);
                     loader.add_css_class("kc-loader-over");
                     loader.set_can_target(false);
@@ -417,16 +424,122 @@ impl AppState {
                 video.set_media_stream(gtk::MediaStream::NONE);
                 continue;
             };
-            let mut cover = Vec::new();
-            let mut child = frame.first_child();
-            while let Some(widget) = child {
-                child = widget.next_sibling();
-                if widget.has_css_class("kc-play-badge") {
-                    cover.push(widget);
+            self.seat_inline(&frame, cover_of(&frame), &video, &url, size);
+        }
+    }
+
+    /// Puts `video` back into its place in the chat from a window that
+    /// closes, playing or not as it was. False when that is not on show, or
+    /// plays it already.
+    fn dock_inline(self: &Rc<Self>, video: &crate::video_controls::Player, link: &str) -> bool {
+        if video.media_stream().is_none_or(|stream| stream.error().is_some()) {
+            return false;
+        }
+        let free = |frame: &gtk::Overlay| frame.is_mapped() && !frame.has_css_class("kc-inline-playing");
+        // Its message may have been drawn anew meanwhile.
+        let frame = video.home().filter(free).or_else(|| {
+            crate::rail::descendants(self.window.upcast_ref())
+                .into_iter()
+                .filter(|widget| crate::media_overlay::shows(widget, link))
+                .filter_map(|widget| widget.downcast::<gtk::Overlay>().ok())
+                .find(free)
+        });
+        let Some(frame) = frame else { return false };
+        match video.parent().and_downcast::<gtk::Stack>() {
+            Some(stack) => stack.remove(video),
+            None => {
+                let Some(view) = video.ancestor(adw::ToolbarView::static_type()).and_downcast::<adw::ToolbarView>() else {
+                    return false;
+                };
+                view.set_content(gtk::Widget::NONE);
+            }
+        }
+        video.remove_css_class("kc-video-alone");
+        video.show_full_screen(false);
+        video.set_hexpand(false);
+        video.set_vexpand(false);
+        let size = (frame.width(), frame.height());
+        self.seat_inline(&frame, cover_of(&frame), video, link, size);
+        true
+    }
+
+    /// The channel and message `widget` is in, in the chat.
+    pub(crate) fn message_of(&self, widget: &gtk::Widget) -> Option<(Snowflake, Snowflake)> {
+        let channel = self.with_session(|session| session.selected_channel).flatten()?;
+        let chat = self.chat.borrow();
+        let row = chat.rows.iter().find(|entry| widget.is_ancestor(&entry.row))?;
+        Some((channel, row.id))
+    }
+
+    /// Puts `video` back into the chat, going there first if that was left.
+    fn dock(self: &Rc<Self>, window: &adw::Window, video: &crate::video_controls::Player, link: &str) {
+        if self.dock_inline(video, link) {
+            return window.close();
+        }
+        let Some((channel, message)) = video.message() else {
+            return self.tell("Its message is not in the chat any more", 4);
+        };
+        self.jump_to_result(channel, message);
+        let (app, window, video, link) = (Rc::downgrade(self), window.downgrade(), video.downgrade(), link.to_owned());
+        let tries = Cell::new(0);
+        glib::timeout_add_local(std::time::Duration::from_millis(100), move || {
+            tries.set(tries.get() + 1);
+            let (Some(app), Some(window), Some(video)) = (app.upgrade(), window.upgrade(), video.upgrade()) else {
+                return glib::ControlFlow::Break;
+            };
+            if tries.get() > 50 || !video.is_ancestor(&window) {
+                return glib::ControlFlow::Break;
+            }
+            if app.dock_inline(&video, &link) {
+                window.close();
+                return glib::ControlFlow::Break;
+            }
+            glib::ControlFlow::Continue
+        });
+    }
+
+    /// Fills the screen with `video`, which has just been given a window for
+    /// that: after it, it is back in the chat, or stays in its window if
+    /// that has been left.
+    pub(crate) fn fill_screen_once(self: &Rc<Self>, video: &crate::video_controls::Player, link: &str) {
+        let Some(window) = video.root().and_downcast::<adw::Window>() else { return };
+        video.fill_screen();
+        let (app, video, link, once) = (Rc::downgrade(self), video.downgrade(), link.to_owned(), Cell::new(true));
+        window.connect_fullscreened_notify(move |window| {
+            if window.is_fullscreen() || !once.replace(false) {
+                return;
+            }
+            let (app, window, video, link) = (app.clone(), window.clone(), video.clone(), link.clone());
+            glib::spawn_future_local(async move {
+                crate::platform::screen_changed(&window).await;
+                if let (Some(app), Some(video)) = (app.upgrade(), video.upgrade())
+                    && video.is_ancestor(&window)
+                    && app.dock_inline(&video, &link)
+                {
+                    window.close();
+                }
+            });
+        });
+    }
+
+    /// `window`, of the video at `link`, gives it back to the chat when it
+    /// closes, paused where it was: who closes it is done with it, but may
+    /// come back to it.
+    fn docks_after(self: &Rc<Self>, window: &adw::Window, video: &crate::video_controls::Player, link: &str) {
+        let (app, moving, link) = (Rc::downgrade(self), video.downgrade(), link.to_owned());
+        window.connect_close_request(move |window| {
+            if let Some(video) = moving.upgrade()
+                && video.is_ancestor(window)
+            {
+                if let Some(stream) = video.media_stream() {
+                    stream.pause();
+                }
+                if let Some(app) = app.upgrade() {
+                    app.dock_inline(&video, &link);
                 }
             }
-            self.seat_inline(&frame, cover, &video, &url, size);
-        }
+            glib::Propagation::Proceed
+        });
     }
 
     /// A window for a video taken out of the chat, carrying on from where
@@ -466,13 +579,16 @@ impl AppState {
         let key = format!("stream:{link}:{}", glib::monotonic_time());
         let title = if media_extension(link) == "mp4" && !link.contains(".mp4") { "Video".to_owned() } else { file_title(link) };
         let (window, _) = self.aux_window(&key, &title, size, &view);
-        // Closing the window ends the video.
-        let playing = stream.clone();
-        fills_window(&video, &window, &view);
-        window.connect_close_request(move |_| {
-            playing.pause();
-            glib::Propagation::Proceed
+        let dock = crate::widgets::dock_button();
+        header.pack_end(&dock);
+        let (app, target, own, moving) = (Rc::downgrade(self), link.to_owned(), window.downgrade(), video.downgrade());
+        dock.connect_clicked(move |_| {
+            if let (Some(app), Some(window), Some(video)) = (app.upgrade(), own.upgrade(), moving.upgrade()) {
+                app.dock(&window, &video, &target);
+            }
         });
+        fills_window(&video, &window, &view);
+        self.docks_after(&window, &video, link);
         window.present();
         if !stream.is_playing() && !stream.is_ended() {
             stream.play();
@@ -480,7 +596,6 @@ impl AppState {
     }
 }
 
-/// Gives the video its window's keys, and the full screen.
 /// Demo `video-ends`: a video is over once its channel is left or its viewer
 /// is closed, also while it loads, and clicks upon clicks start one.
 impl AppState {
@@ -600,6 +715,125 @@ impl AppState {
                 open(WITHOUT);
                 wait(600).await;
             }
+            // Out of its window or the full screen it is back in the chat,
+            // and goes on.
+            let mut check = |what: &str, right: bool| say(what, usize::from(right), 1);
+            open(WITH);
+            crate::steady::until(|| frame().is_some()).await;
+            wait(300).await;
+            let Some(place) = frame() else { return over("FAULT: no video in the chat") };
+            app.play_inline(&place, Vec::new(), InlineSource::Direct(uri.clone()), uri.clone());
+            let player = |place: &gtk::Overlay| crate::widgets::children_of(place).find_map(|child| child.downcast::<crate::video_controls::Player>().ok());
+            crate::steady::until(|| player(&place).is_some()).await;
+            let Some(video) = player(&place) else { return over("FAULT: it does not play") };
+            let Some(stream) = video.media_stream() else { return over("FAULT: it has no stream") };
+            crate::steady::until(|| stream.timestamp() > 300_000).await;
+            let home = place.clone().upcast::<gtk::Widget>();
+            let docked = || video.parent().as_ref() == Some(&home);
+            let own_window = || video.root().and_downcast::<adw::Window>().filter(|window| window.has_css_class("kc-aux-window"));
+            let press = |inside: &gtk::Widget, tip: &str| {
+                let buttons = crate::rail::descendants(inside).into_iter().filter_map(|widget| widget.downcast::<gtk::Button>().ok());
+                buttons.into_iter().find(|button| button.tooltip_text().as_deref() == Some(tip)).inspect(|button| button.emit_clicked()).is_some()
+            };
+            for (what, full) in [("popped out", false), ("full screen", true), ("full screen again", true), ("popped out again", false)] {
+                if full {
+                    video.fill_screen();
+                } else {
+                    check("there is a way to pop it out", press(video.upcast_ref(), "Pop Out"));
+                }
+                crate::steady::until(|| own_window().is_some_and(|window| window.is_mapped() && window.is_fullscreen() == full)).await;
+                wait(500).await;
+                if let Some(own) = own_window() {
+                    crate::platform::screen_changed(&own).await;
+                }
+                let (Some(own), before) = (own_window(), stream.timestamp()) else { return over("FAULT: it has no window") };
+                check(&format!("{what}: it fills the screen or not"), own.is_fullscreen() == full);
+                check(&format!("{what}: it can be closed"), full || closes(&own));
+                if full {
+                    video.fill_screen();
+                } else {
+                    check("there is a way to dock it", press(own.upcast_ref(), "Dock"));
+                }
+                crate::steady::until(docked).await;
+                check(&format!("{what}: back in the chat"), docked());
+                check(&format!("{what}: the window is gone"), !own.is_visible());
+                check(&format!("{what}: it goes on"), stream.is_playing());
+                check(&format!("{what}: from where it was"), stream.timestamp() >= before);
+                crate::steady::until(|| stream.timestamp() > before + 300_000).await;
+                check(&format!("{what}: its picture moves on"), stream.timestamp() > before + 300_000);
+            }
+            // A window that stays after the full screen can be closed as well.
+            press(video.upcast_ref(), "Pop Out");
+            wait(1500).await;
+            let Some(own) = own_window() else { return over("FAULT: it has no window") };
+            own.fullscreen();
+            crate::steady::until(|| own.is_fullscreen()).await;
+            crate::platform::screen_changed(&own).await;
+            wait(300).await;
+            own.unfullscreen();
+            crate::steady::until(|| !own.is_fullscreen()).await;
+            crate::platform::screen_changed(&own).await;
+            wait(300).await;
+            check("out of the full screen: it can be closed", closes(&own));
+            press(own.upcast_ref(), "Dock");
+            crate::steady::until(docked).await;
+            // Kubecord itself fills the screen.
+            app.window.fullscreen();
+            crate::steady::until(|| app.window.is_fullscreen()).await;
+            wait(300).await;
+            crate::platform::screen_changed(&app.window).await;
+            press(video.upcast_ref(), "Pop Out");
+            wait(1500).await;
+            let Some(own) = own_window() else { return over("FAULT: it has no window") };
+            crate::platform::screen_changed(&own).await;
+            check("popped out of the full screen: it can be closed", closes(&own) && !own.is_fullscreen());
+            video.fill_screen();
+            crate::steady::until(|| own.is_fullscreen()).await;
+            wait(300).await;
+            crate::platform::screen_changed(&own).await;
+            check("popped out of the full screen: it can fill it too", own.is_fullscreen());
+            video.fill_screen();
+            crate::steady::until(|| !own.is_fullscreen()).await;
+            crate::platform::screen_changed(&own).await;
+            wait(300).await;
+            check("and can be closed after that", closes(&own));
+            press(own.upcast_ref(), "Dock");
+            crate::steady::until(docked).await;
+            app.window.unfullscreen();
+            crate::steady::until(|| !app.window.is_fullscreen()).await;
+            crate::platform::screen_changed(&app.window).await;
+            wait(300).await;
+            // Its window closed: back too, but it waits.
+            press(video.upcast_ref(), "Pop Out");
+            wait(500).await;
+            let before = stream.timestamp();
+            let Some(own) = own_window() else { return over("FAULT: it has no window") };
+            own.close();
+            crate::steady::until(docked).await;
+            check("closed: back in the chat, paused where it was", docked() && !stream.is_playing() && stream.timestamp() >= before);
+            // The chat left meanwhile: docking goes back to it.
+            stream.play();
+            press(video.upcast_ref(), "Pop Out");
+            drop((place, home));
+            open(WITHOUT);
+            wait(600).await;
+            let Some(own) = own_window() else { return over("FAULT: it has no window") };
+            check("the chat left: it plays on in its window", stream.is_playing());
+            press(own.upcast_ref(), "Dock");
+            let inline = || own_window().is_none() && video.is_mapped();
+            crate::steady::until(inline).await;
+            check("docked from another chat: back in its own", inline() && stream.is_playing());
+            // And closed with its chat left, it ends.
+            press(video.upcast_ref(), "Pop Out");
+            wait(500).await;
+            open(WITHOUT);
+            wait(600).await;
+            if let Some(own) = own_window() {
+                own.close();
+            }
+            drop((video, stream));
+            settled(2500, 0).await;
+            say("its window closed once the chat was left", live(), 0);
             let _ = std::fs::remove_file(&file);
             eprintln!("video-ends: {faults} faults: {}", if faults == 0 { "PASS" } else { "FAULT" });
             app.window.close();
@@ -607,6 +841,23 @@ impl AppState {
     }
 }
 
+/// What covers the poster in `frame` while nothing plays.
+fn cover_of(frame: &gtk::Overlay) -> Vec<gtk::Widget> {
+    crate::widgets::children_of(frame).filter(|widget| widget.has_css_class("kc-play-badge")).collect()
+}
+
+/// Whether `window` shows a close button.
+fn closes(window: &adw::Window) -> bool {
+    #[cfg(target_os = "macos")]
+    if let Some((closes, says)) = crate::platform::close_button(window) {
+        eprintln!("video-ends: the window's own buttons: {says}");
+        return closes;
+    }
+    let inside = crate::rail::descendants(window.upcast_ref());
+    inside.into_iter().any(|widget| widget.has_css_class("close") && widget.is_mapped() && widget.width() > 0)
+}
+
+/// Gives the video its window's keys, and the full screen.
 fn fills_window(video: &crate::video_controls::Player, window: &adw::Window, view: &adw::ToolbarView) {
     // Black around a picture of another shape than the window's.
     video.add_css_class("kc-video-alone");
@@ -620,6 +871,7 @@ fn fills_window(video: &crate::video_controls::Player, window: &adw::Window, vie
     let filled = window.downgrade();
     video.on_full_screen(move || {
         if let Some(window) = filled.upgrade() {
+            crate::platform::may_fill_screen(&window);
             window.set_fullscreened(!window.is_fullscreen());
         }
     });

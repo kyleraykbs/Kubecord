@@ -33,3 +33,25 @@ pub(crate) fn add_font_file(map: &gtk::pango::FontMap, file: &std::path::Path) -
     use gtk::prelude::*;
     map.add_font_file(file).map_err(|error| error.to_string())
 }
+
+/// Whether `window` is on its way into or out of the full screen; only macOS
+/// takes its time for that.
+#[cfg(not(target_os = "macos"))]
+pub(crate) fn changes_screen(_: &impl gtk::prelude::IsA<gtk::Window>) -> bool {
+    false
+}
+
+/// How a window opens while another fills the screen: only macOS needs telling.
+#[cfg(not(target_os = "macos"))]
+pub(crate) fn opens_over(_: &impl gtk::prelude::IsA<gtk::Window>, _: &impl gtk::prelude::IsA<gtk::Window>) {}
+
+/// Before a window fills the screen, as above.
+#[cfg(not(target_os = "macos"))]
+pub(crate) fn may_fill_screen(_: &impl gtk::prelude::IsA<gtk::Window>) {}
+
+/// Waits until `window` is in the full screen, or out of it.
+pub(crate) async fn screen_changed(window: &impl gtk::prelude::IsA<gtk::Window>) {
+    while changes_screen(window) {
+        gtk::glib::timeout_future(std::time::Duration::from_millis(50)).await;
+    }
+}

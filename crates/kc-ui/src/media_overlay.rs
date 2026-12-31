@@ -698,14 +698,17 @@ impl MediaOverlay {
         frame.add_overlay(&video);
         app.attach_media_menu(&frame, item.links.clone());
         self.slot.append(&frame);
-        // Full screen: in a window of its own, which stays after.
+        // Full screen: in a window of its own, and into the chat after it.
         let (viewer, moving) = (Rc::downgrade(self), video.downgrade());
         video.on_full_screen(move || {
             if let (Some(viewer), Some(video)) = (viewer.upgrade(), moving.upgrade())
                 && video.media_stream().is_some()
             {
+                let (app, link) = (viewer.app.upgrade(), viewer.item().map(|item| item.links.link.clone()));
                 viewer.pop_out();
-                video.fill_screen();
+                if let (Some(app), Some(link)) = (app, link) {
+                    app.fill_screen_once(&video, &link);
+                }
             }
         });
 
