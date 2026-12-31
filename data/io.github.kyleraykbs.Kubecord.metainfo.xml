@@ -89,6 +89,16 @@
   </keywords>
 
   <releases>
+    <release version="3.0.2" date="2026-12-30">
+      <description>
+        <ul>
+          <li>A video in a window of its own can be docked back into the chat, where it plays on</li>
+          <li>Right-clicking some people works again: a menu too long for the screen scrolls</li>
+          <li>On Android, share files and text from other apps to a chat, and profiles that stay where they are</li>
+          <li>On a Mac, windows opened while Kubecord fills the screen can be closed again</li>
+        </ul>
+      </description>
+    </release>
     <release version="3.0.1" date="2026-12-30">
       <description>
         <ul>
