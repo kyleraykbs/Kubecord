@@ -1064,7 +1064,8 @@ impl Profile {
             links,
             hidden: None,
         };
-        // Dialogs are over the viewer, so this one waits until it closes.
+        // The profile waits until it closes: what moves in it would be drawn
+        // and blurred behind the picture all the while.
         let profile = self.clone();
         let opened = self.app.open_picture_overlay(item, move || {
             profile.away.set(false);

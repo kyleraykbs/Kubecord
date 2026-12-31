@@ -937,6 +937,10 @@ impl AppState {
         outside.set_propagation_phase(gtk::PropagationPhase::Capture);
         let window = self.window.clone();
         outside.connect_pressed(move |gesture, _, x, y| {
+            // Beside a picture opened from the dialog: that closes the picture.
+            if crate::media_overlay::is_open() {
+                return;
+            }
             let Some(dialog) = window.visible_dialog() else {
                 return;
             };

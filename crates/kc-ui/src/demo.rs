@@ -83,6 +83,7 @@
 //!   with wide.png, tall.png, spoiler.png, short.mp4), three of them
 //!   spoilers; prints each media frame's size. `media-reveal` uncovers the
 //!   spoilers and prints the sizes again (they must not change).
+//!   `media-pins` shows a pinned message with pictures to click;
 //!   `media-viewer` opens the in-window viewer on frame
 //!   `KUBECORD_MEDIA_OPEN` and takes `KUBECORD_MEDIA_STEPS` (next, prev,
 //!   zoom, pop, close; one a second). `KUBECORD_VIDEO_REPLAY` (here and in
@@ -2278,7 +2279,7 @@ impl AppState {
                     }
                 });
             }
-            "media" | "media-reveal" | "media-viewer" => {
+            "media" | "media-reveal" | "media-viewer" | "media-pins" => {
                 // Local media from KUBECORD_DEMO_MEDIA (a folder holding
                 // wide.png 1600x900, tall.png 600x900, spoiler.png 800x400
                 // and short.mp4 640x360): Ada posts three, Grace three
@@ -2306,6 +2307,34 @@ impl AppState {
                 ]);
                 store.apply("MESSAGE_CREATE", &spoilers);
                 self.open_channel(general);
+                if mode == "media-pins" {
+                    use adw::prelude::AdwApplicationWindowExt as _;
+                    // The first pinned, to be clicked by hand; what is open
+                    // is said whenever it changes.
+                    let app = self.clone();
+                    let pinned = serde_json::from_value(posted).expect("a message");
+                    glib::timeout_add_local_once(Duration::from_millis(1500), move || {
+                        app.demo_pins(vec![pinned]);
+                        let mut before = String::new();
+                        glib::timeout_add_local(Duration::from_millis(50), move || {
+                            let focus = gtk::prelude::GtkWindowExt::focus(&app.window);
+                            let now = format!(
+                                "pins={} viewer={} keyboard in pins={}",
+                                app.window.visible_dialog().is_some(),
+                                crate::media_overlay::is_open(),
+                                focus.is_some_and(|focus| {
+                                    focus.is::<adw::Dialog>() || focus.ancestor(adw::Dialog::static_type()).is_some()
+                                }),
+                            );
+                            if now != before {
+                                eprintln!("demo: {now}");
+                                before = now;
+                            }
+                            glib::ControlFlow::Continue
+                        });
+                    });
+                    return;
+                }
                 if std::env::var_os("KUBECORD_VIDEO_REPLAY").is_some() {
                     self.demo_replay_watch();
                 }

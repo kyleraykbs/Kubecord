@@ -188,8 +188,11 @@ enum Stage {
 
 struct MediaOverlay {
     app: Weak<AppState>,
-    /// The window's own overlay the viewer is in.
+    /// The window's own overlay the viewer is in, or would be with no dialog
+    /// open.
     page: gtk::Overlay,
+    /// What is dimmed under it, and out of the keyboard's reach.
+    behind: Vec<glib::WeakRef<gtk::Widget>>,
     root: gtk::Overlay,
     /// Holds the stage, under the bars.
     slot: gtk::Box,
@@ -330,6 +333,21 @@ pub(crate) fn close_open() {
     }
 }
 
+/// Whether a viewer is open, or still fading out.
+pub(crate) fn is_open() -> bool {
+    OPEN.with_borrow(|open| open.is_some())
+}
+
+/// Where libadwaita puts the window's dialogs: each child of it has all of
+/// the window, the last on top.
+fn dialog_layer(page: &gtk::Overlay) -> Option<gtk::Widget> {
+    std::iter::successors(page.parent(), |widget| widget.parent()).find(|widget| widget.type_().name() == "AdwDialogHost")
+}
+
+fn children(widget: &gtk::Widget) -> impl Iterator<Item = gtk::Widget> {
+    std::iter::successors(widget.first_child(), |child| child.next_sibling())
+}
+
 /// Closes an open viewer at once (another is opening).
 fn close_now() {
     if let Some(overlay) = OPEN.with_borrow(|open| open.clone()) {
@@ -416,10 +434,16 @@ impl MediaOverlay {
         counter.set_visible(items.len() > 1);
         root.add_overlay(&counter);
 
+        let mut behind: Vec<gtk::Widget> = vec![app.stack.clone().upcast()];
+        let dialogs = dialog_layer(&page).filter(|_| app.window.visible_dialog().is_some());
+        if let Some(layer) = &dialogs {
+            behind.extend(children(layer).filter(|child| child.is::<adw::Dialog>()));
+        }
         let focus_before = GtkWindowExt::focus(&app.window).map(|widget| widget.downgrade());
         let overlay = Rc::new(Self {
             app: Rc::downgrade(app),
             page: page.clone(),
+            behind: behind.iter().map(|widget| widget.downgrade()).collect(),
             root: root.clone(),
             slot: slot.clone(),
             counter,
@@ -543,14 +567,20 @@ impl MediaOverlay {
         root.add_controller(motion);
 
         // Over everything in the window but its notices (a "Link copied"
-        // still shows).
-        page.add_overlay(&root);
-        if let Some(app) = overlay.app.upgrade() {
-            page.remove_overlay(&app.notices);
+        // still shows). Dialogs (the pinned messages) are over the page, so
+        // with one open it goes over them, where each child has all the room.
+        page.remove_overlay(&app.notices);
+        if let Some(layer) = &dialogs {
+            root.insert_before(layer, gtk::Widget::NONE);
+            app.notices.insert_before(layer, gtk::Widget::NONE);
+        } else {
+            page.add_overlay(&root);
             page.add_overlay(&app.notices);
-            app.stack.add_css_class("kc-media-behind");
+        }
+        for widget in &behind {
+            widget.add_css_class("kc-media-behind");
             // Tab stays in the viewer.
-            app.stack.set_can_focus(false);
+            widget.set_can_focus(false);
         }
         overlay
     }
@@ -887,9 +917,9 @@ impl MediaOverlay {
         if let Some(source) = self.linger.take() {
             source.remove();
         }
-        if let Some(app) = self.app.upgrade() {
-            app.stack.remove_css_class("kc-media-behind");
-            app.stack.set_can_focus(true);
+        for widget in self.behind.iter().filter_map(|widget| widget.upgrade()) {
+            widget.remove_css_class("kc-media-behind");
+            widget.set_can_focus(true);
         }
         // The keyboard back where it was (the composer, usually).
         match self
@@ -902,7 +932,11 @@ impl MediaOverlay {
             }
             _ => {
                 if let Some(app) = self.app.upgrade() {
-                    GtkWindowExt::set_focus(&app.window, gtk::Widget::NONE);
+                    // A dialog hears Escape only with the keyboard in it.
+                    match app.window.visible_dialog() {
+                        Some(dialog) => _ = dialog.grab_focus(),
+                        None => GtkWindowExt::set_focus(&app.window, gtk::Widget::NONE),
+                    }
                 }
             }
         }
@@ -920,8 +954,14 @@ impl MediaOverlay {
         let overlay = self.clone();
         fade.connect_done(move |_| {
             overlay.teardown();
-            if overlay.root.parent().is_some() {
+            if overlay.root.parent().as_ref() == Some(overlay.page.upcast_ref()) {
                 overlay.page.remove_overlay(&overlay.root);
+            } else if overlay.root.parent().is_some() {
+                overlay.root.unparent();
+                if let Some(app) = overlay.app.upgrade() {
+                    app.notices.unparent();
+                    overlay.page.add_overlay(&app.notices);
+                }
             }
             OPEN.with_borrow_mut(|open| {
                 if open.as_ref().is_some_and(|open| Rc::ptr_eq(open, &overlay)) {
@@ -999,5 +1039,32 @@ mod tests {
             fitted_size((320.0, 240.0), (1600.0, 1000.0)),
             (320.0, 240.0)
         );
+    }
+
+    #[gtk::test]
+    fn a_picture_goes_over_an_open_dialog() {
+        // No display (the sandboxed build): nothing to lay out.
+        if !gtk::is_initialized() || adw::init().is_err() {
+            return;
+        }
+        let page = gtk::Overlay::new();
+        let window = adw::ApplicationWindow::builder().default_width(900).default_height(700).content(&page).build();
+        window.present();
+        let dialog = adw::Dialog::builder().content_width(500).content_height(400).build();
+        dialog.present(Some(&window));
+        // libadwaita's own part, found by its name.
+        let layer = dialog_layer(&page).expect("the dialogs' layer");
+        assert_eq!(dialog.parent().as_ref(), Some(&layer));
+        let over = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        over.insert_before(&layer, gtk::Widget::NONE);
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while std::time::Instant::now() < until && over.width() == 0 {
+            glib::MainContext::default().iteration(false);
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        assert_eq!((over.width(), over.height()), (layer.width(), layer.height()), "all of the window");
+        assert_eq!(window.pick(450.0, 350.0, gtk::PickFlags::DEFAULT).as_ref(), Some(over.upcast_ref()), "on top");
+        over.unparent();
+        window.destroy();
     }
 }

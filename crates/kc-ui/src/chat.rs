@@ -3806,6 +3806,26 @@ crate::scroll_watch::watch(&self.messages_scroll);
         let Some((_, http, _)) = self.active() else {
             return;
         };
+        let (dialog, list) = self.pins_dialog();
+        crate::video_setup::spawn_local(
+            self,
+            async move { http.pins(channel_id).await },
+            move |app, result| {
+                clear_box(&list);
+                match result {
+                    Ok(messages) => app.list_pins(&dialog, &list, messages),
+                    Err(error) => list.append(&empty_state(
+                        "dialog-warning-symbolic",
+                        "Could Not Load Pins",
+                        &error.to_string(),
+                    )),
+                }
+            },
+        );
+    }
+
+    /// The dialog, open, and the list in it, still loading.
+    fn pins_dialog(&self) -> (adw::Dialog, gtk::Box) {
         let list = gtk::Box::new(gtk::Orientation::Vertical, 8);
         list.set_margin_top(12);
         list.set_margin_bottom(12);
@@ -3825,21 +3845,14 @@ crate::scroll_watch::watch(&self.messages_scroll);
         view.set_content(Some(&scroll));
         dialog.set_child(Some(&view));
         dialog.present(Some(&self.window));
-        crate::video_setup::spawn_local(
-            self,
-            async move { http.pins(channel_id).await },
-            move |app, result| {
-                clear_box(&list);
-                match result {
-                    Ok(messages) => app.list_pins(&dialog, &list, messages),
-                    Err(error) => list.append(&empty_state(
-                        "dialog-warning-symbolic",
-                        "Could Not Load Pins",
-                        &error.to_string(),
-                    )),
-                }
-            },
-        );
+        (dialog, list)
+    }
+
+    /// Development aid: `messages` as the channel's pinned ones.
+    pub(crate) fn demo_pins(self: &Rc<Self>, messages: Vec<Message>) {
+        let (dialog, list) = self.pins_dialog();
+        clear_box(&list);
+        self.list_pins(&dialog, &list, messages);
     }
 
     /// Pinned messages, each with a jump button.
