@@ -21,7 +21,59 @@ pub(crate) const HAS_BORDER_FIX: bool = false;
 
 pub(crate) fn set_server_side(_: &impl IsA<gtk::Window>, _: bool) {}
 
-pub(crate) fn watch(_: &impl IsA<gtk::Window>) {}
+pub(crate) fn watch(window: &impl IsA<gtk::Window>) {
+    keep_buttons(window);
+}
+
+/// The Mac's own buttons go to the middle of a bar as high as GTK told it.
+/// After the full screen it forgets that, and they are half out of the window
+/// until the bar changes its height: it is told again.
+fn keep_buttons(window: &impl IsA<gtk::Window>) {
+    window.as_ref().connect_fullscreened_notify(|window| {
+        let window = window.clone();
+        gtk::glib::spawn_future_local(async move {
+            crate::platform::screen_changed(&window).await;
+            place_buttons(&window);
+            // Once more when all is drawn: macOS lays its bar out on its own time.
+            gtk::glib::timeout_future(std::time::Duration::from_millis(250)).await;
+            place_buttons(&window);
+        });
+    });
+}
+
+/// Where GTK keeps room for the Mac's buttons in `window`: from the top, and how high.
+fn room_for_buttons(window: &gtk::Window) -> Option<(f64, f64)> {
+    let room = crate::rail::descendants(window.upcast_ref())
+        .into_iter()
+        .find(|widget| widget.type_().name() == "GtkWindowButtonsQuartz" && widget.is_mapped())?;
+    let bounds = room.compute_bounds(window)?;
+    Some((f64::from(bounds.y()), f64::from(bounds.height())))
+}
+
+fn place_buttons(window: &gtk::Window) {
+    use objc2::runtime::AnyObject;
+    use objc2::{msg_send, sel};
+    if window.is_fullscreen() || changes_screen(window) {
+        return;
+    }
+    let (Some(own), Some((top, high))) = (native(window), room_for_buttons(window)) else { return };
+    let height = top * 2.0 + high;
+    // SAFETY: see `native`. The height is what GTK sets as well.
+    unsafe {
+        let own = own.as_ptr();
+        let can: bool = msg_send![own, respondsToSelector: sel!(setTitlebarHeight:)];
+        if !can {
+            return;
+        }
+        // The same height again would change nothing.
+        let () = msg_send![own, setTitlebarHeight: height + 1.0];
+        let () = msg_send![own, setTitlebarHeight: height];
+        let view: *mut AnyObject = msg_send![own, contentView];
+        if !view.is_null() {
+            let () = msg_send![view, setNeedsLayout: true];
+        }
+    }
+}
 
 
 /// What the settings say about the see-through background.
@@ -110,6 +162,7 @@ pub(crate) fn changes_screen(window: &impl IsA<gtk::Window>) -> bool {
 /// With `main` in the full screen macOS would open `window` in a full screen
 /// of its own, without a button to close it: it opens over `main` instead.
 pub(crate) fn opens_over(window: &impl IsA<gtk::Window>, main: &impl IsA<gtk::Window>) {
+    keep_buttons(window);
     let main = main.as_ref().downgrade();
     window.as_ref().connect_realize(move |window| {
         const FULL_SCREEN_AUXILIARY: usize = 1 << 8;
@@ -131,7 +184,7 @@ pub(crate) fn may_fill_screen(window: &impl IsA<gtk::Window>) {
     }
 }
 
-/// Whether `window` has the Mac's own close button, and it can be clicked;
+/// Whether `window` has the Mac's own close button where it should be, and it can be clicked;
 /// and how all three are, for the tests.
 pub(crate) fn close_button(window: &impl IsA<gtk::Window>) -> Option<(bool, String)> {
     use objc2::msg_send;
@@ -153,7 +206,18 @@ pub(crate) fn close_button(window: &impl IsA<gtk::Window>) -> Option<(bool, Stri
             let enabled: bool = msg_send![button, isEnabled];
             let frame: NSRect = msg_send![button, frame];
             says += &format!(", {name} hidden {hidden} enabled {enabled} at {:.0},{:.0}", frame.origin.x, frame.origin.y);
-            closes |= at == 0 && !hidden && enabled;
+            if at > 0 {
+                continue;
+            }
+            // From the bottom left of the window.
+            let holder: *mut AnyObject = msg_send![button, superview];
+            let there: NSRect = msg_send![holder, convertRect: frame, toView: std::ptr::null_mut::<AnyObject>()];
+            let whole: NSRect = msg_send![own, frame];
+            let top = whole.size.height - there.origin.y - there.size.height;
+            let middle = room_for_buttons(window.as_ref()).map(|(from, high)| from + high / 2.0);
+            let off = middle.map(|middle| top + there.size.height / 2.0 - middle);
+            says += &format!(", {top:.0} from the top, {off:?} below the middle of the bar");
+            closes = !hidden && enabled && top >= 2.0 && off.is_some_and(|off| off.abs() <= 3.0);
         }
         Some((closes, says))
     }

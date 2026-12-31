@@ -773,7 +773,7 @@ impl AppState {
             own.unfullscreen();
             crate::steady::until(|| !own.is_fullscreen()).await;
             crate::platform::screen_changed(&own).await;
-            wait(300).await;
+            wait(1000).await;
             check("out of the full screen: it can be closed", closes(&own));
             press(own.upcast_ref(), "Dock");
             crate::steady::until(docked).await;
@@ -795,14 +795,15 @@ impl AppState {
             video.fill_screen();
             crate::steady::until(|| !own.is_fullscreen()).await;
             crate::platform::screen_changed(&own).await;
-            wait(300).await;
+            wait(1000).await;
             check("and can be closed after that", closes(&own));
             press(own.upcast_ref(), "Dock");
             crate::steady::until(docked).await;
             app.window.unfullscreen();
             crate::steady::until(|| !app.window.is_fullscreen()).await;
             crate::platform::screen_changed(&app.window).await;
-            wait(300).await;
+            wait(1000).await;
+            check("Kubecord out of the full screen: its close button is in its place", closes(&app.window));
             // Its window closed: back too, but it waits.
             press(video.upcast_ref(), "Pop Out");
             wait(500).await;
@@ -847,13 +848,13 @@ fn cover_of(frame: &gtk::Overlay) -> Vec<gtk::Widget> {
 }
 
 /// Whether `window` shows a close button.
-fn closes(window: &adw::Window) -> bool {
+fn closes(window: &impl IsA<gtk::Window>) -> bool {
     #[cfg(target_os = "macos")]
     if let Some((closes, says)) = crate::platform::close_button(window) {
         eprintln!("video-ends: the window's own buttons: {says}");
         return closes;
     }
-    let inside = crate::rail::descendants(window.upcast_ref());
+    let inside = crate::rail::descendants(window.as_ref().upcast_ref());
     inside.into_iter().any(|widget| widget.has_css_class("close") && widget.is_mapped() && widget.width() > 0)
 }
 
