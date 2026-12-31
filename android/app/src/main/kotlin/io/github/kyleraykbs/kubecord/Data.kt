@@ -140,6 +140,8 @@ data class Picture(
     val clip: String? = null,
     val spoiler: Boolean = false,
     val alt: String? = null,
+    /** All that were sent together with it, once it is opened from among them. */
+    @kotlinx.serialization.Transient val album: List<Picture> = emptyList(),
 )
 
 /** A video in its site's embedded player ([player], on [origin]). */

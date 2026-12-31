@@ -12,6 +12,8 @@ import android.provider.MediaStore
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.assertIsFocused
+import androidx.compose.ui.test.assertIsNotFocused
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onAllNodesWithText
@@ -299,6 +301,19 @@ class MessageThingsTest : ChatBench() {
         compose.onNodeWithText("Cancel").performClick()
         until { model.tooLarge.isEmpty() }
         assertTrue(model.uploads["10"].isNullOrEmpty())
+    }
+
+    /** The keyboard goes with the message box's focus. */
+    @Test
+    fun aPictureClosesTheKeyboard() {
+        chat = chat(MESSAGES)
+        open()
+        val box = compose.onNode(androidx.compose.ui.test.hasSetTextAction())
+        box.performClick()
+        box.assertIsFocused()
+        compose.runOnIdle { model.viewing = Picture(0, 0, 100, 100, "https://x/small", "https://x/large") }
+        compose.waitForIdle()
+        box.assertIsNotFocused()
     }
 
     // -- saving

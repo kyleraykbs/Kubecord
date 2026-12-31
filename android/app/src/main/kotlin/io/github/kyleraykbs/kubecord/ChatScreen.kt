@@ -2,7 +2,6 @@ package io.github.kyleraykbs.kubecord
 
 import android.content.Intent
 import android.text.format.Formatter
-import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
@@ -17,10 +16,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.awaitHorizontalTouchSlopOrCancellation
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.horizontalDrag
-import androidx.compose.foundation.gestures.rememberTransformableState
-import androidx.compose.foundation.gestures.transformable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -31,7 +27,6 @@ import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -69,7 +64,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -81,7 +75,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
@@ -656,8 +649,8 @@ private fun Reaction(row: MessageRow, reaction: ReactionChip, talk: ChatModel?, 
 fun Mosaic(pictures: List<Picture>, height: Int, view: (Picture) -> Unit) {
     Box(Modifier.fillMaxWidth().height(height.dp).clip(RoundedCornerShape(12.dp))) {
         for (picture in pictures) PictureTile(
-            picture, Modifier.offset(picture.x.dp, picture.y.dp).size(picture.width.dp, picture.height.dp), view,
-        )
+            picture, Modifier.offset(picture.x.dp, picture.y.dp).size(picture.width.dp, picture.height.dp),
+        ) { view(it.copy(album = pictures.filter(Picture::opensHere))) }
     }
 }
 
@@ -775,50 +768,6 @@ private fun EmbedCard(card: Card, view: (Picture) -> Unit) {
             card.picture?.let { PictureTile(it, Modifier.size(it.width.dp, it.height.dp), view) }
             listOfNotNull(card.footer, card.millis?.let(::dayAndClock)).takeIf { it.isNotEmpty() }?.let { Text(it.joinToString(" • "), style = small, color = dim) }
         }
-    }
-}
-
-/** One picture over everything: pinch to zoom, tap to close. */
-@Composable
-fun Viewer(picture: Picture, calls: CallModel, close: () -> Unit) {
-    if (picture.web != null) return WebVideoScreen(picture, picture.web, calls, close)
-    if (picture.play != null) return VideoScreen(picture, picture.play, calls, picture.savable(), close)
-    BackHandler(onBack = close)
-    val arrive = remember { Animatable(0f) }
-    LaunchedEffect(Unit) { arrive.animateTo(1f, Motion.quick()) }
-    var zoom by remember { mutableFloatStateOf(1f) }
-    var moved by remember { mutableStateOf(Offset.Zero) }
-    val pinch = rememberTransformableState { by, pan, _ ->
-        zoom = (zoom * by).coerceIn(1f, 6f)
-        moved = if (zoom == 1f) Offset.Zero else moved + pan
-    }
-    Box(
-        Modifier.fillMaxSize().graphicsLayer { alpha = arrive.value.coerceIn(0f, 1f) }.background(Color.Black.copy(alpha = 0.94f))
-            .pointerInput(Unit) {
-                detectTapGestures(
-                    onDoubleTap = {
-                        zoom = if (zoom > 1f) 1f else 2.5f
-                        moved = Offset.Zero
-                    },
-                    onTap = { close() },
-                )
-            }
-            .transformable(pinch),
-        Alignment.Center,
-    ) {
-        val shape = Modifier.fillMaxSize().graphicsLayer {
-            val size = zoom * (0.9f + 0.1f * arrive.value)
-            scaleX = size
-            scaleY = size
-            translationX = moved.x
-            translationY = moved.y
-        }
-        // A GIF opened on purpose plays even when animations are off.
-        if (picture.clip != null) {
-            RemotePicture(picture.url, picture.alt, shape, ContentScale.Fit)
-            Box(shape, Alignment.Center) { Clip(picture.clip, Modifier.aspectRatio(picture.width.toFloat() / picture.height)) }
-        } else RemotePicture(picture.url, picture.moving ?: picture.full, picture.alt, shape, ContentScale.Fit, still = false, loading = 40.dp)
-        Row(Modifier.align(Alignment.TopEnd).statusBarsPadding().padding(4.dp)) { SaveButtons(picture.savable()) }
     }
 }
 
