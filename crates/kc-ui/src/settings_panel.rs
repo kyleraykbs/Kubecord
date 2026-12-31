@@ -1352,40 +1352,17 @@ impl AppState {
     }
 
     /// How far the User Volume slider in a person's menu goes.
-    fn volume_boost_row(self: &Rc<Self>) -> adw::ComboRow {
-        let names: Vec<String> = crate::settings::VOLUME_BOOST_CAPS
-            .iter()
-            .map(|times| {
-                let top = crate::volumes::gain_to_slider(f64::from(*times)) * 100.0;
-                format!("{times}× (slider to {top:.0}%)")
-            })
-            .collect();
-        let names: Vec<&str> = names.iter().map(String::as_str).collect();
-        let boost = adw::ComboRow::new();
-        boost.set_title("Maximum User Volume");
-        mark_declared(&boost, "volume_boost_cap");
-        boost.set_subtitle(
-            "How loud the User Volume slider in a person's right-click menu can make them: 2× is Discord's own top (200% on the slider). The slider follows Discord's curve, so its lower half fades out the way your ears expect. Very high settings can distort people who are already loud.",
-        );
-        boost.set_subtitle_lines(0);
-        boost.set_model(Some(&gtk::StringList::new(&names)));
+    fn volume_boost_row(self: &Rc<Self>) -> adw::ActionRow {
         let current = self.capture.borrow().volume_boost_cap;
-        boost.set_selected(
-            crate::settings::VOLUME_BOOST_CAPS
-                .iter()
-                .position(|times| *times == current)
-                .unwrap_or(2) as u32,
-        );
-        let app = self.clone();
-        boost.connect_selected_notify(move |row| {
-            if let Some(times) = crate::settings::VOLUME_BOOST_CAPS
-                .get(row.selected() as usize)
-                .copied()
-            {
-                app.update_prefs(|prefs| prefs.volume_boost_cap = times);
-            }
-        });
-        boost
+        self.number_row(
+            "Maximum User Volume",
+            "volume_boost_cap",
+            "How far the User Volume slider in a person's right-click menu goes: 3× is 300% on the slider. Discord's own ends at 2×. Very high settings can distort people who are already loud.",
+            crate::settings::VOLUME_BOOST,
+            Some(current),
+            |prefs, times| prefs.volume_boost_cap = times.unwrap_or(crate::settings::USUAL_BOOST),
+        )
+        .0
     }
 
     // -- theming -------------------------------------------------------------
@@ -1891,14 +1868,16 @@ impl AppState {
             |prefs, on| prefs.smooth_scrolling = on,
             "smooth_scrolling",
         ));
-        motion.add(&self.pref_choice(
+        let speed = self.capture.borrow().middle_click_speed;
+        let speed = self.number_row(
             "Middle-Click Scroll Speed",
-            "The top speed when you middle-click and move far from the mark. Close to the mark it stays slow.",
-            &crate::autoscroll::SPEEDS,
-            |prefs| prefs.middle_click_speed,
-            |prefs, times| prefs.middle_click_speed = times,
             "middle_click_speed",
-        ));
+            "The top speed when you middle-click and move far from the mark, 1× being a browser's. Close to the mark it stays slow. Default 2×.",
+            crate::autoscroll::SPEED,
+            Some(speed),
+            |prefs, times| prefs.middle_click_speed = times.unwrap_or(crate::autoscroll::USUAL_SPEED),
+        );
+        motion.add(&speed.0);
 
         let colors = adw::PreferencesGroup::new();
         colors.set_title("Colors");
@@ -2019,15 +1998,16 @@ impl AppState {
 
         let text = adw::PreferencesGroup::new();
         text.set_title("Text and Size");
-        let size = self.pref_choice(
+        let size = f64::from(self.capture.borrow().interface_size);
+        let size = self.number_row(
             "Interface Size",
-            "Text, icons and pictures alike. Automatic is the size your system asks for.",
-            &crate::interface_size::CHOICES,
-            |prefs| prefs.interface_size,
-            |prefs, size| prefs.interface_size = size,
             "interface_size",
+            "Text, icons and pictures alike. Automatic is the size your system asks for.",
+            crate::interface_size::PERCENT,
+            Some(size),
+            |prefs, size| prefs.interface_size = size.unwrap_or(0.0).round() as u16,
         );
-        text.add(&size);
+        text.add(&size.0);
         let font = adw::SwitchRow::new();
         font.set_title("Use Discord's Font");
         mark_declared(&font, "discord_font");
@@ -2764,117 +2744,90 @@ impl AppState {
 
     /// How your microphone is sent, for a weak or overloaded connection.
     fn sending_group(self: &Rc<Self>) -> adw::PreferencesGroup {
-        use crate::settings::{SEND_BITRATES_KBPS, SEND_LOSS_PERCENT};
+        use crate::settings::{SEND_BITRATE, SEND_LOSS};
         let current = self.capture.borrow().clone();
         let group = adw::PreferencesGroup::new();
         group.set_description(Some(
             "How your voice is sent. If others say you cut out or sound robotic, raise Loss Protection first; if your upload is slow or busy, lower the Bitrate. Changes apply at once, also in a call.",
         ));
-        let bitrate = self.playback_choice_row(
+        let (bitrate_row, bitrate) = self.number_row(
             "Bitrate",
             "send_bitrate_kbps",
             "How much data your voice uses. Lower sends less on a slow or busy connection, at some cost to clarity. Default: the voice channel's own, as Discord does.",
-            &SEND_BITRATES_KBPS,
-            |kbps| match kbps {
-                0 => "Channel's".to_owned(),
-                kbps => format!("{kbps} kbps"),
-            },
-            current.send_bitrate_kbps,
-            |prefs, kbps| prefs.send_bitrate_kbps = kbps,
+            SEND_BITRATE,
+            Some(current.send_bitrate_kbps.into()),
+            |prefs, kbps| prefs.send_bitrate_kbps = kbps.unwrap_or(0.0).round() as u32,
         );
-        group.add(&bitrate);
-        let loss = self.playback_choice_row(
+        group.add(&bitrate_row);
+        let (loss_row, loss) = self.number_row(
             "Loss Protection",
             "send_loss_percent",
             "Puts recovery data in each packet so listeners can rebuild ones your connection loses, planned for this much loss. More protects better and leaves a little less for the voice itself. Default 10%.",
-            &SEND_LOSS_PERCENT,
-            |percent| match percent {
-                0 => "Off".to_owned(),
-                percent => format!("{percent}%"),
-            },
-            current.send_loss_percent,
-            |prefs, percent| prefs.send_loss_percent = percent,
+            SEND_LOSS,
+            Some(current.send_loss_percent.into()),
+            |prefs, percent| prefs.send_loss_percent = percent.unwrap_or(0.0).round() as u32,
         );
-        group.add(&loss);
+        group.add(&loss_row);
         let reset = gtk::Button::with_label("Reset");
         reset.add_css_class("flat");
         reset.set_valign(gtk::Align::Center);
         reset.set_tooltip_text(Some("Puts these back to their defaults."));
         let defaults = kc_media::audio::Sending::DEFAULT;
         reset.connect_clicked(move |_| {
-            for (row, values, value) in [
-                (&bitrate, &SEND_BITRATES_KBPS[..], defaults.bitrate_kbps),
-                (&loss, &SEND_LOSS_PERCENT[..], defaults.loss_percent),
-            ] {
-                if let Some(index) = values.iter().position(|v| *v == value) {
-                    row.set_selected(index as u32);
-                }
-            }
+            bitrate.set(Some(defaults.bitrate_kbps.into()));
+            loss.set(Some(defaults.loss_percent.into()));
         });
         group.set_header_suffix(Some(&reset));
         group
     }
 
     fn playback_group(self: &Rc<Self>) -> adw::PreferencesGroup {
-        use crate::settings::{
-            LATE_SOUND_WAITS_MS, PLAYBACK_BUFFERS_MS, PLAYBACK_MAX_MS, PLAYBACK_SETTLE_MS,
-        };
+        use crate::settings::{LATE_SOUND_WAIT, PLAYBACK_BUFFER, PLAYBACK_MAX, PLAYBACK_SETTLE, milliseconds, seconds};
         let current = self.capture.borrow().clone();
         let group = adw::PreferencesGroup::new();
         group.set_description(Some(
             "How other people's sound is held before it plays. If people sound robotic or choppy while your computer is busy, raise Starting Buffer or Wait for Late Sound; lower them for less delay on a fast, quiet machine. Changes apply at once, also in a call.",
         ));
 
-        let milliseconds = |ms: &u32| format!("{ms} ms");
-        let buffer = self.playback_choice_row(
+        let (buffer_row, buffer) = self.number_row(
             "Starting Buffer",
             "playback_buffer_ms",
             "Sound collected before someone's speech starts playing. More rides out longer hiccups, at the cost of that much delay. Default 60 ms.",
-            &PLAYBACK_BUFFERS_MS,
-            milliseconds,
-            current.playback_buffer_ms,
-            |prefs, ms| prefs.playback_buffer_ms = ms,
+            PLAYBACK_BUFFER,
+            Some(current.playback_buffer_ms.into()),
+            |prefs, ms| prefs.playback_buffer_ms = ms.unwrap_or(0.0).round() as u32,
         );
-        group.add(&buffer);
+        group.add(&buffer_row);
 
-        let wait = self.playback_choice_row(
+        let (wait_row, wait) = self.number_row(
             "Wait for Late Sound",
             "late_sound_wait_ms",
             "When sound arrives late, usually because your computer is busy, wait this long for it instead of skipping it. Each wait adds a little delay that settles again. Off makes up the missing sound and throws the late sound away, which sounds robotic under load. Default 40 ms.",
-            &LATE_SOUND_WAITS_MS,
-            |ms| match ms {
-                0 => "Off".to_owned(),
-                ms => format!("Up to {ms} ms"),
-            },
-            current.late_sound_wait_ms,
-            |prefs, ms| prefs.late_sound_wait_ms = ms,
+            LATE_SOUND_WAIT,
+            Some(current.late_sound_wait_ms.into()),
+            |prefs, ms| prefs.late_sound_wait_ms = ms.unwrap_or(0.0).round() as u32,
         );
-        group.add(&wait);
+        group.add(&wait_row);
 
-        let settle = self.playback_choice_row(
+        let (settle_row, settle) = self.number_row(
             "Settle Back After",
             "playback_settle_ms",
             "Once sound has arrived steadily this long, delay added by waiting is shed again, a packet at a time. Never keeps it until the person pauses. Default 2 s.",
-            &PLAYBACK_SETTLE_MS,
-            |ms| match ms {
-                0 => "Never".to_owned(),
-                ms => format!("{} s", ms / 1000),
-            },
-            current.playback_settle_ms,
-            |prefs, ms| prefs.playback_settle_ms = ms,
+            PLAYBACK_SETTLE,
+            Some(seconds(current.playback_settle_ms)),
+            |prefs, time| prefs.playback_settle_ms = milliseconds(time),
         );
-        group.add(&settle);
+        group.add(&settle_row);
 
-        let max = self.playback_choice_row(
+        let (max_row, max) = self.number_row(
             "Maximum Delay",
             "playback_buffer_max_ms",
             "When more than this has piled up, playback skips ahead to the Starting Buffer to catch up. Default 300 ms.",
-            &PLAYBACK_MAX_MS,
-            milliseconds,
-            current.playback_buffer_max_ms,
-            |prefs, ms| prefs.playback_buffer_max_ms = ms,
+            PLAYBACK_MAX,
+            Some(current.playback_buffer_max_ms.into()),
+            |prefs, ms| prefs.playback_buffer_max_ms = ms.unwrap_or(0.0).round() as u32,
         );
-        group.add(&max);
+        group.add(&max_row);
 
         let reset = gtk::Button::with_label("Reset");
         reset.add_css_class("flat");
@@ -2883,51 +2836,34 @@ impl AppState {
         let defaults = kc_media::receive::Buffering::DEFAULT;
         reset.connect_clicked(move |_| {
             // Each row's own handler saves its value.
-            for (row, values, value) in [
-                (&buffer, &PLAYBACK_BUFFERS_MS[..], defaults.target_ms),
-                (&wait, &LATE_SOUND_WAITS_MS[..], defaults.late_wait_ms),
-                (&settle, &PLAYBACK_SETTLE_MS[..], defaults.settle_ms),
-                (&max, &PLAYBACK_MAX_MS[..], defaults.max_ms),
-            ] {
-                if let Some(index) = values.iter().position(|ms| *ms == value) {
-                    row.set_selected(index as u32);
-                }
-            }
+            buffer.set(Some(defaults.target_ms.into()));
+            wait.set(Some(defaults.late_wait_ms.into()));
+            settle.set(Some(seconds(defaults.settle_ms)));
+            max.set(Some(defaults.max_ms.into()));
         });
         group.set_header_suffix(Some(&reset));
         group
     }
 
-    /// A row choosing one of `values` (shown by `name`), saved by `save`.
-    #[allow(clippy::too_many_arguments)]
-    fn playback_choice_row(
+    /// A row with a number to type or step, saved by `save`.
+    fn number_row(
         self: &Rc<Self>,
         title: &str,
         key: &str,
         subtitle: &str,
-        values: &'static [u32],
-        name: impl Fn(&u32) -> String,
-        current: u32,
-        save: impl Fn(&mut CapturePreferences, u32) + 'static,
-    ) -> adw::ComboRow {
-        let row = adw::ComboRow::new();
-        row.set_title(title);
+        kind: crate::number::Number,
+        current: Option<f64>,
+        save: impl Fn(&mut CapturePreferences, Option<f64>) + 'static,
+    ) -> (adw::ActionRow, crate::number::NumberBox) {
+        let number = crate::number::NumberBox::new(kind, current);
+        let row = crate::video_setup::setting_row(title, number.widget());
         mark_declared(&row, key);
         row.set_subtitle(subtitle);
         row.set_subtitle_lines(0);
-        let names: Vec<String> = values.iter().map(name).collect();
-        let names: Vec<&str> = names.iter().map(String::as_str).collect();
-        row.set_model(Some(&gtk::StringList::new(&names)));
-        if let Some(index) = values.iter().position(|ms| *ms == current) {
-            row.set_selected(index as u32);
-        }
+        row.set_activatable_widget(Some(number.widget()));
         let app = self.clone();
-        row.connect_selected_notify(move |row| {
-            if let Some(ms) = values.get(row.selected() as usize).copied() {
-                app.update_prefs(|prefs| save(prefs, ms));
-            }
-        });
-        row
+        number.on_change(move |value| app.update_prefs(|prefs| save(prefs, value)));
+        (row, number)
     }
 
     fn processing_group(self: &Rc<Self>) -> adw::PreferencesGroup {

@@ -12,15 +12,19 @@ use serde::{Deserialize, Serialize};
 /// Discord's own curve (its `perceptualToAmplitude`): below 100% the gain
 /// is the position to the power 2.8, so the bottom of the slider fades out
 /// the way hearing expects (50% is about −17 dB, 10% about −56 dB, 1%
-/// silent); above it, every 100% adds 6 dB (200% is twice the gain).
+/// silent); above it, up to 200%, 6 dB are added (twice the gain). Discord's
+/// slider ends there. Further up the number is what it says: 300% is three
+/// times the gain.
 /// Gains are what is kept, as Discord keeps them.
 pub fn slider_to_gain(position: f64) -> f64 {
     if position <= 0.0 {
         0.0
     } else if position < 1.0 {
         position.powf(2.8)
-    } else {
+    } else if position <= 2.0 {
         10f64.powf((position - 1.0) * 6.0 / 20.0)
+    } else {
+        position / 2.0 * twice()
     }
 }
 
@@ -31,9 +35,16 @@ pub fn gain_to_slider(gain: f64) -> f64 {
         0.0
     } else if gain < 1.0 {
         gain.powf(1.0 / 2.8)
-    } else {
+    } else if gain <= twice() {
         20.0 * gain.log10() / 6.0 + 1.0
+    } else {
+        gain / twice() * 2.0
     }
+}
+
+/// The gain at 200%: 6 dB, a hair under two.
+fn twice() -> f64 {
+    10f64.powf(6.0 / 20.0)
 }
 
 #[derive(Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -118,6 +129,8 @@ mod tests {
         // Halfway down is well under half as loud; 1% is all but silent.
         assert!((slider_to_gain(0.5) - 0.1436).abs() < 0.001);
         assert!(slider_to_gain(0.01) < 1e-5);
+        assert!((slider_to_gain(3.0) - 3.0).abs() < 0.01 && (slider_to_gain(5.0) - 5.0).abs() < 0.02);
+        assert!((slider_to_gain(2.0001) - slider_to_gain(2.0)).abs() < 0.001);
         for gain in [0.0, 0.01, 0.3, 1.0, 2.0, 3.0, 5.0] {
             assert!((slider_to_gain(gain_to_slider(gain)) - gain).abs() < 1e-9, "{gain}");
         }

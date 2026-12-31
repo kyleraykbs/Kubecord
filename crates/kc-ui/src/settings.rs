@@ -1,5 +1,6 @@
 //! Persisted capture-quality preferences.
 
+use crate::number::Number;
 use kc_core::paths::{config_dir, ensure_dir};
 use kc_media::video::{CameraFormat, EncoderPreference, VideoSettings};
 use serde::{Deserialize, Serialize};
@@ -11,29 +12,26 @@ pub const RESOLUTIONS: [(u32, u32, &str); 4] = [
     (640, 360, "640 × 360"),
 ];
 
-pub const FRAMERATES: [u32; 4] = [60, 30, 24, 15];
+/// A framerate, and the lowest and highest of an automatic one.
+pub const FRAMERATE: Number = Number::new(5.0, 60.0, 5.0, "fps");
 
-/// The lowest framerate an automatic framerate may go down to.
-pub const FRAMERATE_FLOORS: [u32; 6] = [5, 10, 15, 20, 24, 30];
-
-/// The lowest bitrate an automatic bitrate may go down to, in kbit/s.
-pub const BITRATE_FLOORS: [u32; 8] = [300, 500, 800, 1000, 1500, 2000, 3000, 4000];
+/// A bitrate, or the highest an automatic one may go up to.
+pub const BITRATE: Number = Number::new(500.0, 50_000.0, 500.0, "kbps").or("Automatic", 2500.0);
+/// The lowest an automatic bitrate may go down to.
+pub const BITRATE_FLOOR: Number = Number::new(100.0, 20_000.0, 100.0, "kbps").or("Automatic", 1000.0);
 
 /// How far one person's volume can be turned up, as a multiple of normal.
-pub const VOLUME_BOOST_CAPS: [u32; 5] = [1, 2, 3, 4, 5];
+pub const VOLUME_BOOST: Number = Number::new(1.0, 10.0, 1.0, "×");
+pub const USUAL_BOOST: f64 = 3.0;
 
-/// The longest a stream goes without a keyframe, in seconds (0: no limit).
-pub const KEYFRAME_GAPS: [u32; 5] = [0, 3, 5, 10, 15];
+/// The longest a stream goes without a keyframe, in seconds.
+pub const KEYFRAME_GAP: Number = Number::new(1.0, 60.0, 1.0, "s").or("Off", 5.0);
 
-pub const DROP_AFTER_MS: [u32; 6] = [0, 100, 250, 500, 1000, 2000];
+pub const DROP_AFTER: Number = Number::new(10.0, 5000.0, 50.0, "ms").or("Never", 250.0);
 
-pub const RETRANSMIT_WINDOWS_MS: [u32; 5] = [0, 1000, 2000, 5000, 10000];
-
-pub const BITRATES: [u32; 10] = [
-    1000, 1500, 2500, 4000, 6000, 8000, 10000, 12000, 15000, 20000,
-];
-
-pub const STREAM_DELAYS: [u64; 5] = [0, 500, 1000, 2000, 3000];
+/// These are kept in ms and shown in seconds.
+pub const RETRANSMIT_WINDOW: Number = Number::new(0.1, 10.0, 0.5, "s").or("Off", 2.0);
+pub const STREAM_DELAY: Number = Number::new(0.1, 3.0, 0.5, "s").or("None", 0.5);
 
 /// Which of Discord's dark themes its colors come from (Discord's own names).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -103,22 +101,29 @@ impl BorderFix {
 }
 
 /// Least time between keyframes sent because packets were lost.
-pub const LOSS_KEYFRAME_SPACINGS_MS: [u32; 4] = [500, 1000, 2000, 3000];
+pub const LOSS_KEYFRAME_SPACING: Number = Number::new(0.25, 10.0, 0.5, "s");
 
-/// Sound collected before someone's speech starts playing, in ms.
-pub const PLAYBACK_BUFFERS_MS: [u32; 7] = [20, 40, 60, 80, 100, 150, 200];
-/// The most sound that may wait before playback skips ahead, in ms.
-pub const PLAYBACK_MAX_MS: [u32; 4] = [200, 300, 500, 1000];
-/// Microphone bitrates offered, in kbps (0: the voice channel's own).
-pub const SEND_BITRATES_KBPS: [u32; 7] = [0, 24, 32, 48, 64, 96, 128];
-/// Loss the microphone's encoder can plan for, in percent (0: no recovery
-/// data).
-pub const SEND_LOSS_PERCENT: [u32; 5] = [0, 10, 20, 30, 50];
-/// How long playback waits for a late packet, in ms (0: it doesn't).
-pub const LATE_SOUND_WAITS_MS: [u32; 4] = [0, 40, 100, 200];
-/// How long playback must be steady before extra delay is shed, in ms (0:
-/// never).
-pub const PLAYBACK_SETTLE_MS: [u32; 5] = [1000, 2000, 5000, 10000, 0];
+/// Sound collected before someone's speech starts playing.
+pub const PLAYBACK_BUFFER: Number = Number::new(20.0, 200.0, 10.0, "ms");
+/// The most sound that may wait before playback skips ahead.
+pub const PLAYBACK_MAX: Number = Number::new(200.0, 1000.0, 50.0, "ms");
+/// The microphone's bitrate; none: the voice channel's own.
+pub const SEND_BITRATE: Number = Number::new(8.0, 384.0, 8.0, "kbps").or("Channel's", 64.0);
+/// Loss the microphone's encoder plans for; none: no recovery data.
+pub const SEND_LOSS: Number = Number::new(1.0, 100.0, 5.0, "%").or("Off", 10.0);
+/// How long playback waits for a late packet; none: it doesn't.
+pub const LATE_SOUND_WAIT: Number = Number::new(10.0, 200.0, 10.0, "ms").or("Off", 40.0);
+/// How long playback must be steady before extra delay is shed (kept in ms).
+pub const PLAYBACK_SETTLE: Number = Number::new(0.5, 60.0, 1.0, "s").or("Never", 2.0);
+
+/// `ms` in seconds, and back.
+pub fn seconds(ms: u32) -> f64 {
+    f64::from(ms) / 1000.0
+}
+
+pub fn milliseconds(seconds: Option<f64>) -> u32 {
+    (seconds.unwrap_or(0.0) * 1000.0).round() as u32
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
@@ -234,7 +239,7 @@ pub struct CapturePreferences {
     /// A mouse wheel's steps glide rather than jump (only with motion on).
     pub smooth_scrolling: bool,
     /// How many times as fast as a browser's middle-click scrolling gets.
-    pub middle_click_speed: u32,
+    pub middle_click_speed: f64,
     /// Show Discord's captchas in kubecord instead of sending the user to
     /// the browser.
     pub captcha_in_app: bool,
@@ -321,7 +326,7 @@ pub struct CapturePreferences {
     pub keyframe_gap_secs: u32,
     /// The most one person's volume can be turned up, as a multiple of
     /// normal (the top of the User Volume slider).
-    pub volume_boost_cap: u32,
+    pub volume_boost_cap: f64,
     /// Look for newer versions (see [`crate::updates`]).
     pub check_updates: bool,
     /// Write the log file (see [`crate::logging`]).
@@ -384,7 +389,7 @@ pub struct CapturePreferences {
     /// Draw emoji with Twemoji, as Discord does. On by default.
     pub discord_emoji: bool,
     /// The size of everything in Kubecord's windows, in percent of the
-    /// system's ([`crate::interface_size::CHOICES`]); 0 follows the system.
+    /// system's ([`crate::interface_size::PERCENT`]); 0 follows the system.
     pub interface_size: u16,
     /// See through the main window's background to the desktop behind it.
     /// Off by default.
@@ -424,16 +429,16 @@ pub struct CapturePreferences {
     /// Microphone frames quieter than this (dBFS) are not sent.
     pub input_threshold_db: f32,
     /// Other people's sound collected before it starts playing, in ms: one
-    /// of [`PLAYBACK_BUFFERS_MS`].
+    /// of [`PLAYBACK_BUFFER`].
     pub playback_buffer_ms: u32,
     /// The most of it that may wait before playback skips ahead, in ms: one
-    /// of [`PLAYBACK_MAX_MS`].
+    /// of [`PLAYBACK_MAX`].
     pub playback_buffer_max_ms: u32,
     /// How long playback waits for late sound instead of skipping it, in
-    /// ms: one of [`LATE_SOUND_WAITS_MS`] (0: it doesn't wait).
+    /// ms: one of [`LATE_SOUND_WAIT`] (0: it doesn't wait).
     pub late_sound_wait_ms: u32,
     /// How long playback must be steady before delay added by waiting is
-    /// shed again, in ms: one of [`PLAYBACK_SETTLE_MS`] (0: never).
+    /// shed again, in ms: one of [`PLAYBACK_SETTLE`] (0: never).
     pub playback_settle_ms: u32,
     /// Show desktop notifications.
     pub notify_desktop: bool,
@@ -595,7 +600,7 @@ impl Default for CapturePreferences {
             self_preview: true,
             loss_keyframe_ms: 1000,
             keyframe_gap_secs: 0,
-            volume_boost_cap: 3,
+            volume_boost_cap: USUAL_BOOST,
             log_to_file: true,
             log_detailed: false,
             log_diagnostics: false,
@@ -917,24 +922,24 @@ impl CapturePreferences {
             self.width = 1280;
             self.height = 720;
         }
-        if !FRAMERATES.contains(&self.fps) {
+        if !FRAMERATE.takes(self.fps.into()) {
             self.fps = 30;
         }
-        if !FRAMERATES.contains(&self.fps_auto_max) {
+        if !FRAMERATE.takes(self.fps_auto_max.into()) {
             self.fps_auto_max = 30;
         }
-        if !FRAMERATE_FLOORS.contains(&self.fps_auto_min) {
+        if !FRAMERATE.takes(self.fps_auto_min.into()) {
             self.fps_auto_min = 15;
         }
         if self
             .auto_bitrate_min
-            .is_some_and(|floor| !BITRATE_FLOORS.contains(&floor))
+            .is_some_and(|floor| floor == 0 || !BITRATE_FLOOR.takes(floor.into()))
         {
             self.auto_bitrate_min = None;
         }
         if self
             .auto_bitrate_max
-            .is_some_and(|top| !BITRATES.contains(&top))
+            .is_some_and(|top| top == 0 || !BITRATE.takes(top.into()))
         {
             self.auto_bitrate_max = None;
         }
@@ -943,7 +948,8 @@ impl CapturePreferences {
         self.fps_auto_target = None;
         if let Some(target) = self.auto_bitrate_target.take()
             && self.auto_bitrate_max.is_none()
-            && BITRATES.contains(&target)
+            && target > 0
+            && BITRATE.takes(target.into())
         {
             self.auto_bitrate_max = Some(target);
         }
@@ -952,17 +958,17 @@ impl CapturePreferences {
             self.adapt_priority = 0;
         }
         if let Some(bitrate) = self.bitrate_kbps
-            && !(500..=50_000).contains(&bitrate)
+            && (bitrate == 0 || !BITRATE.takes(bitrate.into()))
         {
             self.bitrate_kbps = None;
         }
-        if !STREAM_DELAYS.contains(&self.stream_delay_ms) {
+        if !STREAM_DELAY.takes(self.stream_delay_ms as f64 / 1000.0) {
             self.stream_delay_ms = 0;
         }
-        if !DROP_AFTER_MS.contains(&self.drop_frames_after_ms) {
+        if !DROP_AFTER.takes(self.drop_frames_after_ms.into()) {
             self.drop_frames_after_ms = 250;
         }
-        if !RETRANSMIT_WINDOWS_MS.contains(&self.retransmit_ms) {
+        if !RETRANSMIT_WINDOW.takes(seconds(self.retransmit_ms)) {
             self.retransmit_ms = 2000;
         }
         for volume in [&mut self.input_volume, &mut self.output_volume] {
@@ -970,29 +976,26 @@ impl CapturePreferences {
                 *volume = 1.0;
             }
         }
-        if !LOSS_KEYFRAME_SPACINGS_MS.contains(&self.loss_keyframe_ms) {
+        if !LOSS_KEYFRAME_SPACING.takes(seconds(self.loss_keyframe_ms)) {
             self.loss_keyframe_ms = 1000;
         }
-        if !KEYFRAME_GAPS.contains(&self.keyframe_gap_secs) {
+        if !KEYFRAME_GAP.takes(self.keyframe_gap_secs.into()) {
             self.keyframe_gap_secs = 0;
         }
         let scheduled = std::mem::take(&mut self.keyframe_secs);
         if scheduled > 0 && self.keyframe_gap_secs == 0 {
-            self.keyframe_gap_secs = KEYFRAME_GAPS
-                .into_iter()
-                .find(|gap| *gap >= scheduled)
-                .unwrap_or(0);
+            self.keyframe_gap_secs = scheduled.min(KEYFRAME_GAP.most as u32);
         }
-        if !VOLUME_BOOST_CAPS.contains(&self.volume_boost_cap) {
-            self.volume_boost_cap = 3;
+        if !VOLUME_BOOST.takes(self.volume_boost_cap) {
+            self.volume_boost_cap = USUAL_BOOST;
         }
-        if !SEND_BITRATES_KBPS.contains(&self.send_bitrate_kbps) {
+        if !SEND_BITRATE.takes(self.send_bitrate_kbps.into()) {
             self.send_bitrate_kbps = 0;
         }
-        if !crate::autoscroll::SPEEDS.iter().any(|(times, _)| *times == self.middle_click_speed) {
+        if !crate::autoscroll::SPEED.takes(self.middle_click_speed) {
             self.middle_click_speed = crate::autoscroll::USUAL_SPEED;
         }
-        if !SEND_LOSS_PERCENT.contains(&self.send_loss_percent) {
+        if !SEND_LOSS.takes(self.send_loss_percent.into()) {
             self.send_loss_percent = 10;
         }
         if !self.soundboard_volume.is_finite() || !(0.0..=1.0).contains(&self.soundboard_volume) {
@@ -1010,16 +1013,16 @@ impl CapturePreferences {
             self.input_threshold_db = kc_media::processing::DEFAULT_THRESHOLD_DB;
         }
         let buffering = kc_media::receive::Buffering::DEFAULT;
-        if !PLAYBACK_BUFFERS_MS.contains(&self.playback_buffer_ms) {
+        if !PLAYBACK_BUFFER.takes(self.playback_buffer_ms.into()) {
             self.playback_buffer_ms = buffering.target_ms;
         }
-        if !PLAYBACK_MAX_MS.contains(&self.playback_buffer_max_ms) {
+        if !PLAYBACK_MAX.takes(self.playback_buffer_max_ms.into()) {
             self.playback_buffer_max_ms = buffering.max_ms;
         }
-        if !LATE_SOUND_WAITS_MS.contains(&self.late_sound_wait_ms) {
+        if !LATE_SOUND_WAIT.takes(self.late_sound_wait_ms.into()) {
             self.late_sound_wait_ms = buffering.late_wait_ms;
         }
-        if !PLAYBACK_SETTLE_MS.contains(&self.playback_settle_ms) {
+        if !PLAYBACK_SETTLE.takes(seconds(self.playback_settle_ms)) {
             self.playback_settle_ms = buffering.settle_ms;
         }
         if self.camera_format > 2 {
@@ -1212,10 +1215,10 @@ mod tests {
         old.normalize();
         assert_eq!(old.playback_buffering(), Buffering::DEFAULT);
         // Every default is one of the choices the settings offer.
-        assert!(PLAYBACK_BUFFERS_MS.contains(&Buffering::DEFAULT.target_ms));
-        assert!(PLAYBACK_MAX_MS.contains(&Buffering::DEFAULT.max_ms));
-        assert!(LATE_SOUND_WAITS_MS.contains(&Buffering::DEFAULT.late_wait_ms));
-        assert!(PLAYBACK_SETTLE_MS.contains(&Buffering::DEFAULT.settle_ms));
+        assert!(PLAYBACK_BUFFER.takes(Buffering::DEFAULT.target_ms.into()));
+        assert!(PLAYBACK_MAX.takes(Buffering::DEFAULT.max_ms.into()));
+        assert!(LATE_SOUND_WAIT.takes(Buffering::DEFAULT.late_wait_ms.into()));
+        assert!(PLAYBACK_SETTLE.takes(seconds(Buffering::DEFAULT.settle_ms)));
 
         // Values the app does not offer fall back to the defaults.
         let mut odd: CapturePreferences = serde_json::from_str(
@@ -1304,7 +1307,7 @@ mod tests {
         prefs.normalize();
         assert_eq!((prefs.fps_auto_target, prefs.auto_bitrate_target), (None, None));
         assert_eq!((prefs.fps_auto_max, prefs.auto_bitrate_max), (30, Some(4000)));
-        assert_eq!((prefs.keyframe_secs, prefs.keyframe_gap_secs), (0, 5));
+        assert_eq!((prefs.keyframe_secs, prefs.keyframe_gap_secs), (0, 4));
         assert!(prefs.leaky_queue);
         // What is set by hand is kept.
         let both = r#"{"auto_bitrate_max":20000,"auto_bitrate_target":10000,"full_frame_gap_secs":3,"stream_keyframe_secs":10}"#;

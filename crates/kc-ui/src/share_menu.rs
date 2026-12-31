@@ -10,9 +10,10 @@ use libadwaita as adw;
 use libadwaita::prelude::*;
 
 use crate::session::{AccountId, Command};
-use crate::settings::{BITRATES, CapturePreferences, FRAMERATES, RESOLUTIONS};
+use crate::number::NumberBox;
+use crate::settings::{BITRATE, CapturePreferences, RESOLUTIONS};
 use crate::shell::AppState;
-use crate::video_setup::{Apply, QualityFor, quality_controls, string_dropdown};
+use crate::video_setup::{AUTO_FRAMERATE, Apply, QualityFor, quality_controls, string_dropdown, whole};
 
 /// The Go Live that is running.
 pub(crate) struct LiveStream {
@@ -162,26 +163,16 @@ impl AppState {
     fn live_quality(self: &Rc<Self>, prefs: &CapturePreferences, camera: bool) -> gtk::Box {
         let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         row.set_homogeneous(true);
-        let add = |name: &str, dropdown: &gtk::DropDown| {
+        let add = |name: &str, control: &gtk::Widget| {
             let column = gtk::Box::new(gtk::Orientation::Vertical, 4);
             let label = gtk::Label::new(Some(name));
             label.set_xalign(0.0);
             label.add_css_class("caption");
             column.append(&label);
-            column.append(dropdown);
+            control.set_valign(gtk::Align::Fill);
+            column.append(control);
             row.append(&column);
         };
-        let automatic = |names: Vec<String>| {
-            let mut all = vec!["Automatic".to_owned()];
-            all.extend(names);
-            string_dropdown(&all)
-        };
-        let listed = |values: &[u32], value: Option<u32>| {
-            value
-                .and_then(|value| values.iter().position(|candidate| *candidate == value))
-                .map_or(0, |index| index as u32 + 1)
-        };
-
         if !camera {
             let names: Vec<String> = RESOLUTIONS.iter().map(|(_, height, _)| format!("{height}p")).collect();
             let resolution = string_dropdown(&names);
@@ -198,31 +189,23 @@ impl AppState {
                     });
                 }
             });
-            add("Resolution", &resolution);
+            add("Resolution", resolution.upcast_ref());
         }
 
-        let framerate = automatic(FRAMERATES.iter().map(|fps| format!("{fps} fps")).collect());
-        framerate.set_selected(listed(&FRAMERATES, (!prefs.fps_auto).then_some(prefs.fps)));
+        let framerate = NumberBox::new(AUTO_FRAMERATE, (!prefs.fps_auto).then_some(prefs.fps.into()));
         let app = self.clone();
-        framerate.connect_selected_notify(move |dropdown| {
-            let fixed = (dropdown.selected() as usize).checked_sub(1).and_then(|index| FRAMERATES.get(index));
+        framerate.on_change(move |fps| {
             app.change_live_stream(&|prefs| {
-                prefs.fps_auto = fixed.is_none();
-                if let Some(fps) = fixed {
-                    prefs.fps = *fps;
-                }
+                prefs.fps_auto = fps.is_none();
+                prefs.fps = whole(fps).unwrap_or(prefs.fps);
             });
         });
-        add("Framerate", &framerate);
+        add("Framerate", framerate.widget().upcast_ref());
 
-        let bitrate = automatic(BITRATES.iter().map(|kbps| format!("{} Mbps", f64::from(*kbps) / 1000.0)).collect());
-        bitrate.set_selected(listed(&BITRATES, prefs.bitrate_kbps));
+        let bitrate = NumberBox::new(BITRATE, prefs.bitrate_kbps.map(f64::from));
         let app = self.clone();
-        bitrate.connect_selected_notify(move |dropdown| {
-            let fixed = (dropdown.selected() as usize).checked_sub(1).and_then(|index| BITRATES.get(index)).copied();
-            app.change_live_stream(&|prefs| prefs.bitrate_kbps = fixed);
-        });
-        add("Bitrate", &bitrate);
+        bitrate.on_change(move |kbps| app.change_live_stream(&|prefs| prefs.bitrate_kbps = whole(kbps)));
+        add("Bitrate", bitrate.widget().upcast_ref());
         row
     }
 

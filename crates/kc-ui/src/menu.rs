@@ -897,7 +897,7 @@ impl AppState {
         row.append(&icon);
         // The slider moves on Discord's perceptual curve; `start` and what
         // `on_change` gets are gains (1.0 = unchanged).
-        let most = (crate::volumes::gain_to_slider(f64::from(self.capture.borrow().volume_boost_cap)) * 100.0).round();
+        let most = (self.capture.borrow().volume_boost_cap * 100.0).round();
         let scale = gtk::Scale::with_range(gtk::Orientation::Horizontal, 0.0, most, 1.0);
         scale.set_hexpand(true);
         scale.set_draw_value(false);

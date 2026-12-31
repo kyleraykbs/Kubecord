@@ -13,6 +13,7 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
+use crate::number::Number;
 use gtk::prelude::*;
 use gtk::{gdk, glib, graphene};
 
@@ -28,9 +29,8 @@ const FASTEST: f64 = 9000.0;
 const PRECISE: f64 = 100.0;
 const FULL_GAIN: f64 = 560.0;
 /// How many times as fast as Chromium it gets (Settings → Theming → Motion).
-pub(crate) const SPEEDS: [(u32, &str); 6] =
-    [(1, "1× (as in browsers)"), (2, "2× (default)"), (3, "3×"), (5, "5×"), (8, "8×"), (12, "12×")];
-pub(crate) const USUAL_SPEED: u32 = 2;
+pub(crate) const SPEED: Number = Number::new(0.5, 20.0, 1.0, "×");
+pub(crate) const USUAL_SPEED: f64 = 2.0;
 /// How often a view that is scrolled up is asked for more above it.
 const ASK_EVERY_US: i64 = 200_000;
 
@@ -38,7 +38,7 @@ const ASK_EVERY_US: i64 = 200_000;
 /// `distance` pixels below the mark: Chromium's curve near the mark, slow for
 /// reading along, and up to the chosen times as fast further away.
 fn speed(distance: f64) -> f64 {
-    speed_with(distance, f64::from(GAIN.get()))
+    speed_with(distance, GAIN.get())
 }
 
 fn speed_with(distance: f64, most: f64) -> f64 {
@@ -54,13 +54,13 @@ fn speed_with(distance: f64, most: f64) -> f64 {
 /// What a view scrolled this way tells: whether it is going up.
 type Scrolled = Rc<dyn Fn(bool)>;
 
-/// Sets how fast it gets; one of [`SPEEDS`].
-pub(crate) fn set_speed(times: u32) {
-    GAIN.set(times.clamp(1, 12));
+/// Sets how fast it gets, within [`SPEED`].
+pub(crate) fn set_speed(times: f64) {
+    GAIN.set(times.clamp(SPEED.least, SPEED.most));
 }
 
 thread_local! {
-    static GAIN: Cell<u32> = const { Cell::new(USUAL_SPEED) };
+    static GAIN: Cell<f64> = const { Cell::new(USUAL_SPEED) };
     static SESSION: RefCell<Option<Session>> = const { RefCell::new(None) };
     static LISTENERS: RefCell<Vec<(glib::WeakRef<gtk::ScrolledWindow>, Scrolled)>> = RefCell::default();
 }
@@ -532,8 +532,7 @@ mod tests {
         assert!((speed(560.0) / chromium(560.0) - 2.0).abs() < 0.01, "{}", speed(560.0));
         assert_eq!(speed(2000.0), FASTEST * 2.0);
         // Whatever was chosen: the same near the mark, never slower further.
-        for (times, _) in SPEEDS {
-            let times = f64::from(times);
+        for times in [SPEED.least, 1.0, 2.5, 5.0, 12.0, SPEED.most] {
             assert_eq!(speed_with(80.0, times), chromium(80.0));
             assert_eq!(speed_with(-2000.0, times), -FASTEST * times);
             assert!((16..2000).all(|n| speed_with(f64::from(n + 1), times) >= speed_with(n.into(), times)));

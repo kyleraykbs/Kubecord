@@ -34,18 +34,10 @@ use gtk::{ffi, gsk};
 use libadwaita as adw;
 use libadwaita::prelude::BinExt;
 
-/// What Settings offers, in percent. 0 is Automatic: the system's size.
-pub(crate) const CHOICES: [(u16, &str); 9] = [
-    (0, "Automatic"),
-    (75, "75 %"),
-    (90, "90 %"),
-    (100, "100 %"),
-    (110, "110 %"),
-    (125, "125 %"),
-    (150, "150 %"),
-    (175, "175 %"),
-    (200, "200 %"),
-];
+use crate::number::Number;
+
+/// What Settings offers. None is Automatic: the system's size.
+pub(crate) const PERCENT: Number = Number::new(75.0, 200.0, 5.0, "%").or("Automatic", 100.0);
 
 /// Room kept for a taskbar or panel.
 const PANEL: i32 = 48;
@@ -387,7 +379,7 @@ mod tests {
 
     #[test]
     fn sizes_go_there_and_back() {
-        for (percent, _) in CHOICES.into_iter().skip(1) {
+        for percent in PERCENT.least as u16..=PERCENT.most as u16 {
             let scale = f64::from(percent) / 100.0;
             for size in 0..2000 {
                 // What a widget needs always fits in the room asked for it,

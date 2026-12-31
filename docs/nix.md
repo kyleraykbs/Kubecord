@@ -261,13 +261,13 @@ Kubecord uses when neither the app nor your configuration sets a value.
 | `auto_input_sensitivity` | `true` | Let Kubecord decide what is speech; `false` uses `input_threshold_db`. |
 | `input_threshold_db` | `-50.0` | Microphone sound quieter than this (dBFS, `-100` to `0`) is not sent. |
 | `soundboard_volume` | `1.0` | How loud soundboard sounds play, `0.0` to `1.0` (each person's own soundboard volume applies on top). |
-| `volume_boost_cap` | `3` | The most one person's volume can be turned up, as a multiple (`1` to `5`). |
-| `playback_buffer_ms` | `60` | Other people's sound collected before it starts playing, in ms: `20`, `40`, `60`, `80`, `100`, `150` or `200`. |
-| `late_sound_wait_ms` | `40` | How long playback waits for late sound instead of skipping it, in ms: `0` (don't wait), `40`, `100` or `200`. |
-| `playback_settle_ms` | `2000` | How long sound must arrive steadily before delay added by waiting is shed again, in ms: `1000`, `2000`, `5000`, `10000` or `0` (never). |
-| `send_bitrate_kbps` | `0` | Your microphone's bitrate in kbps: `0` the voice channel's own, or `24`, `32`, `48`, `64`, `96`, `128`. |
-| `send_loss_percent` | `10` | Loss your microphone's encoder plans for (recovery data in each packet): `0` (off), `10`, `20`, `30` or `50`. |
-| `playback_buffer_max_ms` | `300` | The most sound that may wait before playback skips ahead to catch up, in ms: `200`, `300`, `500` or `1000`. |
+| `volume_boost_cap` | `3` | The most one person's volume can be turned up, as a multiple (`1` to `10`, fractions too). |
+| `playback_buffer_ms` | `60` | Other people's sound collected before it starts playing, in ms, 20 to 200. |
+| `late_sound_wait_ms` | `40` | How long playback waits for late sound instead of skipping it, in ms, 10 to 200; `0` doesn't wait. |
+| `playback_settle_ms` | `2000` | How long sound must arrive steadily before delay added by waiting is shed again, in ms, 500 to 60000; `0` never. |
+| `send_bitrate_kbps` | `0` | Your microphone's bitrate in kbps, 8 to 384; `0` is the voice channel's own. |
+| `send_loss_percent` | `10` | Loss your microphone's encoder plans for (recovery data in each packet), in percent, 1 to 100; `0` is off. |
+| `playback_buffer_max_ms` | `300` | The most sound that may wait before playback skips ahead to catch up, in ms, 200 to 1000. |
 
 ### Camera and screen share
 
@@ -285,12 +285,12 @@ Kubecord uses when neither the app nor your configuration sets a value.
 | `stream_audio_gain` | `1.0` | Boost on your stream's sound for viewers, as a multiplier (`1.0` unchanged). |
 | `width` | `1280` | Video width in pixels; with `height`, one of 1920×1080, 1280×720, 960×540 or 640×360 (anything else falls back to 1280×720). |
 | `height` | `720` | Video height in pixels (see `width`). |
-| `fps` | `30` | Framerate: `60`, `30`, `24` or `15`. |
+| `fps` | `30` | Framerate, 5 to 60. |
 | `fps_auto` | `false` | Let the framerate follow the network, between `fps_auto_min` and `fps_auto_max`. |
-| `fps_auto_min` | `15` | Lowest automatic framerate: `5`, `10`, `15`, `20`, `24` or `30`. |
-| `fps_auto_max` | `30` | Highest automatic framerate: `60`, `30`, `24` or `15`. |
+| `fps_auto_min` | `15` | Lowest automatic framerate, 5 to 60. |
+| `fps_auto_max` | `30` | Highest automatic framerate, 5 to 60. |
 | `bitrate_kbps` | `null` | Fixed bitrate in kbit/s; `null` lets it follow the network. |
-| `auto_bitrate_min` | `null` | Lowest automatic bitrate in kbit/s (`300`, `500`, `800`, `1000`, `1500`, `2000`, `3000` or `4000`); `null` for three tenths of where it starts. |
+| `auto_bitrate_min` | `null` | Lowest automatic bitrate in kbit/s, 100 to 20000; `null` for three tenths of where it starts. |
 | `auto_bitrate_max` | `null` | Highest automatic bitrate in kbit/s; `null` to work it out from resolution and framerate. |
 | `adapt_priority` | `0` | With both automatic, what is kept when the connection struggles: `0` balanced, `1` a sharp picture, `2` smooth motion. |
 | `go_live_delay_ms` | `0` | Fixed stream buffering delay in milliseconds. |

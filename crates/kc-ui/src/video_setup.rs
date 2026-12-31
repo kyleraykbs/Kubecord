@@ -21,11 +21,8 @@ use kc_media::video::{
 
 use crate::live::LiveVideo;
 use crate::session::{AccountId, CameraPurpose, Command};
-use crate::settings::{
-    BITRATE_FLOORS, BITRATES, CAMERA_FORMATS, CapturePreferences, DROP_AFTER_MS, FRAMERATE_FLOORS,
-    FRAMERATES, KEYFRAME_GAPS, LOSS_KEYFRAME_SPACINGS_MS, RESOLUTIONS,
-    RETRANSMIT_WINDOWS_MS, STREAM_DELAYS,
-};
+use crate::number::{Number, NumberBox};
+use crate::settings::{BITRATE, BITRATE_FLOOR, CAMERA_FORMATS, CapturePreferences, DROP_AFTER, FRAMERATE, KEYFRAME_GAP, LOSS_KEYFRAME_SPACING, RESOLUTIONS, RETRANSMIT_WINDOW, STREAM_DELAY, milliseconds, seconds};
 use crate::shell::AppState;
 
 /// What the share popup offers. The screen picker that follows has the
@@ -292,36 +289,25 @@ pub(crate) fn quality_controls(
 ) -> QualityControls {
     let resolution_names: Vec<&str> = RESOLUTIONS.iter().map(|(_, _, name)| *name).collect();
     let resolution = gtk::DropDown::from_strings(&resolution_names);
-    let fps_names: Vec<String> = FRAMERATES.iter().map(|fps| format!("{fps} fps")).collect();
-    let mut framerate_names = vec!["Automatic".to_owned()];
-    framerate_names.extend(fps_names.iter().cloned());
-    let framerate = string_dropdown(&framerate_names);
+    let framerate = NumberBox::new(AUTO_FRAMERATE, None);
     // The range an automatic framerate moves in.
-    let fps_floor_names: Vec<String> = FRAMERATE_FLOORS
-        .iter()
-        .map(|fps| format!("{fps} fps"))
-        .collect();
-    let fps_min = string_dropdown(&fps_floor_names);
-    let fps_max = string_dropdown(&fps_names);
-    let mut bitrate_names = vec!["Automatic".to_owned()];
-    bitrate_names.extend(BITRATES.iter().map(|kbps| format!("{kbps} kbps")));
-    let bitrate = string_dropdown(&bitrate_names);
+    let fps_min = NumberBox::new(FRAMERATE, None);
+    let fps_max = NumberBox::new(FRAMERATE, None);
+    let bitrate = NumberBox::new(BITRATE, None);
     // The range an automatic bitrate moves in; either end can be left to
     // kubecord.
-    let mut floor_names = vec!["Automatic".to_owned()];
-    floor_names.extend(BITRATE_FLOORS.iter().map(|kbps| format!("{kbps} kbps")));
-    let bitrate_min = string_dropdown(&floor_names);
-    let bitrate_max = string_dropdown(&bitrate_names);
+    let bitrate_min = NumberBox::new(BITRATE_FLOOR, None);
+    let bitrate_max = NumberBox::new(BITRATE, None);
     let fps_range = range_row(
         "Framerate Range",
-        &fps_min,
-        &fps_max,
+        fps_min.widget(),
+        fps_max.widget(),
 "Lowest while packets are being lost, highest otherwise.",
     );
     let bitrate_range = range_row(
         "Bitrate Range",
-        &bitrate_min,
-        &bitrate_max,
+        bitrate_min.widget(),
+        bitrate_max.widget(),
 "How far it may move. A highest set here overrides Discord's own limit.",
     );
     let priority = gtk::DropDown::from_strings(&ADAPT_PRIORITIES);
@@ -330,48 +316,14 @@ pub(crate) fn quality_controls(
 "What to keep when both are automatic.",
     );
     priority_row.set_subtitle_lines(0);
-    let delay = gtk::DropDown::from_strings(&["None", "0.5 s", "1 s", "2 s", "3 s"]);
+    let delay = NumberBox::new(STREAM_DELAY, None);
     let cpu_encoder = gtk::Switch::new();
     let camera_format = gtk::DropDown::from_strings(&CAMERA_FORMATS);
 
-    let retransmit_names: Vec<String> = RETRANSMIT_WINDOWS_MS
-        .iter()
-        .map(|ms| {
-            if *ms == 0 {
-                "Off".to_owned()
-            } else {
-                format!("{} s", ms / 1000)
-            }
-        })
-        .collect();
-    let retransmit = string_dropdown(&retransmit_names);
-    let drop_names: Vec<String> = DROP_AFTER_MS
-        .iter()
-        .map(|ms| {
-            if *ms == 0 {
-                "Never".to_owned()
-            } else {
-                format!("{ms} ms")
-            }
-        })
-        .collect();
-    let drop_late = string_dropdown(&drop_names);
-    let loss_names: Vec<String> = LOSS_KEYFRAME_SPACINGS_MS
-        .iter()
-        .map(|ms| match ms {
-            500 => "Every 0.5 s".to_owned(),
-            ms => format!("Every {} s", ms / 1000),
-        })
-        .collect();
-    let loss_keyframes = string_dropdown(&loss_names);
-    let gap_names: Vec<String> = KEYFRAME_GAPS
-        .iter()
-        .map(|seconds| match seconds {
-            0 => "Off".to_owned(),
-            seconds => format!("Every {seconds} s"),
-        })
-        .collect();
-    let keyframe_gap = string_dropdown(&gap_names);
+    let retransmit = NumberBox::new(RETRANSMIT_WINDOW, None);
+    let drop_late = NumberBox::new(DROP_AFTER, None);
+    let loss_keyframes = NumberBox::new(LOSS_KEYFRAME_SPACING, None);
+    let keyframe_gap = NumberBox::new(KEYFRAME_GAP, None);
     let send_twice = gtk::Switch::new();
 
     let show: Rc<dyn Fn(&CapturePreferences)> = {
@@ -397,39 +349,24 @@ pub(crate) fn quality_controls(
                     .position(|(width, height, _)| *width == prefs.width && *height == prefs.height)
                     .unwrap_or(1) as u32,
             );
-            framerate.set_selected(if prefs.fps_auto {
-                0
-            } else {
-                position(&FRAMERATES, &prefs.fps, 1) + 1
-            });
-            fps_min.set_selected(position(&FRAMERATE_FLOORS, &prefs.fps_auto_min, 2));
-            fps_max.set_selected(position(&FRAMERATES, &prefs.fps_auto_max, 1));
-            // 0 is Automatic; the fixed values follow.
-            let listed = |values: &[u32], value: Option<u32>| {
-                value
-                    .and_then(|value| values.iter().position(|candidate| *candidate == value))
-                    .map(|index| index + 1)
-                    .unwrap_or(0) as u32
-            };
-            bitrate.set_selected(listed(&BITRATES, prefs.bitrate_kbps));
-            bitrate_min.set_selected(listed(&BITRATE_FLOORS, prefs.auto_bitrate_min));
-            bitrate_max.set_selected(listed(&BITRATES, prefs.auto_bitrate_max));
+            framerate.set((!prefs.fps_auto).then_some(prefs.fps.into()));
+            fps_min.set(Some(prefs.fps_auto_min.into()));
+            fps_max.set(Some(prefs.fps_auto_max.into()));
+            bitrate.set(prefs.bitrate_kbps.map(f64::from));
+            bitrate_min.set(prefs.auto_bitrate_min.map(f64::from));
+            bitrate_max.set(prefs.auto_bitrate_max.map(f64::from));
             // The ranges only mean something on Automatic.
             fps_range.set_visible(prefs.fps_auto);
             bitrate_range.set_visible(prefs.bitrate_kbps.is_none());
             priority.set_selected(prefs.adapt_priority.min(2));
             priority_row.set_visible(prefs.fps_auto && prefs.bitrate_kbps.is_none());
-            delay.set_selected(position(&STREAM_DELAYS, &prefs.stream_delay_ms, 0));
+            delay.set(Some(prefs.stream_delay_ms as f64 / 1000.0));
             cpu_encoder.set_active(prefs.cpu_encoder);
             camera_format.set_selected(prefs.camera_format.min(2));
-            retransmit.set_selected(position(&RETRANSMIT_WINDOWS_MS, &prefs.retransmit_ms, 2));
-            drop_late.set_selected(position(&DROP_AFTER_MS, &prefs.drop_frames_after_ms, 2));
-            loss_keyframes.set_selected(position(
-                &LOSS_KEYFRAME_SPACINGS_MS,
-                &prefs.loss_keyframe_ms,
-                1,
-            ));
-            keyframe_gap.set_selected(position(&KEYFRAME_GAPS, &prefs.keyframe_gap_secs, 0));
+            retransmit.set(Some(seconds(prefs.retransmit_ms)));
+            drop_late.set(Some(prefs.drop_frames_after_ms.into()));
+            loss_keyframes.set(Some(seconds(prefs.loss_keyframe_ms)));
+            keyframe_gap.set(Some(prefs.keyframe_gap_secs.into()));
             send_twice.set_active(prefs.send_twice);
         })
     };
@@ -451,76 +388,44 @@ pub(crate) fn quality_controls(
     let both_automatic = {
         let (framerate, bitrate, priority_row) =
             (framerate.clone(), bitrate.clone(), priority_row.clone());
-        move || priority_row.set_visible(framerate.selected() == 0 && bitrate.selected() == 0)
+        move || priority_row.set_visible(framerate.value().is_none() && bitrate.value().is_none())
     };
     let target = apply.clone();
     let range = fps_range.clone();
     let update = both_automatic.clone();
-    framerate.connect_selected_notify(move |dropdown| {
-        let fixed = match dropdown.selected() as usize {
-            0 => None,
-            index => FRAMERATES.get(index - 1).copied(),
-        };
-        range.set_visible(fixed.is_none());
+    framerate.on_change(move |fps| {
+        range.set_visible(fps.is_none());
         update();
         target(&move |prefs| {
-            prefs.fps_auto = fixed.is_none();
-            if let Some(fps) = fixed {
-                prefs.fps = fps;
+            prefs.fps_auto = fps.is_none();
+            if let Some(fps) = fps {
+                prefs.fps = fps.round() as u32;
             }
         });
     });
     let target = apply.clone();
-    fps_min.connect_selected_notify(move |dropdown| {
-        if let Some(fps) = FRAMERATE_FLOORS.get(dropdown.selected() as usize).copied() {
-            target(&move |prefs| prefs.fps_auto_min = fps);
-        }
-    });
+    fps_min.on_change(move |fps| target(&move |prefs| prefs.fps_auto_min = whole(fps).unwrap_or(prefs.fps_auto_min)));
     let target = apply.clone();
-    fps_max.connect_selected_notify(move |dropdown| {
-        if let Some(fps) = FRAMERATES.get(dropdown.selected() as usize).copied() {
-            target(&move |prefs| prefs.fps_auto_max = fps);
-        }
-    });
+    fps_max.on_change(move |fps| target(&move |prefs| prefs.fps_auto_max = whole(fps).unwrap_or(prefs.fps_auto_max)));
     let target = apply.clone();
     let range = bitrate_range.clone();
     let update = both_automatic;
-    bitrate.connect_selected_notify(move |dropdown| {
-        let kbps = match dropdown.selected() as usize {
-            0 => None,
-            index => BITRATES.get(index - 1).copied(),
-        };
+    bitrate.on_change(move |kbps| {
         range.set_visible(kbps.is_none());
         update();
-        target(&move |prefs| prefs.bitrate_kbps = kbps);
+        target(&move |prefs| prefs.bitrate_kbps = whole(kbps));
     });
     let target = apply.clone();
-    bitrate_min.connect_selected_notify(move |dropdown| {
-        let kbps = match dropdown.selected() as usize {
-            0 => None,
-            index => BITRATE_FLOORS.get(index - 1).copied(),
-        };
-        target(&move |prefs| prefs.auto_bitrate_min = kbps);
-    });
+    bitrate_min.on_change(move |kbps| target(&move |prefs| prefs.auto_bitrate_min = whole(kbps)));
     let target = apply.clone();
     priority.connect_selected_notify(move |dropdown| {
         let chosen = dropdown.selected().min(2);
         target(&move |prefs| prefs.adapt_priority = chosen);
     });
     let target = apply.clone();
-    bitrate_max.connect_selected_notify(move |dropdown| {
-        let kbps = match dropdown.selected() as usize {
-            0 => None,
-            index => BITRATES.get(index - 1).copied(),
-        };
-        target(&move |prefs| prefs.auto_bitrate_max = kbps);
-    });
+    bitrate_max.on_change(move |kbps| target(&move |prefs| prefs.auto_bitrate_max = whole(kbps)));
     let target = apply.clone();
-    delay.connect_selected_notify(move |dropdown| {
-        if let Some(delay) = STREAM_DELAYS.get(dropdown.selected() as usize).copied() {
-            target(&move |prefs| prefs.stream_delay_ms = delay);
-        }
-    });
+    delay.on_change(move |time| target(&move |prefs| prefs.stream_delay_ms = milliseconds(time).into()));
     let target = apply.clone();
     cpu_encoder.connect_active_notify(move |switch| {
         let active = switch.is_active();
@@ -532,42 +437,20 @@ pub(crate) fn quality_controls(
         target(&move |prefs| prefs.camera_format = format);
     });
     let target = apply.clone();
-    retransmit.connect_selected_notify(move |dropdown| {
-        if let Some(ms) = RETRANSMIT_WINDOWS_MS
-            .get(dropdown.selected() as usize)
-            .copied()
-        {
-            target(&move |prefs| prefs.retransmit_ms = ms);
-        }
-    });
+    retransmit.on_change(move |time| target(&move |prefs| prefs.retransmit_ms = milliseconds(time)));
     let target = apply.clone();
-    drop_late.connect_selected_notify(move |dropdown| {
-        if let Some(ms) = DROP_AFTER_MS.get(dropdown.selected() as usize).copied() {
-            target(&move |prefs| prefs.drop_frames_after_ms = ms);
-        }
-    });
+    drop_late.on_change(move |ms| target(&move |prefs| prefs.drop_frames_after_ms = whole(ms).unwrap_or(0)));
     let target = apply.clone();
-    loss_keyframes.connect_selected_notify(move |dropdown| {
-        if let Some(ms) = LOSS_KEYFRAME_SPACINGS_MS
-            .get(dropdown.selected() as usize)
-            .copied()
-        {
-            target(&move |prefs| prefs.loss_keyframe_ms = ms);
-        }
-    });
+    loss_keyframes.on_change(move |time| target(&move |prefs| prefs.loss_keyframe_ms = milliseconds(time)));
     let target = apply.clone();
-    keyframe_gap.connect_selected_notify(move |dropdown| {
-        if let Some(seconds) = KEYFRAME_GAPS.get(dropdown.selected() as usize).copied() {
-            target(&move |prefs| prefs.keyframe_gap_secs = seconds);
-        }
-    });
+    keyframe_gap.on_change(move |time| target(&move |prefs| prefs.keyframe_gap_secs = whole(time).unwrap_or(0)));
     let target = apply;
     send_twice.connect_active_notify(move |switch| {
         let active = switch.is_active();
         target(&move |prefs| prefs.send_twice = active);
     });
     // Each row says what the setting trades, and which way to move it.
-    let guided = |title: &str, widget: &gtk::DropDown, guide: &str| {
+    let guided = |title: &str, widget: &gtk::Widget, guide: &str| {
         let row = setting_row(title, widget);
         row.set_subtitle(guide);
         row.set_subtitle_lines(0);
@@ -576,20 +459,20 @@ pub(crate) fn quality_controls(
     let mut rows: Vec<gtk::Widget> = vec![
         guided(
             "Resolution",
-            &resolution,
+            resolution.upcast_ref(),
             "1080p needs about twice the upload of 720p.",
         )
         .upcast(),
         guided(
             "Framerate",
-            &framerate,
+            framerate.widget().upcast_ref(),
             "60 fps needs about twice the upload of 30.",
         )
         .upcast(),
         fps_range.upcast(),
         guided(
             "Bitrate",
-            &bitrate,
+            bitrate.widget().upcast_ref(),
             "Automatic finds what your connection can carry.",
         )
         .upcast(),
@@ -600,7 +483,7 @@ pub(crate) fn quality_controls(
         rows.push(
             guided(
                 "Go Live Delay",
-                &delay,
+                delay.widget().upcast_ref(),
                 "Evens out stutter, but makes freezes last longer.",
             )
             .upcast(),
@@ -627,7 +510,7 @@ pub(crate) fn quality_controls(
 
     let drop_row = guided(
         "Drop Late Frames After",
-        &drop_late,
+        drop_late.widget().upcast_ref(),
         "Skips frames that would arrive this late.",
     );
     let twice_row = setting_row("Send Packets Twice", &send_twice);
@@ -639,17 +522,17 @@ pub(crate) fn quality_controls(
     let mut advanced = vec![
         guided(
             "Dropout Recovery Window",
-            &retransmit,
+            retransmit.widget().upcast_ref(),
             "How long lost packets can still be sent again.",
         ),
         guided(
             "Fastest Loss Recovery",
-            &loss_keyframes,
+            loss_keyframes.widget().upcast_ref(),
             "Least time between full frames sent to repair loss.",
         ),
         guided(
             "Full Frame at Least",
-            &keyframe_gap,
+            keyframe_gap.widget().upcast_ref(),
             "For viewers who stay frozen. Makes the picture pulse; best left off.",
         ),
         twice_row,
@@ -667,6 +550,14 @@ pub(crate) fn quality_controls(
         advanced,
         show,
     }
+}
+
+/// A framerate that can follow the network.
+pub(crate) const AUTO_FRAMERATE: Number = FRAMERATE.or("Automatic", 30.0);
+
+/// A number that is kept without its fraction.
+pub(crate) fn whole(number: Option<f64>) -> Option<u32> {
+    number.map(|number| number.round() as u32)
 }
 
 /// More about a setting than its row says, for its tooltip.
@@ -746,8 +637,8 @@ const ADAPT_PRIORITIES: [&str; 3] = ["Balanced", "Sharp Picture", "Smooth Motion
 /// under its title and explanation.
 fn range_row(
     title: &str,
-    lowest: &gtk::DropDown,
-    highest: &gtk::DropDown,
+    lowest: &gtk::SpinButton,
+    highest: &gtk::SpinButton,
     guide: &str,
 ) -> adw::PreferencesRow {
     let column = gtk::Box::new(gtk::Orientation::Vertical, 2);
@@ -767,14 +658,14 @@ fn range_row(
     let ends = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     ends.set_homogeneous(true);
     ends.set_margin_top(6);
-    for (name, dropdown) in [("Lowest", lowest), ("Highest", highest)] {
+    for (name, number) in [("Lowest", lowest), ("Highest", highest)] {
         let end = gtk::Box::new(gtk::Orientation::Vertical, 4);
         let label = gtk::Label::new(Some(name));
         label.set_xalign(0.0);
         label.add_css_class("caption");
         end.append(&label);
-        dropdown.set_hexpand(true);
-        end.append(dropdown);
+        number.set_hexpand(true);
+        end.append(number);
         ends.append(&end);
     }
     column.append(&ends);
@@ -788,13 +679,6 @@ fn range_row(
 pub(crate) fn string_dropdown(names: &[String]) -> gtk::DropDown {
     let refs: Vec<&str> = names.iter().map(String::as_str).collect();
     gtk::DropDown::from_strings(&refs)
-}
-
-fn position<T: PartialEq>(values: &[T], value: &T, fallback: usize) -> u32 {
-    values
-        .iter()
-        .position(|candidate| candidate == value)
-        .unwrap_or(fallback) as u32
 }
 
 // -- the popouts -------------------------------------------------------------
