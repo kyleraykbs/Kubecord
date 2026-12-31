@@ -45,7 +45,7 @@ Pick the one for your system and open it for the steps.
 | **macOS** | Macs with an Apple chip, macOS 14.2 and newer |
 | **Android** | Android 10 and newer |
 | **Flatpak** | Any Linux distribution |
-| **AUR** (`kubecord-git`) | Arch Linux and its derivatives |
+| **AUR** | Coming soon! Account signups are disabled! |
 | **.deb** | Debian 13, Ubuntu 25.04 and newer |
 | **AppImage** | Ubuntu 26.04, Fedora 44, Arch and newer |
 | **Nix** | NixOS, or Nix on any distribution |
