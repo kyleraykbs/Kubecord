@@ -310,6 +310,13 @@ impl AppState {
                 crate::rail::descendants(dialog.upcast_ref()).into_iter().filter_map(|widget| widget.downcast::<crate::nitro::Backdrop>().ok()).any(|back| back.has_picture())
             };
             check("their banner is behind it too", crate::steady::until(behind).await);
+            let stretched = || {
+                let dialog = app.window.visible_dialog()?;
+                crate::rail::descendants(dialog.upcast_ref()).into_iter().filter_map(|widget| widget.downcast::<crate::nitro::Backdrop>().ok()).find_map(|back| back.stretched())
+            };
+            let in_shape = || stretched().is_some_and(|(across, down)| (across / down - 1.0).abs() < 0.02);
+            check("it is not out of shape", crate::steady::until(in_shape).await);
+            eprintln!("nitro: the banner behind is drawn {:?} times its size", stretched());
             check("it has its owner's colours", find("kc-profile-tinted").is_some());
             if let (Some(window), Some(card)) = (find("kc-profile-window"), find("kc-profile-card")) {
                 let place = card.compute_bounds(&window).map(|at| (at.x() as i32, at.y() as i32, at.width() as i32, at.height() as i32));

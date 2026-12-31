@@ -202,6 +202,8 @@ pub(crate) fn own_styles(widget: &impl IsA<gtk::Widget>) -> gtk::CssProvider {
 /// shows at its top.
 const FADED: f32 = 280.0;
 const SHOWN: f32 = 0.3;
+/// No profile is less wide; made for one that is, it would be very high.
+const NARROWEST: i32 = 200;
 
 glib::wrapper! {
     /// Two colours that go over into each other, and a faded picture on them.
@@ -229,6 +231,12 @@ mod imp {
         pub(super) corners: Cell<f32>,
         /// Which picture is wanted, by its address.
         pub(super) wanted: RefCell<Option<String>>,
+        /// It as it came, to be prepared again for another width.
+        pub(super) source: RefCell<Option<gdk::Texture>>,
+        /// How wide the profile was that `picture` was made for.
+        pub(super) made_for: Cell<i32>,
+        /// It is being made.
+        pub(super) making: Cell<bool>,
     }
 
     #[glib::object_subclass]
@@ -245,6 +253,10 @@ mod imp {
             (0, 0, -1, -1)
         }
 
+        fn size_allocate(&self, _: i32, _: i32, _: i32) {
+            self.obj().prepare();
+        }
+
         fn snapshot(&self, snapshot: &gtk::Snapshot) {
             let (width, height) = (self.obj().width() as f32, self.obj().height() as f32);
             if width <= 0.0 || height <= 0.0 {
@@ -259,7 +271,9 @@ mod imp {
                 snapshot.append_linear_gradient(&all, &point(0.0, from), &point(0.0, to), &stops);
             }
             if let Some(picture) = &*self.picture.borrow() {
-                let place = graphene::Rect::new(0.0, 0.0, width, FADED);
+                // As high as it is for its width, also while one for a new
+                // width is on its way.
+                let place = graphene::Rect::new(0.0, 0.0, width, FADED * width / self.made_for.get().max(1) as f32);
                 snapshot.append_scaled_texture(picture, gsk::ScalingFilter::Linear, &place);
             }
             snapshot.pop();
@@ -286,30 +300,66 @@ impl Backdrop {
         }
     }
 
-    /// Fades the picture at `url` into the top. It is prepared once, on
-    /// another thread, and drawn as it is after that.
+    /// The width and height the picture is drawn at, over those it has: the
+    /// same for one that is not out of shape. For tests.
+    pub(crate) fn stretched(&self) -> Option<(f32, f32)> {
+        let picture = self.imp().picture.borrow();
+        let (picture, width) = (picture.as_ref()?, self.width() as f32);
+        let height = FADED * width / self.imp().made_for.get().max(1) as f32;
+        Some((width / picture.width() as f32, height / picture.height() as f32))
+    }
+
+    /// Fades the picture at `url` into the top. It is prepared once for a
+    /// width, on another thread, and drawn as it is after that.
     pub(crate) fn set_picture(&self, images: &crate::images::ImageCache, url: Option<&str>) {
         let imp = self.imp();
         if imp.wanted.borrow().as_deref() == url {
             return;
         }
         imp.wanted.replace(url.map(str::to_owned));
+        imp.source.replace(None);
         if imp.picture.take().is_some() {
             self.queue_draw();
         }
         let Some(url) = url else { return };
         let (weak, own) = (self.downgrade(), url.to_owned());
         images.load(url, move |texture| {
-            let texture = texture.clone();
-            glib::spawn_future_local(async move {
-                let Some(width) = weak.upgrade().map(|backdrop| backdrop.width().max(640)) else { return };
-                let Ok(Some(picture)) = gtk::gio::spawn_blocking(move || faded(&texture, width as f32)).await else { return };
-                let Some(backdrop) = weak.upgrade() else { return };
-                if backdrop.imp().wanted.borrow().as_deref() == Some(&own) {
-                    backdrop.imp().picture.replace(Some(picture));
-                    backdrop.queue_draw();
-                }
-            });
+            if let Some(backdrop) = weak.upgrade()
+                && backdrop.imp().wanted.borrow().as_deref() == Some(&own)
+            {
+                backdrop.imp().source.replace(Some(texture.clone()));
+                backdrop.prepare();
+            }
+        });
+    }
+
+    /// Makes the picture for the width there is now. Before there is one it
+    /// waits: made for a guess, it would be drawn out of shape.
+    fn prepare(&self) {
+        let imp = self.imp();
+        let width = self.width();
+        let made = imp.picture.borrow().is_some() && imp.made_for.get() == width;
+        let Some(source) = imp.source.borrow().clone().filter(|_| width >= NARROWEST && !made) else { return };
+        if imp.making.replace(true) {
+            return;
+        }
+        let weak = self.downgrade();
+        glib::spawn_future_local(async move {
+            let own = source.clone();
+            let picture = gtk::gio::spawn_blocking(move || faded(&source, width as f32)).await.ok().flatten();
+            let Some(backdrop) = weak.upgrade() else { return };
+            let imp = backdrop.imp();
+            imp.making.set(false);
+            // Another one may be wanted by now.
+            let still = imp.source.borrow().as_ref() == Some(&own);
+            let Some(picture) = picture else { return };
+            if still {
+                imp.made_for.set(width);
+                imp.picture.replace(Some(picture));
+                backdrop.queue_draw();
+            }
+            // The window changed its size meanwhile, or the picture did.
+            backdrop.prepare();
         });
     }
 }
