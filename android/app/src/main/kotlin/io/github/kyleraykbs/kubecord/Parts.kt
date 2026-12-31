@@ -18,7 +18,9 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.toggleable
@@ -133,8 +135,12 @@ fun RestingSheet(
     contentWindowInsets: @Composable () -> WindowInsets = { BottomSheetDefaults.windowInsets },
     content: @Composable ColumnScope.() -> Unit,
 ) {
+    // Below the status bar, whatever its height. Material's goes on under the
+    // bar and keeps as much of itself free as the bar covers: its height then
+    // follows from where it is and the other way round, and one about as high
+    // as the screen trembles when it is moved.
     ModalBottomSheet(
-        close, sheetState = sheetState, containerColor = containerColor, contentColor = contentColor,
+        close, Modifier.windowInsetsPadding(WindowInsets.statusBars), sheetState = sheetState, containerColor = containerColor, contentColor = contentColor,
         dragHandle = dragHandle, contentWindowInsets = contentWindowInsets,
     ) { Column(Modifier.nestedScroll(Rests), content = content) }
 }
