@@ -343,15 +343,39 @@ fn follow_link(label: &gtk::Label, offset: usize) {
     if label.cursor().and_then(|cursor| cursor.name()).is_none_or(|name| name != "pointer") {
         return;
     }
-    // The link the label's text cursor is in is the only one it tells of. (A
-    // click on a letter's right half is after it, which may be past the link.)
-    let uri = [offset, offset.saturating_sub(1)].into_iter().find_map(|offset| {
-        label.select_region(offset as i32, offset as i32);
-        label.current_uri()
-    });
-    if let Some(uri) = uri {
+    if let Some(uri) = link_near(label, offset) {
         label.emit_by_name::<bool>("activate-link", &[&uri]);
     }
+}
+
+/// The link of `label` at the letter `offset`, or that ends there.
+fn link_near(label: &gtk::Label, offset: usize) -> Option<String> {
+    // The link the label's text cursor is in is the only one it tells of. (A
+    // click on a letter's right half is after it, which may be past the link.)
+    [offset, offset.saturating_sub(1)].into_iter().find_map(|offset| {
+        label.select_region(offset as i32, offset as i32);
+        label.current_uri().map(Into::into)
+    })
+}
+
+/// The web link under `(x, y)` of `body`, a message. (The hand shows over a
+/// link only, see [`follow_link`].)
+pub(crate) fn web_link_at(body: &gtk::Widget, x: f64, y: f64) -> Option<String> {
+    let text = body.pick(x, y, gtk::PickFlags::DEFAULT)?;
+    let at = body.compute_point(&text, &gtk::graphene::Point::new(x as f32, y as f32))?;
+    let (x, y) = (at.x().into(), at.y().into());
+    let uri = if let Some(label) = text.downcast_ref::<gtk::Label>() {
+        label.cursor().and_then(|cursor| cursor.name()).filter(|name| name == "pointer")?;
+        link_near(label, offset_at(&text, x, y))
+    } else {
+        crate::content::text_link_at(text.downcast_ref()?, x, y)
+    };
+    uri.filter(|uri| uri.starts_with("http://") || uri.starts_with("https://"))
+}
+
+/// Whether `body`, a message, has text to select.
+pub(crate) fn has_text(body: &gtk::Widget) -> bool {
+    total_length(&texts_of(body)) > 0
 }
 
 /// Drops GTK's own selection inside one text widget, if it has one.
@@ -511,8 +535,29 @@ impl AppState {
         clear_texts(&bodies);
     }
 
+    /// Selects all text of `message`, as a triple click does.
+    pub(crate) fn select_message(&self, message: Snowflake) {
+        self.clear_selection();
+        let Some(row) = self.chat.borrow().rows.iter().position(|entry| entry.id == message) else { return };
+        let (from, to) = self.unit_at(Point { row, offset: 0, message }, Unit::Message);
+        if from == to {
+            return;
+        }
+        SELECTION.with_borrow_mut(|selection| {
+            selection.unit = Unit::Message;
+            selection.anchor = Some((from, to));
+            selection.start = Some((0.0, 0.0, from));
+            selection.end = Some(to);
+            selection.across = true;
+        });
+        self.show_selection(from, to);
+        if let Some(text) = self.selected_across() {
+            self.window.primary_clipboard().set_text(&text);
+        }
+    }
+
     /// The selection across messages as text, if there is one.
-    fn selected_across(&self) -> Option<String> {
+    pub(crate) fn selected_across(&self) -> Option<String> {
         let (a, b) = SELECTION.with_borrow(|selection| {
             if selection.across { Some((selection.start?.2, selection.end?)) } else { None }
         })?;

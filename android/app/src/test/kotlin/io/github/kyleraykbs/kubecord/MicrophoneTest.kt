@@ -83,7 +83,7 @@ class MicrophoneTest : ChatBench() {
         compose.onNodeWithText("Off").assertIsDisplayed()
         compose.onNodeWithText("Suppression Strength").assertDoesNotExist()
         picture("microphone-raw")
-        assertEquals(Triple(0, 1f, -100f), told.last())
+        assertEquals(Triple(0, 1f, -90f), told.last())
         assertEquals(PhoneCleaning(echo = false, noise = false, gain = false), PhoneCleaning.wanted())
         assertEquals(android.media.MediaRecorder.AudioSource.VOICE_RECOGNITION, PhoneCleaning.wanted().source)
     }

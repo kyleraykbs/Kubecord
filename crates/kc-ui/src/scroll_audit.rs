@@ -475,9 +475,9 @@ impl AppState {
                     app.attach_user_menu(&part, Snowflake::new(2));
                     part
                 })),
-                ("the media menu", Box::new(|| {
+                ("the message's menu", Box::new(|| {
                     let part = empty();
-                    app.attach_media_menu_beside(&part);
+                    app.attach_message_menu(part.downcast_ref().expect("a box"), Snowflake::new(1), Snowflake::new(2));
                     part
                 })),
                 ("the hidden time at the side", Box::new(|| {
@@ -990,6 +990,7 @@ impl AppState {
         if times::wanted() {
             for id in 1..=4 {
                 let url = kc_http::cdn::user_avatar(Snowflake::new(id), Some("demo"), 80);
+                let url = crate::sharp::sharp(&url, 40);
                 if let Some(texture) = times::face(id) {
                     self.images.show_at_once(&url, &texture);
                 }

@@ -632,7 +632,7 @@ impl AppState {
     }
 
     /// Connects to the call in a DM or group DM, ringing everyone or nobody.
-    fn enter_call(self: &Rc<Self>, channel: &Channel, ring: bool) {
+    pub(crate) fn enter_call(self: &Rc<Self>, channel: &Channel, ring: bool) {
         let Some((account, _, _)) = self.active() else {
             return;
         };
@@ -1309,16 +1309,16 @@ impl AppState {
                 picture.upcast()
             }
             Face::Avatar => {
-                let avatar = self
-                    .images
-                    .avatar(avatar_size, &person.name, Some(&person.avatar));
+                let avatar = self.images.avatar(avatar_size, &person.name, None);
+                let most = if matches!(role, Role::Face(_)) { FACE_MOST } else { TILE_AVATAR_MOST };
+                self.images.set_avatar_up_to(&avatar, &person.avatar, most);
                 // In the grid and on stage, as big as the tile allows.
                 match role {
                     Role::Face(_) => {}
                     Role::Mini => grow_with_tile(&tile, &avatar, mini_avatar),
                     _ => grow_with_tile(&tile, &avatar, tile_avatar),
                 }
-                let avatar = self.wear(&avatar, Some(&person.avatar), self.decoration_of(None, user_id), false);
+                let avatar = self.wear_up_to(&avatar, most, Some(&person.avatar), self.decoration_of(None, user_id), false);
                 crate::nitro::plays_over(&avatar, &tile);
                 crate::nitro::talks(&avatar, call.speaking.contains(&user_id));
                 if person.ringing {
@@ -2115,182 +2115,6 @@ impl AppState {
             }
         }
     }
-}
-
-impl AppState {
-    /// The ringing card for a call to us, over the top of the window: who is
-    /// calling, Decline and Accept. It never takes the keyboard. As a dialog
-    /// with Accept focused, it had whoever was typing join the call.
-    pub(crate) fn show_incoming_call(self: &Rc<Self>, channel_id: Snowflake) {
-        if self
-            .incoming_call
-            .borrow()
-            .as_ref()
-            .is_some_and(|(ringing, _)| *ringing == channel_id)
-        {
-            return;
-        }
-        if let Some((_, old)) = self.incoming_call.borrow_mut().take() {
-            take_down(&old);
-        }
-        let Some(caller) = self
-            .with_session(|session| {
-                session.store.read(|state| {
-                    let channel = state.channels.get(&channel_id)?;
-                    // A DM shows the other person; a group DM shows itself.
-                    let solo = channel
-                        .recipients
-                        .as_ref()
-                        .filter(|recipients| recipients.len() == 1)
-                        .and_then(|recipients| recipients.first());
-                    Some(match solo {
-                        Some(user) => (
-                            state.display_name(None, user),
-                            Some(cdn::user_avatar(user.id, user.avatar.as_deref(), 160)),
-                        ),
-                        None => (
-                            channel.display_name(),
-                            channel
-                                .icon
-                                .as_deref()
-                                .map(|hash| cdn::channel_icon(channel_id, hash, 160)),
-                        ),
-                    })
-                })
-            })
-            .flatten()
-        else {
-            return;
-        };
-        let (name, avatar_url) = caller;
-
-        // Not autohide: that is what takes the keyboard (and a click
-        // elsewhere would close it). A popover is above dialogs too.
-        let popover = gtk::Popover::new();
-        popover.set_autohide(false);
-        popover.set_has_arrow(false);
-        popover.set_position(gtk::PositionType::Bottom);
-        popover.set_parent(&self.window);
-        popover.set_pointing_to(Some(&gtk::gdk::Rectangle::new(self.window.width() / 2, 48, 1, 1)));
-        let card = gtk::Box::new(gtk::Orientation::Vertical, 6);
-        card.set_size_request(260, -1);
-        card.set_margin_top(20);
-        card.set_margin_bottom(24);
-        card.set_margin_start(24);
-        card.set_margin_end(24);
-        let avatar = self.images.avatar(96, &name, avatar_url.as_deref());
-        avatar.add_css_class("kc-ringing");
-        avatar.set_halign(gtk::Align::Center);
-        avatar.set_margin_bottom(10);
-        card.append(&avatar);
-        let title = gtk::Label::new(Some(&name));
-        title.add_css_class("title-3");
-        title.set_wrap(true);
-        title.set_justify(gtk::Justification::Center);
-        card.append(&title);
-        let subtitle = gtk::Label::new(Some("Incoming Call…"));
-        subtitle.add_css_class("dim-label");
-        card.append(&subtitle);
-
-        let decline = gtk::Button::from_icon_name("call-stop-symbolic");
-        decline.add_css_class("kc-call-decline");
-        decline.set_tooltip_text(Some("Decline"));
-        let accept = gtk::Button::from_icon_name("call-start-symbolic");
-        accept.add_css_class("kc-call-accept");
-        accept.set_tooltip_text(Some("Accept"));
-        let buttons = gtk::Box::new(gtk::Orientation::Horizontal, 16);
-        buttons.set_halign(gtk::Align::Center);
-        buttons.set_margin_top(18);
-        buttons.append(&decline);
-        buttons.append(&accept);
-        card.append(&buttons);
-        let hide = gtk::Button::from_icon_name("window-close-symbolic");
-        hide.set_tooltip_text(Some("Hide without answering"));
-        hide.add_css_class("flat");
-        hide.add_css_class("circular");
-        hide.set_halign(gtk::Align::End);
-        hide.set_valign(gtk::Align::Start);
-        for button in [&decline, &accept, &hide] {
-            // Only a click answers.
-            button.set_focusable(false);
-        }
-        let layers = gtk::Overlay::new();
-        layers.set_child(Some(&card));
-        layers.add_overlay(&hide);
-        popover.set_child(Some(&layers));
-        let app = self.clone();
-        hide.connect_clicked(move |_| app.dismiss_incoming_call(channel_id));
-
-        let app = self.clone();
-        decline.connect_clicked(move |_| {
-            app.dismiss_incoming_call(channel_id);
-            let Some((_, http, _)) = app.active() else {
-                return;
-            };
-            let me = app
-                .with_session(|session| session.user.as_ref().map(|user| user.id))
-                .flatten();
-            app.spawn(
-                async move {
-                    let me: Vec<Snowflake> = me.into_iter().collect();
-                    http.stop_ringing(channel_id, Some(&me)).await
-                },
-                |app, result| {
-                    if let Err(error) = result {
-                        app.set_status(&format!("Could not decline: {error}"));
-                    }
-                },
-            );
-        });
-        let app = self.clone();
-        accept.connect_clicked(move |_| {
-            app.dismiss_incoming_call(channel_id);
-            let channel = app
-                .with_session(|session| {
-                    session
-                        .store
-                        .read(|state| state.channels.get(&channel_id).cloned())
-                })
-                .flatten();
-            if let Some(channel) = channel {
-                app.open_channel(channel.clone());
-                // Answering never rings, even if the caller just hung up.
-                app.enter_call(&channel, false);
-            }
-        });
-        popover.popup();
-        *self.incoming_call.borrow_mut() = Some((channel_id, popover));
-        if !self.do_not_disturb() {
-            self.start_ring(channel_id, false);
-        }
-    }
-
-    /// Takes the ringing card for `channel_id` away, if it shows.
-    pub(crate) fn dismiss_incoming_call(&self, channel_id: Snowflake) {
-        self.withdraw_call_notification(channel_id);
-        self.stop_ring(false);
-        let card = {
-            let mut current = self.incoming_call.borrow_mut();
-            if current
-                .as_ref()
-                .is_some_and(|(ringing, _)| *ringing == channel_id)
-            {
-                current.take().map(|(_, card)| card)
-            } else {
-                None
-            }
-        };
-        if let Some(card) = card {
-            take_down(&card);
-        }
-    }
-}
-
-/// Closes a ringing card for good, after its button's click has run.
-fn take_down(card: &gtk::Popover) {
-    card.popdown();
-    let card = card.clone();
-    gtk::glib::idle_add_local_once(move || card.unparent());
 }
 
 #[cfg(test)]

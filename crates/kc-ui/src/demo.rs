@@ -3341,10 +3341,10 @@ impl AppState {
                             wait(1200).await;
                         }
                         let before = gtk::prelude::GtkWindowExt::focus(&app.window);
-                        app.show_incoming_call(Snowflake::new(DM));
+                        app.show_incoming_call(account, Snowflake::new(DM));
                         wait(1000).await;
                         let after = gtk::prelude::GtkWindowExt::focus(&app.window);
-                        let card = app.incoming_call.borrow().as_ref().map(|(_, card)| card.clone());
+                        let card = app.incoming_calls.borrow().first().map(|call| call.popover.clone());
                         let shown = card.as_ref().is_some_and(|card| card.is_mapped());
                         let kept = before.is_some() && before == after;
                         eprintln!(
@@ -3357,10 +3357,140 @@ impl AppState {
                                 save_menu(card);
                             }
                             wait(1800).await;
-                            app.dismiss_incoming_call(Snowflake::new(DM));
+                            app.dismiss_incoming_call(account, Snowflake::new(DM));
                             wait(300).await;
                         }
                     }
+                });
+            }
+            // `call-elsewhere`: someone calls another account: a banner, then
+            // its card once that account is switched to, and a banner again
+            // back here. Prints FAULT where one is missing or stays silent.
+            "call-elsewhere" => {
+                self.open_channel(general);
+                let second = Account {
+                    user_id: Some(Snowflake::new(ADA)),
+                    token: Token::new("kubecord-demo-second"),
+                    label: Some("Ada".to_owned()),
+                };
+                let other = session::account_id(&second.token);
+                let mut theirs = session::Session::new(second.clone());
+                theirs.store.apply(
+                    "READY",
+                    &json!({
+                        "user": {"id": ADA.to_string(), "username": "ada_two", "global_name": "Ada", "discriminator": "0"},
+                        "users": [{"id": GRACE.to_string(), "username": "grace", "global_name": "Grace", "discriminator": "0"}],
+                        "private_channels": [{"id": "951", "type": 1, "recipient_ids": [GRACE.to_string()]}],
+                        "guilds": [], "relationships": [], "read_state": {"entries": []},
+                    }),
+                );
+                theirs.user = theirs.store.read(|state| state.me.clone());
+                {
+                    let mut model = self.model.borrow_mut();
+                    model.accounts.upsert(second);
+                    model.sessions.insert(other, theirs);
+                }
+                let app = self.clone();
+                glib::spawn_future_local(async move {
+                    let wait = |ms| glib::timeout_future(Duration::from_millis(ms));
+                    wait(1500).await;
+                    app.composer.grab_focus();
+                    let ring = |ringing| session::UiEvent::CallRinging {
+                        account: other,
+                        channel_id: Snowflake::new(951),
+                        ringing,
+                        anyone: ringing,
+                    };
+                    let before = gtk::prelude::GtkWindowExt::focus(&app.window);
+                    app.handle_event(ring(true));
+                    let check = |what: &str, banner: bool| {
+                        let calls = app.incoming_calls.borrow();
+                        let shown = calls.len() == 1 && calls[0].popover.is_mapped() && calls[0].banner == banner;
+                        let fault = if shown && app.is_ringing() { "ok" } else { "FAULT" };
+                        eprintln!("call-elsewhere: {fault} {what}: {} shown, rings {}", calls.len(), app.is_ringing());
+                    };
+                    // Longer than the notice there used to be.
+                    wait(5000).await;
+                    check("a banner for the other account", true);
+                    let kept = before.is_some() && before == gtk::prelude::GtkWindowExt::focus(&app.window);
+                    eprintln!("call-elsewhere: {} the keyboard stays where it was", if kept { "ok" } else { "FAULT" });
+                    let card = app.incoming_calls.borrow().first().map(|call| call.popover.clone());
+                    let Some(card) = card else { return app.window.close() };
+                    save_menu(card.clone());
+                    wait(1000).await;
+                    let switch = descendants::<gtk::Button>(card.upcast_ref()).into_iter().find(|button| button.has_css_class("kc-call-switch"));
+                    let Some(switch) = switch else { return eprintln!("call-elsewhere: FAULT no button") };
+                    switch.emit_clicked();
+                    wait(2500).await;
+                    let there = app.model.borrow().active == Some(other);
+                    eprintln!("call-elsewhere: {} the other account is on show", if there { "ok" } else { "FAULT" });
+                    check("its card after switching", false);
+                    app.switch_account(account);
+                    wait(700).await;
+                    check("a banner again back here", true);
+                    app.handle_event(ring(false));
+                    wait(400).await;
+                    let over = app.incoming_calls.borrow().is_empty() && !app.is_ringing();
+                    eprintln!("call-elsewhere: {} gone and silent once they hang up", if over { "ok" } else { "FAULT" });
+                    app.window.close();
+                });
+            }
+            // `screens`: with the main window on a second screen (whoever runs
+            // it puts it there), a call and a video must open and fill the
+            // screen there too. Prints FAULT when they do not.
+            "screens" => {
+                self.open_channel(general);
+                let app = self.clone();
+                glib::spawn_future_local(async move {
+                    let wait = |ms| glib::timeout_future(Duration::from_millis(ms));
+                    let screen = |window: &gtk::Window| {
+                        let surface = window.surface()?;
+                        let monitor = surface.display().monitor_at_surface(&surface)?;
+                        Some((monitor.geometry().x(), monitor.geometry().y()))
+                    };
+                    wait(9000).await;
+                    let main = screen(app.window.upcast_ref());
+                    eprintln!("screens: the main window is on {main:?}");
+                    let check = |what: &str, window: &gtk::Window, full: bool| {
+                        let at = screen(window);
+                        let fine = at == main && window.is_fullscreen() == full;
+                        eprintln!("screens: {} {what}: on {at:?}, full {}", if fine { "ok" } else { "FAULT" }, window.is_fullscreen());
+                    };
+                    // As it was: nobody says where.
+                    let plain = gtk::Window::new();
+                    plain.fullscreen();
+                    plain.present();
+                    wait(1000).await;
+                    eprintln!("screens: a window left to itself fills {:?}", screen(&plain));
+                    plain.destroy();
+                    for full in [true, false] {
+                        app.move_call_out(full);
+                        wait(1200).await;
+                        let Some(call) = app.demo_call_window() else { return eprintln!("screens: FAULT no call window") };
+                        // (A Linux desktop puts windows with the one in use.)
+                        if full || cfg!(windows) {
+                            check("the call", &call, full);
+                        }
+                        app.put_call_back();
+                        app.render_messages();
+                        wait(400).await;
+                    }
+                    if !cfg!(windows) {
+                        eprintln!("screens: done");
+                        return app.window.close();
+                    }
+                    let (own, _) = app.aux_window("screens", "A video", (640, 400), &gtk::Label::new(Some("A video")));
+                    own.present();
+                    wait(1000).await;
+                    check("a video's own window", own.upcast_ref(), false);
+                    own.fullscreen();
+                    wait(1000).await;
+                    check("the same, filling the screen", own.upcast_ref(), true);
+                    own.unfullscreen();
+                    wait(1000).await;
+                    check("and out of it again", own.upcast_ref(), false);
+                    eprintln!("screens: done");
+                    app.window.close();
                 });
             }
             // `scroll-audit`: see `scroll_audit`.

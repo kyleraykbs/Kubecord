@@ -46,6 +46,11 @@ thread_local! {
     static LAST_OVER: RefCell<glib::WeakRef<gtk::Widget>> = RefCell::default();
 }
 
+/// Whether `widget` is media with a menu.
+pub(crate) fn is_media(widget: &gtk::Widget) -> bool {
+    links_of(widget).is_some()
+}
+
 fn links_of(widget: &gtk::Widget) -> Option<Rc<MediaLinks>> {
     // SAFETY: always stored and read as `Rc<MediaLinks>` under this key.
     unsafe { widget.data::<Rc<MediaLinks>>(LINKS_KEY).map(|links| links.as_ref().clone()) }
@@ -131,26 +136,18 @@ impl AppState {
         widget.add_controller(over);
     }
 
-    /// Gives a message's `body` the menu of the media in it on a right-click
-    /// where nothing else answers one, such as the space beside a video.
-    pub(crate) fn attach_media_menu_beside(self: &Rc<Self>, body: &impl IsA<gtk::Widget>) {
-        let click = gtk::GestureClick::new();
-        click.set_button(gtk::gdk::BUTTON_SECONDARY);
-        let app = Rc::downgrade(self);
-        click.connect_pressed(move |click, _, x, y| {
-            let (Some(app), Some(body)) = (app.upgrade(), click.widget()) else { return };
-            let Some(links) = media_beside(&body, y).as_ref().and_then(links_of) else { return };
-            click.set_state(gtk::EventSequenceState::Claimed);
-            app.show_media_menu(&body, x, y, &links).popup();
-        });
-        body.add_controller(click);
-    }
-
     /// The items of the media in `body`, for the message's own menu: of the
-    /// one the pointer was over last, or the first.
-    pub(crate) fn media_items_in(self: &Rc<Self>, body: &gtk::Widget) -> Items {
-        let last = LAST_OVER.with_borrow(|last| last.upgrade()).filter(|last| last.is_ancestor(body));
-        let links = last.or_else(|| media_in(body).into_iter().next()).as_ref().and_then(links_of);
+    /// one beside height `y`, or else the one the pointer was over last, or
+    /// the first.
+    pub(crate) fn media_items_in(self: &Rc<Self>, body: &gtk::Widget, y: Option<f64>) -> Items {
+        let media = match y {
+            Some(y) => media_beside(body, y),
+            None => LAST_OVER
+                .with_borrow(|last| last.upgrade())
+                .filter(|last| last.is_ancestor(body))
+                .or_else(|| media_in(body).into_iter().next()),
+        };
+        let links = media.as_ref().and_then(links_of);
         links.map_or_else(Vec::new, |links| self.media_items(&links))
     }
 

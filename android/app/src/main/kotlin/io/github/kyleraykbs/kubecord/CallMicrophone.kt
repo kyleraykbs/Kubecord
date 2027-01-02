@@ -63,6 +63,8 @@ interface MicrophoneEngine {
 object CallMicrophone {
     /** The lowest level there is: from here on everything is sent. */
     const val FLOOR = -100f
+    /** Raw audio leaves out only near silence, or they would seem to talk all the time. */
+    private const val RAW = -90f
 
     var engine: MicrophoneEngine = MicrophoneEngine.Core
     var testing by mutableStateOf(false)
@@ -80,13 +82,13 @@ object CallMicrophone {
         CallService.running?.applySound()
     }
 
-    /** The microphone as it is: nothing is done to it, and all of it is sent. */
+    /** The microphone as it is: nothing is done to what is heard. */
     fun raw() = changed {
         Prefs.noise = Prefs.Noise.OFF
         Prefs.echoCancelling = false
         Prefs.autoGain = false
         Prefs.autoSensitivity = false
-        Prefs.threshold = FLOOR
+        Prefs.threshold = RAW
     }
 
     fun suppressed() = changed { if (Prefs.noise == Prefs.Noise.OFF) Prefs.noise = Prefs.Noise.BOTH }

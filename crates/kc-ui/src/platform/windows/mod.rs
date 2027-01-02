@@ -51,6 +51,64 @@ fn handle_of(window: &impl IsA<gtk::Window>) -> Option<::windows::Win32::Foundat
     (!handle.is_null()).then_some(::windows::Win32::Foundation::HWND(handle))
 }
 
+/// Windows opens every new window on the main screen, and one that then fills
+/// the screen fills that one: `window` is put over `main`, wherever that is.
+pub(crate) fn opens_over(window: &impl IsA<gtk::Window>, main: &impl IsA<gtk::Window>) {
+    let main = main.as_ref().downgrade();
+    window.as_ref().connect_map(move |window| {
+        if let Some(main) = main.upgrade().filter(|_| !window.is_fullscreen()) {
+            put_over(window, &main);
+        }
+    });
+}
+
+/// Moves `window` to the middle of `main`, if it is on another screen.
+fn put_over(window: &gtk::Window, main: &gtk::Window) {
+    use ::windows::Win32::Foundation::RECT;
+    use ::windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow};
+    use ::windows::Win32::UI::WindowsAndMessaging::{GetWindowRect, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SetWindowPos};
+    let (Some(own), Some(main)) = (handle_of(window), handle_of(main)) else { return };
+    // SAFETY: both windows are up, and the rest is ours.
+    unsafe {
+        let screen = MonitorFromWindow(main, MONITOR_DEFAULTTONEAREST);
+        if screen == MonitorFromWindow(own, MONITOR_DEFAULTTONEAREST) {
+            return;
+        }
+        let mut area = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+        if !GetMonitorInfoW(screen, &mut area).as_bool() {
+            return;
+        }
+        // Once more for a screen of another scale, where it has another size.
+        for _ in 0..2 {
+            let (mut size, mut over) = (RECT::default(), RECT::default());
+            if GetWindowRect(own, &mut size).is_err() || GetWindowRect(main, &mut over).is_err() {
+                return;
+            }
+            let x = middle((over.left, over.right), size.right - size.left, (area.rcWork.left, area.rcWork.right));
+            let y = middle((over.top, over.bottom), size.bottom - size.top, (area.rcWork.top, area.rcWork.bottom));
+            let _ = SetWindowPos(own, None, x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+        }
+    }
+}
+
+/// Where something `length` long starts to be in the middle of `over`, and
+/// within `room`.
+fn middle(over: (i32, i32), length: i32, room: (i32, i32)) -> i32 {
+    (over.0 + (over.1 - over.0 - length) / 2).min(room.1 - length).max(room.0)
+}
+
+#[cfg(test)]
+mod place_tests {
+    #[test]
+    fn a_window_opens_over_the_other_and_on_its_screen() {
+        let screen = (1920, 3840);
+        assert_eq!(super::middle((2000, 3000), 500, screen), 2250);
+        assert_eq!(super::middle((1950, 2050), 500, screen), 1920, "not over the edge");
+        assert_eq!(super::middle((3700, 3830), 500, screen), 3340);
+        assert_eq!(super::middle((2000, 3000), 2500, screen), 1920, "too long: from the start");
+    }
+}
+
 /// Windows draws no second title bar, so there is nothing to work around.
 pub(crate) const HAS_BORDER_FIX: bool = false;
 

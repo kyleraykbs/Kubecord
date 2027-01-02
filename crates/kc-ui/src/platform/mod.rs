@@ -41,13 +41,24 @@ pub(crate) fn changes_screen(_: &impl gtk::prelude::IsA<gtk::Window>) -> bool {
     false
 }
 
-/// How a window opens while another fills the screen: only macOS needs telling.
-#[cfg(not(target_os = "macos"))]
+/// Where a window opens: a Linux desktop puts it with the one in use by itself.
+#[cfg(not(any(windows, target_os = "macos")))]
 pub(crate) fn opens_over(_: &impl gtk::prelude::IsA<gtk::Window>, _: &impl gtk::prelude::IsA<gtk::Window>) {}
 
 /// Before a window fills the screen, as above.
 #[cfg(not(target_os = "macos"))]
 pub(crate) fn may_fill_screen(_: &impl gtk::prelude::IsA<gtk::Window>) {}
+
+/// Has `window`, which is not up yet, fill the screen that `main` is on. Left
+/// to itself it takes the main screen on Windows.
+pub(crate) fn fill_screen_of(window: &impl gtk::prelude::IsA<gtk::Window>, main: &impl gtk::prelude::IsA<gtk::Window>) {
+    use gtk::prelude::*;
+    let surface = main.as_ref().surface();
+    match surface.and_then(|surface| surface.display().monitor_at_surface(&surface)) {
+        Some(screen) => window.as_ref().fullscreen_on_monitor(&screen),
+        None => window.as_ref().fullscreen(),
+    }
+}
 
 /// Waits until `window` is in the full screen, or out of it.
 pub(crate) async fn screen_changed(window: &impl gtk::prelude::IsA<gtk::Window>) {

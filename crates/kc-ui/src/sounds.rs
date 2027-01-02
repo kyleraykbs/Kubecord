@@ -792,6 +792,11 @@ impl AppState {
         });
     }
 
+    /// Whether the incoming ring is playing.
+    pub(crate) fn is_ringing(&self) -> bool {
+        self.sounds.ring.borrow().is_some()
+    }
+
     pub(crate) fn stop_ring(&self, outgoing: bool) {
         let slot = if outgoing {
             &self.sounds.calling
@@ -835,7 +840,9 @@ pub(crate) fn season_text() -> String {
 /// Demo runs print the sounds instead of playing them, and download
 /// nothing.
 fn dry_run() -> bool {
-    std::env::var_os("KUBECORD_DEMO").is_some()
+    // One demo looks whether it rings, played to nowhere.
+    let listens = std::env::var_os("KUBECORD_TEST_SILENT").is_some();
+    std::env::var_os("KUBECORD_DEMO").is_some_and(|demo| !listens || demo != "call-elsewhere")
 }
 
 /// Who arrived and who went, between two looks at a group of people.
@@ -999,16 +1006,6 @@ impl AppState {
         if let Some(sound) = sound {
             self.play_sound(sound);
         }
-    }
-
-    /// Whether your status is Do Not Disturb (no ringing then).
-    pub(crate) fn do_not_disturb(&self) -> bool {
-        self.with_session(|session| {
-            session
-                .store
-                .read(|state| state.status.as_deref() == Some("dnd"))
-        })
-        .unwrap_or(false)
     }
 }
 

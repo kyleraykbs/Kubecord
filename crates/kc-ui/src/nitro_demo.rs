@@ -123,10 +123,11 @@ impl AppState {
         })?;
         for size in [32, 40, 44, 48, 64, 80, 96, 128, 160, 240, 256] {
             let still = cdn::user_avatar(user, Some(hash), size);
-            for pixels in [22, 32, 40, 48, 64, 80, 96, 120, 160, 240] {
+            for pixels in [22, 28, 32, 40, 44, 48, 60, 64, 80, 96, 120, 160, 240, 256, 320] {
                 pretend(&cdn::moving(&still, pixels)?, face.clone());
             }
             pretend(&still, face.clone());
+            pretend(&cdn::in_size(&still, size), face.clone());
         }
         // A real decoration, when there is one to look at.
         let around = match std::env::var_os("KUBECORD_NITRO_DECORATION") {

@@ -400,7 +400,10 @@ pub fn run() -> glib::ExitCode {
                                 .map(|channel| channel.id)
                         });
                         if let Some(channel) = channel {
-                            app_state.show_incoming_call(channel);
+                            let account = app_state.model.borrow().active;
+                            if let Some(account) = account {
+                                app_state.show_incoming_call(account, channel);
+                            }
                         }
                     }
                     // The signal bars and ping graph with made-up samples.
@@ -1127,6 +1130,7 @@ impl AppState {
         self.model.borrow_mut().active = Some(id);
         self.chat.borrow_mut().channel = None;
         self.render_all();
+        self.move_incoming_calls();
     }
 
     /// Confirms logging an account out (it drops the saved token) before
@@ -1190,6 +1194,9 @@ impl AppState {
             };
             (token, was_active, next_active)
         };
+
+        self.forget_incoming_calls(id);
+        self.move_incoming_calls();
 
         // Tear down the account's gateway and voice loop.
         if token.is_some() {
@@ -2220,13 +2227,9 @@ impl AppState {
                 }
                 if ringing {
                     self.call_notification(account, channel_id);
-                    if self.model.borrow().active == Some(account) {
-                        self.show_incoming_call(channel_id);
-                    } else {
-                        self.set_status("Incoming call on another account");
-                    }
+                    self.show_incoming_call(account, channel_id);
                 } else {
-                    self.dismiss_incoming_call(channel_id);
+                    self.dismiss_incoming_call(account, channel_id);
                 }
             }
             UiEvent::VideoStarted {

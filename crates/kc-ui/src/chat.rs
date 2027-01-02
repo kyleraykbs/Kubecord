@@ -365,14 +365,27 @@ struct LoggedMenu {
     edits: bool,
 }
 
+/// Where a right click on a message landed, and what was there.
+struct MessageClick {
+    at: (f64, f64),
+    /// The link under the pointer.
+    link: Option<String>,
+    /// The text selected in the chat.
+    selected: Option<String>,
+}
+
 /// Whether the part of `body` at `(x, y)` has a right-click menu of its own
-/// (a picture, a video, an avatar), which a menu on the whole message
-/// should leave to it.
-fn has_own_menu(body: &gtk::Widget, x: f64, y: f64) -> bool {
+/// (an avatar, a name, a player's page), which a menu on the whole message
+/// should leave to it. So has a picture or a video, unless `media` is the
+/// menu's own.
+fn has_own_menu(body: &gtk::Widget, x: f64, y: f64, media: bool) -> bool {
     let mut widget = body.pick(x, y, gtk::PickFlags::DEFAULT);
     while let Some(current) = widget {
-        if current == *body {
+        if current == *body || media && crate::media_menu::is_media(&current) {
             break;
+        }
+        if current.type_().name().starts_with("WebKit") {
+            return true;
         }
         let controllers = current.observe_controllers();
         let secondary = (0..controllers.n_items()).any(|index| {
@@ -2197,8 +2210,11 @@ crate::scroll_watch::watch(&self.messages_scroll);
                 }
             });
             body.add_controller(motion);
+            // (A deleted one has the logger's.)
+            if !message.deleted {
+                self.attach_message_menu(&body, message.channel_id, message.id);
+            }
         }
-        self.attach_media_menu_beside(&body);
         outer.append(&body);
 
         let row = gtk::ListBoxRow::new();
@@ -2785,7 +2801,7 @@ crate::scroll_watch::watch(&self.messages_scroll);
             let Some(anchor) = anchor.upgrade() else {
                 return;
             };
-            if has_own_menu(&anchor, x, y) {
+            if has_own_menu(&anchor, x, y, false) {
                 gesture.set_state(gtk::EventSequenceState::Denied);
                 return;
             }
@@ -2793,6 +2809,57 @@ crate::scroll_watch::watch(&self.messages_scroll);
             app.show_logged_menu(&logged, &anchor, x, y);
         });
         widget.add_controller(menu);
+    }
+
+    /// Gives a message its menu on a right-click anywhere on `body`: what
+    /// the toolbar over it offers, and what its text does.
+    pub(crate) fn attach_message_menu(self: &Rc<Self>, body: &gtk::Box, channel_id: Snowflake, message_id: Snowflake) {
+        let click = gtk::GestureClick::new();
+        click.set_button(gtk::gdk::BUTTON_SECONDARY);
+        // Ahead of the text, which would show its own Cut/Copy/Paste menu.
+        click.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let app = Rc::downgrade(self);
+        click.connect_pressed(move |click, _, x, y| {
+            let (Some(app), Some(body)) = (app.upgrade(), click.widget()) else { return };
+            // Choosing messages to share: no message actions.
+            if crate::share::active()
+                || has_own_menu(&body, x, y, true)
+                || app.show_message_menu(&body, channel_id, message_id, (x, y)).is_none()
+            {
+                click.set_state(gtk::EventSequenceState::Denied);
+                return;
+            }
+            click.set_state(gtk::EventSequenceState::Claimed);
+        });
+        body.add_controller(click);
+    }
+
+    /// Opens the right-click menu of a message at `(x, y)` of its `body`.
+    fn show_message_menu(
+        self: &Rc<Self>,
+        body: &gtk::Widget,
+        channel_id: Snowflake,
+        message_id: Snowflake,
+        (x, y): (f64, f64),
+    ) -> Option<gtk::Popover> {
+        let (_, _, store) = self.active()?;
+        let click = MessageClick { at: (x, y), link: crate::chat_select::web_link_at(body, x, y), selected: self.selected_across() };
+        let popover = gtk::Popover::new();
+        self.anchor_popover(&popover, body, x, y);
+        let menu = store.read(|state| {
+            let message = state.messages.get(&channel_id)?.get(message_id)?;
+            Some(self.message_items(&popover, message, state, Some(body), Some(click)))
+        });
+        let Some(menu) = menu else {
+            popover.unparent();
+            return None;
+        };
+        menu.add_css_class("kc-menu");
+        menu.set_width_request(200);
+        popover.set_child(Some(&menu));
+        self.holds_toolbar(&popover);
+        popover.popup();
+        Some(popover)
     }
 
     /// The menu of what the logger kept of a message: copy a deleted
@@ -2892,11 +2959,11 @@ crate::scroll_watch::watch(&self.messages_scroll);
         let text = centre_of(gtk::TextView::static_type()).or_else(|| centre_of(gtk::Label::static_type()));
         let avatar = centre_of(libadwaita::Avatar::static_type());
         if let Some((x, y)) = avatar {
-            eprintln!("demo: avatar has its own menu: {}", has_own_menu(body.upcast_ref(), x, y));
+            eprintln!("demo: avatar has its own menu: {}", has_own_menu(body.upcast_ref(), x, y, false));
         }
         if let Some((x, y)) = text {
             let picked = body.pick(x, y, gtk::PickFlags::DEFAULT).map(|widget| widget.type_().name());
-            let own = has_own_menu(body.upcast_ref(), x, y);
+            let own = has_own_menu(body.upcast_ref(), x, y, false);
             eprintln!("demo: text ({picked:?}) has its own menu: {own}");
             if !own {
                 let logged = LoggedMenu {
@@ -3222,6 +3289,7 @@ crate::scroll_watch::watch(&self.messages_scroll);
                 if chooser.parent().is_some() {
                     chooser.unparent();
                 }
+                chooser.set_pointing_to(None);
                 chooser.set_parent(button);
                 app.hover.borrow_mut().menu_open = true;
                 chooser.popup();
@@ -3261,37 +3329,114 @@ crate::scroll_watch::watch(&self.messages_scroll);
 
     /// The menu of what else can be done with `message`.
     fn more_menu_for(self: &Rc<Self>, message: &Message, state: &State) -> gtk::Popover {
+        let popover = gtk::Popover::new();
+        let body = self.hover.borrow().anchor.as_ref().and_then(|anchor| anchor.upgrade());
+        let menu = self.message_items(&popover, message, state, body.as_ref().map(|body| body.upcast_ref()), None);
+        popover.set_child(Some(&menu));
+        self.holds_toolbar(&popover);
+        popover
+    }
+
+    /// Opens the emoji picker at a place in what the toolbar floats over, to
+    /// react to a message.
+    fn react_at(self: &Rc<Self>, channel_id: Snowflake, message_id: Snowflake, place: &gtk::gdk::Rectangle) {
+        let chooser = self.reaction_picker();
+        REACTION_TARGET.set(Some((channel_id, message_id)));
+        if chooser.parent().is_some() {
+            chooser.unparent();
+        }
+        // Not the window: the picker grows while it fills, which only a parent
+        // with a layout manager passes on. GTK closes it otherwise.
+        let Some(parent) = self.toolbar.parent() else { return };
+        chooser.set_parent(&parent);
+        chooser.set_pointing_to(Some(place));
+        self.hover.borrow_mut().menu_open = true;
+        chooser.popup();
+    }
+
+    /// What can be done with `message`, as the items of the menu `popover`.
+    /// For a right `click` they have pictures, and what the toolbar has
+    /// buttons for and the text has a menu for comes first.
+    fn message_items(
+        self: &Rc<Self>,
+        popover: &gtk::Popover,
+        message: &Message,
+        state: &State,
+        body: Option<&gtk::Widget>,
+        click: Option<MessageClick>,
+    ) -> gtk::Box {
         let (channel_id, message_id) = (message.channel_id, message.id);
         let own = state.my_id() == Some(message.author.id);
         let granted = state.permissions_in(channel_id);
-        let popover = gtk::Popover::new();
         let menu = gtk::Box::new(gtk::Orientation::Vertical, 2);
+        let clicked = click.is_some();
         let item = |text: &str| {
+            if clicked {
+                return crate::menu::menu_item(text, text == "Delete Message");
+            }
             let button = gtk::Button::new();
             button.add_css_class("flat");
             button.set_child(Some(&label(text, &[])));
             button
         };
-
-        let copy = item("Copy Text");
-        let content = message.content.clone();
-        let inner = popover.clone();
-        copy.connect_clicked(move |button| {
-            button.clipboard().set_text(&content);
-            inner.popdown();
-        });
-        menu.append(&copy);
-
-        // What a right-click on its picture or video offers.
-        let body = self.hover.borrow().anchor.as_ref().and_then(|anchor| anchor.upgrade());
-        for (text, action) in body.map_or_else(Vec::new, |body| self.media_items_in(body.upcast_ref())) {
-            let button = item(&text);
-            let inner = popover.clone();
+        let line = || if clicked { crate::menu::separator() } else { gtk::Separator::new(gtk::Orientation::Horizontal) };
+        let add = |text: &str, action: Box<dyn Fn(&Rc<AppState>)>| {
+            let button = item(text);
+            let (app, inner) = (self.clone(), popover.clone());
             button.connect_clicked(move |_| {
                 inner.popdown();
-                action();
+                action(&app);
             });
             menu.append(&button);
+        };
+
+        // Not one only this account sees, nor one still sending.
+        let there = message.flags & Message::FLAG_EPHEMERAL == 0 && message.send_state == kc_state::SendState::Sent;
+        if clicked && there {
+            // Where the click was. (A long menu points higher up.)
+            let place = body.zip(click.as_ref()).and_then(|(body, click)| {
+                let at = gtk::graphene::Point::new(click.at.0 as f32, click.at.1 as f32);
+                let at = body.compute_point(&self.toolbar.parent()?, &at)?;
+                Some(gtk::gdk::Rectangle::new(at.x() as i32, at.y() as i32, 1, 1))
+            });
+            if let Some(place) = place.filter(|_| granted & permissions::ADD_REACTIONS != 0) {
+                add("Add Reaction", Box::new(move |app| {
+                    // Once the menu is gone, which has the pointer till then.
+                    let app = app.clone();
+                    glib::idle_add_local_once(move || app.react_at(channel_id, message_id, &place));
+                }));
+            }
+            if state.can_send(channel_id) {
+                add("Reply", Box::new(move |app| app.start_reply(message_id)));
+            }
+            if own {
+                add("Edit Message", Box::new(move |app| app.start_edit(message_id)));
+            }
+            if menu.first_child().is_some() {
+                menu.append(&line());
+            }
+        }
+
+        if let Some(text) = click.as_ref().and_then(|click| click.selected.clone()) {
+            add("Copy Selection", Box::new(move |app| app.window.clipboard().set_text(&text)));
+        }
+        if !clicked || !message.content.is_empty() {
+            let content = message.content.clone();
+            add("Copy Text", Box::new(move |app| app.window.clipboard().set_text(&content)));
+        }
+        if clicked && body.is_some_and(crate::chat_select::has_text) {
+            add("Select All", Box::new(move |app| app.select_message(message_id)));
+        }
+        let link = click.as_ref().and_then(|click| click.link.clone());
+        if let Some(link) = link {
+            let copied = link.clone();
+            add("Open Link", Box::new(move |app| crate::widgets::open_uri(Some(app.window.upcast_ref()), &link)));
+            add("Copy Link", Box::new(move |app| app.window.clipboard().set_text(&copied)));
+        } else if let Some(body) = body {
+            // What its picture or video offers.
+            for (text, action) in self.media_items_in(body, click.as_ref().map(|click| click.at.1)) {
+                add(&text, Box::new(move |_| action()));
+            }
         }
 
         // Not a message only this account sees, nor one still sending.
@@ -3375,7 +3520,7 @@ crate::scroll_watch::watch(&self.messages_scroll);
         // The message commands apps offer here.
         let apps = self.context_commands(kc_http::Command::MESSAGE);
         if !apps.is_empty() {
-            menu.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+            menu.append(&line());
             let heading = label("Apps", &["caption", "dim-label"]);
             heading.set_xalign(0.0);
             heading.set_margin_start(8);
@@ -3391,7 +3536,7 @@ crate::scroll_watch::watch(&self.messages_scroll);
                 });
                 menu.append(&run);
             }
-            menu.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+            menu.append(&line());
         }
 
         let can_pin = state
@@ -3417,7 +3562,9 @@ crate::scroll_watch::watch(&self.messages_scroll);
 
         if own || granted & permissions::MANAGE_MESSAGES != 0 {
             let delete = item("Delete Message");
-            delete.add_css_class("error");
+            if !clicked {
+                delete.add_css_class("error");
+            }
             let app = self.clone();
             let inner = popover.clone();
             delete.connect_clicked(move |_| {
@@ -3426,8 +3573,11 @@ crate::scroll_watch::watch(&self.messages_scroll);
             });
             menu.append(&delete);
         }
+        menu
+    }
 
-        popover.set_child(Some(&menu));
+    /// The toolbar and its message stay as they are while `popover` is open.
+    fn holds_toolbar(self: &Rc<Self>, popover: &gtk::Popover) {
         let app = Rc::downgrade(self);
         popover.connect_show(move |_| {
             if let Some(app) = app.upgrade() {
@@ -3441,7 +3591,6 @@ crate::scroll_watch::watch(&self.messages_scroll);
                 app.schedule_toolbar_hide();
             }
         });
-        popover
     }
 
     /// Places the toolbar over the hovered message and keeps it alive while

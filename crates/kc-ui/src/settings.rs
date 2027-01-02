@@ -499,6 +499,9 @@ pub const NOISE_OFF: u32 = 0;
 pub const NOISE_BOTH: u32 = 4;
 /// The input sensitivity slider's range, in dBFS.
 pub const THRESHOLD_MIN_DB: f32 = -100.0;
+/// What "Raw Audio" sets: low enough for any voice, over the hiss of a
+/// microphone nobody talks into.
+const RAW_THRESHOLD_DB: f32 = -90.0;
 pub const THRESHOLD_MAX_DB: f32 = 0.0;
 
 pub const CAMERA_FORMATS: [&str; 3] = ["Automatic", "MJPEG (compressed)", "Raw (uncompressed)"];
@@ -816,15 +819,17 @@ impl CapturePreferences {
         self.noise_strength.unwrap_or(if self.noise_suppression == 1 { 50 } else { 100 })
     }
 
-    /// The microphone as it is: one channel, and nothing done to it.
+    /// The microphone as it is: one channel, and nothing done to what is
+    /// heard.
     pub fn raw_microphone(&mut self) {
         self.mono_microphone = true;
         self.noise_suppression = NOISE_OFF;
         self.echo_cancellation = false;
         self.auto_gain_control = false;
-        // Not even left out while it is quiet.
+        // Only near silence is left out: with no threshold at all they would
+        // seem to talk all the time.
         self.auto_input_sensitivity = false;
-        self.input_threshold_db = THRESHOLD_MIN_DB;
+        self.input_threshold_db = RAW_THRESHOLD_DB;
     }
 
     /// The microphone processing these settings ask for.
@@ -1217,7 +1222,7 @@ mod tests {
         let untouched = raw.voice_processing();
         assert!(raw.mono_microphone && !untouched.echo_cancellation && !untouched.auto_gain);
         assert_eq!(untouched.noise_suppression, kc_media::processing::NoiseSuppression::Off);
-        assert_eq!(untouched.sensitivity(), kc_media::processing::Sensitivity::Manual(-100.0));
+        assert_eq!(untouched.sensitivity(), kc_media::processing::Sensitivity::Manual(-90.0));
         assert_eq!(
             processing.sensitivity(),
             kc_media::processing::Sensitivity::Manual(-42.0)

@@ -1535,6 +1535,14 @@ image.kc-thumbnail {
     animation: kc-ring-pulse 1.4s ease-out infinite;
 }
 
+/* In a banner, which has less room around it. */
+@keyframes kc-ring-pulse-small {
+    from { box-shadow: 0 0 0 0 alpha(@success_bg_color, 0.7); }
+    to { box-shadow: 0 0 0 9px alpha(@success_bg_color, 0); }
+}
+.kc-ringing-small { animation-name: kc-ring-pulse-small; }
+button.kc-call-switch { padding: 6px 16px; }
+
 .kc-call-decline,
 .kc-call-accept {
     min-width: 72px;

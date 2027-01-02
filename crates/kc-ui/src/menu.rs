@@ -47,11 +47,16 @@ fn menu_icon(text: &str) -> Option<&'static str> {
         "Full Screen" => &["view-fullscreen-symbolic"],
         "Exit Full Screen" => &["view-restore-symbolic"],
         "Stop Watching" => &["media-playback-stop-symbolic"],
-        "Copy User ID" | "Copy Message ID" | "Copy Channel ID" | "Copy Server ID" | "Copy Text" | "Copy Link" => {
+        "Copy User ID" | "Copy Message ID" | "Copy Channel ID" | "Copy Server ID" | "Copy Text" | "Copy Link" | "Copy Selection"
+        | "Copy Message Link" => {
             &["edit-copy-symbolic"]
         }
         "Copy Image" | "Copy GIF Frame" => &["edit-copy-symbolic"],
-        "Open in Browser" => &["web-browser-symbolic", "external-link-symbolic", "window-new-symbolic"],
+        "Select All" => &["edit-select-all-symbolic"],
+        "Add Reaction" => &["face-smile-symbolic"],
+        "Forward" => &["mail-forward-symbolic", "document-send-symbolic"],
+        "Open Thread" | "Create Thread" => &["chat-bubbles-text-symbolic", "mail-message-new-symbolic"],
+        "Open in Browser" | "Open Link" => &["web-browser-symbolic", "external-link-symbolic", "window-new-symbolic"],
         "Open File" => &["document-open-symbolic"],
         text if text.starts_with("Save ") => &["document-save-symbolic", "folder-download-symbolic"],
         "View Raw" => &["text-x-generic-symbolic", "document-properties-symbolic"],
@@ -77,7 +82,7 @@ fn menu_icon(text: &str) -> Option<&'static str> {
         "Reply" => &["mail-reply-sender-symbolic"],
         "Edit" | "Edit Message" | "Edit Channel" | "Edit Category" | "Rename Group" => &["document-edit-symbolic"],
         "Delete" | "Delete Message" | "Delete Channel" | "Delete Category" | "Remove from Log" | "Remove Edit History" => &["user-trash-symbolic"],
-        "Pin" | "Pin Message" | "Pin DM" | "Unpin DM" => &["view-pin-symbolic"],
+        "Pin" | "Pin Message" | "Unpin Message" | "Pin DM" | "Unpin DM" => &["view-pin-symbolic"],
         "Permissions" | "View Permissions" => &["security-high-symbolic", "channel-secure-symbolic", "dialog-password-symbolic"],
         text if text.starts_with("Pop ") && text.contains("Back In") => &["view-restore-symbolic"],
         text if text.starts_with("Pop Out") => &["window-new-symbolic"],

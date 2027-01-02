@@ -339,10 +339,15 @@ impl ImageCache {
     }
 
     pub fn set_avatar(&self, avatar: &adw::Avatar, url: &str) {
+        self.set_avatar_up_to(avatar, url, avatar.size());
+    }
+
+    /// The same for one that may grow up to `most`.
+    pub(crate) fn set_avatar_up_to(&self, avatar: &adw::Avatar, url: &str, most: i32) {
         let weak = avatar.downgrade();
-        self.load(url, move |texture| {
+        self.load(&crate::sharp::sharp(url, most), move |texture| {
             if let Some(avatar) = weak.upgrade() {
-                avatar.set_custom_image(Some(texture));
+                avatar.set_custom_image(Some(&crate::sharp::Sharp::new(texture, most)));
             }
         });
     }
@@ -467,7 +472,11 @@ impl ImageCache {
     /// Fills `image` (icon-sized, e.g. an inline emoji) once available.
     pub fn set_image(&self, image: &gtk::Image, url: &str) {
         let weak = image.downgrade();
-        self.load(url, move |texture| {
+        let url = match image.pixel_size() {
+            size if size > 0 => crate::sharp::sharp(url, size),
+            _ => url.to_owned(),
+        };
+        self.load(&url, move |texture| {
             if let Some(image) = weak.upgrade() {
                 image.set_paintable(Some(texture));
             }

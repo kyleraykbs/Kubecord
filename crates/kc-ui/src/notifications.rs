@@ -405,9 +405,14 @@ impl AppState {
         self.count_unseen();
         let id = call_id_name(channel_id);
         let target = format!("{account}:{channel_id}");
+        let text = if self.model.borrow().active == Some(account) {
+            "Incoming call".to_owned()
+        } else {
+            format!("Incoming call on your account {}", self.full_account_name(account))
+        };
         let app = self.clone();
         let send = move |icon: Option<std::path::PathBuf>| {
-            app.send_desktop(&id, &name, "Incoming call", &target, icon, true);
+            app.send_desktop(&id, &name, &text, &target, icon, true);
         };
         match avatar {
             Some(url) if !dry_run() => self.images.file(&url, "png", send),

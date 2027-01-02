@@ -48,7 +48,19 @@ impl AppState {
     /// of it. It plays while the pointer is over what [`plays_over`] says,
     /// and while they talk; with `always`, as long as it is in view.
     pub(crate) fn wear(&self, avatar: &adw::Avatar, url: Option<&str>, around: Option<Decoration>, always: bool) -> gtk::Widget {
-        let Some(scene) = self.worn(avatar.size(), url, around, always) else {
+        self.wear_up_to(avatar, avatar.size(), url, around, always)
+    }
+
+    /// The same for one that may grow up to `most`.
+    pub(crate) fn wear_up_to(
+        &self,
+        avatar: &adw::Avatar,
+        most: i32,
+        url: Option<&str>,
+        around: Option<Decoration>,
+        always: bool,
+    ) -> gtk::Widget {
+        let Some(scene) = self.worn(most, url, around, always) else {
             return avatar.clone().upcast();
         };
         scene.lie_over(avatar);
@@ -64,7 +76,7 @@ impl AppState {
     /// What lies over an avatar of `size`, if anything does.
     pub(crate) fn worn(&self, size: i32, url: Option<&str>, around: Option<Decoration>, always: bool) -> Option<Scene> {
         let prefs = self.capture.borrow();
-        let pixels = (size * self.window.scale_factor()).max(16) as u32;
+        let pixels = crate::sharp::pixels(size).max(16);
         let mut layers = Vec::new();
         if prefs.moving_avatars
             && let Some(moving) = url.and_then(|url| cdn::moving(url, pixels))

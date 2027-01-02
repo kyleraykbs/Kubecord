@@ -472,6 +472,15 @@ fn unescape_markup(text: &str) -> String {
 /// The links in a text view, as tags over their text.
 type Links = RefCell<Vec<(gtk::TextTag, String)>>;
 
+const LINKS_KEY: &str = "kc-text-links";
+
+/// The link at a place in a text view made by [`AppState::emoji_text`].
+pub(crate) fn text_link_at(view: &gtk::TextView, x: f64, y: f64) -> Option<String> {
+    // SAFETY: always stored as `Rc<Links>` under this key.
+    let links = unsafe { view.data::<Rc<Links>>(LINKS_KEY).map(|links| links.as_ref().clone()) }?;
+    link_at(view.downcast_ref()?, &links, x, y)
+}
+
 /// Appends `markup` to `buffer`, its links tagged and listed in `links`.
 fn insert_linked_markup(buffer: &gtk::TextBuffer, markup: &str, links: &Links) {
     let (markup, uris) = mark_anchors(markup);
@@ -820,6 +829,8 @@ impl AppState {
             views.retain(|(view, _)| view.upgrade().is_some());
             views.push((view.upcast_ref::<gtk::TextView>().downgrade(), emoji_texts.clone()));
         });
+        // SAFETY: see `text_link_at`.
+        unsafe { view.set_data(LINKS_KEY, links.clone()) };
         // Copying gives each emoji image as text (the emoji, or `:name:`),
         // not the blank a text view gives an embedded widget.
         let texts = emoji_texts.clone();
@@ -913,7 +924,7 @@ impl AppState {
                     let image = gtk::Image::new();
                     image.set_tooltip_text(Some(&format!(":{name}:")));
                     self.images
-                        .set_image(&image, &cdn::emoji(*id, false, INLINE_EMOJI as u32 * 2));
+                        .set_image(&image, &crate::sharp::sharp(&cdn::emoji(*id, false, 48), INLINE_EMOJI));
                     place(&mut run, &image, format!(":{name}:"));
                 }
                 // Code keeps its characters; a hidden spoiler keeps its

@@ -186,6 +186,10 @@ impl AppState {
         self.call_window.borrow().as_ref().map(|call| call.channel)
     }
 
+    pub(crate) fn demo_call_window(&self) -> Option<gtk::Window> {
+        self.call_window.borrow().as_ref().map(|call| call.window.clone())
+    }
+
     /// Moves the call page on show into its own window.
     pub(crate) fn move_call_out(self: &Rc<Self>, full_screen: bool) {
         let (Some(account), Some(channel)) = (self.model.borrow().active, self.selected()) else {
@@ -209,6 +213,7 @@ impl AppState {
             .build();
         window.add_css_class("kc-call-window");
         window.set_application(self.window.application().as_ref());
+        crate::platform::opens_over(&window, &self.window);
         self.call_split.set_start_child(Some(&self.call_away));
         window.set_child(Some(&self.call_bar.overlay));
 
@@ -258,7 +263,7 @@ impl AppState {
             for_full_screen: full_screen,
         });
         if full_screen {
-            window.fullscreen();
+            crate::platform::fill_screen_of(&window, &self.window);
         }
         window.present();
         self.render_messages();

@@ -25,7 +25,7 @@ use super::call_sounds::Sounds;
 use super::{Inner, Shared, to_json};
 
 /// Avatars in a call are asked for at this many pixels.
-const FACE: u32 = 256;
+const FACE: u32 = 512;
 /// A join Discord does not answer is given up after this long.
 const JOIN_LIMIT: Duration = Duration::from_secs(20);
 /// Someone is rung for at most this long.
