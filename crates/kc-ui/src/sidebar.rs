@@ -1610,10 +1610,8 @@ impl AppState {
 
     fn voice_user_row(self: &Rc<Self>, user: &VoiceUser, channel: &Channel) -> gtk::Box {
         let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-        row.set_margin_start(34);
-        row.set_margin_top(2);
-        row.set_margin_bottom(2);
-        row.set_margin_end(8);
+        // (The rest of its room is padding, for the highlight.)
+        row.set_margin_start(26);
         row.add_css_class("kc-voice-row");
         if self.speaking.borrow().contains(&user.id) {
             row.add_css_class("kc-speaking");
@@ -1622,6 +1620,7 @@ impl AppState {
         let avatar = self.wear(&avatar, Some(&user.avatar), self.decoration_of(channel.guild_id, user.id), false);
         crate::nitro::plays_over(&avatar, &row);
         crate::nitro::talks(&avatar, self.speaking.borrow().contains(&user.id));
+        avatar.add_css_class("kc-voice-face");
         row.append(&avatar);
         let name = label(&user.name, &["caption", "kc-voice-name"]);
         name.set_hexpand(true);

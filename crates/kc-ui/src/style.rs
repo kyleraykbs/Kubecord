@@ -2331,6 +2331,19 @@ dialog.kc-profile sheet {
     opacity: 0.6;
 }
 
+/* Someone in a voice channel: lit under the pointer as the channels are (and
+   moving as they do: see `motion`). */
+.kc-voice-row {
+    padding: 2px 8px;
+    border-radius: 6px;
+}
+.kc-voice-row:hover {
+    background-color: alpha(@window_fg_color, 0.07);
+}
+.kc-voice-row:active {
+    background-color: alpha(@window_fg_color, 0.12);
+}
+
 .kc-voice-row.kc-speaking avatar {
     box-shadow: 0 0 0 2px @success_bg_color;
 }
@@ -2418,6 +2431,7 @@ button.kc-tray.kc-tray-off:checked:hover {
     to { opacity: 1; transform: none; }
 }
 
+.kc-voice-row:hover .kc-voice-name,
 .kc-voice-row.kc-speaking .kc-voice-name {
     opacity: 1;
 }

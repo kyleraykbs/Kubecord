@@ -242,7 +242,7 @@ fn css(motion: Motion) -> String {
         "popover > contents {{ animation: kc-menu-in {menu} {ease}; }}
 popover.kc-popmenu > contents {{ animation: kc-menu-in {menu} {ease}; }}
 .kc-dragging {{ transition: opacity {quick} ease; }}
-.kc-channel, list > row.activatable, .kc-search-result {{ transition: background-color {fade} ease; }}
+.kc-channel, .kc-voice-row, list > row.activatable, .kc-search-result {{ transition: background-color {fade} ease; }}
 .kc-channel label.kc-channel-name, .kc-channel-chat {{ transition: opacity {fade} ease; }}
 .kc-dm-close {{ transition: opacity {fade} ease, background-color {quick} ease, color {quick} ease; }}
 .kc-tile-bottom {{ transition: transform {fade} {ease}; }}
@@ -284,16 +284,16 @@ button.image-button:hover:not(:active) > image, .kc-rail-button:hover:not(:activ
 .kc-channel:hover .kc-member-face {{
     transform: scale(1.07);
 }}
-.kc-channel-glyph {{
+.kc-channel-glyph, .kc-voice-face {{
     transition: transform {back} {spring};
 }}
-.kc-channel:hover .kc-channel-glyph {{
+.kc-channel:hover .kc-channel-glyph, .kc-voice-row:hover .kc-voice-face {{
     transform: scale(1.18);
 }}
-label.kc-channel-name.kc-beside-glyph {{
+label.kc-channel-name.kc-beside-glyph, .kc-voice-name {{
     transition: opacity {back} ease, transform {back} {spring};
 }}
-.kc-channel:hover label.kc-channel-name.kc-beside-glyph {{
+.kc-channel:hover label.kc-channel-name.kc-beside-glyph, .kc-voice-row:hover .kc-voice-name {{
     transform: translateX(3px);
 }}
 .kc-rail-button:active > .kc-rail-face {{
