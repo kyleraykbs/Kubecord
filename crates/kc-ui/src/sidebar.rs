@@ -1862,7 +1862,9 @@ impl AppState {
             && self.with_session(|session| session.selected_channel != Some(channel.id)).unwrap_or(true)
             && let Some(gateway) = crate::session::gateway(active)
         {
-            gateway.call_connect(channel.id);
+            if self.with_session(|session| session.store.write(|state| state.ask_for_call(channel.id))) == Some(true) {
+                gateway.call_connect(channel.id);
+            }
             // ...and, for a one-to-one DM, the other person's profile (twice:
             // plain, then for the DM's side panel), badges and note.
             if let Some(recipient) = channel.dm_recipient().map(|user| user.id) {

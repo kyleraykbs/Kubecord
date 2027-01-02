@@ -466,6 +466,9 @@ pub struct State {
     pub call_starts: HashMap<Snowflake, CallStart>,
     /// The calls going on in DMs and group DMs, by channel.
     pub calls: HashMap<Snowflake, crate::calls::Call>,
+    /// DMs whose call was heard of or asked for on this connection, also once
+    /// it is over: see [`State::ask_for_call`].
+    pub(crate) calls_asked: HashSet<Snowflake>,
 }
 
 /// When a call began, as far as this client knows.
@@ -502,6 +505,7 @@ impl State {
     }
 
     pub fn apply(&mut self, name: &str, data: &Value) -> Vec<StoreEvent> {
+        self.note_call_heard(name, data);
         let events = self.apply_event(name, data);
         if matches!(
             name,

@@ -3357,6 +3357,13 @@ impl AppState {
                                 save_menu(card);
                             }
                             wait(1800).await;
+                            // Closed to the tray and back.
+                            app.window.set_visible(false);
+                            wait(500).await;
+                            app.window.present();
+                            wait(1000).await;
+                            let still = app.incoming_calls.borrow().first().is_some_and(|call| call.popover.is_mapped());
+                            eprintln!("demo: {}the card after the window was hidden: {still}", if still { "" } else { "FAULT " });
                             app.dismiss_incoming_call(account, Snowflake::new(DM));
                             wait(300).await;
                         }

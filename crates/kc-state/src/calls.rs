@@ -55,6 +55,31 @@ fn can_hold_call(channel: &Channel) -> bool {
 }
 
 impl State {
+    /// Whether opening this DM asks Discord if a call is going on in it (op
+    /// 13). The web client does once on a connection, and never where it has
+    /// heard of a call: the answer is the call anew, and one that rings us
+    /// stopped doing so here while they were still calling.
+    pub fn ask_for_call(&mut self, channel_id: Snowflake) -> bool {
+        self.calls_asked.insert(channel_id)
+    }
+
+    pub(crate) fn note_call_heard(&mut self, event: &str, data: &Value) {
+        match event {
+            "CALL_CREATE" | "CALL_UPDATE" | "CALL_DELETE" => {
+                if let Ok(id) = serde_json::from_value(data["channel_id"].clone()) {
+                    self.calls_asked.insert(id);
+                }
+            }
+            // A resumed connection has missed nothing of a call that rings.
+            "RESUMED" => {
+                let calls = &self.calls;
+                self.calls_asked.retain(|id| calls.get(id).is_some_and(|call| !call.ringing.is_empty()));
+            }
+            "READY" => self.calls_asked.clear(),
+            _ => {}
+        }
+    }
+
     pub fn in_dm_call(&self, channel_id: Snowflake) -> impl Iterator<Item = Snowflake> + '_ {
         self.voice_states
             .values()
@@ -243,6 +268,23 @@ mod tests {
         state.apply("CALL_UPDATE", &json!({"channel_id": "41", "ongoing_rings": {"2": {}}}));
         state.apply("READY", &json!({"user": {"id": "1", "username": "me"}}));
         assert!(state.ringing(GROUP).is_empty());
+    }
+
+    #[test]
+    fn a_dm_is_asked_for_its_call_once() {
+        let mut state = state();
+        assert!(state.ask_for_call(DM));
+        assert!(!state.ask_for_call(DM), "opened again");
+        // Nobody asked, but it rings: opening it must not ask.
+        call(&mut state, GROUP, &[1], &[2]);
+        assert!(!state.ask_for_call(GROUP));
+        state.apply("RESUMED", &json!({}));
+        assert!(!state.ask_for_call(GROUP), "still ringing");
+        assert!(state.ask_for_call(DM));
+        state.apply("CALL_DELETE", &json!({"channel_id": "41"}));
+        assert!(!state.ask_for_call(GROUP), "known to be over");
+        state.apply("READY", &json!({"user": {"id": "1", "username": "me"}, "guilds": []}));
+        assert!(state.ask_for_call(GROUP) && state.ask_for_call(DM));
     }
 
     #[test]

@@ -270,6 +270,30 @@ impl AppState {
         }
     }
 
+    /// The window is back, from the tray for one: its popovers went with it
+    /// and do not return by themselves, while the calls ring on.
+    fn raise_incoming_calls(&self) {
+        let calls: Vec<gtk::Popover> = self.incoming_calls.borrow().iter().map(|call| call.popover.clone()).collect();
+        for popover in calls.iter().filter(|popover| !popover.is_mapped()) {
+            popover.set_visible(false);
+            popover.popup();
+        }
+        self.place_incoming_calls();
+    }
+
+    /// Has the cards come back with the window.
+    pub(crate) fn keep_incoming_calls(self: &Rc<Self>) {
+        let app = Rc::downgrade(self);
+        self.window.connect_map(move |_| {
+            let app = app.clone();
+            gtk::glib::idle_add_local_once(move || {
+                if let Some(app) = app.upgrade() {
+                    app.raise_incoming_calls();
+                }
+            });
+        });
+    }
+
     /// Rings while a call shows that may be heard.
     fn ring_for_calls(self: &Rc<Self>) {
         let heard = self.incoming_calls.borrow().iter().find(|call| !call.silent).map(|call| call.channel);

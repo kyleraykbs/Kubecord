@@ -1292,6 +1292,8 @@ fn spawn_account(
                                             .connection
                                             .as_ref()
                                             .is_some_and(|c| c.channel_id == channel_id);
+                                        // Says why a call stopped ringing here.
+                                        tracing::info!(event = %name, %channel_id, me = ringing.contains(&me), others = ringing.len(), in_call, "call ringing");
                                         let _ = ui
                                             .send(UiEvent::CallRinging {
                                                 account,
@@ -1306,6 +1308,7 @@ fn spawn_account(
                                     if let Ok(channel_id) =
                                         serde_json::from_value::<Snowflake>(data["channel_id"].clone())
                                     {
+                                        tracing::info!(%channel_id, "call over");
                                         let _ = ui
                                             .send(UiEvent::CallRinging {
                                                 account,

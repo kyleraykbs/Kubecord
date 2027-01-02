@@ -161,6 +161,7 @@ pub fn run() -> glib::ExitCode {
         crate::stalls::watch_windows(&state.window);
         crate::menu::note_right_clicks(&state.window);
         state.connect_signals();
+        state.keep_incoming_calls();
         state.install_server_sort();
         // GTK is up now: the Animations setting can take effect.
         crate::motion::apply(&state.capture.borrow());

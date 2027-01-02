@@ -1548,7 +1548,9 @@ impl Shared {
                 && !already_open
                 && let Some(gateway) = &gateway
             {
-                gateway.call_connect(id);
+                if session.store.write(|state| state.ask_for_call(id)) {
+                    gateway.call_connect(id);
+                }
                 if let Some(recipient) = channel.dm_recipient().map(|user| user.id) {
                     let http = session.http.clone();
                     self.runtime.spawn(async move {
