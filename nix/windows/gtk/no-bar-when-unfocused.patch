@@ -1,0 +1,80 @@
+Windows' old title bar flashed when the window lost the focus, and sometimes
+when it got it back. What keeps it away did it: for a message that may draw it,
+the window is made invisible for a moment, by its style. That sends
+WM_STYLECHANGED, which was such a message too. So setting the style back began
+it all again, one within the other, until Windows let no more through and its
+theme drew the bar, after tens of milliseconds. WM_ACTIVATEAPP, sent as another
+program is switched to, started it.
+
+What only tells the window something does not get to DefWindowProc () at all
+now, WM_STYLECHANGED before all. Nor does WM_NCACTIVATE, as in Chrome.
+
+--- a/gdk/win32/gdkevents-win32.c
++++ b/gdk/win32/gdkevents-win32.c
+@@ -241,6 +241,9 @@ translate_maximize_button (MSG *msg)
+ 
+ /* DefWindowProc () for what makes Windows draw its title bar by itself, over
+  * what is ours. Not that of a window which is not visible.
++ *
++ * Setting the style sends WM_STYLECHANGED, which may not end up here or in
++ * DefWindowProc (): see needs_no_default ().
+  */
+ static LRESULT
+ def_window_proc_without_title_bar (HWND   hwnd,
+@@ -282,13 +285,28 @@ may_draw_title_bar (UINT message)
+     case WM_NCMOUSELEAVE:
+     case WM_NCLBUTTONUP:
+     case WM_SETCURSOR:
+-    case WM_ENABLE:
++    case WM_SETTINGCHANGE:
++    case WM_THEMECHANGED:
++      return TRUE;
++    default:
++      return FALSE;
++    }
++}
++
++/* What only tells the window something. All DefWindowProc () could do for it
++ * is draw the title bar.
++ */
++static gboolean
++needs_no_default (UINT message)
++{
++  switch (message)
++    {
++    case WM_STYLECHANGING:
++    case WM_STYLECHANGED:
+     case WM_ACTIVATEAPP:
++    case WM_ENABLE:
+     case WM_INITMENU:
+-    case WM_STYLECHANGED:
+-    case WM_SETTINGCHANGE:
+     case WM_SYSCOLORCHANGE:
+-    case WM_THEMECHANGED:
+     case WM_DWMCOMPOSITIONCHANGED:
+     case WM_DWMNCRENDERINGCHANGED:
+     case WM_DWMCOLORIZATIONCOLORCHANGED:
+@@ -383,6 +401,8 @@ inner_hwnd_procedure (HWND   hwnd,
+     {
+       /* Otherwise call DefWindowProcW(). */
+       GDK_NOTE (EVENTS, g_print (" DefWindowProcW"));
++      if (needs_no_default (message) && has_native_frame (hwnd))
++        return 0;
+       if (may_draw_title_bar (message) && has_native_frame (hwnd))
+         return message == WM_SETCURSOR && set_frame_cursor (LOWORD (lparam)) ? TRUE : def_window_proc_without_title_bar (hwnd, message, wparam, lparam);
+       return DefWindowProcW (hwnd, message, wparam, lparam);
+@@ -2963,8 +2983,12 @@ gdk_event_translate (MSG *msg,
+       if (!GDK_WIN32_SURFACE (surface)->native_frame)
+         break;
+ 
+-      /* -1: without drawing a title bar */
+-      *ret_valp = DefWindowProcW (msg->hwnd, msg->message, msg->wParam, -1);
++      /* DefWindowProc () would only draw the title bar as active or not; but
++       * a minimized window needs it. (-1: without drawing.)
++       */
++      *ret_valp = IsIconic (msg->hwnd)
++                    ? DefWindowProcW (msg->hwnd, msg->message, msg->wParam, -1)
++                    : TRUE;
+       return_val = TRUE;
+       break;
+ 

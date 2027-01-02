@@ -241,6 +241,7 @@ let
       ./gtk/title-without-a-bar.patch
       ./gtk/title-and-pointer.patch
       ./gtk/no-title-bar-at-all.patch
+      ./gtk/no-bar-when-unfocused.patch
       ./gtk/drag-let-go-once.patch
       ./gtk/paint-while-resizing.patch
       ./gtk/time-the-swap.patch

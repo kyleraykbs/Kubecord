@@ -11,6 +11,8 @@ mod glass;
 mod frames;
 mod font;
 mod instance;
+#[cfg(test)]
+mod old_bar;
 mod picker;
 mod screens;
 mod stuck;

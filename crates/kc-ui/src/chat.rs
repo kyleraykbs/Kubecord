@@ -450,6 +450,13 @@ thread_local! {
         std::cell::RefCell::new(crate::motion::Newcomers::new());
 }
 
+/// Whether a call's message is about one that ended without us.
+fn missed_call(message: &Message, me: Option<Snowflake>) -> bool {
+    message.call.as_ref().is_some_and(|call| {
+        call.ended_timestamp.is_some() && me.is_some_and(|me| !call.participants.contains(&me) && message.author.id != me)
+    })
+}
+
 impl AppState {
     /// Wires the scroll behaviour of the message list. Called once.
     pub(crate) fn connect_chat(self: &Rc<Self>) {
@@ -2243,7 +2250,7 @@ crate::scroll_watch::watch(&self.messages_scroll);
                 )
             }
             3 => (
-                "call-start-symbolic",
+                if missed_call(message, state.my_id()) { "call-stop-symbolic" } else { "call-start-symbolic" },
                 match message.call.as_ref().and_then(|call| {
                     let ended = call.ended_timestamp.as_deref()?;
                     crate::content::minutes_between(&message.timestamp, ended)
@@ -2368,6 +2375,9 @@ crate::scroll_watch::watch(&self.messages_scroll);
         let row = gtk::Box::new(gtk::Orientation::Horizontal, 16);
         row.add_css_class("kc-system");
         let image = gtk::Image::from_icon_name(icon);
+        if message.kind == 3 {
+            image.add_css_class(if missed_call(message, state.my_id()) { "dim-label" } else { "success" });
+        }
         image.set_pixel_size(16);
         image.set_width_request(40);
         image.set_valign(gtk::Align::Start);
@@ -4226,6 +4236,33 @@ fn span_at(count: usize, y: f64, span: impl Fn(usize) -> Option<(f64, f64)>) -> 
     }
     let (top, bottom) = span(low)?;
     (top <= y && y < bottom).then_some(low)
+}
+
+#[cfg(test)]
+mod call_message_tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn a_call_is_missed_when_it_ended_without_us() {
+        let call = |author: &str, people: &[&str], ended: bool| -> Message {
+            let mut call = json!({"participants": people});
+            if ended {
+                call["ended_timestamp"] = json!("2026-12-30T20:55:00+00:00");
+            }
+            serde_json::from_value(json!({
+                "id": "9", "channel_id": "8", "type": 3, "content": "", "timestamp": "2026-12-30T20:54:00+00:00",
+                "author": {"id": author, "username": "someone"}, "call": call,
+            }))
+            .unwrap()
+        };
+        let me = Some(Snowflake::new(1));
+        assert!(missed_call(&call("2", &["2"], true), me));
+        assert!(!missed_call(&call("2", &["2"], false), me), "going on");
+        assert!(!missed_call(&call("2", &["2", "1"], true), me), "we were in it");
+        assert!(!missed_call(&call("1", &[], true), me), "our own");
+    }
 }
 
 #[cfg(test)]
